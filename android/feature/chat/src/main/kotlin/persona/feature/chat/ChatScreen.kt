@@ -81,6 +81,8 @@ import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -232,6 +234,7 @@ private fun ChatPage(
     var topBarHeight by flags.topBarHeight
     var footerHeight by flags.footerHeight
     var stackHeight by flags.stackHeight
+    var taskHeight by flags.taskHeight
     var pageHeightPx by flags.pageHeightPx
 
     val pageTrays = rememberChatPageTrays(key, chrome, renderStyle, connection)
@@ -322,7 +325,8 @@ private fun ChatPage(
         session, chrome.actions, message, action, scope, res, feedback, flags.undeliveredBusy, flags.undeliveredEdits,
         pageSession.refreshDetail, sessions::refresh) { notice = it }
     var stackOverlay by flags.stackOverlay
-    val overlay = stackOverlay
+    var taskOverlay by flags.taskOverlay
+    val overlay = stackOverlay || taskOverlay
     val terminalHelpState = flags.terminalHelp
 
     var terminalHelp by terminalHelpState
@@ -1596,6 +1600,7 @@ private fun buildChatListKeys(
     addAll(earlierKeys)
 }
 
+@OptIn(FlowPreview::class)
 @Composable
 private fun ChatSeenMarkEffect(
     key: SessionKey,

@@ -57,14 +57,15 @@ class CodexServiceTierPanelTest {
         val launchers = listOf(AgentLauncher(name = "codex", agentType = "codex"))
         val modelList = ModelList(read = true, list = LauncherModels(agent = "codex", models = models))
 
-        assertTrue(AgentModelPanel.switches(session).second)
+        assertTrue(AgentModelPanel.canSwitchSpeed(session))
         val panel = AgentModelPanel.panel(session, launchers, { modelList }, emptySet())
-        assertEquals(true, panel.state.current?.fast)
+        assertEquals("fast", panel.state.current?.effectiveSpeed)
         val rows = panel.providers.single().models.orEmpty()
-        assertTrue("current codex model supports fast", rows.first { it.id == "gpt-5" }.fast)
-        assertFalse("non-current model in live agent does not show fast", rows.first { it.id == "gpt-5-mini" }.fast)
+        assertTrue("current codex model supports fast", rows.first { it.id == "gpt-5" }.speeds.any { it.id == "fast" })
+        assertTrue("non-current model in live agent does not show speeds", rows.first { it.id == "gpt-5-mini" }.speeds.isEmpty())
 
         val pill = AgentModelPanel.pill(session, modelList, launchers)
+        assertEquals("fast", pill.setup.speed)
         assertTrue(pill.setup.fast)
 
         // Row with fast=true and empty efforts must still be customizable

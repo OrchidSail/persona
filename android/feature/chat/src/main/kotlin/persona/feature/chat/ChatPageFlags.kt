@@ -23,6 +23,7 @@ internal class ChatPageFlags {
     val topBarHeight = mutableIntStateOf(0)
     val footerHeight = mutableIntStateOf(0)
     val stackHeight = mutableIntStateOf(0)
+    val taskHeight = mutableIntStateOf(0)
     // The page's height above the keyboard, in pixels, read only where it is used (PendingStack.cap, the trays' room): it moves
     // on every frame the keyboard slides, and a BoxWithConstraints here composed the whole page again on each of them.
     val pageHeightPx = mutableIntStateOf(-1)
@@ -43,6 +44,7 @@ internal class ChatPageFlags {
     val submittedContexts = mutableStateOf(emptyList<ChatLinkContext>())
     // A card open on its full page, in either place of cards.
     val stackOverlay = mutableStateOf(false)
+    val taskOverlay = mutableStateOf(false)
     val terminalHelp = mutableStateOf(false)
     val taskPageVisible = mutableStateOf(false)
     val fullText = mutableStateOf<String?>(null)

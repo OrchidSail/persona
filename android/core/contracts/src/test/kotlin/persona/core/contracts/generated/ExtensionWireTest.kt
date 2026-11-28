@@ -70,6 +70,22 @@ class ExtensionWireTest {
         "OffloadRunResult" to ExtensionOffloadRunResult.serializer(),
         "OffloadInventory" to ExtensionOffloadInventory.serializer(),
         "OffloadJob" to ExtensionOffloadJob.serializer(),
+        "CloudActionOutcome" to ExtensionCloudActionOutcome.serializer(),
+        "CloudActionParams" to ExtensionCloudActionParams.serializer(),
+        "CloudActionRequest" to ExtensionCloudActionRequest.serializer(),
+        "CloudActionResult" to ExtensionCloudActionResult.serializer(),
+        "CloudAudit" to ExtensionCloudAudit.serializer(),
+        "CloudBindRequest" to ExtensionCloudBindRequest.serializer(),
+        "CloudBindings" to ExtensionCloudBindings.serializer(),
+        "CloudError" to ExtensionCloudError.serializer(),
+        "CloudHosts" to ExtensionCloudHosts.serializer(),
+        "CloudInstance" to ExtensionCloudInstance.serializer(),
+        "CloudInstanceList" to ExtensionCloudInstanceList.serializer(),
+        "CloudInstancesParams" to ExtensionCloudInstancesParams.serializer(),
+        "CloudMachine" to ExtensionCloudMachine.serializer(),
+        "CloudProviders" to ExtensionCloudProviders.serializer(),
+        "CloudSnapshotList" to ExtensionCloudSnapshotList.serializer(),
+        "CloudSnapshots" to ExtensionCloudSnapshots.serializer(),
     )
 
     @Suppress("UNCHECKED_CAST")

@@ -106,7 +106,7 @@ class CodexFastServiceTierTest {
             override suspend fun verify(session: Session, action: ChatAction) = ChatActionResult.Done
         }
         val state = makeState(actions)
-        val session = codexSession(tier = "default")
+        val session = codexSession(tier = "default", assistant = true)
 
         rule.setContent {
             CompositionLocalProvider(LocalHubFeatures provides emptySet()) {
@@ -155,7 +155,8 @@ class CodexFastServiceTierTest {
         rule.waitForIdle()
         rule.onNodeWithContentDescription("Customize").performClick()
         rule.waitForIdle()
-        rule.onNodeWithTag("model-panel-fast-switch").assertIsOn().performClick()
+        rule.onNodeWithTag("model-panel-speed").assertIsDisplayed()
+        rule.onNodeWithTag("speed-option-standard").performClick()
         rule.waitForIdle()
         assertEquals(listOf(ChatAction.Modes(serviceTier = "default")), sent)
     }
