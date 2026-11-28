@@ -42,9 +42,8 @@ private fun collapseInline(raw: String): String = raw.trim().replace(multiSpace,
 internal fun parseExtensionEventAfterContext(raw: String): ParsedExtensionEvent? {
     val metadata = sourceMetadata(raw)
     if (metadata.found && metadata.source?.kind != "extension") return null
-    var text = raw
-    while (true) text = leadContext.find(text)?.let { text.substring(it.range.last + 1) } ?: break
-    return parseExtensionEventBody(text.trim())
+    val text = ProtocolCompatibility.stripLeadingContextBlocks(raw).trim()
+    return parseExtensionEventBody(text)
 }
 
 private fun parseExtensionEventBody(trimmed: String): ParsedExtensionEvent? {
