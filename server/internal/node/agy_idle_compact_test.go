@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/transcript"
@@ -1398,14 +1399,23 @@ func TestAgyIdleAutoCompactPermanentUnreadableSurvivesNodeRestart(t *testing.T) 
 		t.Fatalf("node1 attempts = %d, want 1", got)
 	}
 
-	// Simulated node restart: fresh Node loading persisted sessionState from hub.
+	// Simulated node restart: round-trip through db.NodeSession (as hub state.put / state.load does)
+	// so any missing field on db.NodeSession is caught immediately.
 	n2, host2, _ := runtimeCompactFixture(t)
 	clock2 := setAgyIdleClock(n2, base.Add(2*time.Hour))
 	n2.setAgyIdleCompaction(assistantwire.AgyIdleCompaction{Enabled: true, IdleMinutes: 1, ContextTokens: 200_000})
 	loaded := map[string]sessionState{}
 	for id, raw := range persistedJSON {
+		var hubRow db.NodeSession
+		if err := json.Unmarshal(raw, &hubRow); err != nil {
+			t.Fatalf("unmarshal db.NodeSession: %v", err)
+		}
+		hubOut, err := json.Marshal(hubRow)
+		if err != nil {
+			t.Fatalf("marshal db.NodeSession: %v", err)
+		}
 		var st sessionState
-		if err := json.Unmarshal(raw, &st); err != nil {
+		if err := json.Unmarshal(hubOut, &st); err != nil {
 			t.Fatalf("unmarshal sessionState: %v", err)
 		}
 		loaded[id] = st
