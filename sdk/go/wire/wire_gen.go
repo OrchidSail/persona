@@ -4067,6 +4067,10 @@ type ConnectorCallParams struct {
 	Categories []string `json:"categories,omitempty"`
 	// The calling assistant conversation's canonical logical id; absent when not known or not an assistant conversation.
 	ConversationID string `json:"conversation_id,omitempty"`
+	// The hub-authenticated paired device ID (for example dev_...) that originated the current user turn; absent when
+	// the turn did not come from a paired user device (scheduled task, channel, extension, or older hub). Set
+	// exclusively by the hub from verified credentials.
+	OriginDeviceID ConnectorOriginDeviceID `json:"origin_device_id,omitempty"`
 }
 
 // ConnectorCallResult: tools.call and actions.do.
@@ -4138,6 +4142,10 @@ type ConnectorDoParams struct {
 	Categories []string `json:"categories,omitempty"`
 	// The calling assistant conversation's canonical logical id; absent when not known or not an assistant conversation.
 	ConversationID string `json:"conversation_id,omitempty"`
+	// The hub-authenticated paired device ID (for example dev_...) that originated the current user turn; absent when
+	// the turn did not come from a paired user device (scheduled task, channel, extension, or older hub). Set
+	// exclusively by the hub from verified credentials.
+	OriginDeviceID ConnectorOriginDeviceID `json:"origin_device_id,omitempty"`
 }
 
 // ConnectorRecallParams: recall: take back a message the connector's program sent in the user's name, which the
@@ -4464,6 +4472,13 @@ type ConnectorMentionUserID string
 
 // String returns the ID as it is on the wire.
 func (v ConnectorMentionUserID) String() string { return string(v) }
+
+// ConnectorOriginDeviceID: hub-authenticated paired device ID (for example dev_...) that originated the current user
+// turn.
+type ConnectorOriginDeviceID string
+
+// String returns the ID as it is on the wire.
+func (v ConnectorOriginDeviceID) String() string { return string(v) }
 
 type ConnectorStatusChange struct {
 	Ref   string `json:"ref"`

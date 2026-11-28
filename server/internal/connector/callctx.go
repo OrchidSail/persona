@@ -18,6 +18,10 @@ type CallContext struct {
 	Categories []string
 	// ConversationID is the calling assistant conversation's canonical logical id ("" when not known or not an assistant conversation).
 	ConversationID string
+	// OriginDeviceID is the hub-authenticated paired device ID (for example "dev_...") that originated the current
+	// user turn, or "" when the turn was not initiated by a paired user device (scheduled task, channel, extension,
+	// or legacy master token). Set exclusively by the hub/manager from verified credentials; never client-supplied.
+	OriginDeviceID string
 }
 
 type callContextKey struct{}
