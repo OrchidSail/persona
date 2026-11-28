@@ -125,8 +125,8 @@ import (
 // agy version (#16311), adds 3,435 B (326,079 B -> 329,514 B).
 // Raise the budget only for code a runtime needs, never to embed the packages raw again.
 func TestDistBudget(t *testing.T) {
-	// Personal Build 29 overlay (#17028 stripSnapshotBlocks + AGY_COMPACT_TAIL_RE + US Hub wakeCleanKey): +569 B (329,514 -> 330,083).
-	const budget = 330_083
+	// Personal Build 29 overlay (#17028 stripSnapshotBlocks + AGY_COMPACT_TAIL_RE + .persona-prepared + wakeCleanKey + Linux lsof): +934 B (329,514 -> 330,448).
+	const budget = 330_448
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {
