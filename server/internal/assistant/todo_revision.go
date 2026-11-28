@@ -1,6 +1,7 @@
 package assistant
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -122,15 +123,38 @@ func (s *Service) tagTodoRevision(ctx context.Context, w http.ResponseWriter, wr
 }
 
 func todoRevisionMatches(lines []string, tag string) bool {
+	weak := strings.TrimPrefix(tag, "W/")
 	for _, line := range lines {
 		for _, candidate := range strings.Split(line, ",") {
 			candidate = strings.TrimSpace(candidate)
-			if candidate == "*" || candidate == tag {
+			if candidate == "*" || candidate == tag || (weak != "" && strings.TrimPrefix(candidate, "W/") == weak) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// writeTodosListJSON encodes an unpaged non-extension to-do list, attaches its content ETag
+// (matching the hub validator format W/"t1-<sha256[:16]>"), and answers 304 Not Modified when
+// If-None-Match matches the encoded payload while preserving any TodoRevisionHeader set on w.
+func writeTodosListJSON(w http.ResponseWriter, r *http.Request, payload todosList) {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(payload); err != nil {
+		apierr.WriteJSON(w, payload)
+		return
+	}
+	sum := sha256.Sum256(buf.Bytes())
+	etag := `W/"t1-` + hex.EncodeToString(sum[:16]) + `"`
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("ETag", etag)
+	if inm := r.Header.Values("If-None-Match"); len(inm) > 0 && todoRevisionMatches(inm, etag) {
+		w.Header().Del("Content-Length")
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(buf.Bytes())
 }
 
 func (s *Service) todoRevisionRead(w http.ResponseWriter, r *http.Request) {

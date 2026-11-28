@@ -1170,7 +1170,7 @@ func (s *Service) todoRoutes() {
 			writeTodoPage(w, list, p, sharedBlockers, limit, after)
 			return
 		}
-		apierr.WriteJSON(w, todosList{
+		payload := todosList{
 			Todos:            list,
 			Counts:           counts,
 			SharedBlockers:   sharedBlockers,
@@ -1178,7 +1178,12 @@ func (s *Service) todoRoutes() {
 			ClosedNextCursor: closedNext,
 			ClosedHasMore:    closedHasMore,
 			Partial:          partial,
-		})
+		}
+		if isExtension {
+			apierr.WriteJSON(w, payload)
+			return
+		}
+		writeTodosListJSON(w, r, payload)
 	})
 	s.handle("GET /api/v1/todos/revision", s.todoRevisionRead)
 
