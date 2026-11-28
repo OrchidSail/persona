@@ -6,6 +6,7 @@ import persona.core.contracts.Session
 import persona.core.contracts.api.AgentLauncher
 import persona.core.contracts.api.AgentModel
 import persona.core.contracts.api.LauncherModels
+import persona.core.contracts.generated.ReasonBackground
 import persona.core.domain.sort.canChangeEffortOnly
 import persona.core.domain.sort.canChangeModes
 import persona.core.domain.sort.canSend
@@ -117,9 +118,24 @@ object AgentModelPanel {
     /** What the pill and the panel can change now: its model, its effort. Neither: the pill is a label. */
     fun switches(s: Session): Pair<Boolean, Boolean> = canSwitchModel(s) to (s.isLive && (s.canChangeModes || s.canChangeEffortOnly))
 
+    /**
+     * Working only because background commands wait (aligned with Web `backgroundWaiting` in `web/src/lib/format.ts`):
+     * honors `view.reason` when present; otherwise treats `background_waiting: true` as waiting even when
+     * `background_working` is omitted (e.g. node/runtime rows), while explicit `background_working: false` stays busy.
+     */
+    private fun isBackgroundWaiting(s: Session): Boolean {
+        if (s.agentState != AgentState.Working) return false
+        val view = s.view
+        if (view != null) {
+            val reason = view.reason
+            return reason is ReasonBackground && reason.waiting == true
+        }
+        return s.backgroundWaiting && s.backgroundWorking != false
+    }
+
     /** Why the model can't be switched right now: active foreground work or waiting on the user (#14889 allows background-waiting). */
     fun busy(s: Session): PanelReason? = PanelReason.Busy.takeIf {
-        (s.agentState == AgentState.Working && !(s.backgroundWorking == true && s.backgroundWaiting == true)) ||
+        (s.agentState == AgentState.Working && !isBackgroundWaiting(s)) ||
             s.agentState == AgentState.NeedsYou
     }
 
