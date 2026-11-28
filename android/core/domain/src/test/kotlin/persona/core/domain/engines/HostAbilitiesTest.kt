@@ -96,7 +96,9 @@ class HostAbilitiesTest {
         val orca = Session("m1", "s2", paneId = "orca:p1", workspaceId = "o1", spaceId = "o1", slotId = "t2", spaceKind = "orca")
         val herdrCore = Session("m1", "s3", paneId = "herdr-core:t1", workspaceId = "hc1", spaceId = "hc1", slotId = "t3", spaceKind = "herdr-core")
         val tern = Session("m1", "s4", paneId = "tern:1", workspaceId = "tr1", spaceId = "tr1", slotId = "t4", spaceKind = "tern")
+        val rex = Session("m1", "s4b", paneId = "rex:1", workspaceId = "rx1", spaceId = "rx1", slotId = "t4b", spaceKind = "rex")
         val botmux = Session("m1", "s5", paneId = "botmux:1", workspaceId = "b1", spaceId = "b1", slotId = "t5", spaceKind = "botmux")
+        val futureHost = Session("m1", "s5b", paneId = "future-mux:1", workspaceId = "fm1", spaceId = "fm1", slotId = "t5b", spaceKind = "future-mux")
         val paseo = Session(
             "m1", "s6",
             sourceKind = "runtime",
@@ -104,23 +106,38 @@ class HostAbilitiesTest {
             spaceId = "p1",
             capabilities = SessionCapabilities(read = true, send = true, close = true, rename = true),
         )
+        val nonClosableRuntime = Session(
+            "m1", "s7",
+            sourceKind = "runtime",
+            spaceKind = "custom",
+            capabilities = SessionCapabilities(read = true, send = true, close = false),
+        )
 
-        // Legacy fallback without a panes report
-        assertTrue(herdr.canRenameTab() && herdr.canRenameSpace() && herdr.canClose && herdr.canSplitWith() && herdr.canCloseTabWith() && herdr.canGitWith() && herdr.canRunHereWith())
-        assertTrue(orca.canRenameTab() && orca.canRenameSpace() && orca.canClose && orca.canGitWith())
+        // Session-level close (`POST sessions/{id}/close`) follows capabilities.close ?: canTerminal across all hosts
+        // (matching Web `sessionCan(..., "close")` and iOS `canClose`), even on older nodes omitting `abilities`.
+        assertTrue(herdr.canClose && orca.canClose && tern.canClose && rex.canClose && herdrCore.canClose && botmux.canClose && futureHost.canClose)
+        assertTrue(paseo.canClose)
+        assertFalse(nonClosableRuntime.canClose)
+
+        // Legacy fallback without a panes report for host-gated pane/tab/space actions
+        assertTrue(herdr.canRenameTab() && herdr.canRenameSpace() && herdr.canClosePaneWith() && herdr.canSplitWith() && herdr.canCloseTabWith() && herdr.canGitWith() && herdr.canRunHereWith())
+        assertTrue(orca.canRenameTab() && orca.canRenameSpace() && orca.canClosePaneWith() && orca.canGitWith())
         assertFalse(orca.canSplitWith() || orca.canCloseTabWith() || orca.canRunHereWith())
         assertTrue(tern.canRenameTab() && tern.canRenameSpace())
-        assertFalse(tern.canClose || tern.canSplitWith() || tern.canCloseTabWith() || tern.canGitWith() || tern.canRunHereWith())
-        assertFalse(herdrCore.canRenameTab() || herdrCore.canRenameSpace() || herdrCore.canClose || herdrCore.canGitWith())
-        assertFalse(botmux.canRenameTab() || botmux.canRenameSpace() || botmux.canClose || botmux.canGitWith())
-        assertTrue(paseo.canRenameSpace() && paseo.canClose)
-        assertFalse(paseo.canRenameTab())
+        assertFalse(tern.canClosePaneWith() || tern.canSplitWith() || tern.canCloseTabWith() || tern.canGitWith() || tern.canRunHereWith())
+        assertTrue(rex.canRenameTab() && rex.canRenameSpace())
+        assertFalse(rex.canClosePaneWith() || rex.canSplitWith() || rex.canCloseTabWith() || rex.canGitWith() || rex.canRunHereWith())
+        assertFalse(herdrCore.canRenameTab() || herdrCore.canRenameSpace() || herdrCore.canClosePaneWith() || herdrCore.canGitWith())
+        assertFalse(botmux.canRenameTab() || botmux.canRenameSpace() || botmux.canClosePaneWith() || botmux.canGitWith())
+        assertFalse(futureHost.canRenameTab() || futureHost.canRenameSpace() || futureHost.canClosePaneWith() || futureHost.canGitWith())
+        assertTrue(paseo.canRenameSpace())
+        assertFalse(paseo.canRenameTab() || paseo.canClosePaneWith())
 
         // SessionRename drops tabName when host cannot rename tabs
         assertEquals(SessionRename(title = "New"), SessionRename.changes(herdrCore, "New", "Tab"))
         assertEquals(SessionRename(title = "New", tabName = "Tab"), SessionRename.changes(orca, "New", "Tab"))
 
-        // Reported abilities override fallback in both directions
+        // Reported abilities override fallback in both directions for host/pane actions
         val reported = HostAbilitiesSnapshot.EMPTY.remember(
             "m1",
             PanesResponse(
@@ -131,9 +148,9 @@ class HostAbilitiesTest {
                 ),
             ),
         )
-        assertFalse(herdr.canRenameTab(reported) || herdr.canRenameSpace(reported) || herdr.canCloseWith(reported) || herdr.canSplitWith(reported) || herdr.canCloseTabWith(reported) || herdr.canGitWith(reported) || herdr.canRunHereWith(reported))
+        assertFalse(herdr.canRenameTab(reported) || herdr.canRenameSpace(reported) || herdr.canClosePaneWith(reported) || herdr.canSplitWith(reported) || herdr.canCloseTabWith(reported) || herdr.canGitWith(reported) || herdr.canRunHereWith(reported))
         assertTrue(orca.canSplitWith(reported) && orca.canCloseTabWith(reported) && orca.canRunHereWith(reported))
-        assertTrue(herdrCore.canRenameTab(reported) && herdrCore.canRenameSpace(reported) && herdrCore.canCloseWith(reported) && herdrCore.canSplitWith(reported) && herdrCore.canCloseTabWith(reported) && herdrCore.canGitWith(reported))
+        assertTrue(herdrCore.canRenameTab(reported) && herdrCore.canRenameSpace(reported) && herdrCore.canClosePaneWith(reported) && herdrCore.canSplitWith(reported) && herdrCore.canCloseTabWith(reported) && herdrCore.canGitWith(reported))
         assertFalse(herdrCore.canRunHereWith(reported))
     }
 }

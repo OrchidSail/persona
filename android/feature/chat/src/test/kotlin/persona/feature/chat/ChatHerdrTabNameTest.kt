@@ -6,12 +6,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
@@ -230,10 +232,13 @@ class ChatHerdrTabNameTest {
         rule.waitForIdle()
         assertEquals(listOf(SessionRename(title = "Renamed CLI", tabName = "Renamed core tab 2")), calls)
 
-        // Reported rename = false: tab field is hidden.
+        // Reported rename = false (and closePane = false): session-level Close agent remains in the menu, while tab field is hidden.
         rule.runOnIdle { abilities = blocked }
         rule.waitForIdle()
         rule.onNodeWithContentDescription("More actions").performClick()
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Close agent"))
+        rule.onNodeWithText("Close agent").assertExists()
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Rename"))
         rule.onNodeWithText("Rename").performClick()
         rule.onNode(hasSetTextAction() and hasText("Old tab")).assertDoesNotExist()
     }

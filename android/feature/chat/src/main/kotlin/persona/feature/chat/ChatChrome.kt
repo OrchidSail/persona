@@ -24,7 +24,6 @@ import persona.core.designsystem.icons.PersonaIcons
 import persona.core.designsystem.icons.PhIcons
 import persona.core.domain.engines.Engines
 import persona.core.domain.engines.HostAbilitiesSnapshot
-import persona.core.domain.engines.canCloseWith
 import persona.core.domain.engines.canRenameTab
 import persona.core.domain.lines.isLiveStatus
 import persona.core.domain.sort.AgentSession
@@ -334,9 +333,9 @@ internal fun ChatHeader(
         // The modules' session actions (#13847), after the session's own and before closing it.
         addAll(persona.core.moduleapi.LocalModuleActions.current.actions(persona.core.moduleapi.MenuSlot.SessionActions,
             persona.core.moduleapi.ModuleActionTarget(session?.machineId, session?.sessionId)).asMenuActions { menu = false })
-        // Persona's conversations are not agents in a pane; terminal panes follow reported host abilities (#17053),
-        // and a session without a terminal closes where its node says it can (a runtime's, #6294).
-        if (session?.assistant != true && session?.canCloseWith(hostAbilities) != false)
+        // Persona's conversations are not agents in a pane; a session without a terminal closes where its node says it can
+        // (a runtime's, #6294).
+        if (session?.assistant != true && session?.canClose != false)
             add(JAction(stringResource(R.string.chat_chrome_close_agent), destructive = true, enabled = canAct && session?.isLive == true) { dialog = "close" })
         // Only one that is not running (core:contracts Session.canDelete); the same words as the Agents list's.
         if (session?.canDelete == true) add(JAction(stringResource(R.string.chat_chrome_delete_chat), destructive = true, enabled = canAct) { dialog = "delete" })

@@ -72,7 +72,7 @@ internal fun AgentOperationDialog(
                 onDismiss = dismiss, title = confirmation.title.text(), destructive = true, text = confirmation.message.text(),
                 confirm = stringResource(R.string.agents_action_close_agent) to {
                     // It may have been closed elsewhere since the dialog opened: then there is nothing left to do.
-                    if (model.closable(session, hostAbilities)) model.close(session, onDone = ::cleanUp)
+                    if (model.closable(session)) model.close(session, onDone = ::cleanUp)
                     dismiss()
                 }, confirmEnabled = persona.feature.chat.WorktreeCleanups.ready(worktree, cleanup), content = cleanupSection,
             )

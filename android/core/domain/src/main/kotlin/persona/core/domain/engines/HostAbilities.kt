@@ -178,16 +178,16 @@ fun Session.canRenameSpace(reported: HostAbilitiesSnapshot = HostAbilitiesSnapsh
     canRenameSpace(reported.forSession(this))
 
 /**
- * Whether this session can be closed from the client: an explicit `capabilities.close` from the node wins
- * (runtime sessions without a terminal, #6294); otherwise a terminal pane requires [HostAbilities.closePane].
+ * Whether this session's terminal pane can be closed via `panes/close` (gated by [HostAbilities.closePane]).
+ * Session-level close (`POST sessions/{id}/close`, [persona.core.domain.sort.canClose]) follows
+ * `capabilities.close ?: canTerminal` (matching Web `sessionCan(..., "close")` and iOS `canClose`) and is not gated on
+ * host pane abilities.
  */
-fun Session.canCloseWith(abilities: HostAbilities): Boolean {
-    capabilities?.close?.let { return it }
-    return canTerminal && abilities.closePane
-}
+fun Session.canClosePaneWith(abilities: HostAbilities): Boolean =
+    !assistant && !paneId.isNullOrBlank() && canTerminal && abilities.closePane
 
-fun Session.canCloseWith(reported: HostAbilitiesSnapshot = HostAbilitiesSnapshot.EMPTY): Boolean =
-    canCloseWith(reported.forSession(this))
+fun Session.canClosePaneWith(reported: HostAbilitiesSnapshot = HostAbilitiesSnapshot.EMPTY): Boolean =
+    canClosePaneWith(reported.forSession(this))
 
 /** Whether this session's terminal pane can be split (`panes/split`). */
 fun Session.canSplitWith(abilities: HostAbilities): Boolean =

@@ -68,15 +68,21 @@ class HostAbilitiesGatingTest {
     @get:Rule val rule = createComposeRule()
     private val context = ApplicationProvider.getApplicationContext<android.content.Context>()
 
-    @Test fun agentMenuAndSwipeGateCloseActionByHostAbilities() {
+    @Test fun agentMenuAndSwipeKeepSessionCloseAvailableOnOlderNodesAcrossTerminalHosts() {
         val closeLabel = context.getString(R.string.agents_action_close_agent)
         val herdr = Session("m1", "s1", status = "idle", paneId = "w1:p1", spaceKind = "herdr")
         val orca = Session("m1", "s2", status = "idle", paneId = "orca:p1", spaceKind = "orca")
         val herdrCore = Session("m1", "s3", status = "idle", paneId = "herdr-core:t1", spaceKind = "herdr-core")
         val tern = Session("m1", "s4", status = "idle", paneId = "tern:1", spaceKind = "tern")
+        val rex = Session("m1", "s5", status = "idle", paneId = "rex:1", spaceKind = "rex")
+        val botmux = Session("m1", "s6", status = "idle", paneId = "botmux:1", spaceKind = "botmux")
         val paseo = Session(
             "m1", "p1", status = "idle", sourceKind = "runtime", spaceKind = "paseo",
             capabilities = SessionCapabilities(read = true, send = true, close = true),
+        )
+        val nonClosable = Session(
+            "m1", "nc1", status = "idle", sourceKind = "runtime", spaceKind = "custom",
+            capabilities = SessionCapabilities(read = true, send = true, close = false),
         )
 
         var currentSession by mutableStateOf(herdr)
@@ -113,31 +119,31 @@ class HostAbilitiesGatingTest {
             return items.map { it.label }
         }
 
-        assertTrue(closeLabel in labelsFor(herdr))
-        assertTrue(closeLabel in labelsFor(orca))
-        assertFalse(closeLabel in labelsFor(herdrCore))
-        assertFalse(closeLabel in labelsFor(tern))
+        // Session-level close (`POST sessions/{id}/close`) stays enabled for all terminal hosts on older nodes
+        // omitting `abilities`, even when pane-level `closePane` is false (matching Web `sessionCan` and iOS `canClose`).
+        for (terminalSession in listOf(herdr, orca, herdrCore, tern, rex, botmux)) {
+            assertTrue(closeLabel in labelsFor(terminalSession))
+            assertNotNull(closeSwipe(AgentSession(terminalSession), busy = false) {})
+        }
+        assertTrue(closeLabel in labelsFor(paseo))
+        assertNotNull(closeSwipe(AgentSession(paseo), busy = false) {})
+        assertFalse(closeLabel in labelsFor(nonClosable))
+        assertNull(closeSwipe(AgentSession(nonClosable), busy = false) {})
 
-        assertNotNull(closeSwipe(AgentSession(orca), busy = false) {})
-        assertNull(closeSwipe(AgentSession(herdrCore), busy = false) {})
-        assertNull(closeSwipe(AgentSession(tern), busy = false) {})
-
-        val reported = HostAbilitiesSnapshot.EMPTY.remember(
+        // Reporting closePane = false on the host only gates pane-level `panes/close`, not session-level close.
+        val reportedNoClosePane = HostAbilitiesSnapshot.EMPTY.remember(
             "m1",
             PanesResponse(
                 listOf(
                     PaneHost("herdr", abilities = PaneAbilities(closePane = false)),
-                    PaneHost("herdr-core", abilities = PaneAbilities(closePane = true)),
+                    PaneHost("herdr-core", abilities = PaneAbilities(closePane = false)),
                 ),
             ),
         )
-        assertFalse(closeLabel in labelsFor(herdr, reported))
-        assertTrue(closeLabel in labelsFor(herdrCore, reported))
-        assertNull(closeSwipe(AgentSession(herdr), busy = false, hostAbilities = reported) {})
-        assertNotNull(closeSwipe(AgentSession(herdrCore), busy = false, hostAbilities = reported) {})
-
-        // Explicit runtime capabilities.close still wins over host fallback.
-        assertTrue(closeLabel in labelsFor(paseo, reported))
+        assertTrue(closeLabel in labelsFor(herdr, reportedNoClosePane))
+        assertTrue(closeLabel in labelsFor(herdrCore, reportedNoClosePane))
+        assertNotNull(closeSwipe(AgentSession(herdr), busy = false) {})
+        assertNotNull(closeSwipe(AgentSession(herdrCore), busy = false) {})
     }
 
     @Test fun spaceMenuGatesRenameSpaceByHostAbilities() {
