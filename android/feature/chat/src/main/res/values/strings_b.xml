@@ -545,4 +545,7 @@
     <string name="chat_turn_fix_tool_search_unsupported_detail">Try again.</string>
     <string name="chat_turn_fix_action">Fix it</string>
     <string name="chat_slash_saved_prompts">Saved Prompts</string>
+    <string name="chat_empty_response_no_response">No response returned</string>
+    <string name="chat_empty_response_recover_failed">Couldn\'t recover the original message</string>
+    <string name="chat_empty_response_retry">Retry</string>
 </resources>
