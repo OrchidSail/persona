@@ -123,7 +123,8 @@ import (
 // Reconciling Antigravity silent background task terminations (TimerCondition cancellation, JSON-array manage_task(list), manage_task(status), one-shot timer expiry with cache invalidation/refresh, schedule MaxIterations, and manage_subagents; #17891) adds 2,393 B (323,686 B -> 326,079 B).
 // Raise the budget only for code a runtime needs, never to embed the packages raw again.
 func TestDistBudget(t *testing.T) {
-	const budget = 326_079
+	// Personal Build 28 overlay (#17028 stripSnapshotBlocks in runtime-sdk/lib/compat.js): +921 B (326,079 -> 327,000).
+	const budget = 327_000
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {
