@@ -322,4 +322,10 @@
     <string name="assistant_delete_confirm">删除对话</string>
     <string name="assistant_deleted">已删除</string>
     <string name="assistant_delete_unavailable">此对话正在运行或等待回复，暂时无法删除。</string>
+    <plurals name="assistant_undelivered_waiting">
+        <item quantity="other">%1$d 条消息等待送达</item>
+    </plurals>
+    <plurals name="assistant_undelivered_expired">
+        <item quantity="other">%1$d 条消息未送达，需要你处理</item>
+    </plurals>
 </resources>

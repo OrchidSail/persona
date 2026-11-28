@@ -329,4 +329,12 @@
     <string name="assistant_delete_confirm">Delete chat</string>
     <string name="assistant_deleted">Deleted</string>
     <string name="assistant_delete_unavailable">This chat cannot be deleted while it is working or waiting for a response.</string>
+    <plurals name="assistant_undelivered_waiting">
+        <item quantity="one">%1$d message not delivered yet</item>
+        <item quantity="other">%1$d messages not delivered yet</item>
+    </plurals>
+    <plurals name="assistant_undelivered_expired">
+        <item quantity="one">%1$d message not delivered: needs you</item>
+        <item quantity="other">%1$d messages not delivered: needs you</item>
+    </plurals>
 </resources>

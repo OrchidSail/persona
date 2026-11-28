@@ -121,10 +121,12 @@ import (
 // Replacing resident Antigravity ACP processes after a new agy sign-in (metadata-only sign-in stamp, lib/sign-in.js) or a
 // quota or sign-in error (#17860) adds 1,809 B (321,877 B -> 323,686 B).
 // Reconciling Antigravity silent background task terminations (TimerCondition cancellation, JSON-array manage_task(list), manage_task(status), one-shot timer expiry with cache invalidation/refresh, schedule MaxIterations, and manage_subagents; #17891) adds 2,393 B (323,686 B -> 326,079 B).
+// The Antigravity agy compatibility probe of the native port and methods, summaries schema and transcript fields, run once per
+// agy version (#16311), adds 3,435 B (326,079 B -> 329,514 B).
 // Raise the budget only for code a runtime needs, never to embed the packages raw again.
 func TestDistBudget(t *testing.T) {
-	// Personal Build 28 overlay (#17028 stripSnapshotBlocks in runtime-sdk/lib/compat.js): +921 B (326,079 -> 327,000).
-	const budget = 327_000
+	// Personal Build 29 overlay (#17028 stripSnapshotBlocks + AGY_COMPACT_TAIL_RE + US Hub wakeCleanKey): +569 B (329,514 -> 330,083).
+	const budget = 330_083
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {

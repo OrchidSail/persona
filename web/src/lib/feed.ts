@@ -12,6 +12,7 @@ import type { AssistantView, ViewAction } from "./extension-wire";
 import { isResumed } from "./reconnect";
 import type { TaskBrief } from "./brief";
 import type { RuleSuggestion } from "./rule-suggestion";
+import type { PlanStartView } from "./plan-start-wire";
 import { deleteTodo, type Todo, type TodoAsk } from "./todos";
 import { getInbox, itemPath } from "./inbox";
 import { closePanel, getPanel } from "./panel";
@@ -69,6 +70,7 @@ export interface PlanTask {
   continues?: string;
   reuse_todo?: string;
   error?: string;
+  queue?: { key?: string; reason: string };
   /** The failed start's coded refusal and its details (as a session's start_error_code / start_error_args). */
   error_code?: string;
   error_args?: Record<string, string>;
@@ -98,6 +100,8 @@ export interface TaskPlan {
   /** On an open plan: the rule the hub suggests once the owner started this kind of task three times (#4929,
    *  lib/rule-suggestion.ts). Filled in where the plan is read, never stored with it; absent from an older hub. */
   suggestion?: RuleSuggestion;
+  /** Why an open plan waits and which tasks have a useful trust rule to remember (#17853); absent from an older hub. */
+  start?: PlanStartView;
 }
 
 export type FeedKind = "plan" | "task" | "answered" | "receipt" | "routed" | "today" | "message" | "view" | "review" | "report" | "notice" | "brief" | "inbox_suggestion" | "urgent_call";
