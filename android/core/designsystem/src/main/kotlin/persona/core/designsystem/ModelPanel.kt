@@ -5,6 +5,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -51,6 +54,8 @@ import persona.core.domain.models.PanelRow
 import persona.core.domain.models.PanelSection
 import persona.core.domain.models.PanelState
 import persona.core.domain.models.PanelView
+import persona.core.domain.models.SessionSpeed
+import persona.core.domain.models.SpeedOption
 import java.util.UUID
 
 /** The words a chat gives its model panel for what only it knows: why rows are off, the efforts' and engines' names, the note. */
@@ -60,6 +65,8 @@ class ModelPanelWords(
     val engine: (String) -> String,
     val note: (PanelNote) -> String,
     val mark: (String) -> AgentMarkSpec?,
+    val speed: (SpeedOption) -> String = { it.name.ifEmpty { it.id } },
+    val speedNote: (String, SpeedOption) -> String? = { _, option -> option.description },
 )
 
 /**
@@ -89,6 +96,9 @@ fun JModelPanel(
     onApplyCurrent: ((String) -> Unit)? = null,
     /** Codex Fast (`service_tier`) toggled on the current model (never optimistically mutated on live sessions). */
     onApplyCurrentFast: ((Boolean) -> Unit)? = null,
+    /** Live speed pick on the running model (`session.speed`, #14495); keeps the panel open. */
+    onApplySpeed: ((String) -> Unit)? = null,
+    speedApplying: Boolean = false,
     currentExtra: (@Composable () -> Unit)? = null,
     onReload: ((String) -> Unit)? = null,
     onConfigure: (() -> Unit)? = null,
@@ -108,7 +118,6 @@ fun JModelPanel(
         if (open != null) {
             SetupPage(
                 row = open,
-                state = state,
                 prefs = prefs,
                 onPrefs = onPrefs,
                 words = words,
@@ -117,10 +126,11 @@ fun JModelPanel(
                 fastBusy = fastBusy,
                 onApplyCurrent = onApplyCurrent,
                 onApplyCurrentFast = onApplyCurrentFast,
+                onApplySpeed = if (open.current) onApplySpeed else null,
+                speedApplying = speedApplying,
                 extra = if (open.current) currentExtra else null,
                 onBack = { customizing = null },
             )
-
             return@JSheet
         }
         header?.invoke()
@@ -143,7 +153,7 @@ fun JModelPanel(
             Rail(providers, view, query.isNotBlank(), onView = { view = it; query = "" })
             Box(Modifier.width(Tokens.Size.line).fillMaxHeight().background(PersonaTheme.palette.line))
             ModelList(sections, view, query, state, prefs, onPrefs, words, picking, onPick,
-                onCustomize = { customizing = it.key }, live = onApplyCurrent != null || onApplyCurrentFast != null, onReload = onReload,
+                onCustomize = { customizing = it.key }, live = onApplyCurrent != null || onApplyCurrentFast != null || onApplySpeed != null, onReload = onReload,
                 modifier = Modifier.weight(1f), catalog = if (refreshFailure != null) cached?.copy(failure = null) else catalog,
                 onRetryCatalog = onRetryCatalog)
         }
@@ -291,8 +301,9 @@ private fun ModelRow(
         row.reportsSessionEffort || row.model.efforts.isNotEmpty() -> row.shownEffort.takeIf(String::isNotEmpty)?.let(words.effort)
         else -> null
     }
-    val fastLabel = stringResource(R.string.designsystem_modelpanel_fast_short).takeIf { row.setup.fast == true }
-    val setupWords = listOfNotNull(words.engine(row.provider.engine), effort, fastLabel).joinToString(" · ")
+    val shownSpeed = row.setup.effectiveSpeed?.takeUnless { it == SessionSpeed.STANDARD }
+    val speedLabel = shownSpeed?.let { words.speed(SpeedOption(it)) }
+    val setupWords = listOfNotNull(words.engine(row.provider.engine), effort, speedLabel).joinToString(" · ")
 
     Row(Modifier.fillMaxWidth().padding(horizontal = Tokens.Space.xs).clip(RoundedCornerShape(Tokens.Radius.control))
         .then(if (row.current) Modifier.background(palette.surfaceStrong) else Modifier)
@@ -311,7 +322,7 @@ private fun ModelRow(
             modifier = Modifier.semantics { contentDescription = setupWords }) {
             words.mark(row.provider.engine)?.let { JAgentMark(it, size = Tokens.Size.markXS) }
             effort?.let { Text(it, style = PersonaTheme.type.micro, color = palette.ink3, maxLines = 1, softWrap = false) }
-            if (row.setup.fast == true) JIcon(PhIcons.Lightning, null, size = Tokens.Size.markXS, tint = palette.ink2, selected = true)
+            shownSpeed?.let { JSpeedMark(it, size = Tokens.Size.markXS, tint = palette.ink2) }
 
         }
         if (row.kind != PanelRow.Kind.Typed) JIconButton(PhIcons.Star,
@@ -333,7 +344,6 @@ private const val DIMMED = 0.5f
 @Composable
 private fun SetupPage(
     row: PanelRow,
-    state: PanelState,
     prefs: PanelPrefs,
     onPrefs: (PanelPrefs) -> Unit,
     words: ModelPanelWords,
@@ -342,6 +352,8 @@ private fun SetupPage(
     fastBusy: Boolean,
     onApplyCurrent: ((String) -> Unit)?,
     onApplyCurrentFast: ((Boolean) -> Unit)?,
+    onApplySpeed: ((String) -> Unit)?,
+    speedApplying: Boolean,
     extra: (@Composable () -> Unit)?,
     onBack: () -> Unit,
 ) {
@@ -350,8 +362,8 @@ private fun SetupPage(
     val override = prefs.overrides[PanelPrefs.overrideKey(row.provider.id, model.id)]
     val shown = row.shownEffort
     val edit = row.effortEdit(liveEffort)
-    val live = liveEffort || liveFast
-
+    val live = liveEffort || liveFast || onApplySpeed != null
+    val shownSpeed = row.setup.effectiveSpeed ?: SessionSpeed.STANDARD
     Column(Modifier.padding(horizontal = pagePadding).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(Tokens.Space.m)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             JIconButton(PhIcons.CaretLeft, stringResource(R.string.designsystem_back), onBack)
@@ -366,6 +378,9 @@ private fun SetupPage(
             val label = shown.takeIf(String::isNotEmpty)?.let(words.effort) ?: stringResource(R.string.designsystem_status_unknown)
             Text(stringResource(R.string.designsystem_modelpanel_effort) + " · " + label,
                 style = PersonaTheme.type.callout, color = palette.ink)
+            if (model.speeds.isNotEmpty() && onApplySpeed != null) {
+                SpeedSection(row.provider.engine, model.speeds, shownSpeed, !speedApplying, words, onApplySpeed)
+            }
             extra?.invoke()
             return@Column
         }
@@ -389,7 +404,9 @@ private fun SetupPage(
                 }
             }
         }
-        if (model.fast) {
+        if (model.speeds.isNotEmpty() && onApplySpeed != null) {
+            SpeedSection(row.provider.engine, model.speeds, shownSpeed, !speedApplying, words, onApplySpeed)
+        } else if (model.fast) {
             JSwitchRow(
                 title = stringResource(R.string.designsystem_modelpanel_fast_short),
                 checked = row.setup.fast == true,
@@ -420,5 +437,55 @@ private fun SetupPage(
                 { onPrefs(prefs.resetOverride(row.provider.id, model.id)) })
         }
         Spacer(Modifier.height(Tokens.Space.s))
+    }
+}
+
+/** Live speed tier selector inside a model's setup page (web `SpeedSwitch`, #14495). */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SpeedSection(
+    engine: String,
+    speeds: List<SpeedOption>,
+    selected: String,
+    enabled: Boolean,
+    words: ModelPanelWords,
+    onSelect: (String) -> Unit,
+) {
+    val palette = PersonaTheme.palette
+    Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.s), modifier = Modifier.testTag("model-panel-speed")) {
+        Text(stringResource(R.string.designsystem_modelpanel_speed), style = PersonaTheme.type.callout, color = palette.ink)
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
+            verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
+        ) {
+            speeds.forEach { option ->
+                val active = selected == option.id
+                val label = words.speed(option)
+                Row(
+                    Modifier.testTag("speed-option-${option.id}")
+                        .heightIn(min = Tokens.MinTouch.android)
+                        .clip(RoundedCornerShape(Tokens.Radius.control))
+                        .background(if (active) palette.surfaceStrong else palette.surface)
+                        .clickable(enabled = enabled, role = Role.RadioButton) {
+                            if (!active) onSelect(option.id)
+                        }
+                        .semantics { this.selected = active; contentDescription = label }
+                        .stableAlpha(if (enabled) 1f else DIMMED)
+                        .padding(horizontal = Tokens.Space.m, vertical = Tokens.Space.xs),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
+                ) {
+                    JSpeedMark(option.id, size = Tokens.Size.markXS, tint = if (active) palette.ink else palette.ink2)
+                    Text(label, style = PersonaTheme.type.caption.copy(fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal),
+                        color = if (active) palette.ink else palette.ink2, maxLines = 1, softWrap = false)
+                }
+            }
+        }
+        val activeOption = speeds.firstOrNull { it.id == selected }
+        val note = activeOption?.let { words.speedNote(engine, it) }
+            ?: speeds.firstNotNullOfOrNull { words.speedNote(engine, it) }
+        note?.takeIf(String::isNotBlank)?.let {
+            Text(it, style = PersonaTheme.type.micro, color = palette.ink3)
+        }
     }
 }

@@ -23,7 +23,7 @@ sealed interface ChatAction {
          */
         val launcher: String? = null,
         val from: String? = null,
-        /** Codex Fast service tier (`"priority"` or `"default"`), always sent as the sole key in its own request. */
+        /** Native speed tier sent in its own standalone `POST …/modes` request (`session.speed`, #14495). */
         val serviceTier: String? = null) : ChatAction
     data object Close : ChatAction
     /** Join a Codex app-server thread live (POST …/attach); only for a session whose capabilities offer it. */

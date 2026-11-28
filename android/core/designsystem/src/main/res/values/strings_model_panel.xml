@@ -30,4 +30,9 @@
     <string name="designsystem_modelpanel_speed_standard">Standard</string>
     <string name="designsystem_modelpanel_fast_short">Fast</string>
     <string name="designsystem_modelpanel_fast">Fast · priority speed · uses more quota</string>
+    <string name="designsystem_modelpanel_speed_fast">Fast</string>
+    <string name="designsystem_modelpanel_speed_ultrafast">Ultrafast</string>
+    <string name="designsystem_modelpanel_speed_fast_detail">Fast · Uses extra usage</string>
+    <string name="designsystem_modelpanel_speed_ultrafast_detail">Ultrafast · Uses extra usage</string>
+    <string name="designsystem_modelpanel_claude_fast">Fast mode uses extra usage, and Claude Code may save it as the default for future sessions.</string>
 </resources>

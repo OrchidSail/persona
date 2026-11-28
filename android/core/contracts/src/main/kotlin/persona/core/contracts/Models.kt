@@ -581,7 +581,7 @@ data class ModeChange(
     @WireTime val at: String = "",
 )
 
-/** One advertised Codex speed tier (`proto.ServiceTier`, e.g. `default`, `priority`). */
+/** Advertised running-session speed tier or native catalog speed tier (`proto.ServiceTier`, #14495). */
 @Serializable
 data class ServiceTier(
     val id: String = "",
@@ -892,6 +892,10 @@ data class Session(
     val undelivered: List<HeldAgentMessage>? = null,
     /** Terminal host reported by the hub (`herdr`, `herdr-core`, `orca`, `tern`, `rex`, `botmux`); optional on older hubs. */
     @SerialName("host") val host: String? = null,
+    /** The acknowledged native speed tier (`default`, `priority`, `fast`, `ultrafast`, …); null while unknown or on an older hub. */
+    @SerialName("service_tier") val serviceTier: String? = null,
+    /** Advertised live speed choices for this running session; empty on an older hub or when speed switching is unsupported. */
+    @SerialName("service_tiers") val serviceTiers: List<ServiceTier> = emptyList(),
 ) {
     val key: SessionKey get() = SessionKey(machineId, sessionId)
     /** The listed ancestor's key (`folded_under_machine_id` when cross-machine, else `machine_id`); null when not folded. */
@@ -963,8 +967,9 @@ data class Session(
     /** Codex in a terminal, or a thread from a Codex app-server / Codex history. */
     val isCodex: Boolean get() = agent == "codex" || sourceKind == "codex_app_server" || sourceKind == "codex_history"
 
-    /** The launcher's catalog identity when a row omits an explicit launcher. */
+    /** The launcher's catalog identity when a row omits an explicit launcher (#14889: agy terminal sessions resolve to "agy"). */
     val effectiveLauncher: String get() = launcher?.takeIf(String::isNotEmpty) ?: when {
+        agent.equals("agy", ignoreCase = true) -> "agy"
         spaceKind == "codex_app" -> "codex-app"
         isCodex -> "codex"
         else -> "claude"

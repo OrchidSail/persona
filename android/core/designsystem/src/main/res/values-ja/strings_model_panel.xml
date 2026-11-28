@@ -29,4 +29,9 @@
     <string name="designsystem_modelpanel_speed_standard">標準</string>
     <string name="designsystem_modelpanel_fast_short">Fast</string>
     <string name="designsystem_modelpanel_fast">Fast · 優先処理で高速 · 使用量が増えます</string>
+    <string name="designsystem_modelpanel_speed_fast">Fast</string>
+    <string name="designsystem_modelpanel_speed_ultrafast">超高速</string>
+    <string name="designsystem_modelpanel_speed_fast_detail">Fast · 使用量が増えます</string>
+    <string name="designsystem_modelpanel_speed_ultrafast_detail">超高速 · 使用量が増えます</string>
+    <string name="designsystem_modelpanel_claude_fast">Fast は使用量が増えます。Claude Code がこの選択を以降のセッションの既定値として保存する場合があります。</string>
 </resources>

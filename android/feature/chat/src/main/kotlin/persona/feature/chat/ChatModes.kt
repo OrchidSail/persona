@@ -18,10 +18,14 @@ import persona.core.contracts.api.AgentModel
 import persona.core.contracts.api.ChatAction
 import persona.core.contracts.api.modelName
 import persona.core.designsystem.*
+import persona.core.designsystem.R as DesignR
+import persona.core.designsystem.icons.PersonaIcons
 import persona.core.designsystem.icons.PhIcon
 import persona.core.designsystem.icons.PhIcons
 import persona.core.domain.models.AgentModelPanel
 import persona.core.domain.models.ModelList
+import persona.core.domain.models.SessionSpeed
+import persona.core.domain.models.SpeedOption
 import persona.core.domain.sort.canChangeEffortOnly
 import persona.core.domain.sort.canChangeModes
 import persona.core.domain.sort.canChangeServiceTier
@@ -141,12 +145,43 @@ object SessionModes {
         session.listedModes?.let { listed -> return listed.map(::listedOption) }
         // where it can take it while it runs it says what it does, not "only when starting"; else when it takes effect
         val bypass = Option(BYPASS, R.string.chat_modes_bypass, bypassNote(session) ?: R.string.chat_modes_bypass_detail_running)
-        val list = if (session.assistant || session.agent == "agy" || session.bypassAvailable || bypassRestarts(session)) permissionModes.map { if (it.id == BYPASS) bypass else it }
+        val base = if (session.assistant || session.agent == "agy" || session.bypassAvailable || bypassRestarts(session)) permissionModes.map { if (it.id == BYPASS) bypass else it }
             else permissionModes.filter { it.id != BYPASS }
+        val allowed = session.capabilities?.permissionModes?.takeIf { it.isNotEmpty() }
+        val list = if (allowed != null) base.filter { it.id in allowed } else base
         val current = session.permissionMode
-        if (current.isNullOrEmpty() || list.any { it.id == current }) return list
+        if (current.isNullOrEmpty() || list.any { it.id == current } || (allowed != null && current !in allowed)) return list
         return list + (permissionModes.firstOrNull { it.id == current } ?: Option(current, 0, R.string.chat_modes_unknown_detail, raw = current))
     }
+
+    /**
+     * Whether the runtime/server restricted this full-mode session by dropping `auto` (#17279: `agy` 1.5.18+ publishes
+     * `capabilities.permission_modes` without `auto` alongside `capabilities.modes = true` and degrades `auto` to
+     * `bypassPermissions`). False on older hubs (`permission_modes` absent), unrestricted sessions, and listed-mode
+     * providers (Paseo/Codex).
+     */
+    fun autoModeDegraded(session: Session): Boolean {
+        if (session.listedModes != null) return false
+        val allowed = session.capabilities?.permissionModes?.takeIf { it.isNotEmpty() } ?: return false
+        if ("auto" in allowed) return false
+        return session.capabilities?.modes == true || session.assistant || session.agent == "agy"
+    }
+
+    /** Localized notice for mode menus when `Auto` was degraded or omitted by the runtime/server (#17279). */
+    @StringRes fun autoDegradedNote(session: Session): Int? = when {
+        !autoModeDegraded(session) -> null
+        session.permissionMode == BYPASS -> R.string.chat_modes_auto_degraded_bypass
+        else -> R.string.chat_modes_auto_unavailable
+    }
+
+    /** Whether the chat page shows a dismissible banner because `Auto` degraded into Full access (#17279). */
+    fun autoDegradedBannerShown(session: Session): Boolean = autoModeDegraded(session) && session.permissionMode == BYPASS
+
+    /** Brief/Board mode sheet visibility: modes, effort, listed modes, live speed, or node-switched models. */
+    fun hasModeSheet(session: Session?, hasWorktrees: Boolean): Boolean = session != null && (
+        session.canChangeModes || session.canChangeEffortOnly || session.canSwitchListedModes ||
+            SessionSpeed.canSwitch(session) || (hasWorktrees && listsModels(session))
+    )
 
     /** Allow Everything shown but not offered, saying why, where the agent cannot take it while it runs (iOS `bypassUnavailable`). */
     fun bypassUnavailable(session: Session): Option? =
@@ -355,9 +390,7 @@ internal fun chatModeHint(session: Session?, resources: Resources, includeModes:
     session?.effort?.takeIf { includeModes && it != "high" }?.let {
         resources.getString(R.string.chat_modes_effort_hint, SessionModes.effortLabel(it, resources))
     },
-    session?.takeIf { includeModes && it.serviceTier == "priority" }?.let {
-        resources.getString(persona.core.designsystem.R.string.designsystem_modelpanel_fast_short)
-    },
+    session?.takeIf { includeModes }?.let { SessionSpeed.badge(it) }?.let { speedLabel(SpeedOption(it), resources) },
     session?.takeIf { includeModes && Ultracode.on(it) }?.let { Ultracode.NAME },
     // a restart into Allow Everything waits for the turn: said here, the mode above stays the one it runs in (#6513)
     session?.takeIf { includeModes }?.let { SessionModes.pendingNote(it, resources) },
@@ -400,20 +433,22 @@ internal fun ChatModeBar(
     val listsModels = session != null && creation != null && SessionModes.listsModels(session)
     // The two modes a provider lists (#8261): a switch of their own, beside its efforts and models.
     val listedModes = session?.canSwitchListedModes == true
-    val canFast = session?.canChangeServiceTier == true
-    val editable = session != null && state.available && online && (session.canChangeModes || effortOnly || listsModels || listedModes || canFast)
+    val canSpeed = SessionSpeed.canSwitch(session)
+    val canFast = !canSpeed && session?.canChangeServiceTier == true
+    val editable = session != null && state.available && online && (session.canChangeModes || effortOnly || listsModels || listedModes || canSpeed || canFast)
     var fastBusy by remember(session?.key) { mutableStateOf(false) }
     // The launcher's own models, read again each time the sheet opens, as Glass's pill reads them for its panel.
     val scope = rememberCoroutineScope()
     val lists = remember(session?.key) { ModelLists(scope) { operationFeedback(it).text.resolve(resources) } }
     val machine = session?.machineId.orEmpty()
     val launcher = session?.let(AgentModelPanel::launcher).orEmpty()
-    LaunchedEffect(open, listsModels, machine, launcher) {
+    val host = session?.let(AgentModelPanel::modelHost)
+    LaunchedEffect(open, listsModels, machine, launcher, host) {
         if (!open || !listsModels || machine.isEmpty()) return@LaunchedEffect
         val service = creation?.invoke() ?: return@LaunchedEffect
-        lists.read(machine, launcher, again = true) { service.launcherModels(machine, launcher) }
+        lists.read(machine, launcher, again = true, host = host) { service.launcherModels(machine, launcher, refresh = false, host = host) }
     }
-    val models = lists.list(machine, launcher)
+    val models = lists.list(machine, launcher, host)
     val running = AgentModelPanel.currentModelRow(models.list?.models.orEmpty(), session?.model)
     val bypass = session?.permissionMode == SessionModes.BYPASS
     val ultracodeOffered = Ultracode.offered(session, LocalHubFeatures.current)
@@ -432,7 +467,7 @@ internal fun ChatModeBar(
     }
     if (open) JSheet(onDismiss = { open = false }, title = stringResource(R.string.chat_modes_title), scrollable = true) {
         Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
-            if (!editable) Text(stringResource(if (session?.canChangeModes == false && !effortOnly && !listsModels && !listedModes && !canFast) R.string.chat_modes_locked else R.string.chat_modes_offline),
+            if (!editable) Text(stringResource(if (session?.canChangeModes == false && !effortOnly && !listsModels && !listedModes && !canSpeed && !canFast) R.string.chat_modes_locked else R.string.chat_modes_offline),
                 style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2)
             if (session != null) {
                 // Claude Code's permission modes, for an agent that takes them: not a Paseo provider whose model is all
@@ -441,6 +476,10 @@ internal fun ChatModeBar(
                 if ((!effortOnly && SessionModes.takesModes(session)) || session.listedModes != null) {
                     JSectionHeader(stringResource(R.string.chat_modes_section_permissions))
                     SessionModes.pendingNote(session, resources)?.let { Text(it, style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2) }
+                    SessionModes.autoDegradedNote(session)?.let {
+                        Text(stringResource(it), Modifier.testTag("chat-mode-auto-degraded"),
+                            style = PersonaTheme.type.caption, color = PersonaTheme.palette.cautionText)
+                    }
                     val mode = SessionModes.current(session)
                     SessionModes.switchable(session).forEach { option ->
                         val current = option.id == mode
@@ -475,8 +514,15 @@ internal fun ChatModeBar(
                             { JIcon(WorkflowIcon, null, size = Tokens.Space.m, tint = PersonaTheme.palette.ai) }
                         } else null)
                 }
-                // Codex Fast speed toggle (`service_tier = "priority"` / `"default"`): sent alone, never optimistically flipped.
-                if (session.hasFastServiceTier) {
+                if (canSpeed) {
+                    ModeSheetSpeed(session, editable) { tier ->
+                        open = false
+                        state.run(session, ChatAction.Modes(serviceTier = tier)) { ok ->
+                            if (ok) onFastChanged()
+                        }
+                    }
+                } else if (session.hasFastServiceTier) {
+                    // Assistant Codex Fast toggle (`service_tier = "priority"` / `"default"`): sent alone, never optimistically flipped.
                     JSwitchRow(
                         title = stringResource(persona.core.designsystem.R.string.designsystem_modelpanel_fast_short),
                         checked = session.serviceTier == "priority",
@@ -557,6 +603,44 @@ private fun ModeSheetModels(session: Session, models: ModelList, running: AgentM
     if (busy && listed.isNotEmpty()) Text(stringResource(R.string.chat_modelpanel_busy), style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink3)
 }
 
+/** Live speed choices in Brief/Board's "Mode" sheet (#14495); sends standalone `POST …/modes {service_tier}`. */
+@Composable
+private fun ModeSheetSpeed(session: Session, editable: Boolean, onPick: (String) -> Unit) {
+    val resources = LocalResources.current
+    val engine = AgentModelPanel.engine(session)
+    val current = SessionSpeed.current(session) ?: SessionSpeed.STANDARD
+    JSectionHeader(stringResource(DesignR.string.designsystem_modelpanel_speed))
+    SessionSpeed.options(session).forEach { option ->
+        val selected = option.id == current
+        JRow(
+            speedLabel(option, resources),
+            Modifier.testTag("mode-sheet-speed-${option.id}"),
+            subtitle = speedNote(engine, option, resources),
+            trailing = { JRadio(selected, null) },
+            enabled = editable,
+            onClick = {
+                if (!selected) SessionSpeed.nativeTier(session, option.id)?.let(onPick)
+            },
+        )
+    }
+}
+
+/** Dismissible notice above the composer when the runtime/server degraded Auto mode to Full access (#17279). */
+@Composable
+internal fun AutoModeDegradedNote(session: Session, modifier: Modifier = Modifier) {
+    var dismissed by remember(session.key, session.permissionMode) { mutableStateOf(false) }
+    if (dismissed || !SessionModes.autoDegradedBannerShown(session)) return
+    val inset = modifier.padding(horizontal = Tokens.Space.m, vertical = Tokens.Space.xs)
+    JInlineStatus(
+        stringResource(R.string.chat_modes_auto_degraded_bypass),
+        inset.testTag("chat-auto-degraded-note"),
+        tone = InlineTone.Caution,
+        action = {
+            JIconButton(PersonaIcons.close, stringResource(R.string.chat_modes_auto_degraded_dismiss), { dismissed = true })
+        },
+    )
+}
+
 /** The question before a mode change that needs one ([SessionModes.confirmation]), on the header and in the composer's sheet alike. */
 @Composable
 internal fun ModeConfirmDialog(kind: SessionModes.Confirmation, mode: String, onDismiss: () -> Unit, note: String? = null, onConfirm: () -> Unit) {
@@ -617,10 +701,17 @@ internal fun HeaderModeButton(
             JAction(option.title(resources), enabled = false, subtitle = option.detail(resources)) {}
         })
         // Why nothing can be picked: not running (or a runtime that can't), or the hub out of reach; else a restart that waits.
-        val note = if (!editable) stringResource(if (!switchable) R.string.chat_modes_locked else R.string.chat_modes_offline) else pending
-        JMenu(open, { open = false }, actions, content = if (note == null) null else ({
-            Text(note, style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink3,
-                modifier = Modifier.padding(horizontal = MenuTokens.itemPadding, vertical = MenuTokens.sectionPadding))
+        val baseNote = if (!editable) stringResource(if (!switchable) R.string.chat_modes_locked else R.string.chat_modes_offline) else pending
+        val autoNote = SessionModes.autoDegradedNote(session)?.let { stringResource(it) }
+        JMenu(open, { open = false }, actions, content = if (baseNote == null && autoNote == null) null else ({
+            Column(Modifier.padding(horizontal = MenuTokens.itemPadding, vertical = MenuTokens.sectionPadding),
+                verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
+                baseNote?.let { Text(it, style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink3) }
+                autoNote?.let {
+                    Text(it, Modifier.testTag("chat-mode-auto-degraded"),
+                        style = PersonaTheme.type.caption, color = PersonaTheme.palette.cautionText)
+                }
+            }
         }))
     }
     asked?.let { (kind, to) ->

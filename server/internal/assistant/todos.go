@@ -17,7 +17,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
-	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -1143,7 +1142,7 @@ func (s *Service) todoRoutes() {
 				return
 			}
 		}
-		var sharedBlockers []projection.SharedBlocker
+		var sharedBlockers []assistantwire.TodoSharedBlocker
 		var board *todoBoardProjection
 		if !isExtension {
 			sharedBlockers = p.sharedBlockers()
@@ -1153,7 +1152,6 @@ func (s *Service) todoRoutes() {
 				directions = s.todoDirectionLabels(ctx, cfg)
 			}
 			if prefs.V2 {
-				sharedBlockers = mergePersistedSharedBlockers(list, p, sharedBlockers)
 				s.populateTodoEffectiveDirections(list, directions)
 				if !paged {
 					// The board is the same complete projection as Counts. The closed_limit option bounds the rows a list
