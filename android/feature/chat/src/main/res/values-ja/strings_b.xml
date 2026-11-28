@@ -527,4 +527,7 @@
     <string name="chat_turn_fix_tool_search_unsupported_detail">再試行してください。</string>
     <string name="chat_turn_fix_action">直す</string>
     <string name="chat_slash_saved_prompts">保存済みプロンプト</string>
+    <string name="chat_empty_response_no_response">応答がありませんでした</string>
+    <string name="chat_empty_response_recover_failed">元のメッセージを復元できませんでした</string>
+    <string name="chat_empty_response_retry">再試行</string>
 </resources>

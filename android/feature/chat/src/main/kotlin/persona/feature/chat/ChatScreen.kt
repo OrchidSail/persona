@@ -390,7 +390,7 @@ private fun ChatPage(
     // live one (it folds and opens as while it runs), but nothing is at work, so its line reads "Waiting for you" with no
     // clock, as the header does (web goes by the same state).
     val waitingOnYou = turnWaitsOnYou(session, key, requests)
-    val pageProjection = rememberChatPageProjection(snapshot.items, live, openWork, timeline,
+    val pageProjection = rememberChatPageProjection(snapshot, session, key, requests, live, openWork, timeline,
         projectionVersionState.intValue, flags.projectedFrom)
     val projectedFrom by flags.projectedFrom
     val projection = pageProjection.projection
@@ -508,7 +508,7 @@ private fun ChatPage(
         if (!timeline.freezeChanged(frozenItems)) return
         timelineVersionState.intValue++
         if (currentProjectedFrom !== currentSnapshotItems ||
-            !timeline.matchesLastProjection(currentSnapshotItems, currentLive, currentOpenWork)
+            !timeline.matchesLastProjection(currentSnapshotItems, currentLive, currentOpenWork, pageProjection.currentEmptyGuards.value)
         ) {
             projectionVersionState.intValue++
         }
@@ -517,7 +517,7 @@ private fun ChatPage(
         if (!timeline.followChanged()) return
         timelineVersionState.intValue++
         if (currentProjectedFrom !== currentSnapshotItems ||
-            !timeline.matchesLastProjection(currentSnapshotItems, currentLive, currentOpenWork)
+            !timeline.matchesLastProjection(currentSnapshotItems, currentLive, currentOpenWork, pageProjection.currentEmptyGuards.value)
         ) {
             projectionVersionState.intValue++
         }
@@ -600,7 +600,7 @@ private fun ChatPage(
     val subagentFolds = pageSubagents.subagentFolds
     val workflowCards = pageSubagents.workflowCards
     val messageActions = rememberChatRowActionPreparation(key, repository, chrome, scope, renderStyle, session,
-        projection, readOnly, canSend, session?.status == "working" || messages.isNotEmpty(), currentItems, messageMenuState) { send(it) }
+        projection, readOnly, canSend, session?.status == "working" || messages.isNotEmpty(), currentItems, messageMenuState, pageProjection.emptyGuards, snapshot.ended, snapshot.replaced) { send(it) }
     val messageMenu = messageMenuState
     val viewerState = messageActions.viewer
     var viewer by viewerState
