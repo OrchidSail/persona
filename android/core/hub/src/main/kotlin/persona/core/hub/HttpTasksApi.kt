@@ -51,7 +51,6 @@ import persona.core.contracts.generated.ExtensionViewChangedError
 private const val START_ANSWER_READ_TIMEOUT_SECONDS = 30L
 private const val TODO_REVISION_FEATURE = "todo_revision"
 private const val TODO_REVISION_HEADER = "X-Persona-Todos-Revision"
-private const val TODO_CLOSED_LIMIT = 50
 private const val TODO_PAGE_LIMIT = 200
 private const val MAX_TODO_PAGES = 256
 
@@ -92,6 +91,7 @@ class HttpTasksApi internal constructor(
     private var lastTodoRevision: String? = null
     private var lastTodoEtag: String? = null
     private var lastTodos: List<Todo>? = null
+    private var preferUnpaginatedTodos: Boolean = false
 
     private sealed interface RevisionCheck {
         data object NotModified : RevisionCheck
@@ -238,40 +238,50 @@ class HttpTasksApi internal constructor(
         val notModified: Boolean = false,
     )
 
+    private suspend fun fetchUnpaginatedTodosStreaming(
+        cachedTodos: List<Todo>?,
+        cachedEtag: String?,
+        ifNoneMatch: String?,
+    ): TodosFetchResult = when (val result = streamGetConditional(
+        path("todos"),
+        TodosPageResponse.serializer(),
+        ifNoneMatch = ifNoneMatch,
+    ) { TodosPageResponse() }) {
+        is StreamGetResult.NotModified -> TodosFetchResult(
+            todos = cachedTodos!!,
+            headerRevision = result.revision,
+            etag = result.etag ?: cachedEtag,
+            paginated = false,
+            notModified = true,
+        )
+        is StreamGetResult.Ok -> TodosFetchResult(
+            todos = result.value.todos,
+            headerRevision = result.revision,
+            etag = result.etag,
+            paginated = false,
+        )
+    }
+
     private suspend fun fetchTodosStreaming(
         cachedTodos: List<Todo>?,
         cachedEtag: String?,
     ): TodosFetchResult {
         val ifNoneMatch = if (cachedTodos != null) cachedEtag else null
+        if (preferUnpaginatedTodos) {
+            return fetchUnpaginatedTodosStreaming(cachedTodos, cachedEtag, ifNoneMatch)
+        }
         val firstResult = try {
             streamGetConditional(
-                path("todos", query = mapOf("closed_limit" to TODO_CLOSED_LIMIT.toString())),
+                path("todos", query = mapOf("limit" to TODO_PAGE_LIMIT.toString())),
                 TodosPageResponse.serializer(),
                 ifNoneMatch = ifNoneMatch,
             ) { TodosPageResponse() }
         } catch (failure: HubFailure) {
-            val fallbackUnbounded = failure.status == 501 ||
-                (failure.status == 400 && (failure.code == "todos_pagination_manager_required" || failure.code == "invalid_todo_closed_limit"))
-            if (!fallbackUnbounded) throw failure
-            return when (val fallback = streamGetConditional(
-                path("todos"),
-                TodosPageResponse.serializer(),
-                ifNoneMatch = ifNoneMatch,
-            ) { TodosPageResponse() }) {
-                is StreamGetResult.NotModified -> TodosFetchResult(
-                    todos = cachedTodos!!,
-                    headerRevision = fallback.revision,
-                    etag = fallback.etag ?: cachedEtag,
-                    paginated = false,
-                    notModified = true,
-                )
-                is StreamGetResult.Ok -> TodosFetchResult(
-                    todos = fallback.value.todos,
-                    headerRevision = fallback.revision,
-                    etag = fallback.etag,
-                    paginated = false,
-                )
-            }
+            val fallbackUnpaginated = failure.status == 501 ||
+                (failure.status == 400 && failure.code == "todos_pagination_manager_required")
+            if (!fallbackUnpaginated) throw failure
+            preferUnpaginatedTodos = true
+            return fetchUnpaginatedTodosStreaming(cachedTodos, cachedEtag, ifNoneMatch)
         }
 
         val (firstPage, firstHeaderRevision, firstEtag) = when (firstResult) {
@@ -285,13 +295,13 @@ class HttpTasksApi internal constructor(
             is StreamGetResult.Ok -> Triple(firstResult.value, firstResult.revision, firstResult.etag)
         }
 
-        // Standard bounded (?closed_limit=) and legacy hubs omit has_more while answering in one stream.
+        // Older hubs ignore ?limit and omit has_more while answering the complete list in one stream.
         val firstHasMore = firstPage.hasMore
         if (firstHasMore == null) {
             return TodosFetchResult(firstPage.todos, firstHeaderRevision, firstEtag, paginated = false)
         }
         if (!firstHasMore || firstPage.nextCursor.isNullOrEmpty()) {
-            return TodosFetchResult(firstPage.todos, firstHeaderRevision, firstEtag, paginated = true)
+            return TodosFetchResult(firstPage.todos, firstHeaderRevision, etag = null, paginated = true)
         }
 
         val collected = LinkedHashMap<String, Todo>(firstPage.todos.size)
