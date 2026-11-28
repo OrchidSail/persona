@@ -98,7 +98,7 @@ internal fun AgentOperationDialog(
             val hasTab = canRenameTab
             val newName = name.trim().takeIf { it.isNotBlank() && it != (if (space) session.spaceName else session.title) }
             val newTab = SessionRename.changes(session, name, tab, canRenameTab = hasTab).tabName
-            val unifiedEdit = if (unified) SessionRename.unifiedChanges(session, tab) else SessionRename()
+            val unifiedEdit = if (unified) SessionRename.unifiedChanges(session, tab, canRenameTab = hasTab) else SessionRename()
             JDialog(
                 onDismiss = dismiss, title = stringResource(if (space) R.string.agents_dialog_rename_space else R.string.agents_action_rename),
                 // the engine the tab or workspace is in, by name (#17054): herdr, Orca, Herdr App
@@ -107,8 +107,8 @@ internal fun AgentOperationDialog(
                 confirm = stringResource(R.string.agents_dialog_save) to {
                     when {
                         space -> model.renameSpace(session, requireNotNull(newName))
-                        unified -> model.renameUnified(session, tab)
-                        else -> model.rename(session, newName, newTab)
+                        unified -> model.renameUnified(session, tab, canRenameTab = hasTab)
+                        else -> model.rename(session, newName, newTab, canRenameTab = hasTab)
                     }
                     dismiss()
                 }, content = {

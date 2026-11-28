@@ -363,10 +363,11 @@ internal fun ChatHeader(
                 text = chatRenameNote(session, unified = unified, canRenameTab = canRenameTab)?.let { stringResource(it, engineName) },
                 confirm = stringResource(R.string.chat_chrome_save) to {
                     dialog = null
-                    if (unified) state.renameUnified(session!!, tabName) else state.rename(session!!, title, if (canRenameTab) tabName else null)
+                    if (unified) state.renameUnified(session!!, tabName, canRenameTab = canRenameTab)
+                    else state.rename(session!!, title, if (canRenameTab) tabName else null, canRenameTab = canRenameTab)
                 },
                 confirmEnabled = canRename && session?.let {
-                    if (unified) SessionRename.unifiedChanges(it, tabName).changed
+                    if (unified) SessionRename.unifiedChanges(it, tabName, canRenameTab = canRenameTab).changed
                     else SessionRename.changes(it, title, tabName, canRenameTab = canRenameTab).changed
                 } == true,
                 content = {

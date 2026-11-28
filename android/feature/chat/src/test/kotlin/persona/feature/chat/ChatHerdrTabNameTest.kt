@@ -14,6 +14,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -27,7 +28,12 @@ import persona.core.contracts.Machine
 import persona.core.contracts.Session
 import persona.core.contracts.SessionCapabilities
 import persona.core.contracts.api.ConnectionState
+import persona.core.contracts.api.PaneAbilities
+import persona.core.contracts.api.PaneHost
+import persona.core.contracts.api.PanesResponse
 import persona.core.designsystem.PersonaTheme
+import persona.core.domain.engines.HostAbilitiesSnapshot
+import persona.core.domain.engines.canRenameTab
 import persona.core.domain.sort.SessionRename
 import persona.core.domain.sort.SessionRenamer
 
@@ -155,5 +161,80 @@ class ChatHerdrTabNameTest {
         rule.waitForIdle()
         rule.onNodeWithText("Export work").assertExists()
         rule.onNodeWithText("CLI session name").assertExists()
+    }
+
+    @Test fun chatHeaderRenameDialogSendsTabRenameWhenHostOutsideFallbackReportsRenameAbility() {
+        val herdrCore = herdrSession.copy(
+            sessionId = "hc-1",
+            spaceKind = "herdr-core",
+            paneId = "herdr-core:t1",
+            slotName = "Old tab",
+        )
+        val reported = HostAbilitiesSnapshot.EMPTY.remember(
+            "mac",
+            PanesResponse(listOf(PaneHost("herdr-core", abilities = PaneAbilities(rename = true)))),
+        )
+        val blocked = HostAbilitiesSnapshot.EMPTY.remember(
+            "mac",
+            PanesResponse(listOf(PaneHost("herdr-core", abilities = PaneAbilities(rename = false)))),
+        )
+        val calls = mutableListOf<SessionRename>()
+        val renamer = object : SessionRenamer {
+            override fun project(source: Flow<List<Session>>) = source
+            override suspend fun rename(session: Session, title: String?, tabName: String?): Boolean =
+                rename(session, title, tabName, session.canRenameTab())
+            override suspend fun rename(session: Session, title: String?, tabName: String?, canRenameTab: Boolean): Boolean {
+                val edit = SessionRename.changes(session, title, tabName, canRenameTab = canRenameTab)
+                if (!edit.changed) return false
+                calls += edit
+                return true
+            }
+        }
+        var abilities by mutableStateOf(reported)
+        val machine = Machine("mac", name = "MacBook", online = true)
+        rule.setContent {
+            val scope = rememberCoroutineScope()
+            val chrome = ChatChromeState(rule.activity.resources, null, scope, {}, {}, renamer)
+            PersonaTheme(reduceMotion = true) {
+                ChatHeader(
+                    session = herdrCore,
+                    machine = machine,
+                    sessions = listOf(herdrCore),
+                    state = chrome,
+                    connection = ConnectionState.Online,
+                    readOnly = false,
+                    onBack = {},
+                    onOpenSession = null,
+                    onConnectionDetails = null,
+                    onOverlay = {},
+                    hostAbilities = abilities,
+                )
+            }
+        }
+
+        // Reported rename = true: tab-only edit saves and reaches SessionRenamer without being dropped.
+        rule.onNodeWithContentDescription("More actions").performClick()
+        rule.onNodeWithText("Rename").performClick()
+        rule.onNode(hasSetTextAction() and hasText("Old tab")).performTextReplacement("Renamed core tab")
+        rule.onNodeWithText("Save").assertIsEnabled().performClick()
+        rule.waitForIdle()
+        assertEquals(listOf(SessionRename(title = null, tabName = "Renamed core tab")), calls)
+
+        // Reported rename = true: title + tab edit sends both fields.
+        calls.clear()
+        rule.onNodeWithContentDescription("More actions").performClick()
+        rule.onNodeWithText("Rename").performClick()
+        rule.onNode(hasSetTextAction() and hasText("Old tab")).performTextReplacement("Renamed core tab 2")
+        rule.onNode(hasSetTextAction() and hasText("CLI session name")).performTextReplacement("Renamed CLI")
+        rule.onNodeWithText("Save").assertIsEnabled().performClick()
+        rule.waitForIdle()
+        assertEquals(listOf(SessionRename(title = "Renamed CLI", tabName = "Renamed core tab 2")), calls)
+
+        // Reported rename = false: tab field is hidden.
+        rule.runOnIdle { abilities = blocked }
+        rule.waitForIdle()
+        rule.onNodeWithContentDescription("More actions").performClick()
+        rule.onNodeWithText("Rename").performClick()
+        rule.onNode(hasSetTextAction() and hasText("Old tab")).assertDoesNotExist()
     }
 }

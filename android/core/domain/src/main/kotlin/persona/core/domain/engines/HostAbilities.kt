@@ -126,14 +126,16 @@ data class HostAbilitiesSnapshot(
 
 /**
  * The host kind whose [HostAbilities] govern this session's terminal and space actions:
- * its terminal pane's host (`herdr`, `orca`, `herdr-core`, `tern`, `rex`, `botmux`), else its [Session.spaceKind]
- * (e.g. `orca` for an Orca native chat whose space is an Orca worktree), else [Session.host], else `null` (which
- * falls back to `herdr` for legacy rows without host metadata).
+ * the explicit [Session.host] reported by the hub when present (so any future host works without updating
+ * [hostKind]), else a known non-default prefix from [Session.paneId], else a non-directory [Session.spaceKind]
+ * (e.g. `orca` for an Orca native chat whose space is an Orca worktree, or a future host's space), else
+ * [Session.hostKind] (`herdr` for bare pane ids), else `null` (which falls back to `herdr` for legacy rows).
  */
 val Session.abilityHostKind: String?
-    get() = hostKind.takeIf(String::isNotEmpty)
-        ?: spaceKind?.takeIf(String::isNotEmpty)
-        ?: host?.takeIf(String::isNotEmpty)
+    get() = host?.takeIf(String::isNotEmpty)
+        ?: hostKind.takeIf { it.isNotEmpty() && it != Engines.DEFAULT }
+        ?: spaceKind?.takeIf { it.isNotEmpty() && it != "directory" }
+        ?: hostKind.takeIf(String::isNotEmpty)
 
 /**
  * An Orca native chat (a runtime session in an Orca worktree) whose computer's Orca renames worktrees
