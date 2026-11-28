@@ -72,9 +72,11 @@ private fun SpaceDestination(route: SpaceRoute, navigator: Navigator, dependenci
             EntryPointAccessors.fromApplication(context, AgentsRenameDependencies::class.java).renamer()
         else null
     }
+    val hostAbilities by dependencies.hostAbilities().collectAsStateWithLifecycle()
     CompositionLocalProvider(
         LocalAgentsOperations provides (wiring.operations ?: LocalAgentsOperations.current),
         LocalAgentCreationService provides (wiring.creation ?: LocalAgentCreationService.current),
+        persona.feature.chat.LocalHostAbilities provides hostAbilities,
     ) {
         val operations = LocalAgentsOperations.current
         val scope = wiring.scope.ifEmpty { operations?.operations?.scope.orEmpty() }
@@ -201,6 +203,7 @@ private fun SpacePage(route: SpaceRoute, model: AgentsViewModel, navigator: Navi
             onClose = { operationDialog = AgentOperationDialog.Close(row.session) },
             onDelete = { operationDialog = AgentOperationDialog.Delete(row.session) })
     }
+    val hostAbilities = persona.feature.chat.LocalHostAbilities.current
     Box(Modifier.fillMaxSize()) {
         SpaceScreen(space, page.machines, pending, page.preferences, operations.busy || takeoverCoordinator.inFlight,
             canStart = workspace != null && page.machines.any { it.id == space?.machineId && it.online }, toast = toast, now = now,
@@ -220,7 +223,7 @@ private fun SpacePage(route: SpaceRoute, model: AgentsViewModel, navigator: Navi
             onMachine = { navigator.navigate(MachineSpacesRoute(it)) },
             // The page's list arrives a moment after it opens: no "No running agents" flash before that.
             loaded = page.sessions.isNotEmpty() || page.machines.isNotEmpty(),
-            onClose = { row -> closeSwipe(row, operations.busy) { operationDialog = AgentOperationDialog.Close(row.session) } },
+            onClose = { row -> closeSwipe(row, operations.busy, hostAbilities) { operationDialog = AgentOperationDialog.Close(row.session) } },
             sessions = page.sessions,
             onOpenSide = { row, side ->
                 model.opened(row)

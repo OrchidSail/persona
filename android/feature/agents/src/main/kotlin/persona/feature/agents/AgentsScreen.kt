@@ -45,6 +45,9 @@ import persona.core.domain.sort.canAnswerInteraction
 import persona.core.domain.sort.*
 import persona.core.domain.answer.firstBySession
 import persona.core.domain.engines.Engines
+import persona.core.domain.engines.HostAbilitiesSnapshot
+import persona.core.domain.engines.canCloseWith
+import persona.feature.chat.LocalHostAbilities
 import persona.core.domain.answer.rowLine
 import persona.core.domain.answer.askingLine
 import persona.core.domain.showsStarCard
@@ -943,7 +946,7 @@ internal fun AgentsScreen(
                                 depth = slot?.level ?: entry.depth, position = if (slot != null) GroupPosition(true, entry.last) else GroupPosition(entry.first, entry.last),
                                 located = entry.located,
                                 onOpen = { openRow(row) }, menuItems = { rowMenu(row, entry.nested) },
-                                onClose = closeSwipe(row, operations.busy) { operationDialog = AgentOperationDialog.Close(row.session) },
+                                onClose = closeSwipe(row, operations.busy, LocalHostAbilities.current) { operationDialog = AgentOperationDialog.Close(row.session) },
                                 launcher = entry.launcher, branch = entry.branch, hideState = entry.inStateSection,
                                 requestCount = cardCounts[row.session.key] ?: 0, card = requestCards[row.session.key],
                                 mixesComputers = mixesComputers, showHost = showHost, style = page.preferences.rowStyle,
@@ -1443,8 +1446,13 @@ internal fun AgentTabEntryRow(
  * Swiping a row left closes the agent (iOS): only a live agent that closes from here (in a terminal pane, or a runtime's
  * session whose node says so, #6294), while nothing else is being saved.
  */
-internal fun closeSwipe(row: AgentSession, busy: Boolean, close: () -> Unit): (() -> Unit)? =
-    close.takeIf { row.session.isLive && row.session.canClose && !row.session.assistant && !busy }
+internal fun closeSwipe(
+    row: AgentSession,
+    busy: Boolean,
+    hostAbilities: HostAbilitiesSnapshot = HostAbilitiesSnapshot.EMPTY,
+    close: () -> Unit,
+): (() -> Unit)? =
+    close.takeIf { row.session.isLive && row.session.canCloseWith(hostAbilities) && !row.session.assistant && !busy }
 
 /**
  * The session actions are shared by the home list and the space page. A [nested] row, drawn under its parent's
@@ -1470,6 +1478,7 @@ internal fun AgentSessionMenuItems(
     onUnlinkTodo: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
     nested: Boolean = false,
+    hostAbilities: HostAbilitiesSnapshot = LocalHostAbilities.current,
 ): List<JAction> {
     val copy = rememberCopy()
     val session = row.session
@@ -1507,8 +1516,8 @@ internal fun AgentSessionMenuItems(
         if (takeoverActions.isNotEmpty()) addAll(takeoverActions)
         add(JAction(stringResource(R.string.agents_action_copy_directory), enabled = session.cwd.isNotBlank(), onClick = { copy(session.cwd, null) }))
         add(JAction(stringResource(R.string.agents_action_open_session), onClick = onOpen))
-        // Its pane quits, or a runtime's session ends where its node says it can (#6294).
-        if (session.isLive && session.canClose) add(JAction(stringResource(R.string.agents_action_close_agent), destructive = true, enabled = !busy, onClick = onClose))
+        // Its pane quits when its host can close panes (#17053), or a runtime's session ends where its node says it can (#6294).
+        if (session.isLive && session.canCloseWith(hostAbilities)) add(JAction(stringResource(R.string.agents_action_close_agent), destructive = true, enabled = !busy, onClick = onClose))
         if (session.canDelete && onDelete != null) add(JAction(stringResource(R.string.agents_action_delete_chat), destructive = true, enabled = !busy, onClick = onDelete))
     }
 }

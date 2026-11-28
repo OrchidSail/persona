@@ -1,6 +1,7 @@
 package persona.core.domain.sort
 
 import persona.core.contracts.Session
+import persona.core.domain.engines.canRenameTab
 import kotlinx.coroutines.flow.Flow
 
 /** A blank field leaves its remote value untouched. Tab names require an actual herdr pane. */
@@ -11,11 +12,17 @@ data class SessionRename(val title: String? = null, val tabName: String? = null)
         (tabName == null || session.slotName == tabName)
 
     companion object {
-        fun changes(session: Session, title: String?, tabName: String?, unified: Boolean = false): SessionRename {
+        fun changes(
+            session: Session,
+            title: String?,
+            tabName: String?,
+            unified: Boolean = false,
+            canRenameTab: Boolean = session.canRenameTab(),
+        ): SessionRename {
             if (unified) return unifiedChanges(session, tabName ?: title)
             return SessionRename(
                 title?.trim()?.takeIf { it.isNotEmpty() && it != session.title },
-                tabName?.trim()?.takeIf { !session.paneId.isNullOrBlank() && it.isNotEmpty() && it != session.slotName },
+                tabName?.trim()?.takeIf { canRenameTab && it.isNotEmpty() && it != session.slotName },
             )
         }
 

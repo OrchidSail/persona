@@ -7,6 +7,8 @@ import persona.core.contracts.api.*
 import persona.core.contracts.api.ResolveOutcome
 import persona.core.domain.answer.*
 import persona.core.domain.sort.canAnswerInteraction
+import persona.core.domain.engines.HostAbilitiesSnapshot
+import persona.core.domain.engines.canCloseWith
 import persona.core.domain.sort.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.*
@@ -766,8 +768,11 @@ internal class AgentsViewModel(
     fun deletable(session: Session): Boolean = page.value.sessions.firstOrNull { it.key == session.key }?.canDelete
         ?: page.value.sessions.isEmpty()
     /** Still running and closable from here, in a terminal pane or a runtime's (not closed elsewhere since a confirmation opened). */
-    fun closable(session: Session): Boolean = page.value.sessions.firstOrNull { it.key == session.key }
-        ?.let { it.isLive && it.canClose } ?: page.value.sessions.isEmpty()
+    fun closable(
+        session: Session,
+        hostAbilities: HostAbilitiesSnapshot = HostAbilitiesSnapshot.EMPTY,
+    ): Boolean = page.value.sessions.firstOrNull { it.key == session.key }
+        ?.let { it.isLive && it.canCloseWith(hostAbilities) } ?: page.value.sessions.isEmpty()
     /** "Branch to new chat": copies the session into a new one, refreshes the list and opens the branched session (#12996). */
     fun fork(session: Session, onOpened: (SessionKey) -> Unit) = sendOperation("fork:${session.key.path}") {
         val ops = operations ?: return@sendOperation
