@@ -2053,4 +2053,200 @@ class AssistOverlayControllerTest {
         assertFalse(eventTurn.text.contains("This is an event reported by an extension"))
         assertFalse(projection.awaitingReply)
     }
+
+    @Test
+    fun newChatModeStaysPersistedAfterSendAcrossReopenAndProcessRestart() = runTest {
+        val createdFirst = SessionKey("machine-1", "created-first")
+        val createdSecond = SessionKey("machine-1", "created-second")
+        val harness = Harness(this).apply {
+            nextCreatedSession = createdFirst
+        }
+        val controller = harness.controller
+        controller.onHubUpdate(
+            AssistHubSnapshot(
+                status = AssistHubStatus.Ready,
+                mainSession = mainKey,
+                conversationsLoaded = true,
+            ),
+        )
+        controller.beginSession(supportsScreenshot = false)
+
+        // User chooses NewChat and picks a custom model -> persists NewChat sentinel.
+        controller.selectNewConversation()
+        controller.selectModel(fastChoice)
+        val expectedPersisted = AssistOverlaySelection(
+            target = AssistTargetConversation.NewChat,
+            targetModelChoice = fastChoice,
+            explicitDefaultModel = false,
+        )
+        assertEquals(expectedPersisted, harness.persistedSelections.last())
+
+        // Sending creates createdFirst for in-session follow-up, but must NOT overwrite persisted NewChat.
+        controller.updateDraftText("First prompt in new chat")
+        controller.send()
+        runCurrent()
+
+        assertEquals(listOf(fastPick), harness.createdNewConversations)
+        assertEquals(listOf<SessionKey?>(createdFirst), harness.sentTargets)
+        assertEquals(createdFirst, (controller.state.value.targetConversation as AssistTargetConversation.Existing).key)
+        assertEquals(
+            "Sending in NewChat mode must not overwrite persisted NewChat sentinel with createdKey",
+            expectedPersisted,
+            harness.persistedSelections.last(),
+        )
+
+        // Hub title update for createdFirst must not overwrite persisted NewChat sentinel either.
+        controller.onHubUpdate(
+            AssistHubSnapshot(
+                status = AssistHubStatus.Ready,
+                mainSession = mainKey,
+                activeSession = createdFirst,
+                activeTitle = "First Prompt",
+                activeModelPick = fastPick,
+                conversations = listOf(AssistConversationOption(createdFirst, "First Prompt", fastPick)),
+                conversationsLoaded = true,
+                availableConversationKeys = setOf(createdFirst),
+            ),
+        )
+        assertEquals(expectedPersisted, harness.persistedSelections.last())
+
+        // Switching model during in-session follow-up must still preserve NewChat sentinel in prefs.
+        val altChoice = DigitalAssistantModelChoice(
+            pick = ModelPick("claude", "claude-sonnet-4-5"),
+            modelLabel = "Sonnet 4.5",
+            launcherLabel = "Claude Code",
+        )
+        controller.selectModel(altChoice)
+        assertEquals(
+            AssistOverlaySelection(
+                target = AssistTargetConversation.NewChat,
+                targetModelChoice = altChoice,
+                explicitDefaultModel = false,
+            ),
+            harness.persistedSelections.last(),
+        )
+
+        // Reopen overlay in-process -> must restore NewChat (NOT createdFirst) and create createdSecond on next send.
+        controller.endSession()
+        runCurrent()
+        harness.nextCreatedSession = createdSecond
+        controller.beginSession(supportsScreenshot = false)
+        assertEquals(AssistTargetConversation.NewChat, controller.state.value.targetConversation)
+        assertEquals(altChoice, controller.state.value.modelChoice)
+        assertEquals(null, harness.observedSessions.last())
+
+        controller.updateDraftText("Second prompt starts another new chat")
+        controller.send()
+        runCurrent()
+        assertEquals(listOf<SessionKey?>(createdFirst, createdSecond), harness.sentTargets)
+        assertEquals(AssistTargetConversation.NewChat, harness.persistedSelections.last().target)
+
+        // Simulate process restart (force-stop) with brand-new controller seeded from persisted selection.
+        val savedSelection = harness.persistedSelections.last()
+        val restartedHarness = Harness(this, initialSelection = savedSelection)
+        val restarted = restartedHarness.controller
+        restarted.beginSession(supportsScreenshot = false)
+        assertEquals(AssistTargetConversation.NewChat, restarted.state.value.targetConversation)
+        assertEquals(altChoice, restarted.state.value.modelChoice)
+        assertEquals(null, restartedHarness.observedSessions.last())
+
+        controller.endSession()
+        restarted.endSession()
+        runCurrent()
+    }
+
+    @Test
+    fun newChatRetryWithDefaultModelKeepsNewChatSentinelPersisted() = runTest {
+        val createdKey = SessionKey("machine-1", "created-fallback")
+        val harness = Harness(this).apply {
+            nextCreatedSession = createdKey
+            createConversationFailure = IllegalStateException("Provider unavailable")
+        }
+        val controller = harness.controller
+        controller.onHubUpdate(AssistHubSnapshot(status = AssistHubStatus.Ready, mainSession = mainKey))
+        controller.beginSession(supportsScreenshot = false)
+
+        controller.selectNewConversation()
+        controller.selectModel(fastChoice)
+        controller.updateDraftText("Fallback prompt")
+        controller.send()
+        runCurrent()
+        assertTrue(controller.state.value.modelFallbackAvailable)
+
+        controller.retryWithDefaultMain()
+        runCurrent()
+
+        assertEquals(createdKey, (controller.state.value.targetConversation as AssistTargetConversation.Existing).key)
+        assertEquals(
+            AssistOverlaySelection(
+                target = AssistTargetConversation.NewChat,
+                targetModelChoice = null,
+                explicitDefaultModel = true,
+            ),
+            harness.persistedSelections.last(),
+        )
+
+        controller.endSession()
+        runCurrent()
+        controller.beginSession(supportsScreenshot = false)
+        assertEquals(AssistTargetConversation.NewChat, controller.state.value.targetConversation)
+        assertTrue(controller.state.value.modelChoice.isDefault)
+        controller.endSession()
+        runCurrent()
+    }
+
+    @Test
+    fun explicitlySelectingExistingOrMainConversationPersistsAndRestoresThatTarget() = runTest {
+        val createdKey = SessionKey("machine-1", "created-temp")
+        val existingKey = SessionKey("machine-1", "conv-project")
+        val existingOption = AssistConversationOption(key = existingKey, title = "Project Chat")
+        val harness = Harness(this).apply {
+            nextCreatedSession = createdKey
+        }
+        val controller = harness.controller
+        controller.onHubUpdate(
+            AssistHubSnapshot(
+                status = AssistHubStatus.Ready,
+                mainSession = mainKey,
+                conversations = listOf(existingOption),
+                conversationsLoaded = true,
+                availableConversationKeys = setOf(existingKey),
+            ),
+        )
+        controller.beginSession(supportsScreenshot = false)
+
+        // Start in NewChat and send -> persisted remains NewChat.
+        controller.selectNewConversation()
+        controller.updateDraftText("Ephemeral question")
+        controller.send()
+        runCurrent()
+        assertEquals(AssistTargetConversation.NewChat, harness.persistedSelections.last().target)
+
+        // User explicitly selects an existing conversation -> persisted updates to that concrete conversation ID.
+        controller.selectExistingConversation(existingOption)
+        val savedExisting = harness.persistedSelections.last()
+        assertEquals(AssistTargetConversation.Existing(existingKey, "Project Chat"), savedExisting.target)
+
+        controller.endSession()
+        runCurrent()
+        val restartedExisting = Harness(this, initialSelection = savedExisting).controller
+        restartedExisting.beginSession(supportsScreenshot = false)
+        assertEquals(existingKey, (restartedExisting.state.value.targetConversation as AssistTargetConversation.Existing).key)
+        restartedExisting.endSession()
+        runCurrent()
+
+        // User explicitly selects Main -> persisted updates back to Main and restores as Main.
+        controller.beginSession(supportsScreenshot = false)
+        controller.selectMainConversation()
+        val savedMain = harness.persistedSelections.last()
+        assertEquals(AssistTargetConversation.Main, savedMain.target)
+
+        controller.endSession()
+        runCurrent()
+        val restartedMain = Harness(this, initialSelection = savedMain).controller
+        restartedMain.beginSession(supportsScreenshot = false)
+        assertEquals(AssistTargetConversation.Main, restartedMain.state.value.targetConversation)
+        restartedMain.endSession()
+        runCurrent()
+    }
 }

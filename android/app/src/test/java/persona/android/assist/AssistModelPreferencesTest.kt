@@ -122,6 +122,10 @@ class AssistModelPreferencesTest {
         assertEquals(existingSelection, store.readSelection("hub-a"))
         assertEquals("Other Hub must remain isolated", AssistOverlaySelection(), store.readSelection("hub-b"))
 
+        val plainNewChatSelection = AssistOverlaySelection(target = AssistTargetConversation.NewChat)
+        store.writeSelection("hub-a", plainNewChatSelection)
+        assertEquals(plainNewChatSelection, store.readSelection("hub-a"))
+
         val explicitDefaultSelection = AssistOverlaySelection(
             target = AssistTargetConversation.NewChat,
             targetModelChoice = null,

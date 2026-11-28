@@ -389,7 +389,9 @@ internal class AssistOverlayController(
                     resetProjectionForConversationSwitch()
                     justCreatedTargetKey = null
                     onSelectObservedSession(null)
-                    persistSelection(AssistOverlaySelection(target = AssistTargetConversation.Main))
+                    if ((persistedSelection.target as? AssistTargetConversation.Existing)?.key == target.key) {
+                        persistSelection(AssistOverlaySelection(target = AssistTargetConversation.Main))
+                    }
                     AssistTargetConversation.Main
                 } else {
                     if (matchingOption != null ||
@@ -623,6 +625,15 @@ internal class AssistOverlayController(
         if (!invocationOpen || current.deviceLocked || current.sending) return
         val existingTarget = current.targetConversation as? AssistTargetConversation.Existing
         if (existingTarget?.key == option.key) {
+            if ((persistedSelection.target as? AssistTargetConversation.Existing)?.key != option.key) {
+                persistSelection(
+                    AssistOverlaySelection(
+                        target = existingTarget,
+                        targetModelChoice = current.modelChoice.takeIf { !it.isDefault },
+                        explicitDefaultModel = current.modelChoice.isDefault && clearTargetModelOnNextSend,
+                    ),
+                )
+            }
             mutableState.update { it.copy(errorMessage = null, modelFallbackAvailable = false) }
             return
         }
@@ -695,7 +706,7 @@ internal class AssistOverlayController(
         clearTargetModelOnNextSend = true
         persistSelection(
             AssistOverlaySelection(
-                target = target,
+                target = persistedTargetFor(target),
                 targetModelChoice = null,
                 explicitDefaultModel = true,
             ),
@@ -735,7 +746,7 @@ internal class AssistOverlayController(
         clearTargetModelOnNextSend = false
         persistSelection(
             AssistOverlaySelection(
-                target = target,
+                target = persistedTargetFor(target),
                 targetModelChoice = choice,
                 explicitDefaultModel = false,
             ),
@@ -889,13 +900,17 @@ internal class AssistOverlayController(
                         } else {
                             mutableState.value.modelChoice
                         }
-                        persistSelection(
-                            AssistOverlaySelection(
-                                target = boundTarget,
-                                targetModelChoice = boundModelChoice.takeIf { !it.isDefault },
-                                explicitDefaultModel = forceDefaultModel,
-                            ),
-                        )
+                        // Keep the persisted target as NewChat so the next overlay invocation or app
+                        // restart continues to start a fresh conversation instead of sticking to createdKey.
+                        if (forceDefaultModel) {
+                            persistSelection(
+                                AssistOverlaySelection(
+                                    target = AssistTargetConversation.NewChat,
+                                    targetModelChoice = null,
+                                    explicitDefaultModel = true,
+                                ),
+                            )
+                        }
                         mutableState.update {
                             it.copy(
                                 targetConversation = boundTarget,
@@ -1138,6 +1153,15 @@ internal class AssistOverlayController(
         val modelChoice: DigitalAssistantModelChoice,
     )
 
+    private fun persistedTargetFor(liveTarget: AssistTargetConversation): AssistTargetConversation =
+        if (persistedSelection.target is AssistTargetConversation.NewChat &&
+            liveTarget is AssistTargetConversation.Existing
+        ) {
+            AssistTargetConversation.NewChat
+        } else {
+            liveTarget
+        }
+
     private fun persistSelection(selection: AssistOverlaySelection) {
         persistedSelection = selection
         onPersistSelection(selection)
@@ -1188,7 +1212,7 @@ internal class AssistOverlayController(
             clearTargetModelOnNextSend = false
             persistSelection(
                 AssistOverlaySelection(
-                    target = target,
+                    target = persistedTargetFor(target),
                     targetModelChoice = null,
                     explicitDefaultModel = false,
                 ),
