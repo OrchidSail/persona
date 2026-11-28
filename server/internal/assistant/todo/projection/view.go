@@ -57,23 +57,23 @@ func place(f *Facts, now time.Time) placement {
 // place is the placement the rows and the steps give, without next_change_at.
 func (r *reading) place() placement {
 	p := r.withSteps(r.own())
-	if !r.f.TodosV2 || p.Section != assistantwire.TodoListSectionTodo {
+	if p.Section != assistantwire.TodoListSectionTodo {
 		return p
 	}
-	// A v2 gate or blocker fills an otherwise idle row before it is ranked or rolled up to a parent.
+	// A gate or blocker fills an otherwise idle row before it is ranked or rolled up to a parent.
 	switch {
-	case r.f.RepoGate != nil:
+	case r.f.TodosV2 && r.f.RepoGate != nil:
 		p.Reason = assistantwire.TodoReasonPrOpen
 		p.Line = line(assistantwire.TodoLineKeyPrOpen)
-		p.wait = buildRepoGateWait(r.f.RepoGate)
+		p.wait = copyWait(*r.f.RepoGate)
 	case len(r.f.ActiveBlockers) > 0:
 		b := r.f.ActiveBlockers[0]
 		p.Reason = assistantwire.TodoReasonParked
-		p.Line = line(assistantwire.TodoLineKeyParked, assistantwire.TodoLineArgReason, b.Target)
+		p.Line = line(assistantwire.TodoLineKeyParked, assistantwire.TodoLineArgReason, b.WaitingOn)
 		if remaining := len(r.f.ActiveBlockers) - 1; remaining > 0 {
 			p.Line = withArg(p.Line, "remaining", strconv.Itoa(remaining))
 		}
-		p.wait = &assistantwire.TodoWait{Kind: b.Kind, WaitingOn: b.Target, URL: b.URL}
+		p.wait = copyWait(b)
 	default:
 		return p
 	}

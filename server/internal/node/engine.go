@@ -47,6 +47,8 @@ type engineState struct {
 	// listed sessions without saying. botmuxSaid is the same "not nil", read without the lock (botmuxPending).
 	botmux     *bool
 	botmuxSaid atomic.Bool
+	// botmuxOwner is the BotMux Owner Union ID the hub handed (setBotmuxOwner), "" for none.
+	botmuxOwner proto.BotmuxOwnerUnionID
 }
 
 // configWait is how long a new connection waits for the hub to say which engine before it starts on herdr: a hub
@@ -170,10 +172,10 @@ func (n *Node) hostEnabled(kind string) bool { return slices.Contains(n.engineCh
 // defaultKind is the default host of the set in use: where pane-less operations go; "" when the set is empty.
 func (n *Node) defaultKind() string { return n.engineChoice().Default }
 
-// noEngineRefusal is why nothing can start on a machine that enables no terminal engine (the empty set).
+// noEngineRefusal is why nothing can start on a machine that enables no terminal engine (the empty set); the hub words
+// it by its reason (apierr's engineMissingWords, #17057).
 func noEngineRefusal() error {
-	return refusal(engineMissing, "这台电脑没启用终端引擎，不能从手机新开或接着会话，这次没有发送。"+
-		"在 设置 › 机器 › 这台电脑 › 引擎 里启用一个（herdr、Herdr App、Orca、Paseo、Cindy 或 T3 Code）再试。", nil)
+	return refusal(engineMissing, i18n.T(i18n.Default, "rpc-errors.engine_none"), map[string]any{"reason": engineNone})
 }
 
 // watchEngine starts watching the engine in use for as long as ctx lasts (Serve); engine.use moves it to the new one.
@@ -249,12 +251,14 @@ func (n *Node) useEngineChoice(ctx context.Context, c proto.EngineChoice) error 
 	n.eng.mu.Lock()
 	n.hosts.Set(nodeHostsFor(c, n.eng.botmux != nil && *n.eng.botmux, n.logf)...)
 	n.syncHerdrHostBlocked()
+	n.syncBotmuxOwner()
 	n.resetSignals()
 	n.eng.name, n.eng.set = engine, &c
 	n.mu.Lock()
 	n.engEpoch++
 	epoch := n.engEpoch
-	n.hostAgents, n.layouts, n.agents, n.panePIDs, n.codexPanePIDs, n.lastList = nil, nil, map[string]host.Agent{}, map[string]panePID{}, nil, ""
+	n.agentsGen++
+	n.hostAgents, n.hostLayoutSeq, n.hostAgentsSeq, n.layouts, n.agents, n.panePIDs, n.codexPanePIDs, n.lastList = nil, nil, nil, nil, map[string]host.Agent{}, map[string]panePID{}, nil, ""
 	n.lastPanes, n.onAgentsList, n.agyBound, n.agyReports = nil, nil, nil, nil
 	n.mu.Unlock()
 	n.sent.forget() // the new engine's list goes once even when the old one's was the same (sessions_sent.go)
