@@ -451,7 +451,7 @@ private fun ChatPage(
     // for this: a reply drawn as plain text and then as Markdown grows after the list was placed, and in the reversed
     // list that pushes the question off the top (the newest reply is the one that keeps its place).
     val pageFolds = rememberChatPageFolds(key, onTerminal, renderStyle, readOnly, canTerminal, pairingLoader, loader,
-        onResumeInTerminal)
+        onResumeInTerminal, snapshot.history)
     var markdownReadyFor by pageFolds.markdownReadyFor
     val markdownSplit = pageFolds.markdownSplit
     var folding by pageFolds.folding
@@ -500,17 +500,18 @@ private fun ChatPage(
     fun expand(item: Item) {
         val fold = item.fold ?: return
         if (item.id in folding) return
+        val startedHistory = pageFolds.history.value
         folding = folding + item.id; foldErrors = foldErrors - item.id
         scope.launch {
             try {
-                val page = repository.expandFold(key, item.seq, fold.throughSeq)
-                require(page.isNotEmpty() && page.none { it.kind == "fold" })
-                timeline.unfold(item, page)
-                timelineVersionState.intValue++
-                projectionVersionState.intValue++
-            } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { foldErrors = foldErrors + (item.id to res.getString(R.string.chat_screen_fold_failed)) }
-            finally { folding = folding - item.id }
+                val outcome = fetchFoldItems { repository.expandFold(key, item.seq, fold.throughSeq) }
+                val latestHistory = pageFolds.history.value
+                if (startedHistory != null && latestHistory != null && latestHistory != startedHistory) return@launch
+                when (outcome) {
+                    is FoldExpandOutcome.Loaded -> { timeline.unfold(item, outcome.items); timelineVersionState.intValue++; projectionVersionState.intValue++ }
+                    FoldExpandOutcome.Failed -> foldErrors = foldErrors + (item.id to res.getString(R.string.chat_screen_fold_failed))
+                }
+            } finally { folding = folding - item.id }
         }
     }
     fun toggle(id: String) {

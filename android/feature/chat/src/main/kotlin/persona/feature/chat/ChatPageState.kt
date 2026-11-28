@@ -859,12 +859,22 @@ internal class ChatPageSources(
 @Composable
 internal fun rememberChatPageFolds(key: SessionKey, onTerminal: ((SessionKey) -> Unit)?, renderStyle: ChatRenderStyle,
     readOnly: Boolean, canTerminal: Boolean, pairingLoader: coil3.ImageLoader?, loader: coil3.ImageLoader,
-    onResumeInTerminal: ((SessionKey) -> Unit)?): ChatPageFolds {
+    onResumeInTerminal: ((SessionKey) -> Unit)?, history: String? = null): ChatPageFolds {
     val markdownReadyForState = remember { mutableStateOf<List<Item>?>(null) }
     val markdownSplit = remember { MarkdownPrewarm() }
     DisposableEffect(loader, pairingLoader) { onDispose { if (pairingLoader == null) loader.shutdown() } }
     val foldingState = remember { mutableStateOf(emptySet<String>()) }
     val foldErrorsState = remember { mutableStateOf(emptyMap<String, String>()) }
+    val currentHistory = rememberUpdatedState(history)
+    val lastHistory = remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(history) {
+        val prev = lastHistory.value
+        if (prev != null && history != null && prev != history) {
+            foldingState.value = emptySet()
+            foldErrorsState.value = emptyMap()
+        }
+        if (history != null) lastHistory.value = history
+    }
     val terminal: (() -> Unit)? = if (readOnly || !canTerminal) null else onTerminal?.let { action -> { action(key) } }
     // A session without a terminal (a Codex thread, an agent runtime's) has nothing to open or explain (#4339 C7).
     val hasTerminal = ChatTerminalPlaces.has(readOnly, canTerminal, renderStyle)
@@ -872,7 +882,7 @@ internal fun rememberChatPageFolds(key: SessionKey, onTerminal: ((SessionKey) ->
     val resumeInTerminal: (() -> Unit)? = onResumeInTerminal?.let { action -> { action(key) } }
     val lifecycleState = LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     return ChatPageFolds(markdownReadyForState, markdownSplit, foldingState, foldErrorsState, terminal, hasTerminal,
-        agentTerminal, resumeInTerminal, lifecycleState)
+        agentTerminal, resumeInTerminal, lifecycleState, currentHistory)
 }
 
 /** What [rememberChatPageFolds] hands back to ChatPage: plain values, and the state objects ChatPage reads and writes. */
@@ -886,6 +896,7 @@ internal class ChatPageFolds(
     val agentTerminal: (() -> Unit)?,
     val resumeInTerminal: (() -> Unit)?,
     val lifecycle: State<Lifecycle.State>,
+    val history: State<String?>,
 )
 
 /** ChatPage's list keys: the header's request ids, the completion feedback, the unread entry and the keys (moved as is). */
