@@ -53,32 +53,6 @@ func (n *Node) releaseAgyIdleSlot() {
 	n.agyIdleMu.Unlock()
 }
 
-// agyIdleCompactMaxConcurrent bounds how many automatic idle compactions can run concurrently across a node
-// so a cold start or periodic sweep does not spawn an unbounded storm of Antigravity ACP workers at once.
-var agyIdleCompactMaxConcurrent = 2
-
-func (n *Node) tryAcquireAgyIdleSlot() bool {
-	max := agyIdleCompactMaxConcurrent
-	if max <= 0 {
-		max = 1
-	}
-	n.agyIdleMu.Lock()
-	defer n.agyIdleMu.Unlock()
-	if n.agyIdleInFlight >= max {
-		return false
-	}
-	n.agyIdleInFlight++
-	return true
-}
-
-func (n *Node) releaseAgyIdleSlot() {
-	n.agyIdleMu.Lock()
-	if n.agyIdleInFlight > 0 {
-		n.agyIdleInFlight--
-	}
-	n.agyIdleMu.Unlock()
-}
-
 func (n *Node) agyNow() time.Time {
 	n.agyIdleMu.Lock()
 	clock := n.agyIdleClock
