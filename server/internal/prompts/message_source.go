@@ -74,9 +74,9 @@ func sourceMetadata(text string) (source *proto.MessageSource, found bool) {
 func readSourceMetadata(text string) (messageSourceMetadata, bool) {
 	blocks, _ := compat.FindLeadingContextBlocks(text)
 	for _, b := range blocks {
-		if sourceKindRe.MatchString(b.Attrs) {
+		if sourceKindRe.MatchString(b.Attrs()) {
 			var meta messageSourceMetadata
-			if json.Unmarshal([]byte(strings.TrimSpace(text[b.OpenEnd:b.CloseAt])), &meta) != nil {
+			if json.Unmarshal([]byte(strings.TrimSpace(text[b.OpenEnd():b.CloseAt()])), &meta) != nil {
 				return messageSourceMetadata{}, true // malformed explicit metadata must not become a guessed source
 			}
 			return meta, true
@@ -114,9 +114,9 @@ func IsSideConversation(text string) bool {
 func ParseRelaySource(text string) *proto.MessageSource {
 	blocks, _ := compat.FindLeadingContextBlocks(text)
 	for _, b := range blocks {
-		title := relayTitleRe.FindStringSubmatch(b.Attrs)
-		body := relayBodyRe.FindStringSubmatch(strings.TrimSpace(text[b.OpenEnd:b.CloseAt]))
-		if title != nil && strings.Contains(b.Attrs, `kind="context"`) && body != nil && body[1] == body[5] {
+		title := relayTitleRe.FindStringSubmatch(b.Attrs())
+		body := relayBodyRe.FindStringSubmatch(strings.TrimSpace(text[b.OpenEnd():b.CloseAt()]))
+		if title != nil && strings.Contains(b.Attrs(), `kind="context"`) && body != nil && body[1] == body[5] {
 			return &proto.MessageSource{Kind: proto.SourceConversation, ConversationID: body[1], Title: html.UnescapeString(title[1])}
 		}
 	}
@@ -133,12 +133,12 @@ func ParseRelayQuoteID(text string) string {
 	relay := false
 	for _, b := range blocks {
 		if relay {
-			if q := relayQuoteRe.FindStringSubmatch(b.Attrs); q != nil {
+			if q := relayQuoteRe.FindStringSubmatch(b.Attrs()); q != nil {
 				return html.UnescapeString(q[1])
 			}
 			return ""
 		}
-		relay = ParseRelaySource(text[b.Start:b.End]) != nil
+		relay = ParseRelaySource(text[b.Start():b.End()]) != nil
 	}
 	return ""
 }

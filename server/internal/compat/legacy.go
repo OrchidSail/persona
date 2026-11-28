@@ -178,15 +178,15 @@ func LegacyContextTags(s string) string {
 	out.Grow(len(s))
 	prev := 0
 	for _, b := range blocks {
-		if b.Start > prev {
-			out.WriteString(legacyFileTagRe().ReplaceAllString(s[prev:b.Start], `${1}jarvis-${2}${3}`))
+		if b.Start() > prev {
+			out.WriteString(legacyFileTagRe().ReplaceAllString(s[prev:b.Start()], `${1}jarvis-${2}${3}`))
 		}
-		openTag := legacyOpenTagRe().ReplaceAllString(s[b.Start:b.OpenEnd], `<jarvis-context${1}`)
-		closeTag := legacyCloseTagRe().ReplaceAllString(s[b.CloseAt:b.End], `</jarvis-context${1}`)
+		openTag := legacyOpenTagRe().ReplaceAllString(s[b.Start():b.OpenEnd()], `<jarvis-context${1}`)
+		closeTag := legacyCloseTagRe().ReplaceAllString(s[b.CloseAt():b.End()], `</jarvis-context${1}`)
 		out.WriteString(openTag)
-		out.WriteString(s[b.OpenEnd:b.CloseAt])
+		out.WriteString(s[b.OpenEnd():b.CloseAt()])
 		out.WriteString(closeTag)
-		prev = b.End
+		prev = b.End()
 	}
 	if prev < len(s) {
 		out.WriteString(legacyFileTagRe().ReplaceAllString(s[prev:], `${1}jarvis-${2}${3}`))

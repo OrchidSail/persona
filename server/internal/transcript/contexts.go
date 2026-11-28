@@ -42,7 +42,7 @@ func StripInterject(s string) string {
 	changed := false
 	for _, b := range blocks {
 		kind, title := "context", ""
-		for _, attr := range contextAttrRe.FindAllStringSubmatch(b.Attrs, -1) {
+		for _, attr := range contextAttrRe.FindAllStringSubmatch(b.Attrs(), -1) {
 			switch attr[1] {
 			case "kind":
 				kind = html.UnescapeString(attr[2])
@@ -55,8 +55,8 @@ func StripInterject(s string) string {
 				out.Grow(len(s))
 				changed = true
 			}
-			out.WriteString(s[prev:b.Start])
-			prev = b.End
+			out.WriteString(s[prev:b.Start()])
+			prev = b.End()
 		}
 	}
 	if !changed {
@@ -86,7 +86,7 @@ func legacyLarkAgent(s string) string {
 	found := compat.FindContextBlocks(ctx)
 	blocks := make([]string, 0, len(found))
 	for _, b := range found {
-		blocks = append(blocks, ctx[b.Start:b.End])
+		blocks = append(blocks, ctx[b.Start():b.End()])
 	}
 	loose := strings.TrimSpace(compat.StripContextBlocks(ctx, "", false))
 	var b strings.Builder
@@ -119,7 +119,7 @@ func lightContexts(s string, limit int) (string, bool) {
 	all := compat.FindContextBlocks(s)
 	locs := all[:0]
 	for _, blk := range all {
-		if !messageSourceKindRe.MatchString(blk.Attrs) {
+		if !messageSourceKindRe.MatchString(blk.Attrs()) {
 			locs = append(locs, blk)
 		}
 	}
@@ -129,7 +129,7 @@ func lightContexts(s string, limit int) (string, bool) {
 	fixed := len(s)
 	bodies := make([]int, len(locs)) // body lengths
 	for i, l := range locs {
-		bodies[i] = l.CloseAt - l.OpenEnd
+		bodies[i] = l.CloseAt() - l.OpenEnd()
 		fixed -= bodies[i]
 	}
 	const note = "\n…（已截断，共 %d 字节）"
@@ -153,8 +153,8 @@ func lightContexts(s string, limit int) (string, bool) {
 	var b strings.Builder
 	prev := 0
 	for i, l := range locs {
-		b.WriteString(s[prev:l.OpenEnd])
-		body := s[l.OpenEnd:l.CloseAt]
+		b.WriteString(s[prev:l.OpenEnd()])
+		body := s[l.OpenEnd():l.CloseAt()]
 		if keep[i] < len(body) {
 			end := keep[i]
 			for end > 0 && (body[end]&0xC0) == 0x80 {
@@ -166,7 +166,7 @@ func lightContexts(s string, limit int) (string, bool) {
 			body = body[:end] + fmt.Sprintf(note, len(body)) + "\n"
 		}
 		b.WriteString(body)
-		prev = l.CloseAt
+		prev = l.CloseAt()
 	}
 	b.WriteString(s[prev:])
 	if b.Len() > limit {

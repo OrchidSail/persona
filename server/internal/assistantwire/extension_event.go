@@ -64,8 +64,11 @@ type AssistantEventParams struct {
 	// Replace false keeps an earlier event with the same key as a message of its own; absent is true.
 	Replace EventReplace `json:"replace,omitzero"`
 	// ConversationID optionally targets a specific assistant conversation; empty delivers to the main conversation.
-	ConversationID string `json:"conversation_id,omitempty"`
+	ConversationID AssistantConversationID `json:"conversation_id,omitempty"`
 }
+
+// AssistantConversationID is the canonical logical id of an assistant conversation targeted by assistant.event.
+type AssistantConversationID string
 
 // AssistantEventState is where the thing an event's key names is now, in the extension's own words ("firing",
 // "resolved", ...). It is a label, not a closed set: each extension chooses its words, and the assistant only shows

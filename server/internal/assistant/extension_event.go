@@ -81,7 +81,7 @@ func checkEvent(raw json.RawMessage) (checkedEvent, error) {
 	p.Key, p.Title = strings.TrimSpace(p.Key), strings.TrimSpace(p.Title)
 	p.Body, p.ActionHint = strings.TrimSpace(p.Body), strings.TrimSpace(p.ActionHint)
 	p.State = assistantwire.AssistantEventState(strings.TrimSpace(string(p.State)))
-	p.ConversationID = strings.TrimSpace(p.ConversationID)
+	p.ConversationID = assistantwire.AssistantConversationID(strings.TrimSpace(string(p.ConversationID)))
 	for _, f := range []struct {
 		name  string
 		value string
@@ -90,7 +90,7 @@ func checkEvent(raw json.RawMessage) (checkedEvent, error) {
 	}{
 		{"key", p.Key, extEventKeyMost, true}, {"title", p.Title, extEventTitleMost, true}, {"body", p.Body, extEventBodyMost, false},
 		{"action_hint", p.ActionHint, extEventActionMost, false}, {"state", string(p.State), extEventStateMost, false},
-		{"conversation_id", p.ConversationID, extEventConversationMost, false},
+		{"conversation_id", string(p.ConversationID), extEventConversationMost, false},
 	} {
 		if f.need && f.value == "" {
 			return checkedEvent{}, bad(f.name + " is required")
@@ -99,7 +99,7 @@ func checkEvent(raw json.RawMessage) (checkedEvent, error) {
 			return checkedEvent{}, bad(f.name + " is longer than " + strconv.Itoa(f.most) + " characters")
 		}
 	}
-	if p.ConversationID != "" && !extEventConversationRe.MatchString(p.ConversationID) {
+	if p.ConversationID != "" && !extEventConversationRe.MatchString(string(p.ConversationID)) {
 		return checkedEvent{}, bad("conversation_id has invalid characters")
 	}
 	switch p.Severity {
@@ -135,20 +135,20 @@ func (s *Service) extensionEvent(ctx context.Context, req assistantwire.Extensio
 		}
 		c, ok = s.session(ctx, machine, to)
 	} else {
-		machine, c, ok = s.findSession(ctx, ev.ConversationID, here.mainRouteMachine())
+		machine, c, ok = s.findSession(ctx, string(ev.ConversationID), here.mainRouteMachine())
 		if !ok || !c.Assistant || c.IsDeleted() {
 			return assistantwire.AssistantEventResult{}, &rpc.Error{
 				Code:    assistantwire.CodeConversationNotFound,
-				Message: assistantwire.MethodAssistantEvent + ": conversation not found: " + ev.ConversationID,
+				Message: assistantwire.MethodAssistantEvent + ": conversation not found: " + string(ev.ConversationID),
 			}
 		}
-		if c.Archived || s.isArchived(ev.ConversationID) {
+		if c.Archived || s.isArchived(string(ev.ConversationID)) {
 			return assistantwire.AssistantEventResult{}, &rpc.Error{
 				Code:    assistantwire.CodeConversationNotFound,
-				Message: assistantwire.MethodAssistantEvent + ": conversation is archived: " + ev.ConversationID,
+				Message: assistantwire.MethodAssistantEvent + ": conversation is archived: " + string(ev.ConversationID),
 			}
 		}
-		to = ev.ConversationID
+		to = string(ev.ConversationID)
 	}
 	name := strings.Join(strings.Fields(req.Name), " ")
 	if name == "" {

@@ -51,17 +51,17 @@ func (s *Service) fillWorkspaces(ctx context.Context, text string) (filled strin
 	var b strings.Builder
 	prev := 0
 	for _, blk := range blocks {
-		block := text[prev:blk.End]
-		attrs := contextAttrs(blk.Attrs)
+		block := text[prev:blk.End()]
+		attrs := contextAttrs(blk.Attrs())
 		replaced := false
 		if attrs["kind"] == "workspace" {
 			if filled, ok := s.workspaceBlock(ctx, attrs); ok {
-				block, replaced = text[prev:blk.Start]+filled, true
+				block, replaced = text[prev:blk.Start()]+filled, true
 			}
 		}
-		own = own && replaced && onlyWorkspaceKind(blk.Attrs)
+		own = own && replaced && onlyWorkspaceKind(blk.Attrs())
 		b.WriteString(block)
-		prev = blk.End
+		prev = blk.End()
 	}
 	rest := text[end:]
 	b.WriteString(rest)
