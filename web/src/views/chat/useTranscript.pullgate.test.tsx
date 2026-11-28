@@ -12,6 +12,7 @@ const calls: string[] = [];
 type Listener = Parameters<typeof listenSession>[2];
 let mode: "fail" | "hang" | "ok" = "fail";
 let pageHandler: ((path: string, signal?: AbortSignal) => Promise<ItemsPage>) | null = null;
+let pullHandler: ((path: string, signal?: AbortSignal) => Promise<ItemsPage>) | null = null;
 let pullSignal: AbortSignal | undefined;
 let lastTranscript: ReturnType<typeof useTranscript> | undefined;
 let lastListener: Listener | undefined;
@@ -22,6 +23,7 @@ vi.mock("../../lib/api", async (orig) => ({
     calls.push(path);
     if (path.includes("after_seq=")) {
       pullSignal = init?.signal;
+      if (pullHandler) return pullHandler(path, init?.signal);
       if (mode === "fail") throw new ApiError(502, "the computer did not answer in time", { code: "timeout" });
       if (mode === "hang") {
         return new Promise<ItemsPage>((_resolve, reject) => {
@@ -63,6 +65,7 @@ beforeEach(() => {
   calls.length = 0;
   mode = "fail";
   pageHandler = null;
+  pullHandler = null;
   pullSignal = undefined;
   lastTranscript = undefined;
   lastListener = undefined;
@@ -204,5 +207,70 @@ describe("the stale pull on a slow link (#13677)", () => {
     expect(pulls()).toBe(1);
 
     await act(async () => { finishReload({ items: [item(100), item(105)], to_seq: 105 } as ItemsPage); });
+  });
+
+  it("fills a readPage-discovered hole once readPage settles even on a readOnly view with no live socket", async () => {
+    mode = "ok";
+    let finishReload!: (page: ItemsPage) => void;
+    let pageCalls = 0;
+    pageHandler = () => {
+      pageCalls++;
+      if (pageCalls === 1) return Promise.resolve({ items: [item(100)], to_seq: 100 } as ItemsPage);
+      return new Promise<ItemsPage>((resolve) => { finishReload = resolve; });
+    };
+    pullHandler = async () => ({
+      items: [item(101), item(102), item(103), item(104), item(105), item(106)],
+      to_seq: 106,
+      more_after: false,
+    } as ItemsPage);
+
+    // Read-only view (no live WS subscribe): initial page establishes covered=100.
+    act(() => root.render(<Probe sid="readonly-hole" rev={100} readOnly />));
+    await act(async () => {});
+    expect(lastTranscript?.items.map((i) => i.seq)).toEqual([100]);
+
+    // Trigger reload(): while readPage() is still pending, no concurrent after_seq pull may fire.
+    act(() => lastTranscript?.reload());
+    await wait(6_000);
+    expect(pulls()).toBe(0);
+
+    // readPage() returns a newer two-turn page [105, 106] leaving a hole (101..104) after covered=100.
+    await act(async () => { finishReload({ items: [item(105), item(106)], to_seq: 106 } as ItemsPage); });
+    expect(pulls()).toBe(0); // scheduled on the 1500ms gap timer after readPage settled, never inside readPage
+
+    // After the gap timer elapses, after_seq=100 fills 101..104 and closes the hole cleanly.
+    await wait(2_000);
+    expect(pulls()).toBe(1);
+    expect(calls.find((c) => c.includes("after_seq="))).toContain("after_seq=100");
+    expect(lastTranscript?.items.map((i) => i.seq)).toEqual([100, 101, 102, 103, 104, 105, 106]);
+  });
+
+  it("fills a commitPage-discovered hole on View 1 once View 2 finishes its readPage", async () => {
+    mode = "ok";
+    let finishSecondPage!: (page: ItemsPage) => void;
+    let pageCalls = 0;
+    pageHandler = () => {
+      pageCalls++;
+      if (pageCalls === 1) return Promise.resolve({ items: [item(100)], to_seq: 100 } as ItemsPage);
+      return new Promise<ItemsPage>((resolve) => { finishSecondPage = resolve; });
+    };
+    pullHandler = async () => ({
+      items: [item(101), item(102), item(103)],
+      to_seq: 103,
+      more_after: false,
+    } as ItemsPage);
+
+    act(() => root.render(<Probe sid="cross-view-hole" rev={100} readOnly />));
+    await act(async () => {});
+    // Mount View 2 (also readOnly): its readPage is pending; View 1 must stay quiet while it runs.
+    act(() => root.render(<><Probe sid="cross-view-hole" rev={100} readOnly /><Probe sid="cross-view-hole" rev={100} readOnly /></>));
+    await wait(6_000);
+    expect(pulls()).toBe(0);
+
+    // View 2 lands a gapped page [103]; View 1 receives it via publishPageRead and schedules gap fill once View 2 settles.
+    await act(async () => { finishSecondPage({ items: [item(103)], to_seq: 103 } as ItemsPage); });
+    await wait(2_000);
+    expect(pulls()).toBe(1);
+    expect(calls.find((c) => c.includes("after_seq="))).toContain("after_seq=100");
   });
 });

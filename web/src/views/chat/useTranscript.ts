@@ -35,21 +35,29 @@ interface PageReadHub {
   committed: number;
   reading: Set<AbortSignal>;
   listeners: Set<(page: ItemsPage) => void>;
+  idle: Set<() => void>;
 }
 const pageReadHubs = new Map<string, PageReadHub>();
 let nextPageReadTicket = 0;
 
-function listenPageReads(key: string, listener: (page: ItemsPage) => void): [PageReadHub, () => void] {
+function listenPageReads(key: string, listener: (page: ItemsPage) => void, onIdle: () => void): [PageReadHub, () => void] {
   let hub = pageReadHubs.get(key);
   if (!hub) {
-    hub = { committed: 0, reading: new Set(), listeners: new Set() };
+    hub = { committed: 0, reading: new Set(), listeners: new Set(), idle: new Set() };
     pageReadHubs.set(key, hub);
   }
   hub.listeners.add(listener);
+  hub.idle.add(onIdle);
   return [hub, () => {
     hub.listeners.delete(listener);
+    hub.idle.delete(onIdle);
     if (!hub.listeners.size && pageReadHubs.get(key) === hub) pageReadHubs.delete(key);
   }];
+}
+
+function finishPageRead(hub: PageReadHub, signal: AbortSignal): void {
+  if (!hub.reading.delete(signal) || hub.reading.size > 0) return;
+  for (const fn of [...hub.idle]) fn();
 }
 
 function publishPageRead(key: string, ticket: number, page: ItemsPage): void {
@@ -259,6 +267,7 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
     const pageReadKey = sessionPath(mid, sid);
     const ctl = new AbortController();
     let pullCtl: AbortController | undefined;
+    let pendingGapFill = false;
     const itemCoalescer = createItemCoalescer(apply);
     coalescer.current = itemCoalescer;
     // Older pages and folds still on their way were asked for from what is shown now: they must not land on what replaces it.
@@ -272,7 +281,8 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
       dead = true;
       cancelSave();
       clearTimeout(handoffTimer);
-      pageHub.reading.delete(ctl.signal);
+      pendingGapFill = false;
+      finishPageRead(pageHub, ctl.signal);
       pullCtl?.abort();
       ctl.abort();
       itemCoalescer.cancel();
@@ -394,6 +404,7 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
       replacementReplay = undefined;
       pendingDelta = undefined;
       pendingEnd = false;
+      pendingGapFill = false;
       pullCtl?.abort();
       clearTimeout(gapTimer.current);
       gapTimer.current = undefined;
@@ -525,11 +536,22 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
       );
     };
     const queueGapFill = () => {
-      if (pullBlocked()) return;
+      if (dead || replacing.current) return;
+      // Defer gap fills discovered while any readPage() is in flight (including commitPage() itself) until reads settle.
+      if (!ready || pageHub.reading.size > 0) {
+        pendingGapFill = true;
+        return;
+      }
+      pendingGapFill = false;
       // Schedule once per gap so frequent pushes cannot postpone the fill.
       gapTimer.current ??= window.setTimeout(() => {
         gapTimer.current = undefined;
-        if (!pullBlocked()) void gatedPull()?.catch(() => {});
+        if (dead || replacing.current) return;
+        if (!ready || pageHub.reading.size > 0) {
+          pendingGapFill = true;
+          return;
+        }
+        void gatedPull()?.catch(() => {});
       }, 1500);
     };
     const keepExpanded = (batch: Item[]) => batch.filter(i => {
@@ -675,6 +697,7 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
         cancelSave();
         queueGapFill();
       } else {
+        pendingGapFill = false;
         cancelSave();
         save();
         covered.current = Math.max(replace ? 0 : covered.current, p.to_seq ?? Math.max(0, ...batch.map((i) => i.seq)));
@@ -695,6 +718,8 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
         return;
       }
       commitPage(p);
+    }, () => {
+      if (pendingGapFill && !pullBlocked()) queueGapFill();
     });
 
     async function readPage(openWatch = true, options?: { forceResubscribe?: boolean }) {
@@ -704,6 +729,7 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
       const version = ++pageRequest;
       const ticket = ++nextPageReadTicket;
       ready = false;
+      pendingGapFill = false;
       pullCtl?.abort();
       clearTimeout(gapTimer.current);
       gapTimer.current = undefined;
@@ -738,12 +764,12 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
           }
         }
       } finally {
-        if (version === pageRequest) pageHub.reading.delete(ctl.signal);
         if (!dead && version === pageRequest) {
           if (!refused) { setLoading(false); setFirstRead(true); }
           lastArrival = Date.now();
           ready = true;
         }
+        if (version === pageRequest) finishPageRead(pageHub, ctl.signal);
       }
       if (!dead && version === pageRequest && (openWatch || before !== history.current)) {
         if (options?.forceResubscribe && subscribed && !readOnly && !conversationDeleted(mid, sid)) {
@@ -768,7 +794,8 @@ export function useTranscript(mid: string, sid: string, opts: { starting?: boole
       flushSave();
       dead = true;
       invalidateHistoryReads();
-      pageHub.reading.delete(ctl.signal);
+      pendingGapFill = false;
+      finishPageRead(pageHub, ctl.signal);
       pullCtl?.abort();
       ctl.abort();
       offDeleted();
