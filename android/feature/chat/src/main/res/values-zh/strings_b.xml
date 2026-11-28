@@ -533,4 +533,7 @@
     <string name="chat_turn_fix_tool_search_unsupported_detail">请重试。</string>
     <string name="chat_turn_fix_action">去修</string>
     <string name="chat_slash_saved_prompts">已保存的提示词</string>
+    <string name="chat_empty_response_no_response">未返回正文</string>
+    <string name="chat_empty_response_recover_failed">无法找回原消息</string>
+    <string name="chat_empty_response_retry">重试</string>
 </resources>
