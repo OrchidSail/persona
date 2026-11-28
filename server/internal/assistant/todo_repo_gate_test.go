@@ -4,7 +4,41 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+
+	"github.com/nwverse/persona/server/internal/assistant/repository"
 )
+
+func TestRepoGateInputsUseExplicitDeliveryLinks(t *testing.T) {
+	const repoURL = "https://github.com/org/core"
+	delivery := TodoPRStatus{URL: repoURL + "/pull/1", State: "merged"}
+	reference := TodoPRStatus{URL: repoURL + "/pull/2", State: "open", Checks: "failure"}
+	unlinked := TodoPRStatus{URL: repoURL + "/pull/3", State: "open", Checks: "failure"}
+	bound := []repository.TaskRepository{{
+		SourceSnapshot: repository.SourceSnapshot{Identity: repository.Identity{CanonicalURL: repoURL}},
+		Links: []repository.TaskLink{
+			{Kind: "pull_request", CanonicalURL: delivery.URL, Role: repository.LinkRoleDelivery},
+			{Kind: "pull_request", CanonicalURL: reference.URL, Role: repository.LinkRoleReference},
+		},
+	}}
+	want := []repoGatePR{{URL: delivery.URL, State: "merged"}}
+
+	for _, tc := range []struct {
+		name string
+		todo Todo
+	}{
+		{"unlinked current observation", Todo{PRStatus: &unlinked, OtherPRs: []TodoPRStatus{delivery, reference}}},
+		{"unlinked earlier observation", Todo{PRStatus: &delivery, OtherPRs: []TodoPRStatus{unlinked, reference}}},
+		{"unlinked URL without observation", Todo{PRURL: unlinked.URL, OtherPRs: []TodoPRStatus{delivery, reference}}},
+		{"same-repo reference", Todo{PRStatus: &delivery, OtherPRs: []TodoPRStatus{reference}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inputs := buildRepoGateInputs(tc.todo, bound)
+			if len(inputs) != 1 || !inputs[0].IsTarget || !reflect.DeepEqual(inputs[0].PRs, want) {
+				t.Fatalf("repo gate inputs = %+v, want one target with PRs %+v", inputs, want)
+			}
+		})
+	}
+}
 
 func TestRepoGateEmptyInput(t *testing.T) {
 	if got := aggregateRepoGate(nil); got != nil {
@@ -297,5 +331,54 @@ func TestRepoGateDeterministicTieBreakingAcrossOrders(t *testing.T) {
 	slices.Reverse(reversed)
 	if got := aggregateRepoGate(reversed); !reflect.DeepEqual(got, want) {
 		t.Fatalf("reverse order: got %+v, want %+v", got, want)
+	}
+}
+
+func TestTodosV2RepoGateTracksDeliveryAcrossTargets(t *testing.T) {
+	const apiPR = "https://github.com/org/api/pull/1"
+	const webPR = "https://github.com/org/web/pull/2"
+	bound := []repository.TaskRepository{
+		{
+			RepoID:         "api",
+			SourceSnapshot: repository.SourceSnapshot{Identity: repository.Identity{Path: "org/api"}},
+			Links:          []repository.TaskLink{{Kind: "pull_request", CanonicalURL: apiPR, Role: repository.LinkRoleDelivery}},
+		},
+		{
+			RepoID:         "web",
+			SourceSnapshot: repository.SourceSnapshot{Identity: repository.Identity{Path: "org/web"}},
+		},
+	}
+	for _, tc := range []struct {
+		name     string
+		pr       *TodoPRStatus
+		want     string
+		blocking bool
+		ready    int
+	}{
+		{name: "binding only", want: repoGateMissingPR, ready: 1},
+		{name: "closed without merging", pr: &TodoPRStatus{URL: webPR, State: "closed", Checks: "failure"}, want: repoGateMissingPR, ready: 1},
+		{name: "checks running", pr: &TodoPRStatus{URL: webPR, State: "open", Checks: "pending"}, want: repoGateChecksPending, blocking: true, ready: 1},
+		{name: "checks failed", pr: &TodoPRStatus{URL: webPR, State: "open", Checks: "failure"}, want: repoGateBlockedCI, blocking: true, ready: 1},
+		{name: "review required", pr: &TodoPRStatus{URL: webPR, State: "open", Review: "required", Checks: "success"}, want: repoGateAwaitingReview, blocking: true, ready: 1},
+		{name: "merged", pr: &TodoPRStatus{URL: webPR, State: "merged"}, want: repoGateReady, ready: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bindings := slices.Clone(bound)
+			if tc.pr != nil {
+				bindings[1].Links = []repository.TaskLink{{Kind: "pull_request", CanonicalURL: webPR, Role: repository.LinkRoleDelivery}}
+			}
+			todo := Todo{PRStatus: tc.pr, OtherPRs: []TodoPRStatus{{URL: apiPR, State: "merged"}}}
+			gate := snapshotRepoGate(todo, bindings, true)
+			if gate == nil || gate.State != tc.want || gate.ReadyCount != tc.ready || gate.TargetCount != 2 {
+				t.Fatalf("repo gate = %+v, want %s with %d/2 targets ready", gate, tc.want, tc.ready)
+			}
+			wantRepo, wantPR := "", ""
+			if tc.blocking {
+				wantRepo, wantPR = "org/web", webPR
+			}
+			if gate.BlockingRepo != wantRepo || gate.BlockingPR != wantPR || (repoGateProjection(gate) != nil) != tc.blocking {
+				t.Fatalf("repo gate = %+v, want blocker %q %q", gate, wantRepo, wantPR)
+			}
+		})
 	}
 }

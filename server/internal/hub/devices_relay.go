@@ -14,6 +14,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/link"
 )
@@ -38,11 +39,14 @@ const linkManagerWait = 5 * time.Second
 // relayState is the connections waiting for the manager, the Persona Links relayed now, and every relay a manager
 // has taken (cutRelays ends them when the machine moves or the manager goes).
 type relayState struct {
-	mu      sync.Mutex
-	pending map[string]chan *relayTaken
-	owner   map[string]relayFor // pending id → what it is for (only its manager may take it)
-	links   map[*relayLink]struct{}
-	taken   map[*relayTaken]struct{}
+	mu       sync.Mutex
+	stopping bool              // set by stopLinks under mu; prevents new links registering after shutdown snapshot
+	cutSeq   uint64            // monotonic counter incremented on each cutRelays(gone, ...) call
+	lastCut  map[string]uint64 // manager id → cutSeq of its most recent cutRelays(gone, ...)
+	pending  map[string]chan *relayTaken
+	owner    map[string]relayFor // pending id → what it is for (only its manager may take it)
+	links    map[*relayLink]struct{}
+	taken    map[*relayTaken]struct{}
 }
 
 // relayFor is who a relay was handed to, and the machine it is for ("": an extension's request).
@@ -194,9 +198,14 @@ func (h *Hub) relayLinkConn(w http.ResponseWriter, r *http.Request, a devicewire
 	l := &relayLink{conn: conn, tokenID: a.TokenID, stream: a.Kind == devicewire.AcceptLinkStream}
 	rs := &h.relay
 	rs.mu.Lock()
-	if h.wsStopping {
+	if rs.stopping {
 		rs.mu.Unlock()
 		_ = conn.Close(websocket.StatusGoingAway, "hub stopping")
+		return
+	}
+	if h.isDeviceRevoked(a.TokenID) {
+		rs.mu.Unlock()
+		_ = conn.Close(link.CloseRevoked, "credential revoked")
 		return
 	}
 	if rs.links == nil {
@@ -264,7 +273,8 @@ func (h *Hub) handToManager(ctx context.Context, a devicewire.Accept) (*relayTak
 	to := h.machineOwner(a.MachineID)
 	return h.handToManagerVia(ctx, relayFor{manager: to, machine: a.MachineID}, func(ctx context.Context, id string) error {
 		a.ID = id
-		return h.callBus(ctx, to, devicewire.MethodAccept, a, nil)
+		_, err := buswire.Call(ctx, h.managerCaller(to), devicewire.AcceptMethod, a)
+		return err
 	})
 }
 
@@ -326,12 +336,15 @@ func (h *Hub) offerRelay(f relayFor) (id string, taken <-chan *relayTaken, drop 
 // serveRelay is the manager's side of a relay: one the hub holds for it (?id=), or a node stream through another hub
 // of the mesh (?hub=&machine=).
 func (h *Hub) serveRelay(w http.ResponseWriter, r *http.Request) {
+	rs := &h.relay
+	rs.mu.Lock()
+	beforeAuth := rs.cutSeq
+	rs.mu.Unlock()
 	ident, ok := h.busCaller(w, r)
 	if !ok {
 		return
 	}
 	q := r.URL.Query()
-	rs := &h.relay
 	if ident.ID != h.relayOwner(q) {
 		writeErr(w, http.StatusForbidden, errors.New("only the manager it is for relays it"))
 		return
@@ -342,7 +355,7 @@ func (h *Hub) serveRelay(w http.ResponseWriter, r *http.Request) {
 	}
 	defer h.wsHandlers.Done()
 	if hub := q.Get("hub"); hub != "" {
-		h.relayThroughHub(w, r, hub, q.Get("machine"))
+		h.relayThroughHub(w, r, ident.ID, beforeAuth, hub, q.Get("machine"))
 		return
 	}
 	id := q.Get("id")
@@ -364,9 +377,10 @@ func (h *Hub) serveRelay(w http.ResponseWriter, r *http.Request) {
 	conn.SetReadLimit(64 << 20)
 	t := &relayTaken{id: id, conn: conn, done: make(chan struct{}), handed: f}
 	rs.mu.Lock()
-	// Still the machine's manager's, checked with the relay registered (cutRelays takes rs.mu after a move changed the
-	// owner): a move either finds it here or is seen by this check.
-	delivered := rs.pending[id] == ch && (f.machine == "" || h.machineOwner(f.machine) == f.manager)
+	// Still the machine's manager's and not cut since authentication, checked with the relay registered (cutRelays takes
+	// rs.mu after a move changed the owner or a manager hung up): a move or hangup either finds it here or is seen by
+	// this check.
+	delivered := rs.pending[id] == ch && rs.lastCut[f.manager] <= beforeAuth && (f.machine == "" || h.machineOwner(f.machine) == f.manager)
 	if delivered {
 		delete(rs.pending, id)
 		delete(rs.owner, id)
@@ -402,7 +416,7 @@ func (h *Hub) relayOwner(q url.Values) string {
 }
 
 // relayThroughHub opens a node stream through hub of the mesh for the manager and copies it to the relay.
-func (h *Hub) relayThroughHub(w http.ResponseWriter, r *http.Request, hub, mid string) {
+func (h *Hub) relayThroughHub(w http.ResponseWriter, r *http.Request, manager string, beforeAuth uint64, hub, mid string) {
 	octx, ocancel := context.WithCancel(context.Background())
 	defer ocancel()
 	pipe, err := h.openThroughHub(octx, hub, mid)
@@ -416,8 +430,8 @@ func (h *Hub) relayThroughHub(w http.ResponseWriter, r *http.Request, hub, mid s
 		return
 	}
 	conn.SetReadLimit(64 << 20)
-	t := &relayTaken{conn: conn, handed: relayFor{manager: h.machineOwner(mid), machine: mid}}
-	if !h.holdRelay(t) {
+	t := &relayTaken{conn: conn, handed: relayFor{manager: manager, machine: mid}}
+	if !h.holdRelay(t, beforeAuth) {
 		_ = conn.Close(websocket.StatusTryAgainLater, relayMoved)
 		return
 	}
@@ -474,13 +488,16 @@ func spliceWS(a, b *websocket.Conn, why func() string) {
 // relayMoved is why a relay is cut: its machine is another manager's now, or its manager is gone.
 const relayMoved = "the machine's manager changed"
 
-// holdRelay keeps t among the relays taken (cutRelays) if its machine is still its manager's; false: it is not, and
-// t is not kept. Checked with t registered: a move's cut, which comes after the owner changed, finds it, or the check
-// sees the new owner.
-func (h *Hub) holdRelay(t *relayTaken) bool {
+// holdRelay keeps t among the relays taken (cutRelays) if its machine is still its manager's and the manager was not
+// cut since beforeAuth; false: it is not, and t is not kept. Checked with t registered: a move's or hangup's cut,
+// which comes after the owner changed or the token was revoked, finds it, or the check sees the new owner or cutSeq.
+func (h *Hub) holdRelay(t *relayTaken, beforeAuth uint64) bool {
 	rs := &h.relay
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
+	if rs.lastCut[t.handed.manager] > beforeAuth {
+		return false
+	}
 	if t.handed.machine != "" && h.machineOwner(t.handed.machine) != t.handed.manager {
 		return false
 	}
@@ -509,6 +526,13 @@ func (h *Hub) cutRelays(gone, mid string) {
 	}
 	rs := &h.relay
 	rs.mu.Lock()
+	if gone != "" {
+		rs.cutSeq++
+		if rs.lastCut == nil {
+			rs.lastCut = map[string]uint64{}
+		}
+		rs.lastCut[gone] = rs.cutSeq
+	}
 	var cut []*websocket.Conn
 	for t := range rs.taken {
 		if gone != "" && t.handed.manager == gone || mid != "" && t.handed.machine == mid && t.handed.manager != owner {
@@ -545,11 +569,13 @@ func (h *Hub) closeLinks(tokenID string) int {
 	return n
 }
 
-// stopLinks is part of the shutdown: every link gets a 1001 so Persona Link comes back to the next hub quickly.
+// stopLinks refuses new links and returns the open ones, for the shutdown to close (stopWebSockets):
+// every link gets a 1001 so Persona Link comes back to the next hub quickly.
 func (h *Hub) stopLinks() []*relayLink {
 	rs := &h.relay
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
+	rs.stopping = true
 	out := make([]*relayLink, 0, len(rs.links))
 	for l := range rs.links {
 		out = append(out, l)

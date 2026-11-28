@@ -7,6 +7,7 @@ import type { PromptQR } from "./connectors";
 import { extIdOf, extRoot } from "./extension-api";
 import type { AuthPrompt as WireAuthPrompt, AuthState } from "./extension-wire";
 import { messageManager } from "./manager-choice";
+import type { ScopedAssistantClient } from "./scoped-assistant-api";
 import { onHubEvent } from "./store";
 import { t } from "../i18n";
 
@@ -38,11 +39,12 @@ export type AuthPrompt = WireAuthPrompt & { qr?: PromptQR };
 
 const base = (id: string) => `${extRoot()}/${enc(id)}/-/auth`;
 
-export const getAuth = (id: string) => api<ExtensionAuth>(base(id));
+export const getAuth = (id: string, client?: ScopedAssistantClient) => (client?.request ?? api)<ExtensionAuth>(base(id));
 /** One step: "" starts over; a device code / QR step is asked again with no values. */
-export const authStep = (id: string, step: string, values: Record<string, string> = {}) =>
-  api<AuthPrompt>(`${base(id)}/step`, { method: "POST", json: { step, values } });
-export const authLogout = (id: string) => api<ExtensionAuth>(`${base(id)}/logout`, { method: "POST", json: {} });
+export const authStep = (id: string, step: string, values: Record<string, string> = {}, client?: ScopedAssistantClient) =>
+  (client?.request ?? api)<AuthPrompt>(`${base(id)}/step`, { method: "POST", json: { step, values } });
+export const authLogout = (id: string, client?: ScopedAssistantClient) =>
+  (client?.request ?? api)<ExtensionAuth>(`${base(id)}/logout`, { method: "POST", json: {} });
 
 /** Calls l with each extension_auth the hub pushes (extension id, its new state, and the manager whose extension it is:
  *  the same id may be installed under several managers, docs/assistant/managers.md "Clients"). */
@@ -129,11 +131,30 @@ export function toolText(x: ExtensionTool): string {
   return x.reused ? t("lib-extension-auth.tool_reused", { version: x.version }) : x.version;
 }
 
-/** A link the page may open: https only. */
+function hasCtrlOrSpace(url: string): boolean {
+  for (let i = 0; i < url.length; i++) {
+    const c = url.charCodeAt(i);
+    if (c <= 0x20 || c === 0x7f) return true;
+  }
+  return /\s/.test(url);
+}
+
+function isLoopbackHost(hostname: string): boolean {
+  return hostname === "127.0.0.1" || hostname === "localhost" || hostname === "[::1]";
+}
+
+/** A link the page may open: credential-free https or loopback http with an explicit authority and host only (normalized). */
 export function safeLink(url?: string): string {
-  if (!url) return "";
+  const trimmed = url?.trim();
+  if (!trimmed || hasCtrlOrSpace(trimmed) || !/^https?:\/\//i.test(trimmed)) return "";
+  const auth = trimmed.slice(trimmed.indexOf("://") + 3).split(/[/?#]/, 1)[0];
+  if (!auth || auth.includes("@") || auth.includes("\\")) return "";
   try {
-    return new URL(url).protocol === "https:" ? url : "";
+    const u = new URL(trimmed);
+    if (u.hostname === "" || u.username !== "" || u.password !== "") return "";
+    if (u.protocol === "https:") return u.href;
+    if (u.protocol === "http:" && isLoopbackHost(u.hostname)) return u.href;
+    return "";
   } catch {
     return "";
   }

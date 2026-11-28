@@ -100,6 +100,9 @@ func (s *Service) waitPreparedCard(ctx context.Context, ix proto.Interaction, op
 	if reservedCard(ix) || ix.Kind != proto.IxPermission || op.Apply == nil {
 		return approvalops.Outcome{}, errClarifyUnavailable
 	}
+	if proto.InternalMaintenanceApproval(ix) {
+		return s.waitOneShotPreparedCard(ctx, ix, op)
+	}
 	live := ix.MachineID != "" && ix.SessionID != ""
 	if live {
 		// Clarification needs an exact live conversation for the owner's question
@@ -160,7 +163,7 @@ func (s *Service) awaitPrepared(ctx context.Context, p *pending, auxiliary bool)
 		s.fleet.mu.Lock()
 		r := p.prepared.result
 		s.fleet.mu.Unlock()
-		s.finishInteraction(p.ix.ID)
+		s.finishPending(p)
 		return r, nil
 	}
 	// Prefer an already published terminal result over a clarification release
@@ -331,15 +334,18 @@ func (s *Service) detachPreparedGen(p *pending, gen uint64, expireOnError bool) 
 		ix := p.ix
 		s.fleet.mu.Unlock()
 
-		err := s.approvalJournalStarted(context.Background(), ix)
-		deadline := time.Time{}
+		deadline := time.Now().Add(approvalWaitingWindow).UTC()
+		var waitingUntil time.Time
+		if ix.Detachable && ix.Resumable {
+			waitingUntil = deadline
+		}
+		err := s.startApprovalJournal(context.Background(), ix, waitingUntil)
 		if err == nil {
-			deadline = time.Now().Add(approvalWaitingWindow).UTC()
 			err = s.updateInteractionDeadline(context.Background(), ix.ID, ix.CreatedAt, deadline)
 			if err != nil {
 				// approvalJournalStarted succeeded, so balance its new entry before
 				// this card expires. A failed start already removed that entry.
-				s.approvalJournalAborted(context.Background(), ix.ID)
+				s.approvalJournalAborted(context.Background(), ix)
 			}
 		}
 		s.fleet.mu.Lock()
@@ -361,7 +367,7 @@ func (s *Service) detachPreparedGen(p *pending, gen uint64, expireOnError bool) 
 			// waiting resolvePreparedAnswer cannot race approvalJournalApplying with
 			// approvalJournalAborted.
 			s.fleet.mu.Unlock()
-			s.approvalJournalAborted(context.Background(), ix.ID)
+			s.approvalJournalAborted(context.Background(), ix)
 			s.fleet.mu.Lock()
 			a.attempt = nil
 			close(attempt.done)
@@ -386,6 +392,13 @@ func (s *Service) detachPreparedGen(p *pending, gen uint64, expireOnError bool) 
 		close(a.release)
 		return true
 	}
+}
+
+// Both new questions and decisions claim this window under fleet.mu. A late
+// timer cannot extend a released command's deadline by accepting either one.
+func detachedWaitElapsedLocked(p *pending) bool {
+	a := p.prepared
+	return p.ix.Detachable && a.waiting && !a.paused && !a.decisionDeadline.After(time.Now())
 }
 
 type clarifyingCardKey struct{}
@@ -632,6 +645,10 @@ func validateClarifyQuestion(text string) error {
 // state. Different questions submitted concurrently are processed in order;
 // only a replay of the same delivery is deduplicated.
 func (s *Service) clarify(ctx context.Context, id, text, clientMsgID string, origin *clarificationOrigin) error {
+	return s.clarifyAt(ctx, id, text, clientMsgID, origin, nil)
+}
+
+func (s *Service) clarifyAt(ctx context.Context, id, text, clientMsgID string, origin *clarificationOrigin, expected *time.Time) error {
 	if err := validateClarifyQuestion(text); err != nil {
 		return err
 	}
@@ -642,6 +659,10 @@ func (s *Service) clarify(ctx context.Context, id, text, clientMsgID string, ori
 
 	s.fleet.mu.Lock()
 	p := s.fleet.interactions[id]
+	if p != nil && expected != nil && !p.ix.CreatedAt.Equal(*expected) {
+		s.fleet.mu.Unlock()
+		return errClarifyUnavailable
+	}
 	if p == nil || p.prepared == nil || !p.ix.CanClarify {
 		s.fleet.mu.Unlock()
 		return errClarifyUnavailable
@@ -667,10 +688,20 @@ func (s *Service) clarify(ctx context.Context, id, text, clientMsgID string, ori
 			}
 			return running.err
 		}
-		return s.clarify(ctx, id, text, clientMsgID, origin)
+		return s.clarifyAt(ctx, id, text, clientMsgID, origin, expected)
+	}
+	if detachedWaitElapsedLocked(p) {
+		gen := a.decisionGen
+		s.fleet.mu.Unlock()
+		s.expirePreparedGen(p, gen)
+		return errClarifyUnavailable
 	}
 	attempt := &clarifyAttempt{done: make(chan struct{}), first: !a.clarified,
 		clientMsgID: clientMsgID, text: text, originKey: originKey}
+	var waitingUntil time.Time
+	if p.ix.Detachable && a.waiting && a.questionSeq == 0 {
+		waitingUntil = a.decisionDeadline
+	}
 	a.attempt = attempt
 	s.fleet.mu.Unlock()
 
@@ -700,6 +731,13 @@ func (s *Service) clarify(ctx context.Context, id, text, clientMsgID string, ori
 			ReplyTo: origin.MessageID, Started: time.Now().UTC(), Base: s.lastSeq(ctx, p.ix.MachineID, p.ix.SessionID),
 			MsgIDs: []string{clientMsgID}, Ext: map[string]string{"clarify": id, "chat": origin.ChatID}}
 	}
+	// A clarification needs process-local turn and pause state. Clear the wait
+	// marker before sending it, and restore it after a definite rejection.
+	if !waitingUntil.IsZero() {
+		if err := s.approvalJournalStarted(ctx, p.ix); err != nil {
+			return s.finishClarifyAttempt(p, attempt, nil, err)
+		}
+	}
 	s.UserSpoke(ctx, SessionRef{MachineID: p.ix.MachineID, SessionID: p.ix.SessionID})
 	if p.ix.Private {
 		// The owner's question starts a new turn after the original Just me turn
@@ -711,6 +749,9 @@ func (s *Service) clarify(ctx context.Context, id, text, clientMsgID string, ori
 	s.fleet.mu.Unlock()
 	err = s.sendOnce(ctx, p.ix.MachineID, params)
 	if err != nil && !relayInDoubt(err) {
+		if !waitingUntil.IsZero() {
+			err = errors.Join(err, s.startApprovalJournal(context.Background(), p.ix, waitingUntil))
+		}
 		return s.finishClarifyAttempt(p, attempt, nil, err)
 	}
 	if err != nil {
@@ -780,7 +821,7 @@ func (s *Service) finishClarifyAttempt(p *pending, attempt *clarifyAttempt, run 
 		s.show(tell)
 	}
 	if finalErr != nil && attempt.first {
-		s.approvalJournalAborted(context.Background(), p.ix.ID)
+		s.approvalJournalAborted(context.Background(), p.ix)
 	}
 	if run != nil && finalErr == nil {
 		s.startChannelRun(run)
@@ -829,12 +870,16 @@ func (s *Service) approvalAnswerTurnEnded(r SessionRef) {
 // approvalBook is defined here; its durable journal implementation is in
 // approval_journal.go.
 type approvalBook struct {
-	mu         sync.Mutex
-	loaded     bool
-	list       []approvalJournalEntry
-	handled    map[string]bool
-	delivering bool
-	again      bool
-	retry      bool
-	retryDelay time.Duration // 0: approvalResultRetryDelay; tests shorten it
+	mu            sync.Mutex
+	loaded        bool
+	list          []approvalJournalEntry
+	handled       map[string]bool
+	delivering    bool
+	again         bool
+	retry         bool
+	retryDelay    time.Duration // 0: approvalResultRetryDelay; tests shorten it
+	recovering    bool
+	recoveryDone  bool
+	recoveryRetry bool
+	recoverySeq   uint64
 }

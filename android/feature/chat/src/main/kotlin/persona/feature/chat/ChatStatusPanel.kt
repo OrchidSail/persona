@@ -22,10 +22,8 @@ internal fun OutboxStatus(
     var retryConfirmation by remember(message.clientMessageId) { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
         val pending = message.state.pendingStatus
-        if (receipt?.processing == true) Text(stringResource(persona.core.designsystem.R.string.designsystem_message_processing),
-            style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2)
+        if (pending != null) PendingBadge(pending, reason = message.refusalReason())
         else if (receipt?.state == "sending") PendingBadge(PendingStatus.Sending)
-        else if (pending != null) PendingBadge(pending, reason = message.refusalReason())
         else Text(stringResource(R.string.chat_delivery_delivered_waiting), style = PersonaTheme.type.caption,
             color = PersonaTheme.palette.ink2)
         if (onAction != null) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -47,8 +45,9 @@ internal fun OutboxStatus(
                 JButton(kind = JButtonKind.Secondary, size = JButtonSize.Small, text = stringResource(R.string.chat_delivery_discard), onClick = { onAction(DeliveryAction.Discard) }, enabled = !busy)
         }
     }
-    LaunchedEffect(canSend) { if (!canSend) retryConfirmation = false }
-    if (retryConfirmation && canSend) JDialog(onDismiss = { retryConfirmation = false }, title = stringResource(R.string.chat_delivery_resend_title),
+    val canConfirmResend = canSend && message.state.resultUnknown && message.state.allows(DeliveryAction.Retry, canSend)
+    LaunchedEffect(canConfirmResend) { if (!canConfirmResend) retryConfirmation = false }
+    if (retryConfirmation && canConfirmResend) JDialog(onDismiss = { retryConfirmation = false }, title = stringResource(R.string.chat_delivery_resend_title),
         text = stringResource(R.string.chat_delivery_resend_text),
         confirm = stringResource(R.string.chat_delivery_resend_confirm) to { retryConfirmation = false; onAction?.invoke(DeliveryAction.Retry) },
         confirmEnabled = !busy, dismiss = stringResource(R.string.chat_delivery_resend_dismiss) to { retryConfirmation = false })

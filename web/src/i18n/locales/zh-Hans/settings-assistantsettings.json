@@ -30,6 +30,8 @@
   "notifications_title": "通知",
   "notifications_footer": "开启后，从主对话派发的任务不会单独推送通知，也不会显示在灵动岛或任务角标中；当任务完成、需要你回复或发生错误时，Persona 会在主对话中告知你。此设置仅对之后派发的任务生效。",
   "quiet_tasks": "主对话派发的任务仅在主对话中通知",
+  "approval_mirror_main": "在主对话里显示审批",
+  "approval_mirror_main_hint": "其他助手对话里需要修改内容的审批也会显示在主对话，只读请求仍留在原对话。在任意一处允许或拒绝，处理的都是同一个请求。私密对话仍保持私密。",
   "start_title": "任务启动",
   "start_requested": "直接启动我在对话中交代的任务",
   "trust_title": "已记住的自动开始规则",
@@ -189,5 +191,15 @@
   "owner_approval_phrases": "批准短语（每行一条）",
   "owner_approval_phrases_hint": "可填写 1 至 8 条不重复的短语，每条长度为 1 至 32 个字符。匹配时忽略首尾空格和英文字母大小写，部分匹配或模糊匹配均不会触发批准。",
   "owner_approval_save_phrases": "保存短语",
-  "owner_approval_unconfirmed": "助手未能确认精确批准设置，请重新加载后再试。"
+  "owner_approval_unconfirmed": "助手未能确认精确批准设置，请重新加载后再试。",
+  "standing_memory": "每个对话都带上的记忆",
+  "standing_memory_hint": "Persona 在每个对话里带上多少记忆扩展的常驻记忆。",
+  "standing_memory_4kb": "4 KB（默认）",
+  "standing_memory_8kb": "8 KB",
+  "standing_memory_16kb": "16 KB",
+  "standing_memory_footer": "按记忆文字计算：4 KB 即 4096 字节，8 KB 即 8192 字节，16 KB 即 16384 字节，约合 1300、2700、5400 个汉字。超出时保留最重要的部分，其余不带。容量越大，每条消息占用越多。从下一条消息起生效。",
+  "standing_memory_unconfirmed": "中枢未确认新的容量，请重新加载后再试。",
+  "supervision_triage": "在早晚报里查看例行跟进",
+  "supervision_triage_hint": "信息筛选模型只在例行动态需要尽快处理时唤醒督办者。其余动态会列入早晚报。",
+  "supervision_triage_unconfirmed": "中枢未确认这项设置，请重新加载后再试。"
 }

@@ -249,6 +249,10 @@ type SecretProviderItem = wire.SecretProviderItem
 // (docs/extensions/repository-providers.md).
 type RepositoryProviderItem = wire.RepositoryProviderItem
 
+// TextLookupItem is a contribution to text_lookup: a dictionary the apps ask for a word the user taps
+// (docs/extensions/extensions.md "Looking up a word").
+type TextLookupItem = wire.TextLookupItem
+
 // RepositoryLinkLabel is what a repository provider calls one kind of its links (wire.RepositoryLinkKinds), "MR" for a
 // pull_request: it only relabels.
 type RepositoryLinkLabel = wire.RepositoryLinkLabel
@@ -264,6 +268,7 @@ var (
 		"inbox.changed":             true,
 		"agent.needs_you":           true,
 		"agent.finished":            true,
+		"agent.changed":             true,
 		"todo.changed":              true,
 		"todo.decision":             true,
 		"leader.changed":            true,
@@ -278,6 +283,7 @@ var (
 		"assistant.entries.changed": ScopeAssistantEntriesRead,
 		"kb.changed":                ScopeKBRead,
 		"kb.forgotten":              ScopeKBRead,
+		"agent.changed":             ScopeAgentsRead,
 		"todo.changed":              ScopeTodosRead,
 		"todo.decision":             ScopeTodosRead,
 		"leader.changed":            ScopeLeadersRead,
