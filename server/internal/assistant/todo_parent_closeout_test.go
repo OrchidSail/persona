@@ -51,6 +51,22 @@ func TestGoldenParentCloseoutWakeLanguages(t *testing.T) {
 			t.Fatalf("%s personal wake missing child details:\n%s", locale, personal)
 		}
 		golden(t, "parent_closeout_wake.personal."+locale, personal)
+
+		concern := prompts.RenderParentCloseoutWake(prompts.ParentCloseoutWake{
+			Language: answerLanguage(locale),
+			Concern:  true,
+			Children: children,
+			Notes:    "Owner asked whether API + UI rollout is live",
+		})
+		for _, want := range []string{"todo_child_1", "todo_child_2", "pull/101", "pull/102", "concern_report"} {
+			if !strings.Contains(concern, want) {
+				t.Fatalf("%s concern wake missing %q:\n%s", locale, want, concern)
+			}
+		}
+		if strings.Contains(concern, "todo_complete") {
+			t.Fatalf("%s concern wake must never mention todo_complete:\n%s", locale, concern)
+		}
+		golden(t, "parent_closeout_wake.concern."+locale, concern)
 	}
 }
 
@@ -336,4 +352,187 @@ func TestParentCloseoutIdempotentAcrossSweepsAndRestart(t *testing.T) {
 	if _, ok := markers[parent.ID]; ok {
 		t.Fatalf("closed parent marker was not pruned: %+v", markers)
 	}
+}
+
+func createOpenConcern(t *testing.T, s *Service, origin, title, notes string) Todo {
+	t.Helper()
+	now := time.Now().UTC()
+	row := db.TodoRow{
+		ID:        "todo_" + randomHex(8),
+		Title:     title,
+		Notes:     notes,
+		Origin:    origin,
+		Kind:      db.KindConcern,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	got, err := s.insertTodo(context.Background(), row)
+	if err != nil {
+		t.Fatalf("insertTodo concern: %v", err)
+	}
+	return got
+}
+
+func TestConcernParentCloseoutWake(t *testing.T) {
+	t.Run("wakes main with concern_report guidance, never auto-closes, idempotent across sweeps/restart, re-triggers on reopen", func(t *testing.T) {
+		st := &memStore{}
+		s1, f1 := newTodoReadyService(t, st)
+		s1.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
+		ctx := context.Background()
+
+		// Configure a leader and a background supervisor to prove concerns always route to main.
+		cfg := s1.settings(ctx)
+		cfg.Leaders = []string{"lead1"}
+		cfg.BackgroundSupervisor = "bg1"
+		cfg.BackgroundSupervisorMachineID = cfg.MachineID
+		if err := st.PutSetting(ctx, settingsKey, cfg); err != nil {
+			t.Fatal(err)
+		}
+
+		concern := createOpenConcern(t, s1, "conv1", "Is auth refresh rolled out?", "Check API and client rollout")
+		c1 := createRequestAndPiece(t, s1, "lead1", "Backend token refresh", "", concern.ID, nil)
+		c2 := createRequestAndPiece(t, s1, "lead1", "Client retry wiring", "", concern.ID, nil)
+		const pr1 = "https://github.com/example/app/pull/301"
+		const pr2 = "https://github.com/example/app/pull/302"
+		s1.setTaskStage(ctx, c1.ID, "merge", pr1)
+		s1.setTaskStage(ctx, c2.ID, "merge", pr2)
+		if err := s1.applyPRStatus(ctx, todoNow(s1, c1.ID), TodoPRStatus{URL: pr1, State: "merged", CheckedAt: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s1.applyPRStatus(ctx, todoNow(s1, c2.ID), TodoPRStatus{URL: pr2, State: "merged", CheckedAt: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+
+		// Completing only child 1 must NOT wake the concern.
+		if _, err := s1.editTodo(ctx, c1.ID, dbTodoDoneEdit(true)); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := pendingParentCloseout(s1, concern.ID); ok {
+			t.Fatal("partial completion woke the concern prematurely")
+		}
+
+		// Completing child 2 queues one sigParentCloseout routed to main (never leader or background supervisor).
+		if _, err := s1.editTodo(ctx, c2.ID, dbTodoDoneEdit(true)); err != nil {
+			t.Fatal(err)
+		}
+		g, ok := pendingParentCloseout(s1, concern.ID)
+		if !ok {
+			t.Fatal("completing last part_of child did not queue sigParentCloseout for concern")
+		}
+		if g.To != "conv1" {
+			t.Fatalf("concern wake target = %q, want main conv1", g.To)
+		}
+
+		// Concern itself must never be auto-closed.
+		if got := todoNow(s1, concern.ID); got.DoneAt != nil {
+			t.Fatal("concern was unexpectedly auto-closed")
+		}
+
+		sendPendingPRConflicts(s1)
+		if bg := sendsToConversation(f1, "bg1"); len(bg) != 0 {
+			t.Fatalf("background supervisor unexpectedly received concern wake: %q", bg)
+		}
+		if lead := sendsToConversation(f1, "lead1"); len(lead) != 0 {
+			t.Fatalf("leader unexpectedly received concern wake: %q", lead)
+		}
+		notices := sendsToConversation(f1, "conv1")
+		if len(notices) != 1 {
+			t.Fatalf("main received %d concern wakes, want 1: %q", len(notices), notices)
+		}
+		for _, want := range []string{"signal=" + sigParentCloseout, concern.ID, c1.Title, c2.Title, pr1, pr2, "concern_report"} {
+			if !strings.Contains(notices[0], want) {
+				t.Errorf("concern wake missing %q:\n%s", want, notices[0])
+			}
+		}
+		if strings.Contains(notices[0], "todo_complete") {
+			t.Errorf("concern wake must not instruct todo_complete:\n%s", notices[0])
+		}
+		if got := todoNow(s1, concern.ID); got.DoneAt != nil {
+			t.Fatal("concern was auto-closed during wake delivery")
+		}
+
+		// Repeated sweep on the same service must not duplicate.
+		s1.sweepParentCloseout(ctx)
+		sendPendingPRConflicts(s1)
+		if got := sendsToConversation(f1, "conv1"); len(got) != 1 {
+			t.Fatalf("repeated sweep duplicated concern wake: %d", len(got))
+		}
+
+		// Restarted service sharing the same store must not duplicate for the same child set.
+		s2, f2 := newTodoReadyService(t, st)
+		s2.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
+		concernCopy, c1Copy, c2Copy := todoNow(s1, concern.ID), todoNow(s1, c1.ID), todoNow(s1, c2.ID)
+		s2.todos.mu.Lock()
+		s2.todos.loaded = true
+		s2.todos.todos = map[string]*Todo{
+			concern.ID: &concernCopy,
+			c1.ID:      &c1Copy,
+			c2.ID:      &c2Copy,
+		}
+		s2.todos.mu.Unlock()
+		s2.sweepParentCloseout(ctx)
+		sendPendingPRConflicts(s2)
+		if got := sendsToConversation(f2, "conv1"); len(got) != 0 {
+			t.Fatalf("restarted service duplicated concern wake: %q", got)
+		}
+
+		// Simulate closing and reopening the concern (new reopen generation): sweep wakes once again.
+		closedAt := time.Now().UTC()
+		s2.todos.mu.Lock()
+		s2.todos.todos[concern.ID].DoneAt = &closedAt
+		s2.todos.todos[concern.ID].DoneBy = db.DoneByReported
+		s2.todos.mu.Unlock()
+		if _, err := s2.editTodo(ctx, concern.ID, dbTodoDoneEdit(false)); err != nil {
+			t.Fatalf("reopen concern: %v", err)
+		}
+		s2.sweepParentCloseout(ctx)
+		sendPendingPRConflicts(s2)
+		if got := sendsToConversation(f2, "conv1"); len(got) != 1 || !strings.Contains(got[0], "concern_report") {
+			t.Fatalf("reopened concern did not trigger fresh wake: %q", got)
+		}
+		// Still idempotent after the post-reopen wake.
+		s2.sweepParentCloseout(ctx)
+		sendPendingPRConflicts(s2)
+		if got := sendsToConversation(f2, "conv1"); len(got) != 1 {
+			t.Fatalf("post-reopen sweep duplicated concern wake: %d", len(got))
+		}
+	})
+
+	t.Run("cancelled, failed-start, or active-agent conditions do not trigger concern wake", func(t *testing.T) {
+		for _, mode := range []string{"cancelled_child", "failed_start_child", "active_agent"} {
+			t.Run(mode, func(t *testing.T) {
+				s, _ := newTodoReadyService(t, &memStore{})
+				s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
+				ctx := context.Background()
+
+				concern := createOpenConcern(t, s, "conv1", "Concern guard check", "")
+				child := createRequestAndPiece(t, s, "conv1", "Child task", "", concern.ID, nil)
+				switch mode {
+				case "cancelled_child":
+					doneAt := time.Now().UTC()
+					s.todos.mu.Lock()
+					s.todos.todos[child.ID].DoneAt = &doneAt
+					s.todos.todos[child.ID].DoneBy = db.DoneByCancelled
+					s.todos.mu.Unlock()
+				case "failed_start_child":
+					doneAt := time.Now().UTC()
+					s.todos.mu.Lock()
+					s.todos.todos[child.ID].DoneAt = &doneAt
+					s.todos.todos[child.ID].StartError = "launch failed"
+					s.todos.mu.Unlock()
+				case "active_agent":
+					s.todos.mu.Lock()
+					s.todos.todos[concern.ID].Agents = []TodoAgent{{MachineID: "box", SessionID: "s-active", LinkedAt: time.Now()}}
+					s.todos.mu.Unlock()
+					if _, err := s.editTodo(ctx, child.ID, dbTodoDoneEdit(true)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				s.sweepParentCloseout(ctx)
+				if _, ok := pendingParentCloseout(s, concern.ID); ok {
+					t.Fatalf("%s unexpectedly queued sigParentCloseout for concern", mode)
+				}
+			})
+		}
+	})
 }

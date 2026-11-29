@@ -7,7 +7,8 @@ type PRMergedWake struct {
 	PRURL    string
 	OtherPRs []string
 	// Parked: the reason the task is parked for, when it still is (its park waits on something other than these PRs).
-	Parked string
+	Parked  string
+	Concern bool
 }
 
 // RenderPRMergedWake renders the localized PR-merge closeout wake text.
@@ -25,6 +26,7 @@ type ParentCloseoutChild struct {
 type ParentCloseoutWake struct {
 	Language string
 	Personal bool
+	Concern  bool
 	Children []ParentCloseoutChild
 	Notes    string
 }

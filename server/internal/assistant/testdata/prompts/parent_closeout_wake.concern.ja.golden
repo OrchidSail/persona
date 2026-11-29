@@ -1,0 +1,7 @@
+配下の part_of 子 To-Do 2 件がすべて完了しました。
+   完了した子 To-Do：
+   - 「Implement API」（todo_child_1；PR：https://github.com/example/app/pull/101）
+   - 「Add UI tests」（todo_child_2；PR：https://github.com/example/app/pull/102）
+   関心事のメモ：
+   Owner asked whether API + UI rollout is live
+   関心事の確認方針：これは未解決の関心事（kind=concern）であり自動クローズされません。完了した子タスクと交付 PR の実際の効果をオーナーの元の要望に照らして独立して確認してください。要望が満たされていれば、返信でオーナーに結果を報告し、同じターンで concern_report を呼んで関心事を閉じてください。デプロイ・検証や追加対応が残っている場合は開いたまま継続してください。

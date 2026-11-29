@@ -81,7 +81,7 @@ func (s *Service) childDeliveryPRs(ctx context.Context, child Todo) ([]string, e
 // A non-nil error indicates a transient repository-store read failure while collecting child delivery PRs.
 func (s *Service) checkParentCloseoutReady(ctx context.Context, parent Todo) ([]Todo, []prompts.ParentCloseoutChild, bool, error) {
 	if parent.DoneAt != nil || parent.Cancelled() || parent.StartError != "" ||
-		parent.isConcern() || isAskTodo(parent.ID) || isOutsideDecisionTodo(parent.ID) {
+		isAskTodo(parent.ID) || isOutsideDecisionTodo(parent.ID) {
 		return nil, nil, false, nil
 	}
 	if todoHasActiveAgent(parent) {
@@ -130,6 +130,10 @@ func (s *Service) checkParentCloseoutReady(ctx context.Context, parent Todo) ([]
 // parentCloseoutSupervisor resolves the owning conversation (Main chat or Leader, never the background supervisor)
 // for parent's closeout wake. A parent owned by a task leader agent returns "" so leaderRoute delivers to that agent.
 func (s *Service) parentCloseoutSupervisor(ctx context.Context, cfg Settings, parent Todo, children []Todo) string {
+	// Concerns belong to the main conversation: only main can report and close them via concern_report.
+	if parent.isConcern() {
+		return cfg.Main
+	}
 	isLiveConversation := func(id string) bool {
 		if id == "" || id == cfg.Main || id == cfg.BackgroundSupervisor || s.isLeaderRef(id) {
 			return false
@@ -237,8 +241,8 @@ func (s *Service) parentCloseoutTold(ctx context.Context, list []superviseSignal
 	}
 	b := &s.todos
 	b.parentCloseoutMu.Lock()
-	defer b.parentCloseoutMu.Unlock()
 	if err := s.loadParentCloseoutWakesLocked(ctx); err != nil {
+		b.parentCloseoutMu.Unlock()
 		s.logf("parent_closeout: load wake markers: %v", err)
 		return
 	}
@@ -255,16 +259,53 @@ func (s *Service) parentCloseoutTold(ctx context.Context, list []superviseSignal
 		next[g.Todo] = parentCloseoutWakeMarker{Key: g.Key, Target: g.To, At: now}
 		changed = true
 	}
-	if !changed {
-		return
+	if changed {
+		if st := s.store(); st != nil {
+			if err := st.PutSetting(ctx, parentCloseoutWakesKey, next); err != nil {
+				b.parentCloseoutMu.Unlock()
+				s.logf("parent_closeout: persist wake markers: %v", err)
+				return
+			}
+		}
+		b.parentCloseoutWakes = next
 	}
-	if st := s.store(); st != nil {
-		if err := st.PutSetting(ctx, parentCloseoutWakesKey, next); err != nil {
-			s.logf("parent_closeout: persist wake markers: %v", err)
-			return
+	b.parentCloseoutMu.Unlock()
+
+	// For concerns, record any already-merged directly bound delivery PRs as covered by this same ready wake so
+	// pr_merge_wake does not emit a duplicate wake for the same state.
+	var coveredPRs []superviseSignal
+	for _, g := range wakes {
+		t, ok := s.todoNow(g.Todo)
+		if !ok || !t.isConcern() {
+			continue
+		}
+		delivery, err := s.todoDeliveryPRs(ctx, t)
+		if err != nil {
+			continue
+		}
+		for _, u := range delivery {
+			if f, ok := todoObservedPRState(t, u); ok && strings.EqualFold(f.State, "merged") {
+				coveredPRs = append(coveredPRs, superviseSignal{
+					Todo:  t.ID,
+					Kind:  sigPRMerged,
+					PRURL: u,
+					Key:   prMergeSignalKey(u),
+				})
+			}
 		}
 	}
-	b.parentCloseoutWakes = next
+	if len(coveredPRs) > 0 {
+		s.prMergeWakeTold(ctx, coveredPRs)
+	}
+}
+
+// hasPendingParentCloseoutSignal reports whether a sigParentCloseout wake is already queued for todoID.
+func (s *Service) hasPendingParentCloseoutSignal(todoID string) bool {
+	b := &s.supervise
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	_, ok := b.pending[(superviseSignal{Todo: todoID, Kind: sigParentCloseout}).id()]
+	return ok
 }
 
 // pruneParentCloseoutWakes removes wake markers for closed or deleted parents.
@@ -450,6 +491,7 @@ func (s *Service) parentCloseoutDigestEntry(ctx context.Context, g superviseSign
 	wakeText := prompts.RenderParentCloseoutWake(prompts.ParentCloseoutWake{
 		Language: lang,
 		Personal: isPlainPersonalTodo(t),
+		Concern:  t.isConcern(),
 		Children: promptChildren,
 		Notes:    clip(strings.TrimSpace(t.Notes), 1000),
 	})

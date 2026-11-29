@@ -349,8 +349,10 @@ func (s *Service) digestConversation(ctx context.Context, cfg Settings, g superv
 		return "" // retain the assigned lead's work until it can receive policy; never route it to main
 	}
 	runtimeOrigin := false
+	isConcern := false
 	if t, ok := s.todoNow(g.Todo); ok {
 		runtimeOrigin = s.runtimeWithoutSupervisionPolicy(ctx, cfg.MachineID, t.Origin)
+		isConcern = t.isConcern()
 	}
 	if to == cfg.Main && !runtimeOrigin {
 		return to
@@ -358,7 +360,7 @@ func (s *Service) digestConversation(ctx context.Context, cfg Settings, g superv
 	if to != cfg.Main && !s.runtimeWithoutSupervisionPolicy(ctx, cfg.MachineID, to) {
 		return to
 	}
-	if g.Kind == sigFailed || g.Kind == sigTodoReady || g.Kind == sigParentCloseout || g.todoV2Wake() {
+	if g.Kind == sigFailed || g.Kind == sigTodoReady || g.Kind == sigParentCloseout || (g.Kind == sigPRMerged && isConcern) || g.todoV2Wake() {
 		return cfg.Main // the background supervisor has no start remedies and does not receive these task wakes
 	}
 	own := s.runtimeSupervisorFallback(ctx, cfg)

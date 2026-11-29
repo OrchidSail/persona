@@ -1,0 +1,7 @@
+All 2 part_of child to-dos are now done.
+   Completed children:
+   - "Implement API" (todo_child_1; PRs: https://github.com/example/app/pull/101)
+   - "Add UI tests" (todo_child_2; PRs: https://github.com/example/app/pull/102)
+   Concern notes:
+   Owner asked whether API + UI rollout is live
+   Concern review rule: this is an open concern (kind=concern) and is never auto-closed. Independently verify the completed child tasks and their delivery PRs/real-world effect against the owner's original request. If the owner's concern is satisfied, report the outcome to the owner in your reply and call concern_report in the same turn to close the concern. If follow-up work, deployment, or verification gaps remain, keep the concern open and continue advancing it.

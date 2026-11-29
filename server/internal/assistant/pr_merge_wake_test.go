@@ -41,6 +41,32 @@ func TestGoldenPRMergedWakeLanguages(t *testing.T) {
 			t.Fatalf("%s multi PR wake lost PR URLs: %s", locale, multi)
 		}
 		golden(t, "pr_merged_wake.multi."+locale, multi)
+
+		concernSingle := prompts.RenderPRMergedWake(prompts.PRMergedWake{
+			Language: answerLanguage(locale),
+			PRURL:    pr1,
+			Concern:  true,
+		})
+		if !strings.Contains(concernSingle, pr1) || !strings.Contains(concernSingle, "concern_report") {
+			t.Fatalf("%s concern single PR wake lost key guidance: %s", locale, concernSingle)
+		}
+		for _, forbidden := range []string{"task_review", "todo_complete", "done_when"} {
+			if strings.Contains(concernSingle, forbidden) {
+				t.Fatalf("%s concern PR wake must not mention %q: %s", locale, forbidden, concernSingle)
+			}
+		}
+		golden(t, "pr_merged_wake.concern."+locale, concernSingle)
+
+		concernMulti := prompts.RenderPRMergedWake(prompts.PRMergedWake{
+			Language: answerLanguage(locale),
+			PRURL:    pr1,
+			OtherPRs: []string{pr2},
+			Concern:  true,
+		})
+		if !strings.Contains(concernMulti, pr1) || !strings.Contains(concernMulti, pr2) || !strings.Contains(concernMulti, "concern_report") {
+			t.Fatalf("%s concern multi PR wake lost PR URLs or concern_report: %s", locale, concernMulti)
+		}
+		golden(t, "pr_merged_wake.concern_multi."+locale, concernMulti)
 	}
 }
 
@@ -340,4 +366,234 @@ func TestPRMergedWakeIdempotentAcrossSweepsAndRestart(t *testing.T) {
 	if _, ok := markers[prMergeWakeMarkerKey(task.ID, prURL)]; ok {
 		t.Fatalf("closed task marker was not pruned: %+v", markers)
 	}
+}
+
+func TestConcernDirectPRMergedWake(t *testing.T) {
+	t.Run("follows linked delivery PRs, wakes main with concern_report, never auto-closes, idempotent across sweeps and restart", func(t *testing.T) {
+		st := &todoReadyRepoStore{memStore: &memStore{}}
+		s1, f1 := newTodoReadyService(t, st)
+		s1.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
+		ctx := context.Background()
+		now := time.Now()
+
+		// Configure background supervisor to ensure concern wakes never route there.
+		cfg := s1.settings(ctx)
+		cfg.BackgroundSupervisor = "bg1"
+		cfg.BackgroundSupervisorMachineID = cfg.MachineID
+		if err := st.PutSetting(ctx, settingsKey, cfg); err != nil {
+			t.Fatal(err)
+		}
+
+		concern := createOpenConcern(t, s1, "conv1", "Fix login crash on Android", "Wait for delivery PRs to merge")
+		const pr1 = "https://github.com/example/app/pull/401"
+		const pr2 = "https://github.com/example/app/pull/402"
+		const refPR = "https://github.com/example/app/pull/499"
+		st.setRepo(concern.ID, repository.TaskSet{
+			TodoID: concern.ID,
+			Repositories: []repository.TaskRepository{{
+				Links: []repository.TaskLink{
+					{Kind: "pull_request", CanonicalURL: pr1, Role: repository.LinkRoleDelivery},
+					{Kind: "pull_request", CanonicalURL: pr2, Role: repository.LinkRoleDelivery},
+					{Kind: "pull_request", CanonicalURL: refPR, Role: repository.LinkRoleReference},
+				},
+			}},
+		})
+
+		forge := &prsForge{byNumber: map[int]TodoPRStatus{
+			401: {State: "open", HeadOID: "h401"},
+			402: {State: "open", HeadOID: "h402"},
+		}}
+		s1.deploy.forge = forge
+		s1.sweepPRStatuses(ctx, now)
+		if _, ok := pendingPRMerged(s1, concern.ID, pr1); ok {
+			t.Fatal("open PR prematurely queued pr_merged wake for concern")
+		}
+
+		// Merging only pr1 while pr2 is still open must NOT wake.
+		forge.byNumber[401] = TodoPRStatus{State: "merged", HeadOID: "h401"}
+		s1.sweepPRStatuses(ctx, now.Add(deployRecheck))
+		if _, ok := pendingPRMerged(s1, concern.ID, pr1); ok {
+			t.Fatal("woke concern when second delivery PR was still open")
+		}
+
+		// Merging pr2 completes all bound delivery PRs -> wakes main once with both PRs and concern_report.
+		forge.byNumber[402] = TodoPRStatus{State: "merged", HeadOID: "h402"}
+		s1.sweepPRStatuses(ctx, now.Add(2*deployRecheck))
+		g, ok := pendingPRMerged(s1, concern.ID, pr2)
+		if !ok {
+			t.Fatal("merging last delivery PR did not queue sigPRMerged for concern")
+		}
+		if g.To != "conv1" {
+			t.Fatalf("concern pr_merged target = %q, want conv1", g.To)
+		}
+		if got := todoNow(s1, concern.ID); got.DoneAt != nil {
+			t.Fatal("concern was unexpectedly auto-closed on PR merge")
+		}
+
+		sendPendingPRConflicts(s1)
+		if bg := sendsToConversation(f1, "bg1"); len(bg) != 0 {
+			t.Fatalf("background supervisor unexpectedly received concern pr_merged wake: %q", bg)
+		}
+		notices := sendsToConversation(f1, "conv1")
+		if len(notices) != 1 {
+			t.Fatalf("main received %d concern pr_merged wakes, want 1: %q", len(notices), notices)
+		}
+		for _, want := range []string{"signal=" + sigPRMerged, pr1, pr2, "concern_report"} {
+			if !strings.Contains(notices[0], want) {
+				t.Errorf("concern pr_merged wake missing %q:\n%s", want, notices[0])
+			}
+		}
+		for _, forbidden := range []string{"task_review", "todo_complete"} {
+			if strings.Contains(notices[0], forbidden) {
+				t.Errorf("concern pr_merged wake must not contain %q:\n%s", forbidden, notices[0])
+			}
+		}
+		if got := todoNow(s1, concern.ID); got.DoneAt != nil {
+			t.Fatal("concern was auto-closed during pr_merged delivery")
+		}
+
+		// Repeated sweep on the same service must not duplicate.
+		s1.sweepPRStatuses(ctx, now.Add(4*deployRecheck))
+		sendPendingPRConflicts(s1)
+		if got := sendsToConversation(f1, "conv1"); len(got) != 1 {
+			t.Fatalf("repeated sweep duplicated concern pr_merged wake: %d", len(got))
+		}
+
+		// Restarted service sharing the same persisted store must not duplicate.
+		s2, f2 := newTodoReadyService(t, st)
+		s2.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
+		reloaded := todoNow(s1, concern.ID)
+		s2.todos.mu.Lock()
+		s2.todos.loaded = true
+		s2.todos.todos = map[string]*Todo{concern.ID: &reloaded}
+		s2.todos.mu.Unlock()
+		s2.deploy.forge = forge
+		s2.sweepPRStatuses(ctx, now.Add(5*deployRecheck))
+		sendPendingPRConflicts(s2)
+		if got := sendsToConversation(f2, "conv1"); len(got) != 0 {
+			t.Fatalf("restarted service duplicated concern pr_merged wake: %q", got)
+		}
+	})
+
+	t.Run("closed-unmerged sibling delivery PR does not wake concern", func(t *testing.T) {
+		st := &todoReadyRepoStore{memStore: &memStore{}}
+		s, _ := newTodoReadyService(t, st)
+		s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
+		ctx := context.Background()
+		now := time.Now()
+
+		concern := createOpenConcern(t, s, "conv1", "Both delivery PRs must merge", "")
+		const pr1 = "https://github.com/example/app/pull/405"
+		const pr2 = "https://github.com/example/app/pull/406"
+		st.setRepo(concern.ID, repository.TaskSet{
+			TodoID: concern.ID,
+			Repositories: []repository.TaskRepository{{
+				Links: []repository.TaskLink{
+					{Kind: "pull_request", CanonicalURL: pr1, Role: repository.LinkRoleDelivery},
+					{Kind: "pull_request", CanonicalURL: pr2, Role: repository.LinkRoleDelivery},
+				},
+			}},
+		})
+		forge := &prsForge{byNumber: map[int]TodoPRStatus{
+			405: {State: "open", HeadOID: "h405"},
+			406: {State: "open", HeadOID: "h406"},
+		}}
+		s.deploy.forge = forge
+		s.sweepPRStatuses(ctx, now)
+
+		forge.byNumber[405] = TodoPRStatus{State: "merged", HeadOID: "h405"}
+		forge.byNumber[406] = TodoPRStatus{State: "closed", HeadOID: "h406"}
+		s.sweepPRStatuses(ctx, now.Add(deployRecheck))
+		if _, ok := pendingPRMerged(s, concern.ID, pr1); ok {
+			t.Fatal("concern woke when sibling delivery PR closed unmerged")
+		}
+	})
+
+	t.Run("unfinished part_of child blocks PR wake and avoids duplicate wake when child later completes", func(t *testing.T) {
+		st := &todoReadyRepoStore{memStore: &memStore{}}
+		s, f := newTodoReadyService(t, st)
+		s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
+		ctx := context.Background()
+		now := time.Now()
+
+		concern := createOpenConcern(t, s, "conv1", "Ship end-to-end fix", "")
+		child := createRequestAndPiece(t, s, "conv1", "Follow-up deploy verification", "", concern.ID, nil)
+		const pr1 = "https://github.com/example/app/pull/411"
+		st.setRepo(concern.ID, repository.TaskSet{
+			TodoID: concern.ID,
+			Repositories: []repository.TaskRepository{{
+				Links: []repository.TaskLink{{Kind: "pull_request", CanonicalURL: pr1, Role: repository.LinkRoleDelivery}},
+			}},
+		})
+		forge := &prsForge{byNumber: map[int]TodoPRStatus{
+			411: {State: "open", HeadOID: "h411"},
+		}}
+		s.deploy.forge = forge
+		s.sweepPRStatuses(ctx, now)
+
+		// Direct delivery PR merges while part_of child is still open -> must NOT wake via Path B.
+		forge.byNumber[411] = TodoPRStatus{State: "merged", HeadOID: "h411"}
+		s.sweepPRStatuses(ctx, now.Add(deployRecheck))
+		if _, ok := pendingPRMerged(s, concern.ID, pr1); ok {
+			t.Fatal("concern woke on PR merge while part_of child was still open")
+		}
+
+		// Child now completes -> Path A wakes main once and marks the already-merged PR as covered.
+		if _, err := s.editTodo(ctx, child.ID, dbTodoDoneEdit(true)); err != nil {
+			t.Fatal(err)
+		}
+		sendPendingPRConflicts(s)
+		notices := sendsToConversation(f, "conv1")
+		if len(notices) != 1 || !strings.Contains(notices[0], "signal="+sigParentCloseout) {
+			t.Fatalf("expected 1 parent_closeout wake after child finished, got %q", notices)
+		}
+
+		// Subsequent PR sweep must NOT emit a duplicate pr_merged wake for the same already-merged PR.
+		s.sweepPRStatuses(ctx, now.Add(2*deployRecheck))
+		sendPendingPRConflicts(s)
+		if got := sendsToConversation(f, "conv1"); len(got) != 1 {
+			t.Fatalf("PR sweep emitted duplicate wake after parent_closeout already woke concern: %q", got)
+		}
+	})
+
+	t.Run("child completes first while PR still open, then later PR merge wakes main", func(t *testing.T) {
+		st := &todoReadyRepoStore{memStore: &memStore{}}
+		s, f := newTodoReadyService(t, st)
+		s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
+		ctx := context.Background()
+		now := time.Now()
+
+		concern := createOpenConcern(t, s, "conv1", "Track PR after child done", "")
+		child := createRequestAndPiece(t, s, "conv1", "Prep work", "", concern.ID, nil)
+		const pr1 = "https://github.com/example/app/pull/412"
+		st.setRepo(concern.ID, repository.TaskSet{
+			TodoID: concern.ID,
+			Repositories: []repository.TaskRepository{{
+				Links: []repository.TaskLink{{Kind: "pull_request", CanonicalURL: pr1, Role: repository.LinkRoleDelivery}},
+			}},
+		})
+		forge := &prsForge{byNumber: map[int]TodoPRStatus{
+			412: {State: "open", HeadOID: "h412"},
+		}}
+		s.deploy.forge = forge
+		s.sweepPRStatuses(ctx, now)
+
+		// Child completes first -> Path A wakes main while pr1 is still open.
+		if _, err := s.editTodo(ctx, child.ID, dbTodoDoneEdit(true)); err != nil {
+			t.Fatal(err)
+		}
+		sendPendingPRConflicts(s)
+		if got := sendsToConversation(f, "conv1"); len(got) != 1 || !strings.Contains(got[0], "signal="+sigParentCloseout) {
+			t.Fatalf("expected 1 parent_closeout wake, got %q", got)
+		}
+
+		// Later pr1 transitions open -> merged -> Path B wakes main for the newly merged PR.
+		forge.byNumber[412] = TodoPRStatus{State: "merged", HeadOID: "h412"}
+		s.sweepPRStatuses(ctx, now.Add(deployRecheck))
+		sendPendingPRConflicts(s)
+		notices := sendsToConversation(f, "conv1")
+		if len(notices) != 2 || !strings.Contains(notices[1], "signal="+sigPRMerged) || !strings.Contains(notices[1], "concern_report") {
+			t.Fatalf("expected second pr_merged wake after later PR merge, got %q", notices)
+		}
+	})
 }

@@ -1,0 +1,7 @@
+全部 2 个 part_of 子待办均已完成。
+   已完成子待办：
+   - 「Implement API」（todo_child_1；PR：https://github.com/example/app/pull/101）
+   - 「Add UI tests」（todo_child_2；PR：https://github.com/example/app/pull/102）
+   关注点备注：
+   Owner asked whether API + UI rollout is live
+   关注点复核指引：这是开放中的关注点（kind=concern），系统绝不会自动关闭。请独立核验已完成子任务及其交付 PR 的实际效果是否已满足用户原诉求；若已满足，请在回复中向用户汇报结果并在同一轮调用 concern_report 关闭该关注点；若仍有待办、部署或验证缺口，请保持关注点开放并继续推进。
