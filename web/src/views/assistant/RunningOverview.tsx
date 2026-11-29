@@ -81,7 +81,7 @@ function StepRow({ step }: { step: OverviewStep }) {
           {step.title}
         </div>
         {step.statusText && (
-          <div data-overview-step-status className="truncate text-[11px] text-ink-2" title={step.statusText}>
+          <div data-overview-step-status className="truncate text-submeta text-ink-2" title={step.statusText}>
             {step.statusText}
           </div>
         )}
@@ -92,7 +92,7 @@ function StepRow({ step }: { step: OverviewStep }) {
           data-overview-open-agent={`${step.agent.machineId}/${step.agent.sessionId}`}
           aria-label={t("assistant-tasks.overview_open_agent_label", { title: step.title })}
           onClick={() => openAgent(step.agent!.machineId, step.agent!.sessionId)}
-          className="inline-flex shrink-0 items-center gap-1 rounded-chip bg-field px-2 py-1 text-[11px] font-medium text-ink-2 hover:bg-hover hover:text-ink"
+          className="inline-flex shrink-0 items-center gap-1 rounded-chip bg-field px-2 py-1 text-submeta font-medium text-ink-2 hover:bg-hover hover:text-ink"
         >
           <Icon name="agent" size={12} />
           <span>{t("assistant-tasks.overview_open_agent")}</span>
@@ -290,7 +290,7 @@ export function RunningOverviewList({
       )}
       {overview.standaloneAgents.length > 0 && (
         <div data-overview-standalone-agents className="divide-y divide-line">
-          <div className="px-3 py-1.5 text-[11px] font-medium text-ink-3">
+          <div className="px-3 py-1.5 text-submeta font-medium text-ink-3">
             {t("assistant-tasks.overview_standalone_agents")}
           </div>
           {overview.standaloneAgents.map((item) => (
