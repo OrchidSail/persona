@@ -142,11 +142,13 @@ class PhoneControlAccessibilityService : AccessibilityService() {
 
     override fun onUnbind(intent: Intent?): Boolean {
         val _ = _instance.compareAndSet(this, null)
+        PrivacySafePauseStore.onAccessibilityServiceDisconnected()
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
         val _ = _instance.compareAndSet(this, null)
+        PrivacySafePauseStore.onAccessibilityServiceDisconnected()
         super.onDestroy()
     }
 

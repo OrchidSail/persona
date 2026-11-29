@@ -228,4 +228,11 @@
     <string name="phonetools_control_safe_pause_detail_paused">ユーザー補助とオーバーレイは一時停止中です。システム設定から手動で復元できます。</string>
     <string name="phonetools_control_safe_pause_action_pause">安全一時停止</string>
     <string name="phonetools_control_safe_pause_action_restore">復元</string>
+
+    <string name="phonetools_control_safe_pause_adb_toggle_title">一時停止時にワイヤレスデバッグもオフにする</string>
+    <string name="phonetools_control_safe_pause_adb_toggle_subtitle">安全一時停止時にワイヤレスデバッグをオフにします。復元時に自動で再有効化されることはありません。</string>
+    <string name="phonetools_control_safe_pause_adb_hint_disabled">今回の安全一時停止でワイヤレスデバッグをオフにしました。銀行アプリ利用後、必要に応じて開発者向けオプションから手動で再度オンにしてください。</string>
+    <string name="phonetools_control_safe_pause_adb_hint_manual">ワイヤレスデバッグを自動でオフにできませんでした。開発者向けオプションから手動でオフにしてください。</string>
+    <string name="phonetools_control_safe_pause_adb_hint_dev_options">ワイヤレスデバッグの確認や手動切り替えは開発者向けオプションから行えます。</string>
+    <string name="phonetools_control_safe_pause_action_dev_options">開発者向けオプション</string>
 </resources>

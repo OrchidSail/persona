@@ -34,4 +34,10 @@
     <string name="settings_safe_pause_action_pause">今すぐ安全一時停止（ユーザー補助とオーバーレイをオフ）</string>
     <string name="settings_safe_pause_action_restore">システムのユーザー補助設定を開いて復元</string>
     <string name="settings_safe_pause_tile_tip">ヒント：クイック設定パネルに「安全一時停止」タイルを追加すると、どこからでもワンタップで操作できます。</string>
+
+    <string name="settings_safe_pause_adb_toggle_title">一時停止時にワイヤレスデバッグもオフにする</string>
+    <string name="settings_safe_pause_adb_toggle_subtitle">安全一時停止時にワイヤレスデバッグをオフにします。復元時に自動で再有効化されることはありません。</string>
+    <string name="settings_safe_pause_adb_hint_disabled">今回の安全一時停止でワイヤレスデバッグをオフにしました。銀行アプリ利用後、必要に応じて開発者向けオプションから手動で再度オンにしてください。</string>
+    <string name="settings_safe_pause_adb_hint_manual">ワイヤレスデバッグを自動でオフにできませんでした。開発者向けオプションから手動でオフにしてください。</string>
+    <string name="settings_safe_pause_action_dev_options">開発者向けオプション</string>
 </resources>

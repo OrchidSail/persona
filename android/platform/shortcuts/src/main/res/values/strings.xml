@@ -86,4 +86,11 @@
     <string name="shortcuts_safe_pause_subtitle_paused">Accessibility off · Tap to restore</string>
     <string name="shortcuts_safe_pause_subtitle_off">Accessibility off · Tap to enable</string>
     <string name="shortcuts_safe_pause_description">Safe Pause: %1$s</string>
+
+    <string name="shortcuts_safe_pause_widget_label">Safe Pause</string>
+    <string name="shortcuts_safe_pause_widget_description">One-tap Banking Safe Pause widget: disables Persona accessibility, hides overlays, and optionally turns off wireless debugging.</string>
+    <string name="shortcuts_safe_pause_widget_subtitle_normal">Tap to pause</string>
+    <string name="shortcuts_safe_pause_widget_paused_title">Safe Paused</string>
+    <string name="shortcuts_safe_pause_widget_paused_subtitle">Tap to restore</string>
+    <string name="shortcuts_safe_pause_widget_off_subtitle">Tap to restore</string>
 </resources>

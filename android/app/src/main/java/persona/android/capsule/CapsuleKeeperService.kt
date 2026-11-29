@@ -63,6 +63,7 @@ class CapsuleKeeperService : AccessibilityService() {
         if (registered) { val _ = runCatching { unregisterReceiver(unlocked) }; registered = false }
         CapsuleKeeper.detach(this)
         CapsuleKeeper.connected(false)
+        PrivacySafePauseStore.onAccessibilityServiceDisconnected()
     }
 }
 

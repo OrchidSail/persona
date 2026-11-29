@@ -14,6 +14,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import persona.core.contracts.api.WirelessAdbPauseOutcome
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -98,5 +99,44 @@ class PrivacySafePauseStoreTest {
         val intent = PrivacySafePauseStore.accessibilitySettingsIntent()
         assertEquals(Settings.ACTION_ACCESSIBILITY_SETTINGS, intent.action)
         assertTrue((intent.flags and Intent.FLAG_ACTIVITY_NEW_TASK) != 0)
+    }
+
+    @Test
+    fun wirelessAdbToggleAndOutcomePersistAndClearOnResume() {
+        // Default toggle is true.
+        assertTrue(PrivacySafePauseStore.isDisableWirelessAdbEnabled(context))
+        assertTrue(PrivacySafePauseStore.disableWirelessAdb.value)
+
+        // Toggle off persists across initialize().
+        PrivacySafePauseStore.setDisableWirelessAdbEnabled(context, false)
+        PrivacySafePauseStore.initialize(context)
+        assertFalse(PrivacySafePauseStore.isDisableWirelessAdbEnabled(context))
+        assertFalse(PrivacySafePauseStore.disableWirelessAdb.value)
+
+        // Outcome persists while paused and clears when unpaused.
+        PrivacySafePauseStore.setPaused(context, paused = true, nowMillis = 999L)
+        PrivacySafePauseStore.setWirelessAdbOutcome(context, WirelessAdbPauseOutcome.DisabledViaLoopbackAdb)
+        PrivacySafePauseStore.initialize(context)
+        assertEquals(WirelessAdbPauseOutcome.DisabledViaLoopbackAdb, PrivacySafePauseStore.wirelessAdbOutcome(context))
+
+        PrivacySafePauseStore.setPaused(context, paused = false, nowMillis = 0L)
+        assertEquals(WirelessAdbPauseOutcome.NotAttempted, PrivacySafePauseStore.wirelessAdbOutcome(context))
+
+        val devIntent = PrivacySafePauseStore.developerOptionsIntent()
+        assertEquals(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS, devIntent.action)
+        assertTrue((devIntent.flags and Intent.FLAG_ACTIVITY_NEW_TASK) != 0)
+    }
+
+    @Test
+    fun onAccessibilityServiceDisconnectedNotifiesListeners() {
+        var notified = 0
+        val listener = { notified += 1 }
+        PrivacySafePauseStore.registerListener(listener)
+        try {
+            PrivacySafePauseStore.onAccessibilityServiceDisconnected()
+            assertEquals(1, notified)
+        } finally {
+            PrivacySafePauseStore.unregisterListener(listener)
+        }
     }
 }

@@ -229,4 +229,11 @@
     <string name="phonetools_control_safe_pause_detail_paused">Accessibility and overlays are paused. Tap to restore in system settings.</string>
     <string name="phonetools_control_safe_pause_action_pause">Safe Pause</string>
     <string name="phonetools_control_safe_pause_action_restore">Restore</string>
+
+    <string name="phonetools_control_safe_pause_adb_toggle_title">Also turn off wireless debugging on pause</string>
+    <string name="phonetools_control_safe_pause_adb_toggle_subtitle">Disables Android Wireless Debugging when pausing for banking. Never re-enabled automatically.</string>
+    <string name="phonetools_control_safe_pause_adb_hint_disabled">Wireless debugging was turned off by Safe Pause. Re-enable it manually in Developer Options after using banking apps.</string>
+    <string name="phonetools_control_safe_pause_adb_hint_manual">Wireless debugging could not be turned off automatically. Please turn it off manually in Developer Options.</string>
+    <string name="phonetools_control_safe_pause_adb_hint_dev_options">You can open Developer Options anytime to check or toggle wireless debugging manually.</string>
+    <string name="phonetools_control_safe_pause_action_dev_options">Developer Options</string>
 </resources>
