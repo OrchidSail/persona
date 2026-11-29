@@ -23,7 +23,6 @@ import persona.core.designsystem.JSectionHeader
 import persona.core.designsystem.Status
 import persona.core.designsystem.Tokens
 import persona.core.designsystem.icons.PersonaIcons
-import persona.core.designsystem.icons.PhIcons
 import persona.core.designsystem.rowPadding
 
 /**
@@ -81,7 +80,7 @@ internal fun SafePauseSettingsPage(
                 JRow(
                     title = stringResource(R.string.settings_safe_pause_service_capsule_keeper),
                     subtitle = stringResource(R.string.settings_safe_pause_service_capsule_keeper_subtitle),
-                    leadingIcon = PhIcons.PushPin,
+                    leadingIcon = PersonaIcons.backgroundMonitor,
                     value = stringResource(
                         if (status.capsuleKeeperAccessibilityEnabled) R.string.settings_safe_pause_service_on
                         else R.string.settings_safe_pause_service_off,

@@ -1262,11 +1262,11 @@ internal fun PersonaShell(session: ShellSession, openNavigation: MutableState<((
                 SettingsWithTools(if (shell.automation) null else tools, navigator) { ShellSettings(services, navigator, shell) }
             }
             entry<SettingsPageRoute> { route ->
-                if (route.page == SettingsPage.PhoneData && session.phone != null) PhoneToolsScreen(session.phone, navigator)
+                if (route.page == SettingsPage.PhoneData && session.phone != null) PhoneToolsScreen(session.phone, navigator, services.safePause)
                 else ShellSettings(services, navigator, shell, route.page.toInitialPage())
             }
             entry<PairingRoute> { ShellSettings(services, navigator, shell, "pair") }
-            entry<PhoneToolsRoute> { session.phone?.let { PhoneToolsScreen(it, navigator) }
+            entry<PhoneToolsRoute> { session.phone?.let { PhoneToolsScreen(it, navigator, services.safePause) }
                 ?: UnavailablePage(stringResource(R.string.app_unavailable_phone_tools), navigator) }
             session.terminal?.let { terminalEntries(navigator, it, { key -> sessions.firstOrNull { s -> s.key == key }?.displayTitle },
                 panes = shell.terminalPanes.takeIf { session.demo == null }, sessions = session.sessions,
@@ -1566,11 +1566,11 @@ internal fun PersonaShell(session: ShellSession, openNavigation: MutableState<((
                   val settingsEntries = entryProvider<NavKey> {
                       entry<SettingsRoute> { ShellSettings(services, settingsNavigator, shell, onClose = { settingsOpened = false }) }
                       entry<SettingsPageRoute> { route ->
-                          if (route.page == SettingsPage.PhoneData && session.phone != null) PhoneToolsScreen(session.phone, settingsNavigator)
+                          if (route.page == SettingsPage.PhoneData && session.phone != null) PhoneToolsScreen(session.phone, settingsNavigator, services.safePause)
                           else ShellSettings(services, settingsNavigator, shell, route.page.toInitialPage())
                       }
                       entry<PairingRoute> { ShellSettings(services, settingsNavigator, shell, "pair") }
-                      entry<PhoneToolsRoute> { session.phone?.let { PhoneToolsScreen(it, settingsNavigator) }
+                      entry<PhoneToolsRoute> { session.phone?.let { PhoneToolsScreen(it, settingsNavigator, services.safePause) }
                           ?: UnavailablePage(stringResource(R.string.app_unavailable_phone_tools), settingsNavigator) }
                       assistantEntries(settingsNavigator)
                       settingsDetailEntries(settingsNavigator, services, askSubscriptions, composeExtensions, openPhoneSettings = { it.navigate(PhoneToolsRoute) })

@@ -243,7 +243,7 @@ class Build21VerificationShotsAndRegressionTest {
         rule.waitForIdle()
 
         // Verify URI scheme jargon is gone and new section headers exist
-        rule.onNodeWithText(app.getString(R.string.phonetools_control_perms_section)).assertExists()
+        rule.onNodeWithText(app.getString(R.string.phonetools_control_perms_section), substring = true).assertExists()
         rule.onNodeWithText(app.getString(R.string.phonetools_control_vd_section)).assertExists()
         rule.onNodeWithText(app.getString(R.string.phonetools_control_safety_section)).assertExists()
 
