@@ -95,6 +95,7 @@ type Options struct {
 
 // Service is the assistant. It implements Handler.
 type Service struct {
+	toolVisibility   toolVisibilityBook
 	blockerReconcile todoBlockerReconciler
 	mergeTrain       mergeTrainCoordinator
 	// modules are the feature modules loaded (modules.go); nil, none.
@@ -548,6 +549,7 @@ func New(o Options) *Service {
 	s.directionOutsideRoutes()
 	s.dispatchPolicyRoutes() // dispatch_policy_routes.go
 	s.dispatchGuardRoutes()  // dispatch_guard.go
+	s.toolVisibilityRoutes()
 	s.startPresetRoutes()
 	s.startDefaultsRoutes()    // start_defaults_routes.go
 	s.machineResourcesRoutes() // machine_resources_routes.go
@@ -1108,16 +1110,11 @@ func (s *Service) pushResult(ctx context.Context, n Notification) (NotifyResult,
 func (s *Service) event(ctx context.Context, ev map[string]any) {
 	if kind, _ := ev["type"].(string); conversationContentEvent(kind) {
 		id, _ := ev["conversation"].(string)
-		s.broadcastConversationEvent(ctx, id, ev)
-		return
+		if s.conversationIDAvailable(ctx, id) != nil {
+			return // a deleted conversation's content goes to nobody
+		}
 	}
 	s.broadcastEvent(ctx, ev)
-}
-
-func (s *Service) broadcastConversationEvent(ctx context.Context, conversation string, ev any) {
-	if s.conversationIDAvailable(ctx, conversation) == nil {
-		s.broadcastEvent(ctx, ev)
-	}
 }
 
 func (s *Service) broadcastEvent(ctx context.Context, ev any) {

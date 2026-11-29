@@ -5,6 +5,10 @@ package persona.core.contracts.api
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.descriptors.PrimitiveKind
+import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonDecoder
 import kotlinx.serialization.json.JsonElement
@@ -90,7 +94,6 @@ data class AssistantConfig(
     @SerialName("start_requested_tasks") val startRequestedTasks: Boolean? = null,
     @SerialName("delivery_gate") val deliveryGate: String? = null,
     @SerialName("done_needs_delivery") val doneNeedsDelivery: Boolean? = null,
-    @SerialName("auto_supervision_messages") val autoSupervisionMessages: Boolean? = null,
     @SerialName("task_lessons") val taskLessons: Boolean? = null,
     @SerialName("agent_auto_naming") val agentAutoNaming: Boolean? = null,
     @SerialName("agent_auto_naming_max") val agentAutoNamingMax: Int? = null,
@@ -106,6 +109,21 @@ data class AssistantConfig(
     @SerialName("idle_close_hours") val idleCloseHours: Int? = null,
     @SerialName("archive_closed_days") val archiveClosedDays: Int? = null,
     @SerialName("claude_interactive") val claudeInteractive: Boolean? = null,
+    /**
+     * Older on/off switch for automatic supervision messages (#16475): read when [autoSupervisionMode] is absent
+     * (`true` -> [AutoSupervisionMode.All], `false` -> [AutoSupervisionMode.Off]); null from a hub before both.
+     */
+    @SerialName("auto_supervision_messages") val autoSupervisionMessages: Boolean? = null,
+    /**
+     * Which automatic supervision messages the assistant sends (#16475): `all` (default), `outcomes` (results and
+     * decisions only) or `off`; null from a hub before it.
+     */
+    @SerialName("auto_supervision_mode") val autoSupervisionMode: AutoSupervisionMode? = null,
+    /**
+     * How many bytes of a memory extension's standing memory every chat carries (#17862): 4096 (4 KB, default),
+     * 8192 (8 KB) or 16384 (16 KB); null from a hub before it.
+     */
+    @SerialName("memory_extension_standing_bytes") val memoryExtensionStandingBytes: StandingMemoryBytes? = null,
 ) {
     /** Whether the main conversation folds its background rounds: on unless turned off, also on a hub that omits it. */
     val backgroundFolded: Boolean get() = mainBackgroundFolded ?: true
@@ -113,6 +131,18 @@ data class AssistantConfig(
     /** Delivery gate ("off", "merged", "live"), falling back to legacy `done_needs_delivery` when present. */
     val effectiveDeliveryGate: String?
         get() = deliveryGate?.takeIf(String::isNotBlank) ?: doneNeedsDelivery?.let { if (it) "live" else "off" }
+
+    /** The automatic supervision mode in effect: the explicit mode, else the legacy switch as all / off, else null. */
+    val effectiveSupervisionMode: AutoSupervisionMode?
+        get() = autoSupervisionMode?.takeUnless { it.wire.isBlank() }
+            ?: autoSupervisionMessages?.let { if (it) AutoSupervisionMode.All else AutoSupervisionMode.Off }
+
+    /** True when the hub reports `auto_supervision_mode` (all / outcomes / off) rather than only the older boolean. */
+    val supportsSupervisionOutcomes: Boolean get() = autoSupervisionMode?.wire?.isNotBlank() == true
+
+    /** Choices accepted by this hub: three modes when it knows `auto_supervision_mode`, else All and Off. */
+    val supervisionModeChoices: List<AutoSupervisionMode>
+        get() = if (supportsSupervisionOutcomes) AutoSupervisionMode.ALL_MODES else AutoSupervisionMode.LEGACY_MODES
 }
 
 /**
@@ -160,7 +190,6 @@ data class AssistantConfigUpdate(
     @SerialName("readonly_mode") val readonlyMode: String? = null,
     @SerialName("start_requested_tasks") val startRequestedTasks: Boolean? = null,
     @SerialName("delivery_gate") val deliveryGate: String? = null,
-    @SerialName("auto_supervision_messages") val autoSupervisionMessages: Boolean? = null,
     @SerialName("task_lessons") val taskLessons: Boolean? = null,
     @SerialName("agent_auto_naming") val agentAutoNaming: Boolean? = null,
     @SerialName("agent_auto_naming_max") val agentAutoNamingMax: Int? = null,
@@ -176,6 +205,12 @@ data class AssistantConfigUpdate(
     @SerialName("idle_close_hours") val idleCloseHours: Int? = null,
     @SerialName("archive_closed_days") val archiveClosedDays: Int? = null,
     @SerialName("claude_interactive") val claudeInteractive: Boolean? = null,
+    /** Older on/off supervision switch; sent only to hubs that omit `auto_supervision_mode` (#16475). */
+    @SerialName("auto_supervision_messages") val autoSupervisionMessages: Boolean? = null,
+    /** Three-state supervision mode (`all` / `outcomes` / `off`, #16475). */
+    @SerialName("auto_supervision_mode") val autoSupervisionMode: AutoSupervisionMode? = null,
+    /** Standing memory budget in bytes (4096 / 8192 / 16384, #17862). */
+    @SerialName("memory_extension_standing_bytes") val memoryExtensionStandingBytes: StandingMemoryBytes? = null,
 ) {
     companion object {
         const val CLEAR_MAIN = "-"
@@ -235,4 +270,68 @@ data class AssistantPermissionDefaults(
     companion object {
         val MODES = listOf("default", "acceptEdits", "plan", "auto", "bypassPermissions")
     }
+}
+
+/**
+ * Automatic supervision messages mode (`auto_supervision_mode` on `GET` / `PUT /api/v1/assistant`, #16475).
+ * Preserves unknown future hub values without coercing them to a known option.
+ */
+@Serializable(with = AutoSupervisionModeSerializer::class)
+sealed interface AutoSupervisionMode {
+    val wire: String
+
+    data object All : AutoSupervisionMode { override val wire: String = "all" }
+    data object Outcomes : AutoSupervisionMode { override val wire: String = "outcomes" }
+    data object Off : AutoSupervisionMode { override val wire: String = "off" }
+    data class Unknown(override val wire: String) : AutoSupervisionMode
+
+    companion object {
+        val ALL_MODES: List<AutoSupervisionMode> = listOf(All, Outcomes, Off)
+        val LEGACY_MODES: List<AutoSupervisionMode> = listOf(All, Off)
+
+        fun fromWire(value: String): AutoSupervisionMode = when (value) {
+            All.wire -> All
+            Outcomes.wire -> Outcomes
+            Off.wire -> Off
+            else -> Unknown(value)
+        }
+    }
+}
+
+object AutoSupervisionModeSerializer : KSerializer<AutoSupervisionMode> {
+    override val descriptor = PrimitiveSerialDescriptor("persona.core.contracts.api.AutoSupervisionMode", PrimitiveKind.STRING)
+    override fun deserialize(decoder: Decoder): AutoSupervisionMode = AutoSupervisionMode.fromWire(decoder.decodeString())
+    override fun serialize(encoder: Encoder, value: AutoSupervisionMode) = encoder.encodeString(value.wire)
+}
+
+/**
+ * Memory extension standing (always-in-context) budget in bytes (`memory_extension_standing_bytes` on
+ * `GET` / `PUT /api/v1/assistant`, #17862): 4096 (4 KB), 8192 (8 KB), or 16384 (16 KB).
+ * Preserves unknown future hub values without coercing them to 4 KB.
+ */
+@Serializable(with = StandingMemoryBytesSerializer::class)
+sealed interface StandingMemoryBytes {
+    val bytes: Int
+
+    data object Kb4 : StandingMemoryBytes { override val bytes: Int = 4096 }
+    data object Kb8 : StandingMemoryBytes { override val bytes: Int = 8192 }
+    data object Kb16 : StandingMemoryBytes { override val bytes: Int = 16384 }
+    data class Unknown(override val bytes: Int) : StandingMemoryBytes
+
+    companion object {
+        val OPTIONS: List<StandingMemoryBytes> = listOf(Kb4, Kb8, Kb16)
+
+        fun fromBytes(bytes: Int): StandingMemoryBytes = when (bytes) {
+            Kb4.bytes -> Kb4
+            Kb8.bytes -> Kb8
+            Kb16.bytes -> Kb16
+            else -> Unknown(bytes)
+        }
+    }
+}
+
+object StandingMemoryBytesSerializer : KSerializer<StandingMemoryBytes> {
+    override val descriptor = PrimitiveSerialDescriptor("persona.core.contracts.api.StandingMemoryBytes", PrimitiveKind.INT)
+    override fun deserialize(decoder: Decoder): StandingMemoryBytes = StandingMemoryBytes.fromBytes(decoder.decodeInt())
+    override fun serialize(encoder: Encoder, value: StandingMemoryBytes) = encoder.encodeInt(value.bytes)
 }

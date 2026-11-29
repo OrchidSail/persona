@@ -636,7 +636,7 @@ keep the older report handling.
 (#3306, #12034, lessons in `docs/lessons/delivery.md`) Assistant setting `delivery_gate` (`assistant.delivery_gate` in `persona_settings`, `PUT /api/v1/assistant` with `{"delivery_gate": "off" | "merged" | "live"}`, and Web Settings › Assistant › Agent follow-up) controls the three-tier delivery closeout gate, while keeping full backward compatibility with the legacy boolean `assistant.done_needs_delivery` (`true` maps to `live`, explicit `false` maps to `off`, both unset defaults to `merged`):
 
 - **`merged` (default)**: for supervised tasks with linked PR(s) (`pr_url`, review `link`, or saved repository `pull_request` links) and/or linked repository `issue` links, `task_review accepted` verifies that every PR is merged and every linked issue is closed before closing the to-do. Otherwise it refuses premature acceptance and instructs the supervisor to `park` the task (`waiting_on: "external_event"` with `evidence.kind: "external_event"`, `url`, `pr_event: "terminal"`, or `waiting_on: "someone_else"` with `evidence.kind: "merge_review"`) until merge and issue closure—so `sweepPRStatuses` / `parked_due` wakes the supervisor for final verification and closeout. `outcome: "cannot"`, non-PR/non-issue tasks, read-only tasks, and tasks whose brief/criteria explicitly opt into PR-only/draft-only scope are not held. Uncheckable/rate-limited GitHub checks return a temporary verification error without marking work unfinished; unreadable non-GitHub hosts add a reply note and do not block.
-  - **Link roles (`delivery` vs `reference`)**: a saved repository link carries a `role` (default `delivery`; rows saved before roles existed read as `delivery`). The gate verifies only `delivery` links, issues included (#14050); `reference` links are display-only. A reference PR is excluded even when its URL was also copied into the legacy stage PR field. A refusal for an open issue names the ways out: ask its maintainer to close it, or, when the work is delivered without it, set the issue link's role to `reference` with `todo_repository_links_set` and accept again. At import, prose that explicitly frames a PR as related work or background (a "Related work" line, an explicit "Background:" marker, a "not this task's delivery" clause, or a runtime citation footer) stores it as `reference`. At acceptance, a still-default `pull_request` link the GitHub forge can prove was opened by someone other than the authenticated viewer is downgraded to `reference` automatically; when ownership cannot be established (GitHub unconnected, non-GitHub host, unknown author) the conservative `delivery` default stays and the gate still holds. The role is editable through `PUT /api/v1/todos/{id}/repositories/{repo_id}/links` (and the `todo_repository_links_set` MCP tool), which is the supported alternative to deleting a misattributed link.
+  - **Link roles (`delivery` and `reference`)**. The gate verifies delivery links, including issues (#14050). Older saved links with an omitted role read as `delivery`. A saved reference overrides the legacy stage PR field. Automatic PR imports from reports require task ownership proof (#18165). Unowned report links stay in the report. At acceptance, the forge can downgrade an unbound delivery mirror if it proves another account opened the PR. An existing delivery remains required when the forge cannot establish ownership. An open issue can be closed by its maintainer or switched to `reference` when the task is delivered without it. Edit the role with `todo_repository_links_set` or `PUT /api/v1/todos/{id}/repositories/{repo_id}/links`.
 - **`off`**: closes strictly on `done_when` with no PR/issue or deploy delivery gate.
 - **`live` (legacy `done_needs_delivery: true`)**: a code-change task is "done" only when live and tested, not when a PR is opened or merged. Judging only whether an Agent says finished leaves many tasks at "PR opened", "merged but off by default" or "not deployed" while showing Done. Enable via `assistant.delivery_gate` = `"live"` or legacy `assistant.done_needs_delivery` = `true` (`PUT /api/v1/assistant` with `{"delivery_gate": "live"}` or `{"done_needs_delivery": true}`); effective from the next judgment and next dispatched task. When `live` is active:
 
@@ -827,6 +827,26 @@ An Agent is gone when its computer is not connected, the computer no longer list
 A done to-do, one with no Agent or queued start, and one intentionally waiting for a prerequisite, review, verification, or owner decision skip the orphan check. A to-do whose computer is connected but could not be asked this minute keeps what was found before.
 
 The assistant's snapshot says it on the task's line, and a supervised task's supervisor gets the `orphaned` signal once (`docs/assistant/unified-entry.md`, "Supervision": the supervisor loop's signals). Clients that do not know the field show the to-do as before; showing it on the task card and row is each client's own work: the web (`docs/web/web.md`), Android (`docs/android/android.md`, "Closeout, decisions and tasks nobody works on") and the iOS app (`OrphanedLine`, `docs/apple/ios.md` "Closeout, orphaned tasks and answerable decisions (#3612, #3618, #3804)") do.
+
+## Restart auto-resume
+
+`assistant.restart_auto_resume` (also `GET/PUT /api/v1/assistant` `{"restart_auto_resume": true}`) is off by default.
+When on, `server/internal/assistant/restart_auto_resume.go` turns a durable supervised-run checkpoint into one bounded
+resume after a manager boot change or a node restart. The checkpoint records the acting boot epoch and whether the last
+recovery attempt succeeded; it is written only while a supervised Agent is working.
+
+A manager restart is evidence when the checkpoint names another boot epoch. A node restart is evidence only when the
+session is `interrupted`, or is `idle` / `done` with `stop_cause: "restart"`, and its update is newer than the last
+recovery attempt. Both paths fail closed for an offline computer, a closed task, an unmarked, manual, missing or inactive
+Agent, any review / needs-user / parked state, an owner wait, or a concluded task. A working, blocked, needs-you, user
+stopped or otherwise unproven session is not resumed.
+
+The attempt is recorded durably before the resume is sent, so a crash cannot produce a second automatic send for the
+same restart. Attempts are capped at two, with a one-hour cooldown per task. Past the cap, the task's supervisor gets
+the normal `recovered` signal for review instead of another resume. Every resumed, escalated or failed attempt emits a
+structured audit log line with the task, computer, session, attempt and reason; no message content is logged. The resume
+instruction tells the Agent to verify the workspace and delivery state, avoid repeating completed work or uncertain
+external actions, and report blocked rather than guess.
 
 ## Decision records
 
@@ -1662,7 +1682,9 @@ never masquerade as an empty set.
 
 `todo_repositories_get`, `todo_repositories_set`, `todo_repository_links_set` and
 `todo_repository_links_add` expose the same manager-owned store. `todo_get` includes
-its canonical associations. The additive tool accepts `{id, links: [{url, title}]}`
+its canonical associations. Both read tools show each link's `delivery` or `reference`
+role explicitly, including older saved links whose role field was omitted.
+The additive tool accepts `{id, links: [{url, title}]}`
 with full source titles, or legacy `{id, urls}` (one to 50 exact issue/PR URLs in
 total), infers repository groups offline (an address on a host a provider
 extension claims is read by that extension) and needs no preconfigured catalog.
@@ -1694,31 +1716,35 @@ and edit that Todo without silently discarding associations. Writes retain the
 existing outbound confirmation rule for health conversations.
 
 Existing `pr_url` / `prs` references are imported once before the first interactive
-association read or edit. During a meeting turn, `todo_get` and
+association read or edit. New links from this historical import carry the `reference`
+role. Existing saved delivery bindings retain their role. During a meeting turn, `todo_get` and
 `todo_repositories_get` read only saved associations: they never import links or
 write association data, revisions or receipts. An ordinary user turn retains the
-historical import behavior. PR URLs in progress reports, closeouts and structured
-work artifacts are candidates, not ownership evidence. Automatic imports require
+historical import behavior. The ownership check validates PR URLs from progress
+reports, closeouts and structured work artifacts. Automatic imports require
 a successful native PR-create tool outcome after the Agent's task link, or a node
 read of its actual checkout: the published PR head branch and commit must match,
 and its author must be the node's signed-in account (or a successful native push
 must name that branch). A deployment or review report mentioning another task's
 PRs does not claim them, even when every Agent uses the same account.
 Missing node identity, an older node or an unpublished head leaves the link unclaimed.
-An automatic import also skips any PR already associated with another open to-do;
-that exclusion is transactional across concurrent reports. Explicit user/Agent
-association tools remain the deliberate way to share a reference. Rejected PRs
-cannot enter legacy `pr_url` / PR history through stage updates.
+An automatic import also skips a PR already bound as delivery on another open to-do.
+That exclusion is transactional across concurrent reports. Reference links remain
+available on multiple to-dos and do not affect delivery claims, polling, or merge wakes.
+An explicitly enrolled external PR wait still follows its own event source. Incidental
+PR mentions stay in the report, and users or Agents can save a reference through
+the association tools. Rejected PRs cannot enter legacy stage PR history through reports.
 If a conflicting link is already saved on both open to-dos, the automatic claim
 fails without deleting either association or treating the old duplicate as accepted.
 Persisted work artifacts retry the same ownership check without requiring a live
 transcript subscription. Turns predating that Agent's task link, retired turns and
 released or dismissed Agents contribute nothing.
 An association-store failure leaves the saved artifacts retryable on the next Inbox
-linking pass, including after a manager restart. The deterministic Inbox linker
-reads these saved links as well as legacy task references, so a comment or review
-on any linked PR can return to the existing task Agent even when `pr_url` names
-another PR. Ambiguous or closed tasks are not selected.
+linking pass, including after a manager restart. The deterministic Inbox linker reads
+saved delivery bindings and legacy stage PRs. Comments and reviews can return to
+the existing task Agent even when `pr_url` names another delivery PR. Notes and
+titles can still match issues by number within the task's repository. Ambiguous
+matches remain unlinked by the deterministic pass.
 
 The manager stores delivery provenance with each saved link (#17792). An
 explicit delivery binding stays authoritative even if the stage names the same

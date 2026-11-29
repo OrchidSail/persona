@@ -57,6 +57,7 @@ class ExtensionWireTest {
         "MessagingOutgoing" to ExtensionMessagingOutgoing.serializer(),
         // An extension's sign-in (#4507).
         "AuthStatus" to ExtensionAuthStatus.serializer(),
+        "AuthStepParams" to ExtensionAuthStepParams.serializer(),
         "AuthPrompt" to ExtensionAuthPrompt.serializer(),
         // Contract-only native UI streaming (#5956); no renderer or runtime activation.
         "UIContext" to ExtensionUIContext.serializer(),
