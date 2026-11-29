@@ -149,8 +149,9 @@ var goTypes = map[string]any{
 
 	"ModelCompleteParams": assistantwire.ModelCompleteParams{},
 	"ModelCompleteResult": assistantwire.ModelCompleteResult{},
-	"ModelPause":          assistantwire.ModelPause{},
-	"ModelInvalidOutput":  assistantwire.ModelInvalidOutput{},
+	"ModelPause":                 assistantwire.ModelPause{},
+	"ModelInvalidOutput":         assistantwire.ModelInvalidOutput{},
+	"ModelImageInputUnsupported": assistantwire.ModelImageInputUnsupported{},
 
 	"TranscriptionStartParams":  assistantwire.TranscriptionStartParams{},
 	"TranscriptionStartResult":  assistantwire.TranscriptionStartResult{},
