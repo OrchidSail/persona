@@ -631,7 +631,7 @@ private fun ChatPage(
             } },
             onDismiss = { backgroundOpen = false })
     }
-    val modelActions = rememberChatPageModelActions(chrome, session, switchSession != null, glass, readOnly, canSend, turnFix,
+    val modelActions = rememberChatPageModelActions(chrome, session, switchSession != null, glass, renderStyle == ChatRenderStyle.Assistant, readOnly, canSend, turnFix,
         flags, interactionController.notice, res, scope, sessions)
     val fixModel = modelActions.fixModel
     val turnModelActions = modelActions.turnModelActions
@@ -885,9 +885,10 @@ private fun ChatPage(
                             return@footer
                         }
                         ChatFooterColumn(trayFooterBudget, Modifier.onSizeChanged { footerHeight = it.height }) {
-                            if (renderStyle == ChatRenderStyle.Assistant && (status.submitting ||
-                                    (status.processing && keptMessages.none { it.hasDeliveryReason }) ||
-                                    (status.unconfirmed && sendReceipts.isNotEmpty()))) StatusLine(status)
+                            if (renderStyle == ChatRenderStyle.Assistant) {
+                                assistantChatFooterStatus(status, messages, composerDeliveries, sendReceipts, keptMessages, glass)
+                                    ?.let { StatusLine(it) }
+                            }
                             if (renderStyle != ChatRenderStyle.Assistant) ChatSessionStatusLine(status, session, snapshot.turnDurationSeconds, projection.turns.lastOrNull()?.toolCount ?: 0,
                                 onDetails = { statusSheet = true }, terminal = terminal, draftSaveError = statusBindings.draftSaveError,
                                 activityInHeader = activityInHeader)
@@ -1042,6 +1043,7 @@ private fun ChatPage(
                                         onOpenHandled = { openModes = false; openModelRoutePicker = false },
                                         clearRequested = clearModelPick, onClearHandled = { clearModelPick = false },
                                         leaderConversations = chrome.leaderConversations,
+                                        execution = chrome.execution,
                                         onSwitched = {
                                             scope.launch {
                                                 try { sessions.refresh() }
