@@ -130,10 +130,15 @@ import (
 // the manager continues it once, adds 472 B (331,014 B -> 331,486 B, #18239).
 // Recovering the DONE / PLANNER_RESPONSE step-desync variants without naming tools as not run, and never cold-starting an
 // agy acp worker for quota while a conversation runs natively or a turn is busy, add 129 B (331,407 B -> 331,536 B on main).
+// Bounded Antigravity model discovery diagnostics, cross-platform timeout classification, per-channel backoff,
+// and last-known-good catalog retention increase the budget from 331,536 B to 332,459 B.
+// Publishing validated model IDs instead of display names in Antigravity launcher announcements (#18503) adds 62 B (332,459 B -> 332,521 B).
+// Bounded cold-start waits, cancellable single-flight startup and capped Assistant idle retention add
+// 1,033 B of required runtime code on the current discovery/model-ID baseline (332,521 B -> 333,554 B).
 // Raise the budget only for code a runtime needs, never to embed the packages raw again.
 func TestDistBudget(t *testing.T) {
-	// Personal Build 33 overlay (#17028 stripSnapshotBlocks + AGY_COMPACT_TAIL_RE + .persona-prepared + wakeCleanKey + Linux lsof + #18388): +1,108 B over main (331,536 -> 332,644).
-	const budget = 332_644
+	// Personal Build 34 overlay (#17028 stripSnapshotBlocks + AGY_COMPACT_TAIL_RE + .persona-prepared + wakeCleanKey + Linux lsof): +667 B over main (333,554 -> 334,221).
+	const budget = 334_221
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {

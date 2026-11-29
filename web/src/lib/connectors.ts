@@ -27,7 +27,7 @@ export interface HubConnector {
    *  the default's. */
   manager?: string;
   name: string;
-  status: string; // ok | not_configured | not_signed_in | no_permission | rate_limited | error | disabled
+  status: string; // ok | starting | not_configured | not_signed_in | no_permission | rate_limited | error | disabled
   account?: string;
   via?: string;
   error?: string;
@@ -136,6 +136,8 @@ export function connectorState(c: HubConnector): string {
   switch (c.status) {
     case "ok":
       return t("lib-connectors.state_ok");
+    case "starting":
+      return t("lib-connectors.state_starting");
     case "not_configured":
       return t("lib-connectors.state_not_configured");
     case "not_signed_in":
@@ -207,9 +209,24 @@ export function isSignedIn(c: HubConnector): boolean {
   return c.status === "ok" || c.status === "rate_limited";
 }
 
-/** Switched on and still starting: the page asks again every second for a while. */
+/** True when `c.error` is a calm progress/wait notice rather than a failure alert. */
+export function isCalmConnectorNotice(c?: HubConnector | null): boolean {
+  return c?.status === "starting" || c?.status === "rate_limited";
+}
+
+export type ConnectorStartPollMode = "undescribed" | "starting" | null;
+
+/** Why and how a switched-on connector should poll while starting up; null once ready or switched off. */
+export function connectorStartPollMode(c?: HubConnector | null): ConnectorStartPollMode {
+  if (!c || !isEnabled(c)) return null;
+  if (undescribed(c)) return "undescribed";
+  if (c.status === "starting") return "starting";
+  return null;
+}
+
+/** Switched on and still starting: either undescribed (1s poll) or explicitly reporting starting (3s poll). */
 export function isStarting(c?: HubConnector | null): boolean {
-  return !!c && isEnabled(c) && undescribed(c);
+  return connectorStartPollMode(c) !== null;
 }
 
 const EXTENSION_MANAGED_ONLY_CAPS = new Set(["status", "tools", "actions"]);

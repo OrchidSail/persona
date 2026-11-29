@@ -65,7 +65,6 @@ func (h *Hub) routes() http.Handler {
 	}
 	h.recoveryRoutes(api)
 	h.machineRoutes(api)
-	h.personaSessionFilterRoutes(api)
 	// Confirm / reject / rename / remove a computer (machine_trust.go, machine_rename.go, machine_remove.go).
 	h.machineTrustRoutes(api)
 	h.machineRenameRoutes(api)
@@ -1336,6 +1335,7 @@ func (h *Hub) startSessionWith(w http.ResponseWriter, r *http.Request, p session
 			// even if Models › Agents happens to configure the same launcher.
 			delete(params, "model")
 			delete(params, "model_fingerprint")
+			delete(params, "proc_fingerprint")
 		}
 		if p.Effort == "" {
 			delete(params, "effort")
