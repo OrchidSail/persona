@@ -70,6 +70,7 @@ import persona.core.domain.tasks.retryLauncher
 import persona.core.domain.tasks.TasksStore
 import persona.core.domain.tasks.assistantEntries
 import persona.core.domain.tasks.buildRunningOverview
+import persona.core.domain.tasks.indexPendingCards
 import persona.core.domain.tasks.finishedSummary
 import persona.core.domain.tasks.showsJustFinished
 import persona.core.domain.tasks.triage
@@ -584,7 +585,7 @@ internal fun AssistantTrays(host: AssistantTaskHost, state: AssistantTrayState,
                                     allTodos = todos,
                                     lookup = { key -> bySession[GroupKeys.rawKey(key)] },
                                     now = maxOf(nowMs, System.currentTimeMillis()),
-                                    pendingCards = requests.groupBy { it.sessionKey },
+                                    pendingCards = indexPendingCards(requests),
                                 )
                                 runningOverviewItems(overview, runningOverviewState, host)
                             } else {

@@ -31,6 +31,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 import persona.core.contracts.FeedItem
+import persona.core.contracts.GroupKeys
+import persona.core.contracts.Interaction
 import persona.core.contracts.FeedResponse
 import persona.core.contracts.ServerEvent
 import persona.core.contracts.Session
@@ -234,5 +236,67 @@ class AssistantRunningOverviewTrayTest {
         rule.waitForIdle()
         rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("assistant-overview-item-todo-external"))
         rule.onNodeWithTag("assistant-overview-item-todo-external").assertIsDisplayed()
+    }
+
+    @Test
+    fun `overview mode keeps open-PR task in external group when display mirror card has group-suffixed machineId`() {
+        val groupedMachine = GroupKeys.machine("box", "g12345678")
+        val prSession = Session(
+            machineId = "box",
+            sessionId = "pr-worker",
+            title = "PR worker",
+            cwd = "/demo",
+            state = "idle",
+            status = "done",
+            updatedAt = nowIso,
+        )
+        val externalPr = Todo(
+            id = "todo-external-mirror",
+            title = "External PR with mirror",
+            origin = "main",
+            createdAt = nowIso,
+            updatedAt = nowIso,
+            agents = listOf(TodoAgent(machineId = "box", sessionId = "pr-worker", title = "PR worker", linkedAt = nowIso)),
+            prUrl = "https://github.com/org/repo/pull/77",
+            prStatus = TodoPRStatus(url = "https://github.com/org/repo/pull/77", state = "open", review = "required", checkedAt = nowIso),
+        )
+        val mirrorCard = Interaction(
+            id = "ix-mirror-ui",
+            machineId = groupedMachine,
+            sessionId = "pr-worker",
+            kind = "permission",
+            delegating = false,
+            mirrorOf = "ix-source",
+            createdAt = nowIso,
+        )
+        val host = hostFor(
+            todos = listOf(externalPr),
+            sessions = listOf(prSession),
+            onOpen = {},
+        )
+        val store = AppStyleStore(rule.activity)
+        val trayState = AssistantTrayState()
+
+        rule.setContent {
+            CompositionLocalProvider(LocalAppStyleStore provides store) {
+                PersonaTheme(reduceMotion = true) {
+                    AssistantTrays(
+                        host, trayState, listOf(mirrorCard), emptyList(), emptyList(), { 540.dp },
+                        busy = false, enabled = true, onApprove = {}, onReview = {}, onSend = {}, onSchedule = {},
+                    )
+                }
+            }
+        }
+        rule.waitForIdle()
+
+        rule.onNodeWithTag("assistant-entry-running").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("Overview", useUnmergedTree = true).performClick()
+        rule.waitForIdle()
+
+        // Must stay in the collapsible external group despite the mirror_of card
+        rule.onNodeWithTag("assistant-overview-external-toggle").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("assistant-overview-item-todo-external-mirror").assertIsDisplayed()
     }
 }

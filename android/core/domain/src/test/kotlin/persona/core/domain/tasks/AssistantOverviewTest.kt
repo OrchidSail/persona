@@ -5,6 +5,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import persona.core.contracts.GroupKeys
+import persona.core.contracts.Interaction
 import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
 import persona.core.contracts.Supervision
@@ -198,5 +200,69 @@ class AssistantOverviewTest {
         assertEquals("manual-1", overview.standaloneAgents.single().session.sessionId)
         assertEquals(2, overview.activeCount)
         assertEquals(2, overview.externalCount)
+    }
+
+    @Test
+    fun `indexPendingCards ignores display mirrors and normalizes group-suffixed keys for overview classification`() {
+        val groupedMachine = GroupKeys.machine("box", "g12345678")
+        val prSession = Session(machineId = "box", sessionId = "pr-agent", title = "PR worker", state = "idle", status = "done")
+        val prTask = Todo(
+            id = "t-pr-mirror",
+            title = "Wait on upstream merge",
+            prUrl = "https://github.com/org/repo/pull/101",
+            prStatus = TodoPRStatus(url = "https://github.com/org/repo/pull/101", state = "open", review = "required", checkedAt = recent),
+            agents = listOf(TodoAgent(machineId = "box", sessionId = "pr-agent", title = "PR worker", linkedAt = recent)),
+            createdAt = recent,
+            updatedAt = recent,
+        )
+        val mirrorCard = Interaction(
+            id = "ix-mirror",
+            machineId = groupedMachine,
+            sessionId = "pr-agent",
+            kind = "permission",
+            delegating = false,
+            mirrorOf = "ix-origin",
+            createdAt = recent,
+        )
+        val supervisorHeldGrouped = Interaction(
+            id = "ix-held",
+            machineId = groupedMachine,
+            sessionId = "sup-agent",
+            kind = "permission",
+            delegating = true,
+            createdAt = recent,
+        )
+        val heldSession = Session(machineId = "box", sessionId = "sup-agent", title = "Held worker", state = "needs_you", status = "blocked")
+        val heldTask = Todo(
+            id = "t-held-grouped",
+            title = "Supervisor held grouped task",
+            agents = listOf(TodoAgent(machineId = "box", sessionId = "sup-agent", title = "Held worker", linkedAt = recent)),
+            createdAt = recent,
+            updatedAt = recent,
+        )
+
+        val pending = indexPendingCards(listOf(mirrorCard, supervisorHeldGrouped))
+        val sessions = mapOf(prSession.key to prSession, heldSession.key to heldSession)
+
+        val overview = buildRunningOverview(
+            running = listOf(
+                RunningEntry.Task(prTask, TriageStatus.FollowUp),
+                RunningEntry.Task(heldTask, TriageStatus.Working, supervisorHandling = true),
+            ),
+            allTodos = listOf(prTask, heldTask),
+            lookup = { sessions[GroupKeys.rawKey(it)] },
+            now = now,
+            pendingCards = pending,
+        )
+
+        // Display mirror must not taint prTask into NeedsYou or eject it from externalItems
+        assertEquals(1, overview.externalItems.size)
+        assertEquals("t-pr-mirror", overview.externalItems.single().id)
+        assertEquals(OverviewSummary.ExternalPr(TodoRestStatus.PrInReview), overview.externalItems.single().summary)
+
+        // Group-suffixed supervisor-held card must normalize via GroupKeys.rawKey and keep heldTask active
+        assertEquals(1, overview.activeItems.size)
+        assertEquals("t-held-grouped", overview.activeItems.single().id)
+        assertTrue(overview.activeItems.single().active)
     }
 }
