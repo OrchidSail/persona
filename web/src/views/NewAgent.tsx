@@ -774,7 +774,7 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
   // offered with Claude Code whose effort can be set here; grayed when this computer's Claude Code is known to be too old
   const ultracodeShown = !desktopStart && !loadingModels && efforts.length > 0 && ultracodeStartOffered(features, agent);
   // what of the picked preset this launcher can't take, said once its list is in
-  const startModelOptions = { agent, list: models.list, followed, launcher: listEntry, nativeOmp };
+  const startModelOptions = { agent, list: models.list, followed, launcher: listEntry, nativeOmp, explicitModel: Boolean(tier?.model) };
   const picks = startPicks({ ...startModelOptions, model, effort });
   const startModel = resolvedStartModel({ model: picks.model, followed, launcher: listEntry, list: models.list });
   const speedModel = !loadingModels && !desktopStart && agent === "codex" && features.includes("session_start_service_tier") && models.list?.supports_start_service_tier
