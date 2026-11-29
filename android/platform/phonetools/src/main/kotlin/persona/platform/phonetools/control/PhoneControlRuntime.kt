@@ -195,8 +195,12 @@ class PhoneControlRuntime(
         )
 
         scope.launch {
-            combine(settings.remoteControlEnabled, settings.allowNotificationOtpAutoLogin) { master, otp ->
-                (!automation && master) to otp
+            combine(
+                settings.remoteControlEnabled,
+                settings.allowNotificationOtpAutoLogin,
+                PrivacySafePauseStore.paused,
+            ) { master, otp, safePaused ->
+                (!automation && master && !safePaused) to otp
             }.distinctUntilChanged().collect { (effectiveMaster, otp) ->
                 PhoneControlGateState.update(effectiveMaster, otp)
                 privilegedShell.setMasterActive(effectiveMaster)
@@ -245,6 +249,7 @@ class PhoneControlRuntime(
                                     privilegedShell.state,
                                     PhoneControlAccessibilityService.instance,
                                     PhoneControlNotificationListener.isConnected,
+                                    PrivacySafePauseStore.paused,
                                 ),
                             ) { _ -> buildRegistrationOrNull() }
                                 .distinctUntilChanged()
@@ -308,7 +313,7 @@ class PhoneControlRuntime(
         }
     }
 
-    fun isEffectiveEnabled(): Boolean = !automation && settings.remoteControlEnabled.value
+    fun isEffectiveEnabled(): Boolean = !automation && settings.remoteControlEnabled.value && !PrivacySafePauseStore.paused.value
 
     fun currentSafetyConfig(): SafetyGateConfig = SafetyGateConfig(
         allowNotificationOtpAutoLogin = settings.allowNotificationOtpAutoLogin.value,

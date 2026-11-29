@@ -222,4 +222,11 @@
     <string name="phonetools_notif_result_failed_title">Phone task stopped</string>
     <string name="phonetools_notif_result_cancelled_title">Phone task cancelled</string>
     <string name="phonetools_notif_result_timeout_body">Phone task stopped automatically after waiting timeout.</string>
+    <string name="phonetools_control_status_safe_paused">Safe paused</string>
+    <string name="phonetools_control_perms_summary">Required permissions · %1$d/%2$d ready</string>
+    <string name="phonetools_control_safe_pause_title">Banking Safe Pause</string>
+    <string name="phonetools_control_safe_pause_detail_active">Disable accessibility and hide overlays with one tap before using banking apps.</string>
+    <string name="phonetools_control_safe_pause_detail_paused">Accessibility and overlays are paused. Tap to restore in system settings.</string>
+    <string name="phonetools_control_safe_pause_action_pause">Safe Pause</string>
+    <string name="phonetools_control_safe_pause_action_restore">Restore</string>
 </resources>

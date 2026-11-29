@@ -221,4 +221,11 @@
     <string name="phonetools_notif_result_failed_title">スマートフォンのタスクが停止しました</string>
     <string name="phonetools_notif_result_cancelled_title">スマートフォンのタスクが中止されました</string>
     <string name="phonetools_notif_result_timeout_body">応答タイムアウトのためタスクを自動停止しました。</string>
+    <string name="phonetools_control_status_safe_paused">安全一時停止中</string>
+    <string name="phonetools_control_perms_summary">必要な権限 · %1$d/%2$d 準備完了</string>
+    <string name="phonetools_control_safe_pause_title">バンキング安全一時停止</string>
+    <string name="phonetools_control_safe_pause_detail_active">銀行アプリを使う前にワンタップでユーザー補助とオーバーレイを停止します。</string>
+    <string name="phonetools_control_safe_pause_detail_paused">ユーザー補助とオーバーレイは一時停止中です。システム設定から手動で復元できます。</string>
+    <string name="phonetools_control_safe_pause_action_pause">安全一時停止</string>
+    <string name="phonetools_control_safe_pause_action_restore">復元</string>
 </resources>

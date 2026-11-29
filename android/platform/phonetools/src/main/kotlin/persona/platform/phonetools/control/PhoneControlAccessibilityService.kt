@@ -3,6 +3,8 @@ package persona.platform.phonetools.control
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
 import android.accessibilityservice.GestureDescription
+import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Path
@@ -128,6 +130,7 @@ class PhoneControlAccessibilityService : AccessibilityService() {
             }
         }
         _instance.value = this
+        PrivacySafePauseStore.onAccessibilityServiceConnected(this)
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -315,5 +318,32 @@ class PhoneControlAccessibilityService : AccessibilityService() {
     companion object {
         private val _instance = MutableStateFlow<PhoneControlAccessibilityService?>(null)
         val instance: StateFlow<PhoneControlAccessibilityService?> = _instance.asStateFlow()
+
+        fun isEnabled(context: Context): Boolean =
+            PrivacySafePauseStore.isAccessibilityServiceEnabled(
+                context = context,
+                component = ComponentName(context, PhoneControlAccessibilityService::class.java),
+                liveBound = _instance.value != null,
+            )
+
+        internal var disableSelfInvoker: (AccessibilityService) -> Unit = { service ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                service.disableSelf()
+            }
+        }
+
+        /** Calls official AccessibilityService.disableSelf() when API >= 24 and an instance is live. */
+        fun requestDisableSelf(): Boolean {
+            val current = _instance.value ?: return false
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
+            return runCatching {
+                disableSelfInvoker(current)
+                true
+            }.getOrDefault(false)
+        }
+
+        internal fun setInstanceForTest(service: PhoneControlAccessibilityService?) {
+            _instance.value = service
+        }
     }
 }

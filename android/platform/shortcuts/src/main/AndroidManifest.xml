@@ -40,6 +40,17 @@
             </intent-filter>
             <meta-data android:name="android.service.quicksettings.ACTIVE_TILE" android:value="false" />
         </service>
+        <service
+            android:name="persona.platform.shortcuts.SafePauseTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_tile_safe_pause"
+            android:label="@string/shortcuts_safe_pause_tile_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data android:name="android.service.quicksettings.ACTIVE_TILE" android:value="false" />
+        </service>
         <!-- Not exported: the tile starts this foreground router before its own service can be destroyed. -->
         <activity
             android:name="persona.platform.shortcuts.TileRouteActivity"

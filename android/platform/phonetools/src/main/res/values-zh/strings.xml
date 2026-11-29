@@ -221,4 +221,11 @@
     <string name="phonetools_notif_result_failed_title">手机任务已停止</string>
     <string name="phonetools_notif_result_cancelled_title">手机任务已取消</string>
     <string name="phonetools_notif_result_timeout_body">手机任务因超时未处理已自动停止。</string>
+    <string name="phonetools_control_status_safe_paused">已安全暂停</string>
+    <string name="phonetools_control_perms_summary">所需权限 · %1$d/%2$d 已就绪</string>
+    <string name="phonetools_control_safe_pause_title">银行安全暂停</string>
+    <string name="phonetools_control_safe_pause_detail_active">使用银行 App 前一键关闭无障碍与悬浮窗，并暂停自动恢复。</string>
+    <string name="phonetools_control_safe_pause_detail_paused">无障碍与悬浮窗已安全暂停，点击前往系统无障碍设置手动恢复。</string>
+    <string name="phonetools_control_safe_pause_action_pause">安全暂停</string>
+    <string name="phonetools_control_safe_pause_action_restore">去恢复</string>
 </resources>

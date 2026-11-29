@@ -7,7 +7,10 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import persona.core.contracts.api.SafePauseController
+import persona.core.contracts.api.SafePauseStatus
 import androidx.compose.ui.test.performClick
 import androidx.navigation3.runtime.NavKey
 import androidx.test.core.app.ApplicationProvider
@@ -179,5 +182,96 @@ class PhoneControlSettingsUiTest {
         )
         rule.waitForIdle()
         rule.onNodeWithText(app.getString(R.string.phonetools_control_vd_status_loopback_tcp)).assertExists()
+    }
+
+    @Test
+    fun embeddedPermissionsSummaryCollapsesAndSafePauseActionDrivesController() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val connection = Proxy.newProxyInstance(HubConnection::class.java.classLoader, arrayOf(HubConnection::class.java)) { _, method, _ ->
+            when (method.name) {
+                "getState" -> MutableStateFlow(ConnectionState.WaitingForNetwork)
+                "getCurrentHello" -> MutableStateFlow<SocketHello?>(null)
+                "getEvents" -> emptyFlow<Any>()
+                else -> error("unexpected: ${method.name}")
+            }
+        } as HubConnection
+        val transport = object : PhoneToolsTransport {
+            override val calls = emptyFlow<PhoneToolCall>()
+            override fun discardPending() = Unit
+            override fun register(deviceId: String, deviceName: String, simulator: Boolean, tools: List<PhoneToolSpec>) = true
+            override fun result(callId: String, result: PhoneToolResult) = true
+        }
+        val runtime = PhoneToolsRuntime(app, HubScope("hub-ui-sp-${UUID.randomUUID()}", "one"), "dev-ui-sp", connection, transport, scope)
+        val navigator = object : Navigator {
+            override fun navigate(key: NavKey) = Unit
+            override fun back() = Unit
+            override fun selectTab(tab: AppTab) = Unit
+        }
+        val safePauseFlow = MutableStateFlow(
+            SafePauseStatus(
+                paused = false,
+                phoneControlAccessibilityEnabled = true,
+                capsuleKeeperAccessibilityEnabled = false,
+            ),
+        )
+        var pauseCalls = 0
+        var restoreCalls = 0
+        val fakeSafePause = object : SafePauseController {
+            override val status = safePauseFlow
+            override fun refresh() = safePauseFlow.value
+            override fun pause(): SafePauseStatus {
+                pauseCalls += 1
+                val next = SafePauseStatus(paused = true, pausedAtMillis = 1L)
+                safePauseFlow.value = next
+                return next
+            }
+            override fun clearPauseState(): SafePauseStatus {
+                val next = safePauseFlow.value.copy(paused = false, pausedAtMillis = 0L)
+                safePauseFlow.value = next
+                return next
+            }
+            override fun resumeAndOpenAccessibilitySettings(): SafePauseStatus {
+                restoreCalls += 1
+                return clearPauseState()
+            }
+        }
+
+        rule.setContent {
+            PersonaTheme(darkTheme = false, reduceMotion = true, style = AppStyle.Brief) {
+                PhoneToolsScreen(runtime, navigator, fakeSafePause)
+            }
+        }
+        rule.waitForIdle()
+
+        val masterTitle = app.getString(R.string.phonetools_control_title)
+        val a11yTitle = app.getString(R.string.phonetools_control_perm_a11y_title)
+
+        // Master OFF: summary row and permissions are hidden.
+        rule.onNodeWithTag("phonetools-perms-summary-row").assertDoesNotExist()
+        rule.onNodeWithTag("phonetools-safe-pause-row").assertDoesNotExist()
+
+        // Master ON: auto-expands because permissions are missing; embedded Safe Pause is visible.
+        rule.onNodeWithText(masterTitle).performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("phonetools-perms-summary-row").assertExists()
+        rule.onNodeWithTag("phonetools-safe-pause-action").assertExists().performClick()
+        rule.waitForIdle()
+        assertTrue(pauseCalls == 1)
+
+        // After pausing, Restore button is shown and triggers resumeAndOpenAccessibilitySettings.
+        rule.onNodeWithTag("phonetools-safe-pause-restore").assertExists().performClick()
+        rule.waitForIdle()
+        assertTrue(restoreCalls == 1)
+
+        // Clicking summary row collapses the 4 permissions; clicking again re-expands them.
+        rule.onNodeWithTag("phonetools-perms-summary-row").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText(a11yTitle).assertDoesNotExist()
+
+        rule.onNodeWithTag("phonetools-perms-summary-row").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText(a11yTitle).assertExists()
+
+        runtime.close()
     }
 }

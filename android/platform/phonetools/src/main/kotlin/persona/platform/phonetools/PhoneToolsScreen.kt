@@ -58,10 +58,16 @@ import persona.core.designsystem.JButtonSize
 import persona.core.designsystem.JDialog
 import persona.core.designsystem.JDivider
 import persona.core.designsystem.JGroupItem
+import androidx.compose.ui.platform.testTag
+import persona.core.contracts.api.SafePauseController
+import persona.core.contracts.api.SafePauseStatus
+import persona.core.designsystem.JIcon
 import persona.core.designsystem.JListPage
 import persona.core.designsystem.JNotice
+import persona.core.designsystem.JRow
 import persona.core.designsystem.JSectionHeader
 import persona.core.designsystem.JSwitchRow
+import persona.core.designsystem.icons.PersonaIcons
 import persona.core.designsystem.JTag
 import persona.core.designsystem.JTextField
 import persona.core.designsystem.PersonaTheme
@@ -72,7 +78,10 @@ import persona.core.designsystem.rowPadding
 import persona.core.navigation.Navigator
 import persona.platform.phonetools.control.PhoneControlAccessibilityService
 import persona.platform.phonetools.control.PhoneControlNotificationListener
+import persona.platform.phonetools.control.ControlPermissionsPanelMode
 import persona.platform.phonetools.control.PhoneControlPermissionsChecker
+import persona.platform.phonetools.control.PrivacySafePauseStore
+import persona.platform.phonetools.control.resolveControlPermissionsPanelState
 import persona.platform.phonetools.control.shell.PrivilegedShellError
 import persona.platform.phonetools.control.shell.PrivilegedShellStatus
 import persona.platform.phonetools.control.shell.PrivilegedShellUiState
@@ -80,7 +89,7 @@ import persona.platform.phonetools.control.shell.PrivilegedShellUiState
 @Serializable @SerialName("persona.platform.phonetools.PhoneToolsRoute") data object PhoneToolsRoute : NavKey
 
 @Composable
-fun PhoneToolsScreen(runtime: PhoneToolsRuntime, navigator: Navigator) {
+fun PhoneToolsScreen(runtime: PhoneToolsRuntime, navigator: Navigator, safePause: SafePauseController? = null) {
     val enabled by runtime.settings.enabled.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -101,7 +110,7 @@ fun PhoneToolsScreen(runtime: PhoneToolsRuntime, navigator: Navigator) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle, runtime) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) { runtime.refreshPermissions(); revision++ }
+            if (event == Lifecycle.Event.ON_RESUME) { runtime.refreshPermissions(); safePause?.refresh(); revision++ }
         }
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
@@ -118,6 +127,7 @@ fun PhoneToolsScreen(runtime: PhoneToolsRuntime, navigator: Navigator) {
         item(key = "remote_phone_control") {
             PhoneControlSection(
                 runtime = runtime,
+                safePause = safePause,
                 revision = revision,
                 onPermissionsChanged = { runtime.refreshPermissions(); revision++ },
                 onError = { error = it },
@@ -212,6 +222,7 @@ fun PhoneToolsScreen(runtime: PhoneToolsRuntime, navigator: Navigator) {
 @Composable
 private fun PhoneControlSection(
     runtime: PhoneToolsRuntime,
+    safePause: SafePauseController?,
     revision: Int,
     onPermissionsChanged: () -> Unit,
     onError: (String) -> Unit,
@@ -225,9 +236,27 @@ private fun PhoneControlSection(
     val a11yService by PhoneControlAccessibilityService.instance.collectAsStateWithLifecycle()
     val notifConnected by PhoneControlNotificationListener.isConnected.collectAsStateWithLifecycle()
     val shellUi by runtime.control.privilegedShell.state.collectAsStateWithLifecycle()
-    val snapshot = remember(revision, remoteControlEnabled, allowOtp, blockPayment, a11yService, notifConnected, shellUi) {
+    val storePaused by PrivacySafePauseStore.paused.collectAsStateWithLifecycle()
+    val safePauseStatus = safePause?.status?.collectAsStateWithLifecycle()?.value
+    val isSafePaused = safePauseStatus?.paused ?: storePaused
+    var permissionsExpandedOverride by remember { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(remoteControlEnabled, isSafePaused) {
+        if (!remoteControlEnabled || isSafePaused) {
+            permissionsExpandedOverride = null
+        }
+    }
+    val snapshot = remember(revision, remoteControlEnabled, allowOtp, blockPayment, a11yService, notifConnected, shellUi, isSafePaused) {
         runtime.control.currentSnapshot()
     }
+    val permissionsPanel = resolveControlPermissionsPanelState(
+        remoteControlEnabled = remoteControlEnabled,
+        accessibilityGranted = snapshot.permissions.accessibility,
+        notificationListenerGranted = snapshot.permissions.notificationListener,
+        overlayGranted = snapshot.permissions.overlay,
+        postNotificationsGranted = snapshot.permissions.postNotifications,
+        safePaused = isSafePaused,
+        userExpandedOverride = permissionsExpandedOverride,
+    )
     val toggleFailed = stringResource(R.string.phonetools_error_toggle)
     val settingsFailed = stringResource(R.string.phonetools_error_settings)
     val notifPrefs = remember(context) {
@@ -272,6 +301,10 @@ private fun PhoneControlSection(
             statusText = stringResource(R.string.phonetools_control_status_off)
             statusTone = null
         }
+        isSafePaused -> {
+            statusText = stringResource(R.string.phonetools_control_status_safe_paused)
+            statusTone = Status.Idle
+        }
         !snapshot.permissions.accessibility -> {
             statusText = stringResource(R.string.phonetools_control_status_needs_permission)
             statusTone = Status.NeedsYou
@@ -312,112 +345,154 @@ private fun PhoneControlSection(
             ) {
                 JTag(statusText, status = statusTone)
             }
-        }
-        if (remoteControlEnabled) {
-            JSectionHeader(stringResource(R.string.phonetools_control_perms_section), sub = true)
-            JGroupItem(GroupPosition.Single, Modifier.padding(bottom = Tokens.Space.m)) {
-                Column(
-                    Modifier.fillMaxWidth().padding(horizontal = contentInset, vertical = Tokens.Space.m),
-                    verticalArrangement = Arrangement.spacedBy(Tokens.Space.s),
-                ) {
-                    ControlPermissionRow(
-                        title = stringResource(R.string.phonetools_control_perm_a11y_title),
-                        detail = stringResource(R.string.phonetools_control_perm_a11y_detail),
-                        granted = snapshot.permissions.accessibility,
-                        onOpenSettings = {
-                            try {
-                                PhoneControlPermissionsChecker.openAccessibilitySettings(context)
-                                onClearError()
-                            } catch (_: Exception) {
-                                onError(settingsFailed)
-                            }
-                        },
-                    )
-                    JDivider()
-                    ControlPermissionRow(
-                        title = stringResource(R.string.phonetools_control_perm_notif_title),
-                        detail = stringResource(R.string.phonetools_control_perm_notif_detail),
-                        granted = snapshot.permissions.notificationListener,
-                        onOpenSettings = {
-                            try {
-                                PhoneControlPermissionsChecker.openNotificationListenerSettings(context)
-                                onClearError()
-                            } catch (_: Exception) {
-                                onError(settingsFailed)
-                            }
-                        },
-                    )
-                    JDivider()
-                    ControlPermissionRow(
-                        title = stringResource(R.string.phonetools_control_perm_overlay_title),
-                        detail = stringResource(R.string.phonetools_control_perm_overlay_detail),
-                        granted = snapshot.permissions.overlay,
-                        onOpenSettings = {
-                            try {
-                                PhoneControlPermissionsChecker.openOverlayPermissionSettings(context)
-                                onClearError()
-                            } catch (_: Exception) {
-                                onError(settingsFailed)
-                            }
-                        },
-                    )
-                    JDivider()
-                    PostNotificationsPermissionRow(
-                        granted = snapshot.permissions.postNotifications,
-                        onRequestGrant = {
-                            val activity = context.findActivity()
-                            val showRationale = activity?.let {
-                                ActivityCompat.shouldShowRequestPermissionRationale(it, Manifest.permission.POST_NOTIFICATIONS)
-                            } ?: false
-                            if (shouldRequestPostNotificationsRuntime(
-                                    sdkInt = Build.VERSION.SDK_INT,
-                                    granted = snapshot.permissions.postNotifications,
-                                    alreadyRequested = postNotifRequested,
-                                    shouldShowRationale = showRationale,
-                                )
-                            ) {
-                                pendingPostNotifRationaleBefore = showRationale
-                                pendingPostNotifLaunchAtMs = SystemClock.elapsedRealtime()
-                                notifPrefs.edit().putBoolean(KEY_POST_NOTIF_REQUESTED, true).apply()
-                                postNotifRequested = true
-                                postNotifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                onClearError()
+            if (permissionsPanel.mode != ControlPermissionsPanelMode.Hidden) {
+                JDivider()
+                JRow(
+                    title = stringResource(
+                        R.string.phonetools_control_perms_summary,
+                        permissionsPanel.grantedCount,
+                        permissionsPanel.totalCount,
+                    ),
+                    modifier = Modifier.testTag("phonetools-perms-summary-row"),
+                    chevron = false,
+                    onClick = {
+                        permissionsExpandedOverride = permissionsPanel.mode != ControlPermissionsPanelMode.Expanded
+                    },
+                    trailing = {
+                        JIcon(
+                            icon = if (permissionsPanel.mode == ControlPermissionsPanelMode.Expanded) {
+                                PersonaIcons.collapse
                             } else {
+                                PersonaIcons.down
+                            },
+                            contentDescription = null,
+                            decorative = true,
+                        )
+                    },
+                )
+                if (permissionsPanel.mode == ControlPermissionsPanelMode.Expanded) {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(
+                                start = contentInset + Tokens.Space.s,
+                                end = contentInset,
+                                bottom = Tokens.Space.m,
+                            ),
+                        verticalArrangement = Arrangement.spacedBy(Tokens.Space.s),
+                    ) {
+                        if (safePause != null) {
+                            EmbeddedSafePauseRow(
+                                status = safePauseStatus ?: SafePauseStatus(
+                                    paused = isSafePaused,
+                                    phoneControlAccessibilityEnabled = snapshot.permissions.accessibility,
+                                ),
+                                onPause = { safePause.pause() },
+                                onRestore = { safePause.resumeAndOpenAccessibilitySettings() },
+                            )
+                            JDivider()
+                        }
+                        ControlPermissionRow(
+                            title = stringResource(R.string.phonetools_control_perm_a11y_title),
+                            detail = stringResource(R.string.phonetools_control_perm_a11y_detail),
+                            granted = snapshot.permissions.accessibility,
+                            onOpenSettings = {
                                 try {
-                                    PhoneControlPermissionsChecker.openPostNotificationSettings(context)
-                                    onClearError()
-                                } catch (_: Exception) {
-                                    onError(settingsFailed)
-                                }
-                            }
-                        },
-                        onOpenSettings = {
-                            try {
-                                PhoneControlPermissionsChecker.openPostNotificationSettings(context)
-                                onClearError()
-                            } catch (_: Exception) {
-                                onError(settingsFailed)
-                            }
-                        },
-                    )
-                    if (!snapshot.permissions.batteryOptimizationIgnored) {
-                        JDivider()
-                        JNotice(
-                            text = stringResource(R.string.phonetools_control_bg_notice),
-                            status = Status.NeedsYou,
-                            actionLabel = stringResource(R.string.phonetools_control_bg_action),
-                            onAction = {
-                                try {
-                                    PhoneControlPermissionsChecker.requestIgnoreBatteryOptimizations(context)
+                                    PhoneControlPermissionsChecker.openAccessibilitySettings(context)
                                     onClearError()
                                 } catch (_: Exception) {
                                     onError(settingsFailed)
                                 }
                             },
                         )
+                        JDivider()
+                        ControlPermissionRow(
+                            title = stringResource(R.string.phonetools_control_perm_notif_title),
+                            detail = stringResource(R.string.phonetools_control_perm_notif_detail),
+                            granted = snapshot.permissions.notificationListener,
+                            onOpenSettings = {
+                                try {
+                                    PhoneControlPermissionsChecker.openNotificationListenerSettings(context)
+                                    onClearError()
+                                } catch (_: Exception) {
+                                    onError(settingsFailed)
+                                }
+                            },
+                        )
+                        JDivider()
+                        ControlPermissionRow(
+                            title = stringResource(R.string.phonetools_control_perm_overlay_title),
+                            detail = stringResource(R.string.phonetools_control_perm_overlay_detail),
+                            granted = snapshot.permissions.overlay,
+                            onOpenSettings = {
+                                try {
+                                    PhoneControlPermissionsChecker.openOverlayPermissionSettings(context)
+                                    onClearError()
+                                } catch (_: Exception) {
+                                    onError(settingsFailed)
+                                }
+                            },
+                        )
+                        JDivider()
+                        PostNotificationsPermissionRow(
+                            granted = snapshot.permissions.postNotifications,
+                            onRequestGrant = {
+                                val activity = context.findActivity()
+                                val showRationale = activity?.let {
+                                    ActivityCompat.shouldShowRequestPermissionRationale(it, Manifest.permission.POST_NOTIFICATIONS)
+                                } ?: false
+                                if (shouldRequestPostNotificationsRuntime(
+                                        sdkInt = Build.VERSION.SDK_INT,
+                                        granted = snapshot.permissions.postNotifications,
+                                        alreadyRequested = postNotifRequested,
+                                        shouldShowRationale = showRationale,
+                                    )
+                                ) {
+                                    pendingPostNotifRationaleBefore = showRationale
+                                    pendingPostNotifLaunchAtMs = SystemClock.elapsedRealtime()
+                                    notifPrefs.edit().putBoolean(KEY_POST_NOTIF_REQUESTED, true).apply()
+                                    postNotifRequested = true
+                                    postNotifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    onClearError()
+                                } else {
+                                    try {
+                                        PhoneControlPermissionsChecker.openPostNotificationSettings(context)
+                                        onClearError()
+                                    } catch (_: Exception) {
+                                        onError(settingsFailed)
+                                    }
+                                }
+                            },
+                            onOpenSettings = {
+                                try {
+                                    PhoneControlPermissionsChecker.openPostNotificationSettings(context)
+                                    onClearError()
+                                } catch (_: Exception) {
+                                    onError(settingsFailed)
+                                }
+                            },
+                        )
+                        if (!snapshot.permissions.batteryOptimizationIgnored) {
+                            JDivider()
+                            JNotice(
+                                text = stringResource(R.string.phonetools_control_bg_notice),
+                                status = Status.NeedsYou,
+                                actionLabel = stringResource(R.string.phonetools_control_bg_action),
+                                onAction = {
+                                    try {
+                                        PhoneControlPermissionsChecker.requestIgnoreBatteryOptimizations(context)
+                                        onClearError()
+                                    } catch (_: Exception) {
+                                        onError(settingsFailed)
+                                    }
+                                },
+                            )
+                        }
                     }
                 }
             }
+        }
+        if (remoteControlEnabled) {
 
             JSectionHeader(stringResource(R.string.phonetools_control_vd_section), sub = true)
             JGroupItem(GroupPosition.Single, Modifier.padding(bottom = Tokens.Space.m)) {
@@ -846,6 +921,51 @@ fun PhoneConfirmationHost(confirmations: PhoneConfirmations) {
             },
             confirm = stringResource(R.string.phonetools_allow) to { confirmations.resolve(request.token, true) },
             dismiss = stringResource(R.string.phonetools_deny) to { confirmations.resolve(request.token, false) },
+        )
+    }
+}
+
+@Composable
+private fun EmbeddedSafePauseRow(
+    status: SafePauseStatus,
+    onPause: () -> Unit,
+    onRestore: () -> Unit,
+) {
+    val active = status.anyAccessibilityEnabled
+    Row(
+        Modifier.fillMaxWidth().testTag("phonetools-safe-pause-row"),
+        horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(
+            Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
+        ) {
+            Text(
+                text = stringResource(R.string.phonetools_control_safe_pause_title),
+                style = PersonaTheme.type.body,
+                color = PersonaTheme.palette.ink,
+            )
+            Text(
+                text = stringResource(
+                    if (active) R.string.phonetools_control_safe_pause_detail_active
+                    else R.string.phonetools_control_safe_pause_detail_paused,
+                ),
+                style = PersonaTheme.type.caption,
+                color = PersonaTheme.palette.ink2,
+            )
+        }
+        JButton(
+            text = stringResource(
+                if (active) R.string.phonetools_control_safe_pause_action_pause
+                else R.string.phonetools_control_safe_pause_action_restore,
+            ),
+            onClick = if (active) onPause else onRestore,
+            modifier = Modifier.testTag(
+                if (active) "phonetools-safe-pause-action" else "phonetools-safe-pause-restore",
+            ),
+            kind = if (active) JButtonKind.Primary else JButtonKind.Secondary,
+            size = JButtonSize.Small,
         )
     }
 }
