@@ -34,4 +34,10 @@
     <string name="settings_safe_pause_action_pause">立即安全暂停（关闭无障碍与悬浮窗）</string>
     <string name="settings_safe_pause_action_restore">前往系统无障碍设置恢复</string>
     <string name="settings_safe_pause_tile_tip">提示：你也可以在下拉快捷设置中添加「安全暂停」磁贴，随时一键暂停或恢复。</string>
+
+    <string name="settings_safe_pause_adb_toggle_title">暂停时同时关闭无线调试</string>
+    <string name="settings_safe_pause_adb_toggle_subtitle">触发银行安全暂停时一并关闭系统无线调试，恢复时绝不自动重开。</string>
+    <string name="settings_safe_pause_adb_hint_disabled">无线调试已由本次安全暂停关闭，用完银行 App 后可前往开发者选项按需手动重开。</string>
+    <string name="settings_safe_pause_adb_hint_manual">无线调试未自动关闭，请前往开发者选项手动关闭。</string>
+    <string name="settings_safe_pause_action_dev_options">开发者选项</string>
 </resources>

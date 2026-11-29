@@ -228,4 +228,11 @@
     <string name="phonetools_control_safe_pause_detail_paused">无障碍与悬浮窗已安全暂停，点击前往系统无障碍设置手动恢复。</string>
     <string name="phonetools_control_safe_pause_action_pause">安全暂停</string>
     <string name="phonetools_control_safe_pause_action_restore">去恢复</string>
+
+    <string name="phonetools_control_safe_pause_adb_toggle_title">暂停时同时关闭无线调试</string>
+    <string name="phonetools_control_safe_pause_adb_toggle_subtitle">触发银行安全暂停时一并关闭系统无线调试，恢复时绝不自动重开。</string>
+    <string name="phonetools_control_safe_pause_adb_hint_disabled">无线调试已由本次安全暂停关闭，用完银行 App 后可前往开发者选项按需手动重开。</string>
+    <string name="phonetools_control_safe_pause_adb_hint_manual">无线调试未自动关闭，请前往开发者选项手动关闭。</string>
+    <string name="phonetools_control_safe_pause_adb_hint_dev_options">如需检查或手动切换无线调试，可前往开发者选项。</string>
+    <string name="phonetools_control_safe_pause_action_dev_options">开发者选项</string>
 </resources>

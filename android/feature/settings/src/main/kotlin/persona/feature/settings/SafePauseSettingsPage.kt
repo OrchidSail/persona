@@ -12,6 +12,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import persona.core.contracts.api.SafePauseController
 import persona.core.contracts.api.SafePauseStatus
+import persona.core.contracts.api.WirelessAdbPauseOutcome
 import persona.core.designsystem.GroupPosition
 import persona.core.designsystem.JButton
 import persona.core.designsystem.JButtonKind
@@ -20,16 +21,19 @@ import persona.core.designsystem.JListPage
 import persona.core.designsystem.JNotice
 import persona.core.designsystem.JRow
 import persona.core.designsystem.JSectionHeader
-import persona.core.designsystem.Status
-import persona.core.designsystem.Tokens
+import persona.core.designsystem.JSwitchRow
 import persona.core.designsystem.icons.PersonaIcons
 import persona.core.designsystem.rowPadding
+import persona.core.designsystem.Status
+import persona.core.designsystem.Tokens
 
 /**
- * Settings › Banking Safe Pause:
- * Shows real-time status of Persona's two Android accessibility services and provides one-tap
- * compliant pause (official disableSelf + hide overlays + suppress auto-recovery) or one-tap
- * jump to Android's standard Accessibility Settings to restore manually.
+ * Banking / Privacy Safe Pause settings page.
+ *
+ * Shows live status of both Persona accessibility services and lets the user trigger compliant
+ * one-tap Safe Pause (official disableSelf + hide overlays + optional wireless debugging off +
+ * suppress auto-recovery) or jump to Android's standard Accessibility Settings / Developer Options
+ * to restore manually.
  */
 @Composable
 internal fun SafePauseSettingsPage(
@@ -62,7 +66,7 @@ internal fun SafePauseSettingsPage(
             JSectionHeader(stringResource(R.string.settings_safe_pause_services_header))
         }
         item("safe-pause-phone-control") {
-            JGroupItem(GroupPosition.of(0, 2)) {
+            JGroupItem(GroupPosition.of(0, 3)) {
                 JRow(
                     title = stringResource(R.string.settings_safe_pause_service_phone_control),
                     subtitle = stringResource(R.string.settings_safe_pause_service_phone_control_subtitle),
@@ -76,7 +80,7 @@ internal fun SafePauseSettingsPage(
             }
         }
         item("safe-pause-capsule-keeper") {
-            JGroupItem(GroupPosition.of(1, 2)) {
+            JGroupItem(GroupPosition.of(1, 3)) {
                 JRow(
                     title = stringResource(R.string.settings_safe_pause_service_capsule_keeper),
                     subtitle = stringResource(R.string.settings_safe_pause_service_capsule_keeper_subtitle),
@@ -87,6 +91,48 @@ internal fun SafePauseSettingsPage(
                     ),
                     chevron = false,
                 )
+            }
+        }
+        item("safe-pause-wireless-adb-toggle") {
+            JGroupItem(GroupPosition.of(2, 3)) {
+                JSwitchRow(
+                    title = stringResource(R.string.settings_safe_pause_adb_toggle_title),
+                    subtitle = stringResource(R.string.settings_safe_pause_adb_toggle_subtitle),
+                    checked = status.disableWirelessAdbOnPause,
+                    onCheckedChange = { enabled ->
+                        controller?.setDisableWirelessAdbOnPause(enabled)
+                    },
+                    modifier = Modifier.testTag("safe-pause-adb-toggle"),
+                    subtitleLines = Int.MAX_VALUE,
+                    titleLines = 2,
+                )
+            }
+        }
+        if (!status.anyAccessibilityEnabled && status.paused) {
+            val adbHintRes = when (status.wirelessAdbOutcome) {
+                WirelessAdbPauseOutcome.DisabledViaSecureSettings,
+                WirelessAdbPauseOutcome.DisabledViaLoopbackAdb,
+                -> R.string.settings_safe_pause_adb_hint_disabled
+                WirelessAdbPauseOutcome.ManualRequired ->
+                    R.string.settings_safe_pause_adb_hint_manual
+                WirelessAdbPauseOutcome.AlreadyOff,
+                WirelessAdbPauseOutcome.NotAttempted,
+                -> null
+            }
+            if (adbHintRes != null) {
+                item("safe-pause-adb-hint") {
+                    JNotice(
+                        text = stringResource(adbHintRes),
+                        status = if (status.wirelessAdbOutcome == WirelessAdbPauseOutcome.ManualRequired) {
+                            Status.NeedsYou
+                        } else {
+                            Status.Idle
+                        },
+                        modifier = Modifier
+                            .padding(top = Tokens.Space.s)
+                            .testTag("safe-pause-adb-hint"),
+                    )
+                }
             }
         }
         item("safe-pause-action") {
@@ -112,6 +158,20 @@ internal fun SafePauseSettingsPage(
                     kind = JButtonKind.Secondary,
                     enabled = controller != null,
                     icon = PersonaIcons.privacy,
+                )
+            }
+        }
+        if (!status.anyAccessibilityEnabled && status.paused) {
+            item("safe-pause-dev-options") {
+                JButton(
+                    text = stringResource(R.string.settings_safe_pause_action_dev_options),
+                    onClick = { controller?.openDeveloperOptions() },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = Tokens.Space.s)
+                        .testTag("safe-pause-dev-options-button"),
+                    kind = JButtonKind.Secondary,
+                    enabled = controller != null,
                 )
             }
         }

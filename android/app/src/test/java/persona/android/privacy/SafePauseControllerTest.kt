@@ -17,6 +17,9 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import persona.android.capsule.CapsuleKeeper
 import persona.android.capsule.CapsuleKeeperService
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import persona.core.contracts.api.WirelessAdbPauseOutcome
 import persona.platform.phonetools.control.PrivacySafePauseStore
 
 @RunWith(RobolectricTestRunner::class)
@@ -202,5 +205,173 @@ class SafePauseControllerTest {
         assertFalse(sut.status.value.paused)
         assertTrue(sut.status.value.phoneControlAccessibilityEnabled)
         assertTrue(tileRefreshes > refreshesBefore)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun pauseDisablesWirelessAdbWhenToggleOnAndSyncsTileAndWidget() {
+        var tileRefreshes = 0
+        var widgetRefreshes = 0
+        var disableAdbCalls = 0
+
+        val sut = SafePauseControllerImpl(
+            context = context,
+            disablePhoneControl = { true },
+            disableCapsuleKeeper = { true },
+            hideCapsule = {},
+            hideTaskOverlay = {},
+            clearKeeperReminder = {},
+            refreshTile = { tileRefreshes += 1 },
+            refreshWidget = { widgetRefreshes += 1 },
+            openAccessibilitySettings = {},
+            checkPhoneControlEnabled = { false },
+            checkCapsuleKeeperEnabled = { false },
+            disableWirelessAdb = {
+                disableAdbCalls += 1
+                WirelessAdbPauseOutcome.DisabledViaLoopbackAdb
+            },
+            ioDispatcher = UnconfinedTestDispatcher(),
+            clock = { 1000L },
+        )
+        controller = sut
+
+        assertTrue(sut.status.value.disableWirelessAdbOnPause)
+        sut.pause()
+
+        assertEquals(1, disableAdbCalls)
+        assertTrue(sut.status.value.paused)
+        assertEquals(WirelessAdbPauseOutcome.DisabledViaLoopbackAdb, sut.status.value.wirelessAdbOutcome)
+        assertTrue(sut.status.value.wirelessAdbDisabledByPause)
+        assertEquals(
+            WirelessAdbPauseOutcome.DisabledViaLoopbackAdb,
+            PrivacySafePauseStore.wirelessAdbOutcome(context),
+        )
+        assertTrue(tileRefreshes >= 2)
+        assertTrue(widgetRefreshes >= 2)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun pauseSkipsWirelessAdbWhenToggleIsDisabled() {
+        var disableAdbCalls = 0
+        var widgetRefreshes = 0
+
+        val sut = SafePauseControllerImpl(
+            context = context,
+            disablePhoneControl = { true },
+            disableCapsuleKeeper = { true },
+            hideCapsule = {},
+            hideTaskOverlay = {},
+            clearKeeperReminder = {},
+            refreshTile = {},
+            refreshWidget = { widgetRefreshes += 1 },
+            openAccessibilitySettings = {},
+            checkPhoneControlEnabled = { false },
+            checkCapsuleKeeperEnabled = { false },
+            disableWirelessAdb = {
+                disableAdbCalls += 1
+                WirelessAdbPauseOutcome.DisabledViaSecureSettings
+            },
+            ioDispatcher = UnconfinedTestDispatcher(),
+            clock = { 2000L },
+        )
+        controller = sut
+
+        sut.setDisableWirelessAdbOnPause(false)
+        assertFalse(sut.status.value.disableWirelessAdbOnPause)
+        assertFalse(PrivacySafePauseStore.isDisableWirelessAdbEnabled(context))
+
+        sut.pause()
+
+        assertEquals(0, disableAdbCalls)
+        assertTrue(sut.status.value.paused)
+        assertEquals(WirelessAdbPauseOutcome.NotAttempted, sut.status.value.wirelessAdbOutcome)
+        assertFalse(sut.status.value.wirelessAdbDisabledByPause)
+        assertTrue(widgetRefreshes >= 1)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun resumeNeverReenablesWirelessAdbAndDeveloperOptionsUsesStandardIntent() {
+        var openedAccessibility = false
+        var openedDevOptionsIntent: Intent? = null
+        var disableAdbCalls = 0
+        var widgetRefreshes = 0
+
+        val sut = SafePauseControllerImpl(
+            context = context,
+            disablePhoneControl = { true },
+            disableCapsuleKeeper = { true },
+            hideCapsule = {},
+            hideTaskOverlay = {},
+            clearKeeperReminder = {},
+            refreshTile = {},
+            refreshWidget = { widgetRefreshes += 1 },
+            openAccessibilitySettings = { openedAccessibility = true },
+            openDeveloperOptionsSettings = { openedDevOptionsIntent = PrivacySafePauseStore.developerOptionsIntent() },
+            checkPhoneControlEnabled = { false },
+            checkCapsuleKeeperEnabled = { false },
+            disableWirelessAdb = {
+                disableAdbCalls += 1
+                WirelessAdbPauseOutcome.DisabledViaSecureSettings
+            },
+            ioDispatcher = UnconfinedTestDispatcher(),
+            clock = { 3000L },
+        )
+        controller = sut
+
+        sut.pause()
+        assertEquals(1, disableAdbCalls)
+        assertEquals(WirelessAdbPauseOutcome.DisabledViaSecureSettings, sut.status.value.wirelessAdbOutcome)
+
+        sut.openDeveloperOptions()
+        assertEquals(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS, openedDevOptionsIntent?.action)
+
+        val beforeResumeWidgets = widgetRefreshes
+        val resumed = sut.resumeAndOpenAccessibilitySettings()
+        assertFalse(resumed.paused)
+        assertEquals(WirelessAdbPauseOutcome.NotAttempted, resumed.wirelessAdbOutcome)
+        assertTrue(openedAccessibility)
+        // Must not invoke any ADB call on resume.
+        assertEquals(1, disableAdbCalls)
+        assertTrue(widgetRefreshes > beforeResumeWidgets)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun accessibilityDisconnectAndRefreshChangeSyncBothTileAndWidget() {
+        var phoneEnabled = true
+        var tileRefreshes = 0
+        var widgetRefreshes = 0
+
+        val sut = SafePauseControllerImpl(
+            context = context,
+            disablePhoneControl = { true },
+            disableCapsuleKeeper = { true },
+            hideCapsule = {},
+            hideTaskOverlay = {},
+            clearKeeperReminder = {},
+            refreshTile = { tileRefreshes += 1 },
+            refreshWidget = { widgetRefreshes += 1 },
+            openAccessibilitySettings = {},
+            checkPhoneControlEnabled = { phoneEnabled },
+            checkCapsuleKeeperEnabled = { false },
+            disableWirelessAdb = { WirelessAdbPauseOutcome.AlreadyOff },
+            ioDispatcher = UnconfinedTestDispatcher(),
+            clock = { 4000L },
+        )
+        controller = sut
+
+        phoneEnabled = false
+        PrivacySafePauseStore.onAccessibilityServiceDisconnected()
+        assertEquals(1, tileRefreshes)
+        assertEquals(1, widgetRefreshes)
+        assertFalse(sut.status.value.phoneControlAccessibilityEnabled)
+
+        phoneEnabled = true
+        sut.refresh()
+        assertEquals(2, tileRefreshes)
+        assertEquals(2, widgetRefreshes)
+        assertTrue(sut.status.value.phoneControlAccessibilityEnabled)
     }
 }

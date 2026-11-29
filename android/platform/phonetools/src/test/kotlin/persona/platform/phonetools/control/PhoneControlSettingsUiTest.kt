@@ -11,6 +11,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import persona.core.contracts.api.SafePauseController
 import persona.core.contracts.api.SafePauseStatus
+import persona.core.contracts.api.WirelessAdbPauseOutcome
 import androidx.compose.ui.test.performClick
 import androidx.navigation3.runtime.NavKey
 import androidx.test.core.app.ApplicationProvider
@@ -216,23 +217,41 @@ class PhoneControlSettingsUiTest {
         )
         var pauseCalls = 0
         var restoreCalls = 0
+        var devOptionsCalls = 0
         val fakeSafePause = object : SafePauseController {
             override val status = safePauseFlow
             override fun refresh() = safePauseFlow.value
             override fun pause(): SafePauseStatus {
                 pauseCalls += 1
-                val next = SafePauseStatus(paused = true, pausedAtMillis = 1L)
+                val next = safePauseFlow.value.copy(
+                    paused = true,
+                    pausedAtMillis = 1L,
+                    phoneControlAccessibilityEnabled = false,
+                    wirelessAdbOutcome = WirelessAdbPauseOutcome.DisabledViaLoopbackAdb,
+                )
                 safePauseFlow.value = next
                 return next
             }
             override fun clearPauseState(): SafePauseStatus {
-                val next = safePauseFlow.value.copy(paused = false, pausedAtMillis = 0L)
+                val next = safePauseFlow.value.copy(
+                    paused = false,
+                    pausedAtMillis = 0L,
+                    wirelessAdbOutcome = WirelessAdbPauseOutcome.NotAttempted,
+                )
                 safePauseFlow.value = next
                 return next
             }
             override fun resumeAndOpenAccessibilitySettings(): SafePauseStatus {
                 restoreCalls += 1
                 return clearPauseState()
+            }
+            override fun setDisableWirelessAdbOnPause(enabled: Boolean): SafePauseStatus {
+                val next = safePauseFlow.value.copy(disableWirelessAdbOnPause = enabled)
+                safePauseFlow.value = next
+                return next
+            }
+            override fun openDeveloperOptions() {
+                devOptionsCalls += 1
             }
         }
 
@@ -258,7 +277,15 @@ class PhoneControlSettingsUiTest {
         rule.waitForIdle()
         assertTrue(pauseCalls == 1)
 
-        // After pausing, Restore button is shown and triggers resumeAndOpenAccessibilitySettings.
+        // Wireless ADB sub-toggle is visible inside the Safe Pause section.
+        rule.onNodeWithTag("phonetools-safe-pause-adb-toggle").assertExists()
+
+        // After pausing, wireless ADB hint + Developer Options + Restore buttons are shown.
+        rule.onNodeWithTag("phonetools-safe-pause-adb-hint").assertExists()
+        rule.onNodeWithTag("phonetools-safe-pause-dev-options").assertExists().performClick()
+        rule.waitForIdle()
+        assertTrue(devOptionsCalls == 1)
+
         rule.onNodeWithTag("phonetools-safe-pause-restore").assertExists().performClick()
         rule.waitForIdle()
         assertTrue(restoreCalls == 1)

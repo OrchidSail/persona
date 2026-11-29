@@ -61,6 +61,7 @@ import persona.core.designsystem.JGroupItem
 import androidx.compose.ui.platform.testTag
 import persona.core.contracts.api.SafePauseController
 import persona.core.contracts.api.SafePauseStatus
+import persona.core.contracts.api.WirelessAdbPauseOutcome
 import persona.core.designsystem.JIcon
 import persona.core.designsystem.JListPage
 import persona.core.designsystem.JNotice
@@ -389,6 +390,12 @@ private fun PhoneControlSection(
                                 ),
                                 onPause = { safePause.pause() },
                                 onRestore = { safePause.resumeAndOpenAccessibilitySettings() },
+                                onToggleDisableWirelessAdb = { enabled ->
+                                    safePause.setDisableWirelessAdbOnPause(enabled)
+                                },
+                                onOpenDeveloperOptions = {
+                                    safePause.openDeveloperOptions()
+                                },
                             )
                             JDivider()
                         }
@@ -930,42 +937,89 @@ private fun EmbeddedSafePauseRow(
     status: SafePauseStatus,
     onPause: () -> Unit,
     onRestore: () -> Unit,
+    onToggleDisableWirelessAdb: (Boolean) -> Unit,
+    onOpenDeveloperOptions: () -> Unit,
 ) {
     val active = status.anyAccessibilityEnabled
-    Row(
-        Modifier.fillMaxWidth().testTag("phonetools-safe-pause-row"),
-        horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s),
-        verticalAlignment = Alignment.CenterVertically,
+    Column(
+        Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(Tokens.Space.s),
     ) {
-        Column(
-            Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
+        Row(
+            Modifier.fillMaxWidth().testTag("phonetools-safe-pause-row"),
+            horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                text = stringResource(R.string.phonetools_control_safe_pause_title),
-                style = PersonaTheme.type.body,
-                color = PersonaTheme.palette.ink,
-            )
-            Text(
+            Column(
+                Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
+            ) {
+                Text(
+                    text = stringResource(R.string.phonetools_control_safe_pause_title),
+                    style = PersonaTheme.type.body,
+                    color = PersonaTheme.palette.ink,
+                )
+                Text(
+                    text = stringResource(
+                        if (active) R.string.phonetools_control_safe_pause_detail_active
+                        else R.string.phonetools_control_safe_pause_detail_paused,
+                    ),
+                    style = PersonaTheme.type.caption,
+                    color = PersonaTheme.palette.ink2,
+                )
+            }
+            JButton(
                 text = stringResource(
-                    if (active) R.string.phonetools_control_safe_pause_detail_active
-                    else R.string.phonetools_control_safe_pause_detail_paused,
+                    if (active) R.string.phonetools_control_safe_pause_action_pause
+                    else R.string.phonetools_control_safe_pause_action_restore,
                 ),
-                style = PersonaTheme.type.caption,
-                color = PersonaTheme.palette.ink2,
+                onClick = if (active) onPause else onRestore,
+                modifier = Modifier.testTag(
+                    if (active) "phonetools-safe-pause-action" else "phonetools-safe-pause-restore",
+                ),
+                kind = if (active) JButtonKind.Primary else JButtonKind.Secondary,
+                size = JButtonSize.Small,
             )
         }
-        JButton(
-            text = stringResource(
-                if (active) R.string.phonetools_control_safe_pause_action_pause
-                else R.string.phonetools_control_safe_pause_action_restore,
-            ),
-            onClick = if (active) onPause else onRestore,
-            modifier = Modifier.testTag(
-                if (active) "phonetools-safe-pause-action" else "phonetools-safe-pause-restore",
-            ),
-            kind = if (active) JButtonKind.Primary else JButtonKind.Secondary,
-            size = JButtonSize.Small,
+        JSwitchRow(
+            title = stringResource(R.string.phonetools_control_safe_pause_adb_toggle_title),
+            subtitle = stringResource(R.string.phonetools_control_safe_pause_adb_toggle_subtitle),
+            checked = status.disableWirelessAdbOnPause,
+            onCheckedChange = onToggleDisableWirelessAdb,
+            modifier = Modifier.testTag("phonetools-safe-pause-adb-toggle"),
+            subtitleLines = Int.MAX_VALUE,
+            titleLines = 2,
         )
+        if (!active && status.paused) {
+            val adbHintRes = when (status.wirelessAdbOutcome) {
+                WirelessAdbPauseOutcome.DisabledViaSecureSettings,
+                WirelessAdbPauseOutcome.DisabledViaLoopbackAdb,
+                -> R.string.phonetools_control_safe_pause_adb_hint_disabled
+                WirelessAdbPauseOutcome.ManualRequired ->
+                    R.string.phonetools_control_safe_pause_adb_hint_manual
+                WirelessAdbPauseOutcome.AlreadyOff,
+                WirelessAdbPauseOutcome.NotAttempted,
+                -> R.string.phonetools_control_safe_pause_adb_hint_dev_options
+            }
+            Row(
+                Modifier.fillMaxWidth().testTag("phonetools-safe-pause-paused-adb-bar"),
+                horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = stringResource(adbHintRes),
+                    style = PersonaTheme.type.caption,
+                    color = PersonaTheme.palette.ink2,
+                    modifier = Modifier.weight(1f).testTag("phonetools-safe-pause-adb-hint"),
+                )
+                JButton(
+                    text = stringResource(R.string.phonetools_control_safe_pause_action_dev_options),
+                    onClick = onOpenDeveloperOptions,
+                    modifier = Modifier.testTag("phonetools-safe-pause-dev-options"),
+                    kind = JButtonKind.Secondary,
+                    size = JButtonSize.Small,
+                )
+            }
+        }
     }
 }
