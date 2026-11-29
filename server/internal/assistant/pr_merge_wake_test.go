@@ -509,6 +509,57 @@ func TestConcernDirectPRMergedWake(t *testing.T) {
 		}
 	})
 
+	t.Run("closed then reopened and merged without intervening open poll wakes concern", func(t *testing.T) {
+		st := &todoReadyRepoStore{memStore: &memStore{}}
+		s, f := newTodoReadyService(t, st)
+		s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
+		ctx := context.Background()
+		now := time.Now()
+
+		concern := createOpenConcern(t, s, "conv1", "Reopened PR should wake concern", "")
+		const pr1 = "https://github.com/example/app/pull/407"
+		st.setRepo(concern.ID, repository.TaskSet{
+			TodoID: concern.ID,
+			Repositories: []repository.TaskRepository{{
+				Links: []repository.TaskLink{{Kind: "pull_request", CanonicalURL: pr1, Role: repository.LinkRoleDelivery}},
+			}},
+		})
+		// First observe the PR closed unmerged (no wake).
+		s.followLinkedDeliveryPRs(ctx, now)
+		if err := s.applyPRStatus(ctx, todoNow(s, concern.ID), TodoPRStatus{URL: pr1, State: "closed", HeadOID: "h407", CheckedAt: now}); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := pendingPRMerged(s, concern.ID, pr1); ok {
+			t.Fatal("closed unmerged PR unexpectedly woke concern")
+		}
+
+		// PR is reopened and merged before any poll observes it open -> direct closed -> merged observation must wake main.
+		if err := s.applyPRStatus(ctx, todoNow(s, concern.ID), TodoPRStatus{URL: pr1, State: "merged", HeadOID: "h407b", CheckedAt: now.Add(time.Minute)}); err != nil {
+			t.Fatal(err)
+		}
+		g, ok := pendingPRMerged(s, concern.ID, pr1)
+		if !ok {
+			t.Fatal("closed -> merged transition without intervening open poll failed to queue sigPRMerged for concern")
+		}
+		if g.To != "conv1" {
+			t.Fatalf("concern wake target = %q, want conv1", g.To)
+		}
+		sendPendingPRConflicts(s)
+		notices := sendsToConversation(f, "conv1")
+		if len(notices) != 1 || !strings.Contains(notices[0], "signal="+sigPRMerged) || !strings.Contains(notices[0], "concern_report") {
+			t.Fatalf("expected 1 concern pr_merged wake, got %q", notices)
+		}
+
+		// A subsequent merged -> merged observation must not re-wake (even if the concern is closed, pruned, and reopened).
+		if err := s.applyPRStatus(ctx, todoNow(s, concern.ID), TodoPRStatus{URL: pr1, State: "merged", HeadOID: "h407b", CheckedAt: now.Add(2 * time.Minute)}); err != nil {
+			t.Fatal(err)
+		}
+		sendPendingPRConflicts(s)
+		if got := sendsToConversation(f, "conv1"); len(got) != 1 {
+			t.Fatalf("redundant merged -> merged observation duplicated concern wake: %d", len(got))
+		}
+	})
+
 	t.Run("unfinished part_of child blocks PR wake and avoids duplicate wake when child later completes", func(t *testing.T) {
 		st := &todoReadyRepoStore{memStore: &memStore{}}
 		s, f := newTodoReadyService(t, st)
