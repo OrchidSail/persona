@@ -224,7 +224,7 @@ internal class ChatInteractionController(
                     routeAttachmentPrompt.value = null
                     store.setRoute(key.sessionId, null)
                     send(command, draft, contexts, hasContent, ready, wireText, paneId, conversationLauncher, conversationModel,
-                        glassAgent, onFailed, onCleared, routeConflictAllowed = true)
+                        agentChat, onFailed, onCleared, routeConflictAllowed = true)
                 }
                 return false
             }
