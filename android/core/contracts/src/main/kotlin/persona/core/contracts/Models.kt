@@ -1204,6 +1204,8 @@ data class ModelPick(
     val launcher: String = "",
     val model: String? = null,
     val effort: String? = null,
+    val runtime: String? = null,
+    val channel: String? = null,
 )
 
 object ModelPickSerializer : WireSerializer<ModelPick>(ModelPick.generatedSerializer())
