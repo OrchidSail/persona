@@ -13,4 +13,22 @@
     <string name="settings_sidebar_merged">Merged</string>
     <string name="settings_needs_you_auto_open">Auto-open \"Needs you\" on entering main chat</string>
     <string name="settings_needs_you_auto_open_hint">Open the tray when entering Main chat with waiting items. The count capsule always stays available for manual opening.</string>
+    <string name="settings_safe_pause_title">Banking Safe Pause</string>
+    <string name="settings_safe_pause_subtitle">Pause accessibility and overlays with one tap</string>
+    <string name="settings_search_safe_pause_aliases">banking DBS privacy accessibility overlay safe pause</string>
+    <string name="settings_safe_pause_status_active">Accessibility on</string>
+    <string name="settings_safe_pause_status_paused">Paused</string>
+    <string name="settings_safe_pause_status_off">Accessibility off</string>
+    <string name="settings_safe_pause_intro">Temporarily disables Persona\'s accessibility services using Android\'s official disableSelf() API, hides floating overlays, and pauses automatic recovery while you use banking apps. You can restore accessibility manually in system settings anytime.</string>
+    <string name="settings_safe_pause_paused_banner">Both Persona accessibility services are off. Floating overlays and automatic recovery stay paused until you re-enable accessibility in system settings.</string>
+    <string name="settings_safe_pause_services_header">Accessibility services</string>
+    <string name="settings_safe_pause_service_phone_control">Phone Control Accessibility</string>
+    <string name="settings_safe_pause_service_phone_control_subtitle">Remote screen inspection and gesture control</string>
+    <string name="settings_safe_pause_service_capsule_keeper">Floating Capsule Keeper</string>
+    <string name="settings_safe_pause_service_capsule_keeper_subtitle">Keeps the floating capsule alive in the background</string>
+    <string name="settings_safe_pause_service_on">On</string>
+    <string name="settings_safe_pause_service_off">Off</string>
+    <string name="settings_safe_pause_action_pause">Pause for Banking (Turn Off Accessibility &amp; Overlays)</string>
+    <string name="settings_safe_pause_action_restore">Open System Accessibility Settings to Restore</string>
+    <string name="settings_safe_pause_tile_tip">Tip: You can also add the \"Safe Pause\" tile to Android Quick Settings for one-tap control from anywhere.</string>
 </resources>

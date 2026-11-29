@@ -93,6 +93,7 @@ class PersonaApp : Application() {
         developingPersona.start()
         // The core modules' words (errors, the data repositories' state) in the shown language (docs/protocol/i18n.md).
         persona.core.contracts.CoreText.words = { it.resolve(this) }
+        persona.platform.phonetools.control.PrivacySafePauseStore.initialize(this)
         pairings = PairingStore(this)
         Notify.install(this, connection.events)
         runtime.start()

@@ -77,4 +77,9 @@
     <string name="shortcuts_widget_configure_no_matches_hint">换个关键词试试，或清空搜索框。</string>
     <string name="shortcuts_widget_binding_missing_hint">该对话已归档或移除，点击重新选择。</string>
     <string name="shortcuts_widget_binding_missing_short">已失效 · 点击重选</string>
+    <string name="shortcuts_safe_pause_tile_label">安全暂停</string>
+    <string name="shortcuts_safe_pause_subtitle_tap_to_pause">点击暂停无障碍</string>
+    <string name="shortcuts_safe_pause_subtitle_paused">无障碍已关 · 点此恢复</string>
+    <string name="shortcuts_safe_pause_subtitle_off">无障碍已关 · 点此去开启</string>
+    <string name="shortcuts_safe_pause_description">安全暂停：%1$s</string>
 </resources>

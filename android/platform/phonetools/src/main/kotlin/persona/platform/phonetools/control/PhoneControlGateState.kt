@@ -15,6 +15,10 @@ object PhoneControlGateState {
     @Volatile
     internal var activeOverlay: TaskStatusOverlay? = null
 
+    fun hideActiveOverlay() {
+        activeOverlay?.hide()
+    }
+
     fun isMasterEnabled(): Boolean = masterEnabled.get()
 
     fun isOtpAllowed(): Boolean = otpAllowed.get()
