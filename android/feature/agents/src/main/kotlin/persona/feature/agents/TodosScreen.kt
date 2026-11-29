@@ -245,8 +245,8 @@ fun TodosScreen(
         triageTodos(filtered, sessionLookup, nowMs, restored, known = superseded, pendingCards = pendingCards)
     }
     // With a filter, Needs you is filtered too: the line over the list says how many it leaves out.
-    val hidden = remember(searched, filtered, sessionMap, restored, nowMs, listFilter, superseded) {
-        if (listFilter == TodoListFilter.All) 0 else hiddenWaiting(searched, filtered, sessionLookup, nowMs, restored, superseded = superseded)
+    val hidden = remember(searched, filtered, sessionMap, restored, nowMs, listFilter, superseded, pendingCards) {
+        if (listFilter == TodoListFilter.All) 0 else hiddenWaiting(searched, filtered, sessionLookup, nowMs, restored, superseded = superseded, pendingCards = pendingCards)
     }
     // Which sections the user folded or unfolded: Shelved and Done start folded, the rest open (#5707).
     var toggled by rememberSaveable { mutableStateOf(emptyList<String>()) }
