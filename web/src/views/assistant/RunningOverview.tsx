@@ -201,7 +201,7 @@ function OverviewGroupRow({
 
 function StandaloneAgentRow({ session, activity }: { session: Session; activity?: BackgroundWork }) {
   const title = sessionTitle(session);
-  const line = backgroundWorkLine(activity);
+  const line = backgroundWorkLine(activity) ?? session.activity?.trim();
   return (
     <button
       type="button"

@@ -107,7 +107,7 @@ describe("AssistantTrayContents Overview / Details toggle", () => {
       pr_status: { url: "https://example.com/pr/42", state: "open", draft: false, review: "required", checks: "success", conflicts: false, checked_at: "2026-11-29T01:00:00Z" },
     });
     const liveSession = makeSession({ machine_id: "m1", session_id: "s-work", title: "UI Worker", state: "working" });
-    const freeSession = makeSession({ machine_id: "m2", session_id: "s-free", title: "Standalone Runner", state: "working" });
+    const freeSession = makeSession({ machine_id: "m2", session_id: "s-free", title: "Standalone Runner", state: "working", activity: "  Running integration checks  " });
 
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ todos: [rootGoal, stepDone, stepWorking, externalTask] }), { status: 200, headers: { "Content-Type": "application/json" } })));
     await refreshTodos();
@@ -182,8 +182,10 @@ describe("AssistantTrayContents Overview / Details toggle", () => {
     act(() => host.querySelector<HTMLButtonElement>("[data-overview-step-task=step-2]")!.click());
     expect(openTaskSpy).toHaveBeenCalledWith("step-2");
 
-    // Standalone unbound running agent is directly clickable.
-    act(() => host.querySelector<HTMLButtonElement>("[data-overview-standalone-agent='m2/s-free']")!.click());
+    // Standalone unbound running agent falls back to session.activity when no structured backgroundWork exists and is directly clickable.
+    const standaloneRow = host.querySelector<HTMLButtonElement>("[data-overview-standalone-agent='m2/s-free']")!;
+    expect(standaloneRow.textContent).toContain("Running integration checks");
+    act(() => standaloneRow.click());
     expect(openAgentSpy).toHaveBeenCalledWith("m2", "s-free");
 
     // External-waiting item starts collapsed and expands on toggle.
