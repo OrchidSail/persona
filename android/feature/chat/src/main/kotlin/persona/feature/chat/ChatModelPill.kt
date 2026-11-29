@@ -749,8 +749,8 @@ fun PersonaModelPill(
             machine = machineId,
             current = shownSession?.modelPick ?: ModelPick(
                 launcher = setup.provider,
-                model = view.setup.model,
-                effort = shownSession?.effort,
+                model = panel.state.current?.model ?: setup.model,
+                effort = panel.state.current?.effort ?: setup.effort ?: shownSession?.effort,
             ),
             keptSession = if (kept) session else null,
             management = management,

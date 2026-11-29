@@ -1,16 +1,23 @@
 package persona.feature.chat
 
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.test.assertContentDescriptionContains
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -19,7 +26,13 @@ import org.robolectric.annotation.Config
 import persona.core.contracts.ModelPick
 import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
+import persona.core.contracts.api.AgentLauncher
+import persona.core.contracts.api.AgentModel
+import persona.core.contracts.api.AssistantConfig
+import persona.core.contracts.api.AssistantLaunchers
 import persona.core.contracts.api.ChannelCatalogView
+import persona.core.contracts.api.LauncherDefault
+import persona.core.contracts.api.LauncherModels
 import persona.core.contracts.api.ChannelConfig
 import persona.core.contracts.api.ChannelModel
 import persona.core.contracts.api.ChannelSupply
@@ -36,8 +49,12 @@ import persona.core.contracts.api.LastGoodSpec
 import persona.core.contracts.api.LauncherAlias
 import persona.core.contracts.api.MachineReadiness
 import persona.core.contracts.api.RuntimeCapability
+import persona.core.designsystem.AppStyle
+import persona.core.designsystem.LocalHubFeatures
+import persona.core.designsystem.ModelPillWidth
 import persona.core.designsystem.PersonaTheme
 import persona.core.domain.models.ExecutionRules
+import persona.core.domain.models.PersonaModelPanel
 
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [35], qualifiers = "en-w400dp-h900dp-xhdpi")
@@ -263,5 +280,149 @@ class ExecutionChatUiTest {
         assertEquals("codex", picked?.runtime)
         assertEquals("gw", picked?.channel)
         assertFalse(picked?.model.isNullOrBlank())
+    }
+
+    @Test
+    fun glassPillSeedsSimpleModelSheetWithCanonicalModelIdWhenChangingEffort() {
+        val opusCatalog = ExecutionCatalog(
+            runtimes = listOf(
+                RuntimeCapability("claude", protocols = listOf("anthropic_messages"), efforts = listOf("medium", "high")),
+            ),
+            channels = listOf(
+                ChannelSupply(
+                    name = "native:claude",
+                    kind = "native",
+                    runtimes = listOf("claude"),
+                    models = listOf(
+                        ChannelModel("sonnet", name = "Sonnet 4.5", efforts = listOf("medium", "high")),
+                        ChannelModel("opus", name = "Opus 5.5", efforts = listOf("medium", "high")),
+                    ),
+                ),
+            ),
+            machines = listOf(
+                MachineReadiness("m1", name = "Mac", online = true, known = true, runtimes = listOf("claude"), channels = listOf("native:claude")),
+            ),
+            aliases = listOf(
+                LauncherAlias("claude", ExecutionSpec("claude", "native:claude")),
+            ),
+            combinations = listOf(
+                CombinationVerdict(
+                    spec = ExecutionSpec("claude", "native:claude", "sonnet", "medium"),
+                    level = CombinationVerdict.LEVEL_ALLOWED,
+                    tier = CombinationVerdict.TIER_NATIVE,
+                    launcher = "claude",
+                    recommended = true,
+                ),
+                CombinationVerdict(
+                    spec = ExecutionSpec("claude", "native:claude", "opus", "medium"),
+                    level = CombinationVerdict.LEVEL_ALLOWED,
+                    tier = CombinationVerdict.TIER_NATIVE,
+                    launcher = "claude",
+                    recommended = true,
+                ),
+                CombinationVerdict(
+                    spec = ExecutionSpec("claude", "native:claude", "opus", "high"),
+                    level = CombinationVerdict.LEVEL_ALLOWED,
+                    tier = CombinationVerdict.TIER_NATIVE,
+                    launcher = "claude",
+                    recommended = true,
+                ),
+            ),
+        )
+        var savedPick: ModelPick? = null
+        val session = Session(
+            machineId = "m1",
+            sessionId = "main",
+            assistant = true,
+            agent = "claude",
+            launcher = "claude",
+            status = "idle",
+            rev = 3L,
+        )
+        val api = object : persona.core.contracts.api.AssistantManagement {
+            override suspend fun config() = AssistantConfig(machineId = "m1", launcher = "claude", main = "main")
+            override suspend fun mainAssistantLauncherList(machineId: String, refresh: Boolean) = assistantLauncherList(machineId)
+            override suspend fun assistantLauncherList(machineId: String, refresh: Boolean) = assistantLauncherList(machineId)
+            override suspend fun assistantLauncherList(machineId: String) = AssistantLaunchers(
+                launchers = listOf(AgentLauncher("claude", displayName = "Claude")),
+                default = LauncherDefault("claude", "opus", "medium"),
+            )
+            override suspend fun launcherModels(machineId: String, launcher: String) = LauncherModels(
+                "claude",
+                listOf(
+                    AgentModel("sonnet", "Sonnet 4.5", efforts = listOf("medium", "high")),
+                    AgentModel("opus", "Opus 5.5", isDefault = true, efforts = listOf("medium", "high")),
+                ),
+            )
+            override suspend fun setModelPick(session: SessionKey, pick: ModelPick): ModelPick {
+                savedPick = pick
+                return pick
+            }
+            override suspend fun clearModelPick(session: SessionKey) = Unit
+            override suspend fun warm() = Unit
+            override suspend fun endConversation(session: SessionKey) = Unit
+            override suspend fun tasks() = emptyList<persona.core.contracts.api.ScheduledTask>()
+            override suspend fun saveTask(task: persona.core.contracts.api.ScheduledTask) = task
+            override suspend fun deleteTask(id: String) = Unit
+            override suspend fun runTask(id: String) = SessionKey("m1", "main")
+            override suspend fun freshTask(id: String) = persona.core.contracts.api.ScheduledTask(id)
+            override suspend fun runs() = emptyList<persona.core.contracts.api.Run>()
+            override suspend fun notes() = persona.core.contracts.api.AssistantNotes()
+            override suspend fun setNotes(text: String) = Unit
+            override suspend fun memory() = emptyList<persona.core.contracts.api.MemoryFile>()
+            override suspend fun saveMemory(name: String, content: String) = Unit
+            override suspend fun deleteMemory(name: String) = Unit
+        }
+        val exec = object : ExecutionConfig {
+            override suspend fun catalog(machine: String?): ExecutionCatalog = opusCatalog
+            override suspend fun validate(spec: ExecutionSpec, machine: String?): CombinationVerdict =
+                CombinationVerdict(spec = spec, level = CombinationVerdict.LEVEL_ALLOWED, launcher = "claude", recommended = true)
+            override suspend fun channels(): ChannelCatalogView? = null
+            override suspend fun saveChannel(config: ChannelConfig, revision: Long?) = ExecutionChannelMutation.Conflict
+            override suspend fun deleteChannel(name: String, revision: Long?) = ExecutionChannelDelete.Conflict
+            override suspend fun rollbackChannels(revision: Long?) = ExecutionChannelRollback.Conflict
+        }
+        rule.setContent {
+            CompositionLocalProvider(LocalHubFeatures provides setOf(PersonaModelPanel.MODEL_PICK)) {
+                PersonaTheme(darkTheme = false, reduceMotion = true, style = AppStyle.Glass) {
+                    Box {
+                        PersonaModelPill(
+                            session = session,
+                            machineId = "m1",
+                            management = api,
+                            width = ModelPillWidth.Wide,
+                            pagePick = null,
+                            onPagePick = {},
+                            onNotice = {},
+                            execution = exec,
+                        )
+                    }
+                }
+            }
+        }
+        // Wait until the pill finishes reading models and displays the friendly label ("Opus 5.5") for canonical id "opus".
+        rule.waitUntil(5_000) {
+            rule.onAllNodes(hasContentDescription("Opus 5.5", substring = true)).fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.onNodeWithTag("model-pill").assertContentDescriptionContains("Opus 5.5", substring = true).performClick()
+        rule.waitUntil(5_000) {
+            rule.onAllNodesWithTag("sheet-effort").fetchSemanticsNodes().isNotEmpty()
+        }
+        // Change only thinking effort ("Medium" -> "High") and apply.
+        rule.onNodeWithTag("sheet-effort").performClick()
+        rule.waitUntil(5_000) {
+            rule.onAllNodesWithText("High").fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.onNodeWithText("High").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("model-sheet-apply").assertIsEnabled().performClick()
+        rule.waitUntil(5_000) { savedPick != null }
+
+        assertEquals("claude", savedPick?.launcher)
+        assertEquals("opus", savedPick?.model)
+        assertNotEquals("Opus 5.5", savedPick?.model)
+        assertEquals("high", savedPick?.effort)
+        assertEquals("claude", savedPick?.runtime)
+        assertEquals("native:claude", savedPick?.channel)
     }
 }
