@@ -162,6 +162,13 @@ class PhoneControlRuntime(
                 virtualDisplay = virtualDisplay,
                 notifications = PhoneControlGateState.notificationBuffer,
                 shellProvider = { privilegedShell.currentShell() },
+                virtualDisplayReadyProvider = {
+                    privilegedShell.state.value.isReady || privilegedShell.currentShell() != null
+                },
+                foregroundModeProvider = {
+                    everUsedMainDisplayForTask ||
+                        executor.controlState.value.handoverPhase == HandoverPhase.FULLSCREEN
+                },
             ).also { created ->
                 androidController = created
                 overlay?.let { target ->
