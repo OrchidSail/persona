@@ -33,11 +33,18 @@ internal class AndroidScreenController(
     private val virtualDisplay: PhoneControlVirtualDisplay,
     private val notifications: NotificationBuffer,
     private val shellProvider: () -> IPhoneControlShell? = { null },
+    private val virtualDisplayReadyProvider: () -> Boolean = { shellProvider() != null },
+    private val foregroundModeProvider: () -> Boolean = { false },
+    private val virtualDisplayIdProvider: () -> Int? = { virtualDisplay.displayId.value },
+    private val globalActionPerformer: ((Int) -> Boolean)? = null,
+    private val globalActionDelayMs: Long = 250L,
 ) : ScreenPort {
 
     private val nodeCache = ConcurrentHashMap<String, List<CollectedNode>>()
     @Volatile
     private var activeDisplayId: Int = Display.DEFAULT_DISPLAY
+    @Volatile
+    private var explicitMainDisplayMode: Boolean = false
 
     private val _activeOnVirtualDisplay = MutableStateFlow(false)
     val activeOnVirtualDisplay: StateFlow<Boolean> = _activeOnVirtualDisplay.asStateFlow()
@@ -48,19 +55,29 @@ internal class AndroidScreenController(
 
     private fun updateActiveDisplay(displayId: Int) {
         activeDisplayId = displayId
-        val vdId = virtualDisplay.displayId.value
+        val vdId = virtualDisplayIdProvider()
         _activeOnVirtualDisplay.value = vdId != null && displayId == vdId && vdId > Display.DEFAULT_DISPLAY
     }
 
     override fun syncActiveDisplay(displayId: Int) {
+        explicitMainDisplayMode = displayId == Display.DEFAULT_DISPLAY
         updateActiveDisplay(displayId)
     }
 
     override fun isActuallyUsingVirtualDisplay(): Boolean = isOnVirtualDisplay()
 
     private fun isOnVirtualDisplay(): Boolean {
-        val vdId = virtualDisplay.displayId.value ?: return false
+        val vdId = virtualDisplayIdProvider() ?: return false
         return activeDisplayId == vdId && vdId > Display.DEFAULT_DISPLAY
+    }
+
+    private fun performGlobalAction(action: Int): Boolean =
+        globalActionPerformer?.invoke(action) ?: requireA11y().performGlobalAction(action)
+
+    internal fun shouldGuardMainDisplayGlobalAction(): Boolean {
+        if (isOnVirtualDisplay()) return true
+        if (explicitMainDisplayMode || foregroundModeProvider()) return false
+        return virtualDisplayReadyProvider()
     }
 
     override suspend fun captureSnapshot(
@@ -320,20 +337,26 @@ internal class AndroidScreenController(
     }
 
     override suspend fun pressHome(): ActionOutcome = withContext(Dispatchers.IO) {
-        if (isOnVirtualDisplay()) {
-            return@withContext ActionOutcome.Ok("Background virtual display keeps main Home screen untouched", uiChanged = false)
+        if (shouldGuardMainDisplayGlobalAction()) {
+            return@withContext ActionOutcome.Ok(
+                "Background virtual display mode keeps main Home screen untouched; call launch_app directly to open an app.",
+                uiChanged = false,
+            )
         }
-        val ok = requireA11y().performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
-        delay(250)
+        val ok = performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+        if (globalActionDelayMs > 0L) delay(globalActionDelayMs)
         if (ok) ActionOutcome.Ok("Pressed Home") else ActionOutcome.Failed("Home action failed")
     }
 
     override suspend fun pressRecents(): ActionOutcome = withContext(Dispatchers.IO) {
-        if (isOnVirtualDisplay()) {
-            return@withContext ActionOutcome.Ok("Background virtual display keeps main Recents untouched", uiChanged = false)
+        if (shouldGuardMainDisplayGlobalAction()) {
+            return@withContext ActionOutcome.Ok(
+                "Background virtual display mode keeps main Recents untouched; call launch_app directly to open an app.",
+                uiChanged = false,
+            )
         }
-        val ok = requireA11y().performGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS)
-        delay(250)
+        val ok = performGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS)
+        if (globalActionDelayMs > 0L) delay(globalActionDelayMs)
         if (ok) ActionOutcome.Ok("Opened Recents") else ActionOutcome.Failed("Recents action failed")
     }
 
@@ -364,6 +387,7 @@ internal class AndroidScreenController(
             if (vdId != null) {
                 val code = runCatching { shell.startApp(vdId, resolvedPkg) }.getOrDefault(PhoneControlShellService.START_ERROR)
                 if (code == PhoneControlShellService.START_OK) {
+                    explicitMainDisplayMode = false
                     updateActiveDisplay(vdId)
                     launchedVirtual = true
                     // Wait briefly for the first window or frame on the virtual display.
@@ -390,6 +414,7 @@ internal class AndroidScreenController(
             started.exceptionOrNull()?.let {
                 return@withContext ActionOutcome.Failed("Launch failed: ${it.message}")
             }
+            explicitMainDisplayMode = true
             updateActiveDisplay(Display.DEFAULT_DISPLAY)
             delay(700)
         }
@@ -437,11 +462,13 @@ internal class AndroidScreenController(
 
     override fun clearCaches() {
         nodeCache.clear()
+        explicitMainDisplayMode = false
         updateActiveDisplay(Display.DEFAULT_DISPLAY)
     }
 
     override fun releaseVirtualDisplay() {
         virtualDisplay.release()
+        explicitMainDisplayMode = false
         updateActiveDisplay(Display.DEFAULT_DISPLAY)
     }
 
