@@ -1,6 +1,7 @@
 package persona.platform.shortcuts
 
 import android.appwidget.AppWidgetHost
+import android.appwidget.AppWidgetManager
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.os.Build
@@ -281,6 +282,22 @@ class SurfacesRuntime internal constructor(
         )
     }
 
+    /**
+     * Triggers the initial or reconfigured render for [appWidgetId] on the application-scoped [scope]
+     * so destroying [ConversationWidgetConfigureActivity] cannot cancel the Glance update.
+     * Targets the matching widget provider when known, or safely updates both configurable widgets otherwise.
+     */
+    fun refreshConfiguredWidget(appWidgetId: Int): Job = scope.launch {
+        when (refreshHooks.resolveWidgetProviderClass(context, appWidgetId)) {
+            MainChatWidgetReceiver::class.java.name -> refreshHooks.updateMainChatWidget(context, appWidgetId)
+            AskPersonaWidgetReceiver::class.java.name -> refreshHooks.updateAskPersonaWidget(context, appWidgetId)
+            else -> {
+                refreshHooks.updateMainChatWidget(context, appWidgetId)
+                refreshHooks.updateAskPersonaWidget(context, appWidgetId)
+            }
+        }
+    }
+
     /** What a recent agent's shortcut shows: republish only when that changes. */
     private fun label(session: Session) = Triple(session.key, session.displayTitle, session.assistant)
 
@@ -392,6 +409,14 @@ internal class WidgetRefreshHooks(
     val refreshMainChat: suspend (Context) -> Unit = { ctx -> MainChatWidget.refreshData(ctx) },
     val refreshPersona: suspend (Context) -> Unit = { ctx -> PersonaWidget.refreshData(ctx) },
     val refreshAskPersona: suspend (Context) -> Unit = { ctx -> AskPersonaWidget.refreshData(ctx) },
+    val updateMainChatWidget: suspend (Context, Int) -> Unit = { ctx, id -> MainChatWidget.updateWidget(ctx, id) },
+    val updateAskPersonaWidget: suspend (Context, Int) -> Unit = { ctx, id -> AskPersonaWidget.updateWidget(ctx, id) },
+    val resolveWidgetProviderClass: (Context, Int) -> String? = { ctx, id ->
+        val appContext = ctx.applicationContext ?: ctx
+        runCatching {
+            AppWidgetManager.getInstance(appContext)?.getAppWidgetInfo(id)?.provider?.className
+        }.getOrNull()
+    },
     val refreshTile: (Context) -> Unit = { ctx -> PersonaTileService.refresh(ctx) },
     val pruneStalePreviewHost: (Context) -> Unit = { ctx -> pruneStaleDebugPreviewHost(ctx) },
 )

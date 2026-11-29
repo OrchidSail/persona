@@ -123,10 +123,15 @@ import (
 // Reconciling Antigravity silent background task terminations (TimerCondition cancellation, JSON-array manage_task(list), manage_task(status), one-shot timer expiry with cache invalidation/refresh, schedule MaxIterations, and manage_subagents; #17891) adds 2,393 B (323,686 B -> 326,079 B).
 // The Antigravity agy compatibility probe of the native port and methods, summaries schema and transcript fields, run once per
 // agy version (#16311), adds 3,435 B (326,079 B -> 329,514 B).
+// The supervised native AGY proxy and macOS guard add 1,274 B (329,514 B -> 330,788 B, #17373).
+// Deferring the Antigravity companion's agy models catalog refreshes while a turn runs, so another agy process cannot revive
+// and cancel the turn's queued tool steps, adds 226 B (330,788 B -> 331,014 B).
+// Marking a turn the runtime ended by cancelling its own queued tool steps as recoverable, with the cancelled tool names, so
+// the manager continues it once, adds 472 B (331,014 B -> 331,486 B, #18239).
 // Raise the budget only for code a runtime needs, never to embed the packages raw again.
 func TestDistBudget(t *testing.T) {
-	// Personal Build 29 overlay (#17028 stripSnapshotBlocks + AGY_COMPACT_TAIL_RE + .persona-prepared + wakeCleanKey + Linux lsof): +934 B (329,514 -> 330,448).
-	const budget = 330_448
+	// Personal Build 30 overlay (#17028 stripSnapshotBlocks + AGY_COMPACT_TAIL_RE + .persona-prepared + wakeCleanKey + Linux lsof): +1,114 B (331,486 -> 332,600).
+	const budget = 332_600
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {
