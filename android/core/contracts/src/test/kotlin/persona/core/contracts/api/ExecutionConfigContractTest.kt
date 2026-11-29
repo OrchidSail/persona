@@ -102,6 +102,11 @@ class ExecutionConfigContractTest {
         )
         assertEquals("claude", pick.runtime)
         assertEquals("gw", pick.channel)
+        assertEquals("ModelPick(launcher=team, model=sonnet, effort=null)", ModelPick("team", "sonnet", null).toString())
+        assertEquals(
+            "ModelPick(launcher=claude-gw, model=sonnet, effort=high, runtime=claude, channel=gw)",
+            pick.toString(),
+        )
 
         val tier = ModelProfileTier(launcher = "claude-gw", model = "sonnet", runtime = "claude", channel = "gw")
         val json = tier.toJson()
