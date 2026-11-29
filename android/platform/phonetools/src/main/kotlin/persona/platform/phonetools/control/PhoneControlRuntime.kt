@@ -24,7 +24,6 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import persona.core.contracts.api.ConnectionState
 import persona.core.contracts.api.DeviceRelayChannelRegistration
 import persona.core.contracts.api.DeviceRelayResult
 import persona.core.contracts.api.DeviceRelayTransport
@@ -104,6 +103,7 @@ class PhoneControlRuntime(
     private var terminalReleaseJob: Job? = null
     private var disconnectGraceJob: Job? = null
     private var handbackJob: Job? = null
+    @Volatile
     private var lastRegisteredEnabled = false
 
     val isKeepAliveHeld: StateFlow<Boolean> = keepAliveActive.asStateFlow()
@@ -220,14 +220,17 @@ class PhoneControlRuntime(
 
         if (transport != null && !automation) {
             scope.launch {
-                connection.state.collectLatest { state ->
+                connection.currentHello.collectLatest { hello ->
                     transport.discardPending(CHANNEL)
-                    if (state != ConnectionState.Online) {
+                    if (hello == null) {
+                        lastRegisteredEnabled = false
                         if (executor.hasActiveSession) {
                             startDisconnectGraceTimer()
                         }
                         return@collectLatest
                     }
+                    lastRegisteredEnabled = false
+                    cancelDisconnectGraceTimer()
                     coroutineScope {
                         launch {
                             combine(
@@ -245,10 +248,9 @@ class PhoneControlRuntime(
                                 ),
                             ) { _ -> buildRegistrationOrNull() }
                                 .distinctUntilChanged()
-                                .collect { reg ->
+                                .collectLatest { reg ->
                                     if (reg != null) {
-                                        val _ = transport.register(reg)
-                                        lastRegisteredEnabled = true
+                                        registerWithRetry(reg)
                                     } else if (lastRegisteredEnabled) {
                                         val _ = transport.unregister(CHANNEL)
                                         lastRegisteredEnabled = false
@@ -604,13 +606,13 @@ class PhoneControlRuntime(
         if (disconnectGraceJob != null) return
         disconnectGraceJob = scope.launch {
             delay(disconnectGraceMs)
-            if (connection.state.value == ConnectionState.Online || !executor.hasActiveSession) {
+            if (connection.currentHello.value != null || !executor.hasActiveSession) {
                 disconnectGraceJob = null
                 return@launch
             }
             executor.pauseForDisconnect()
             delay(disconnectPauseLingerMs)
-            if (connection.state.value != ConnectionState.Online) {
+            if (connection.currentHello.value == null) {
                 executor.resetSession()
                 stopPreviewFeed()
                 overlay?.hide()
@@ -667,6 +669,21 @@ class PhoneControlRuntime(
         }
     }
 
+    private suspend fun registerWithRetry(reg: DeviceRelayChannelRegistration) {
+        val activeTransport = transport ?: return
+        if (activeTransport.register(reg)) {
+            lastRegisteredEnabled = true
+            return
+        }
+        for (backoffMs in REGISTER_RETRY_BACKOFF_MILLIS) {
+            delay(backoffMs)
+            if (activeTransport.register(reg)) {
+                lastRegisteredEnabled = true
+                return
+            }
+        }
+    }
+
     override fun close() {
         PhoneControlNotificationBridge.unregister(this)
         tearDownActiveSessionAndCalls(sendUnregister = lastRegisteredEnabled)
@@ -682,6 +699,7 @@ class PhoneControlRuntime(
         const val DISCONNECT_PAUSE_LINGER_MS = 10_000L
         private const val HANDBACK_SETTLE_POLLS = 6
         private const val HANDBACK_SETTLE_INTERVAL_MS = 200L
+        val REGISTER_RETRY_BACKOFF_MILLIS = longArrayOf(250L, 500L, 1_000L)
         val CAPABILITIES: List<String> = listOf(
             "device_state",
             "observe",

@@ -140,7 +140,7 @@ class ChatComposerServiceTest {
         assertNull(service.deliveries.value["kept"])
     }
 
-    @Test fun assistantOfflineWithoutDeliveredFieldRecordsRefusedInsteadOfUnknown() = runBlocking {
+    @Test fun assistantOfflineWithoutDeliveredFieldRecordsWaitingForNetworkInsteadOfUnknown() = runBlocking {
         val scope = HubScope("test-hub", "generation")
         val session = SessionKey("machine", "session")
         val transport = object : MessageTransport {
@@ -155,7 +155,7 @@ class ChatComposerServiceTest {
         })
         val result = service.send(MessageRequest(scope, session, "hello", "op-offline"))
         assertEquals(MessageTransportResult.HubError("assistant_offline", null, "assistant offline", true), result)
-        assertEquals(DeliveryState.Refused, service.deliveries.value["op-offline"]?.state)
+        assertEquals(DeliveryState.WaitingForNetwork, service.deliveries.value["op-offline"]?.state)
     }
 
     @Test fun clearAndSendGoesUnderANewOperationIdTheHubHasNotAnswered() = runBlocking {

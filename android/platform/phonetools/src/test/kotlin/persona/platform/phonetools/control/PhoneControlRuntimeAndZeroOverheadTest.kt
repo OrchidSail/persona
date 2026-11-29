@@ -43,7 +43,9 @@ import persona.core.contracts.api.DeviceRelayCancel
 import persona.core.contracts.api.DeviceRelayChannelRegistration
 import persona.core.contracts.api.DeviceRelayResult
 import persona.core.contracts.api.DeviceRelayTransport
+import persona.core.contracts.Hello
 import persona.core.contracts.api.HubConnection
+import persona.core.contracts.api.SocketHello
 import persona.platform.phonetools.PhoneToolSettings
 import java.lang.reflect.Proxy
 import java.util.UUID
@@ -68,10 +70,16 @@ class PhoneControlRuntimeAndZeroOverheadTest {
         scope.cancel()
     }
 
-    private fun fakeConnection(state: MutableStateFlow<ConnectionState>): HubConnection =
+    private fun fakeConnection(
+        state: MutableStateFlow<ConnectionState>,
+        hello: MutableStateFlow<SocketHello?> = MutableStateFlow(
+            if (state.value == ConnectionState.Online) SocketHello(1L, Hello()) else null,
+        ),
+    ): HubConnection =
         Proxy.newProxyInstance(HubConnection::class.java.classLoader, arrayOf(HubConnection::class.java)) { _, method, _ ->
             when (method.name) {
                 "getState" -> state
+                "getCurrentHello" -> hello
                 "getEvents" -> emptyFlow<Any>()
                 else -> error("unexpected call: ${method.name}")
             }
@@ -175,6 +183,7 @@ class PhoneControlRuntimeAndZeroOverheadTest {
     @Test
     fun keepAliveLeaseAcquiredOnlyDuringActiveSessionAndReleasedAfterTerminalAndDisconnect() = runBlocking {
         val connState = MutableStateFlow<ConnectionState>(ConnectionState.Online)
+        val connHello = MutableStateFlow<SocketHello?>(SocketHello(1L, Hello()))
         val transport = FakeDeviceRelayTransport()
         val settings = PhoneToolSettings(app, HubScope("hub-${UUID.randomUUID()}", "p2"), scope)
         val keepAliveEvents = mutableListOf<Boolean>()
@@ -184,7 +193,7 @@ class PhoneControlRuntimeAndZeroOverheadTest {
             context = app,
             deviceId = "dev-life",
             settings = settings,
-            connection = fakeConnection(connState),
+            connection = fakeConnection(connState, connHello),
             transport = transport,
             parentScope = scope,
             onKeepAliveLeaseChanged = { val _ = keepAliveEvents.add(it) },
@@ -294,6 +303,7 @@ class PhoneControlRuntimeAndZeroOverheadTest {
         assertTrue(runtime.isKeepAliveHeld.value)
 
         connState.value = ConnectionState.WaitingForNetwork
+        connHello.value = null
         drainMain(220)
         assertTrue("Disconnect grace should publish paused overlay", overlays.any { it.status == "paused" && it.step == 4 })
         assertFalse("Disconnect cleanup should release keepalive lease", runtime.isKeepAliveHeld.value)
@@ -301,6 +311,7 @@ class PhoneControlRuntimeAndZeroOverheadTest {
 
         // Turning master OFF sends device_relay_unregister for phone_control.
         connState.value = ConnectionState.Online
+        connHello.value = SocketHello(2L, Hello())
         drainMain(50)
         settings.setRemoteControlEnabled(false)
         drainMain(60)

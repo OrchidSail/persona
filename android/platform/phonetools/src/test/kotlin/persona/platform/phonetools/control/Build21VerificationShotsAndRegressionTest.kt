@@ -43,7 +43,9 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import persona.core.contracts.HubScope
 import persona.core.contracts.api.ConnectionState
+import persona.core.contracts.Hello
 import persona.core.contracts.api.HubConnection
+import persona.core.contracts.api.SocketHello
 import persona.core.contracts.api.PhoneToolCall
 import persona.core.contracts.api.PhoneToolResult
 import persona.core.contracts.api.PhoneToolSpec
@@ -209,6 +211,7 @@ class Build21VerificationShotsAndRegressionTest {
         val connection = Proxy.newProxyInstance(HubConnection::class.java.classLoader, arrayOf(HubConnection::class.java)) { _, method, _ ->
             when (method.name) {
                 "getState" -> MutableStateFlow(ConnectionState.Online)
+                "getCurrentHello" -> MutableStateFlow<SocketHello?>(SocketHello(1L, Hello()))
                 "getEvents" -> emptyFlow<Any>()
                 else -> error("unexpected: ${method.name}")
             }

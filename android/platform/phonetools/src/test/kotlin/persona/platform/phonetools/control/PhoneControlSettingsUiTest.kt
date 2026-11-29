@@ -27,7 +27,9 @@ import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 import persona.core.contracts.HubScope
 import persona.core.contracts.api.ConnectionState
+import persona.core.contracts.Hello
 import persona.core.contracts.api.HubConnection
+import persona.core.contracts.api.SocketHello
 import persona.core.contracts.api.PhoneToolCall
 import persona.core.contracts.api.PhoneToolResult
 import persona.core.contracts.api.PhoneToolSpec
@@ -67,6 +69,7 @@ class PhoneControlSettingsUiTest {
         val connection = Proxy.newProxyInstance(HubConnection::class.java.classLoader, arrayOf(HubConnection::class.java)) { _, method, _ ->
             when (method.name) {
                 "getState" -> MutableStateFlow(ConnectionState.WaitingForNetwork)
+                "getCurrentHello" -> MutableStateFlow<SocketHello?>(null)
                 "getEvents" -> emptyFlow<Any>()
                 else -> error("unexpected: ${method.name}")
             }

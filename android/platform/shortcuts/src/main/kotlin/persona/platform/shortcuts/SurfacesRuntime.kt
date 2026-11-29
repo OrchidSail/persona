@@ -1,6 +1,9 @@
 package persona.platform.shortcuts
 
+import android.appwidget.AppWidgetHost
 import android.content.Context
+import android.content.pm.ApplicationInfo
+import android.os.Build
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
@@ -85,6 +88,7 @@ class SurfacesRuntime internal constructor(
     @Synchronized fun start() {
         if (started) return
         started = true
+        refreshHooks.pruneStalePreviewHost(context)
         fleet.start()
         ShortcutPublisher.publishFixed(context)
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -356,6 +360,26 @@ class SurfacesRuntime internal constructor(
     internal companion object {
         const val REDRAW_DEBOUNCE_MILLIS = 1_200L
         const val ONLINE_WARMUP_GRACE_MILLIS = 3_000L
+        /** Matches debug-only WidgetPreviewActivity.HOST_ID (0x4A57 = 19031). */
+        const val DEBUG_PREVIEW_HOST_ID = 0x4A57
+    }
+}
+
+/**
+ * Release builds no longer package debug-only `WidgetPreviewActivity`, so any leaked preview host
+ * IDs left over from an earlier debug install on the same package UID can never be cleaned by it.
+ * Sweeping only our own package's `DEBUG_PREVIEW_HOST_ID` (19031) is non-destructive and never
+ * touches launcher-hosted widgets.
+ */
+internal fun pruneStaleDebugPreviewHost(context: Context) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+    val isDebuggable = (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+    if (isDebuggable) return
+    val _ = runCatching {
+        val previewHost = AppWidgetHost(context, SurfacesRuntime.DEBUG_PREVIEW_HOST_ID)
+        if (previewHost.appWidgetIds.isNotEmpty()) {
+            previewHost.deleteHost()
+        }
     }
 }
 
@@ -369,6 +393,7 @@ internal class WidgetRefreshHooks(
     val refreshPersona: suspend (Context) -> Unit = { ctx -> PersonaWidget.refreshData(ctx) },
     val refreshAskPersona: suspend (Context) -> Unit = { ctx -> AskPersonaWidget.refreshData(ctx) },
     val refreshTile: (Context) -> Unit = { ctx -> PersonaTileService.refresh(ctx) },
+    val pruneStalePreviewHost: (Context) -> Unit = { ctx -> pruneStaleDebugPreviewHost(ctx) },
 )
 
 /** For the widget, the tile and the dialog, which the system creates outside Hilt's reach. */
