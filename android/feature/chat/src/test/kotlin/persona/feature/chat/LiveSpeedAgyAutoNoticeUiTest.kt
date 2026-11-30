@@ -403,6 +403,49 @@ class LiveSpeedAgyAutoNoticeUiTest {
         rule.onNodeWithTag("chat-auto-degraded-note").assertDoesNotExist()
     }
 
+    @Test fun serverFlaggedAutoDegradedShowsOnInitialMountWithoutLiveTransitionAndPersistsDismiss() {
+        val degradedCaps = SessionCapabilities(
+            read = true,
+            send = true,
+            modes = true,
+            permissionModes = listOf("default", "acceptEdits", "plan", "bypassPermissions"),
+        )
+        val backgroundDegraded = Session(
+            machineId = "box",
+            sessionId = "s-agy-bg-degraded",
+            agent = "agy",
+            sourceKind = "runtime",
+            status = "idle",
+            state = "idle",
+            permissionMode = SessionModes.BYPASS,
+            autoDegraded = true,
+            capabilities = degradedCaps,
+        )
+        var mounted by mutableStateOf(true)
+        rule.setContent {
+            PersonaTheme(reduceMotion = true, style = AppStyle.Glass) {
+                Box {
+                    if (mounted) {
+                        // Production call shape (ChatScreen.kt): does not pass degradedFromAuto.
+                        ChatHostNote(backgroundDegraded, retried = null, canRetry = true, retryEnabled = true, onRetry = {})
+                    }
+                }
+            }
+        }
+        rule.waitForIdle()
+        rule.onNodeWithTag("chat-auto-degraded-note").assertIsDisplayed()
+
+        rule.onNodeWithContentDescription("Dismiss Auto-review notice").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("chat-auto-degraded-note").assertDoesNotExist()
+
+        rule.runOnUiThread { mounted = false }
+        rule.waitForIdle()
+        rule.runOnUiThread { mounted = true }
+        rule.waitForIdle()
+        rule.onNodeWithTag("chat-auto-degraded-note").assertDoesNotExist()
+    }
+
     @Test fun chatModeBarShowsLiveSpeedAndAutoDegradationNotice() {
         val actions = RecordingActions()
         val degradedWithSpeed = Session(

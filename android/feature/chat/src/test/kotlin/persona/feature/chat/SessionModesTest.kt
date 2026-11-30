@@ -183,6 +183,7 @@ class SessionModesTest {
             assertEquals(R.string.chat_modes_auto_degraded_bypass, SessionModes.autoDegradedNote(s))
             // Native or explicitly chosen bypassPermissions must not trigger the chat banner on its own.
             assertFalse(SessionModes.autoDegradedBannerShown(s))
+            assertTrue(SessionModes.autoDegradedBannerShown(s.copy(autoDegraded = true)))
             assertTrue(SessionModes.autoDegradedBannerShown(s, degradedFromAuto = true))
         }
 
@@ -191,6 +192,7 @@ class SessionModesTest {
         assertTrue(SessionModes.autoModeDegraded(onDefault))
         assertEquals(R.string.chat_modes_auto_unavailable, SessionModes.autoDegradedNote(onDefault))
         assertFalse(SessionModes.autoDegradedBannerShown(onDefault))
+        assertFalse(SessionModes.autoDegradedBannerShown(onDefault.copy(autoDegraded = true)))
         assertFalse(SessionModes.autoDegradedBannerShown(onDefault, degradedFromAuto = true))
 
         // Older hub (permission_modes absent) or machine supporting auto: no degradation notice, Auto remains listed.

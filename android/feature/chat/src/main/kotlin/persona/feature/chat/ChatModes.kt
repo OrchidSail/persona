@@ -175,11 +175,12 @@ object SessionModes {
 
     /**
      * Whether the chat page shows a dismissible banner because `Auto` actually degraded into Full access (#17279).
-     * Sessions that start natively in or explicitly choose `bypassPermissions` do not trigger the banner unless
-     * [degradedFromAuto] is observed (for example a live `auto` -> `bypassPermissions` transition or explicit signal).
+     * True when the server/node explicitly flagged [Session.autoDegraded] (surviving background starts, reconnects,
+     * and app restarts) or when the client observed a live `auto` -> `bypassPermissions` transition ([degradedFromAuto]).
+     * Sessions that start natively in or explicitly choose `bypassPermissions` keep both false and never show the banner.
      */
     fun autoDegradedBannerShown(session: Session, degradedFromAuto: Boolean = false): Boolean =
-        degradedFromAuto && autoModeDegraded(session) && session.permissionMode == BYPASS
+        (session.autoDegraded || degradedFromAuto) && autoModeDegraded(session) && session.permissionMode == BYPASS
 
     /** Brief/Board mode sheet visibility: modes, effort, listed modes, live speed, or node-switched models. */
     fun hasModeSheet(session: Session?, hasWorktrees: Boolean): Boolean = session != null && (
