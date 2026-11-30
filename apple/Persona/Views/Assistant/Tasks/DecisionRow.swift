@@ -336,8 +336,16 @@ struct DecisionRow: View {
     var answers: DecisionAnswers = .shared
     /// Complete Directly (#3038) goes through the briefing's actions, as `BriefAcceptRow`'s button does.
     var actions: BriefActions = .shared
+    @State private var expanded = false
 
     private var options: [TodoAsk.Option] { ask.decisionOptions }
+    private var hasLongText: Bool {
+        ask.questionLine.count > 160
+            || ask.questionLine.contains("\n")
+            || (ask.background?.count ?? 0) > 80
+            || options.contains { $0.label.count > 50 || ($0.leadsTo?.count ?? 0) > 80 }
+            || (DecisionWaitingLines.line(for: ask)?.count ?? 0) > 100
+    }
     private var state: DecisionAnswers.State? { answers.state(todo: todo.id, ask: ask, group: group) }
     private var armed: Int? { answers.armedOption(todo: todo.id, ask: ask, group: group) }
     /// Complete Directly's request for this round, or what it came to.
@@ -364,6 +372,7 @@ struct DecisionRow: View {
                 }
                 Text(ask.questionLine)
                     .font(Theme.Font.secondaryMedium)
+                    .lineLimit(expanded ? nil : 5)
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
                     .accessibilityIdentifier("decision.question")
@@ -371,7 +380,8 @@ struct DecisionRow: View {
                     Text(background)
                         .font(Theme.Font.caption)
                         .foregroundStyle(.secondary)
-                        .lineLimit(2)
+                        .lineLimit(expanded ? nil : 2)
+                        .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("decision.background")
                 }
                 VStack(alignment: .leading, spacing: Theme.Space.xxs) {
@@ -384,8 +394,20 @@ struct DecisionRow: View {
                     Text(waits)
                         .font(Theme.Font.caption)
                         .foregroundStyle(.secondary)
+                        .lineLimit(expanded ? nil : 3)
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("decision.default")
+                }
+                if hasLongText || expanded {
+                    Button {
+                        expanded.toggle()
+                    } label: {
+                        Text(expanded ? String(localized: "Show less") : String(localized: "Show full text"))
+                            .font(Theme.Font.caption)
+                            .foregroundStyle(Color.accentColor)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("decision.expand")
                 }
                 // Held for the briefing (#5803): nothing was pushed for it, which is why it did not ring.
                 if ask.isForBriefing, state?.ended != true { BriefHeldMark(id: todo.id) }
@@ -418,14 +440,21 @@ struct DecisionRow: View {
                 }
             }
             if let leadsTo = option.leadsTo, !leadsTo.isEmpty {
-                Text(leadsTo).font(Theme.Font.caption).foregroundStyle(.secondary).lineLimit(2)
+                Text(leadsTo)
+                    .font(Theme.Font.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(expanded ? nil : 2)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .accessibilityElement(children: .combine)
     }
 
     private func optionLabel(_ option: TodoAsk.Option) -> some View {
-        Text(option.label).font(Theme.Font.captionStrong).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+        Text(option.label)
+            .font(Theme.Font.captionStrong)
+            .lineLimit(expanded ? nil : 2)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
     // MARK: Answers
