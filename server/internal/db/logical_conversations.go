@@ -301,50 +301,6 @@ func (d *DB) AdoptConversationAliases(ctx context.Context, machine, session, seg
 	})
 }
 
-// The shared database lock fences activation/deletion across overlapping managers,
-// including the actual bounded send or tool action, not just a cached lookup.
-func (d *DB) WithConversationEpoch(ctx context.Context, machine, session string, epoch int64, fn func(*LogicalConversation) error) error {
-	return d.withConversationEpoch(ctx, machine, session, epoch, false, fn)
-}
-
-// WithDrainedConversationEpoch runs a background delivery after earlier owner input has settled.
-func (d *DB) WithDrainedConversationEpoch(ctx context.Context, machine, session string, epoch int64, fn func(*LogicalConversation) error) error {
-	return d.withConversationEpoch(ctx, machine, session, epoch, true, fn)
-}
-
-func (d *DB) withConversationEpoch(ctx context.Context, machine, session string, epoch int64, requireDrained bool, fn func(*LogicalConversation) error) error {
-	return conversationTransaction(ctx, d, func(ctx context.Context, tx pgx.Tx) error {
-		var current int64
-		var deleted bool
-		// FOR KEY SHARE fences FOR UPDATE NOWAIT (switch activation/deletion) while allowing
-		// non-key metadata observations (FOR NO KEY UPDATE) without spurious switch-busy errors.
-		err := tx.QueryRow(ctx, `SELECT epoch,deleted_at IS NOT NULL FROM logical_conversations WHERE machine_id=$1 AND session_id=$2 FOR KEY SHARE`, machine, session).Scan(&current, &deleted)
-		if err != nil {
-			return err
-		}
-		if deleted {
-			return ErrConversationDeleted
-		}
-		if current != epoch {
-			return ErrConversationEpoch
-		}
-		c, err := readLogicalConversation(ctx, tx, machine, session)
-		if err != nil {
-			return err
-		}
-		if requireDrained {
-			pending, err := conversationInputPending(ctx, tx, machine, session)
-			if err != nil {
-				return err
-			}
-			if c.Switch != nil || pending {
-				return ErrConversationSwitchBusy
-			}
-		}
-		return fn(c)
-	})
-}
-
 func (d *DB) BeginConversationSwitch(ctx context.Context, machine, session string, op ConversationSwitch) (result error) {
 	defer func() {
 		var pe *pgconn.PgError

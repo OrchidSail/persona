@@ -14,6 +14,7 @@ internal/assistant/profile_trial.go a model-routing trial logs its panic, so a t
 internal/domainkit/defect/defect.go defect.Catch, the one recover() a site in catch_sites.txt defers
 internal/extension/sourcevalidate/child.go the disposable validator child refuses a source whose parse panics, answering only its fixed verdict
 internal/extmgr/extension_build.go the build checks' reporter stops a check by panicking with its own type, which run turns into an error; any other panic goes on
+internal/extmgr/outbound_calls.go outbound prepare and send isolate third-party connector panics into degraded options or unknown outcomes so one connector cannot crash the manager
 internal/hub/error_reports.go recoverPanics answers a hub handler's panic with 500 and reports it, so one request does not take the hub down
 internal/kb/topic_distill.go a distill worker logs its panic and stops the batch, so one bad source cannot end the process
 internal/modules/lark/feishubot/conn.go a Feishu event handler's panic becomes that event's error, so the bot's connection stays up

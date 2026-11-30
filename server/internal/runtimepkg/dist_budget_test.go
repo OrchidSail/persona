@@ -140,7 +140,8 @@ import (
 // Depth-aware top-level stripSnapshotBlocks in runtime-sdk (keeping literal context tags inside attributed quote/forward blocks intact) adds 522 B (334,961 B -> 335,483 B).
 // Raise the budget only for code a runtime needs, never to embed the packages raw again.
 func TestDistBudget(t *testing.T) {
-	const budget = 335_483
+	// Personal Build 37 overlay (AGY_COMPACT_TAIL_RE + .persona-prepared + wakeCleanKey): +602 B over upstream 335,483.
+	const budget = 336_085
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {
