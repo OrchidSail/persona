@@ -162,7 +162,7 @@ func (s *Service) todoAsksInZone(ctx context.Context, loc *time.Location) map[st
 	l, web := s.botLang(ctx), s.webBase(ctx)
 	out := map[string]todoAsk{}
 	for _, w := range s.awaitingAcceptance(ctx) {
-		a := todoAsk{Outcome: w.ask.Outcome, Verdict: verdictText(l, &w.ask, w.delivery), AskedAt: w.ask.AskedAt}
+		a := todoAsk{Outcome: w.ask.Outcome, Verdict: clip(oneLine(verdictText(l, &w.ask, w.delivery)), decisionSummaryMaxRunes), AskedAt: w.ask.AskedAt}
 		var agents []TodoAgent
 		if !w.ask.Conclusion {
 			a.Summary, a.Link = w.verificationDetails(web, a.Verdict)

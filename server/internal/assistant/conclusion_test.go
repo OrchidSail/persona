@@ -1020,10 +1020,17 @@ func TestBoardRowsAndBriefAskKeepLongDecisionSummaryCompactSingleLine(t *testing
 		},
 	})
 
-	// Full multi-paragraph text is preserved in TodoAsk API.
+	// Full multi-paragraph text is preserved in TodoAsk.Question, while wire TodoAsk.Verdict stays compact and single-line.
 	ask := listedAsk(t, s, todo.ID)
 	if ask == nil || ask["question"] != fullReason {
 		t.Fatalf("listed ask.question = %v, want full multi-paragraph reason", ask["question"])
+	}
+	verdict, _ := ask["verdict"].(string)
+	if verdict == "" || strings.Contains(verdict, "\n") {
+		t.Fatalf("listed ask.verdict must be non-empty single-line, got %q", verdict)
+	}
+	if n := utf8.RuneCountInString(verdict); n > decisionSummaryMaxRunes+1 {
+		t.Fatalf("listed ask.verdict len=%d exceeds decisionSummaryMaxRunes+1 (%d): %q", n, decisionSummaryMaxRunes+1, verdict)
 	}
 
 	// Board rows (used by boardRowMarkdown, boardCard, briefing, workbench) stay single-line and compact.
