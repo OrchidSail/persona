@@ -99326,19 +99326,19 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "For knowledge sync, also approve these user scopes: offline_access, search:message, drive:drive:readonly, drive:drive.metadata:readonly, docx:document:readonly, docs:document.content:read, sheets:spreadsheet:readonly, bitable:app:readonly, wiki:wiki:readonly, wiki:node:retrieve, wiki:space:retrieve, minutes:minutes:readonly, minutes:minutes.transcript:export, search:docs:read, minutes:minutes.search:read, im:chat:read, im:chat:readonly, im:message:readonly, im:message.group_msg:get_as_user, im:message.p2p_msg:get_as_user, drive:file:download, contact:user.base:readonly, contact:contact.base:readonly. Publish the permissions, get admin approval if required, then authorize again to add missing permissions. Sender-name repair retries automatically after authorization."
+            "value": "For knowledge sync, also approve these user scopes: offline_access, search:message, space:document:retrieve, drive:file:download, drive:drive.metadata:readonly, docx:document:readonly, docs:document.content:read, sheets:spreadsheet:readonly, base:table:read, base:record:retrieve, wiki:node:read, wiki:node:retrieve, wiki:space:retrieve, minutes:minutes.basic:read, minutes:minutes.transcript:export, search:docs:read, minutes:minutes.search:read, im:chat:read, im:chat.members:read, im:message:readonly, im:message.group_msg:get_as_user, im:message.p2p_msg:get_as_user, contact:user.base:readonly, contact:contact.base:readonly. Publish the permissions, get admin approval if required, then authorize again to add missing permissions. Sender-name repair retries automatically after authorization."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "如需知识同步，还要开通以下用户权限：offline_access, search:message, drive:drive:readonly, drive:drive.metadata:readonly, docx:document:readonly, docs:document.content:read, sheets:spreadsheet:readonly, bitable:app:readonly, wiki:wiki:readonly, wiki:node:retrieve, wiki:space:retrieve, minutes:minutes:readonly, minutes:minutes.transcript:export, search:docs:read, minutes:minutes.search:read, im:chat:read, im:chat:readonly, im:message:readonly, im:message.group_msg:get_as_user, im:message.p2p_msg:get_as_user, drive:file:download, contact:user.base:readonly, contact:contact.base:readonly。发布权限并完成所需的管理员审批后，需要重新授权以补齐权限；人名补救会在授权后自动重跑。"
+            "value": "如需知识同步，还要开通以下用户权限：offline_access, search:message, space:document:retrieve, drive:file:download, drive:drive.metadata:readonly, docx:document:readonly, docs:document.content:read, sheets:spreadsheet:readonly, base:table:read, base:record:retrieve, wiki:node:read, wiki:node:retrieve, wiki:space:retrieve, minutes:minutes.basic:read, minutes:minutes.transcript:export, search:docs:read, minutes:minutes.search:read, im:chat:read, im:chat.members:read, im:message:readonly, im:message.group_msg:get_as_user, im:message.p2p_msg:get_as_user, contact:user.base:readonly, contact:contact.base:readonly。发布权限并完成所需的管理员审批后，需要重新授权以补齐权限；人名补救会在授权后自动重跑。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "ナレッジ同期には、次のユーザー権限も許可します：offline_access, search:message, drive:drive:readonly, drive:drive.metadata:readonly, docx:document:readonly, docs:document.content:read, sheets:spreadsheet:readonly, bitable:app:readonly, wiki:wiki:readonly, wiki:node:retrieve, wiki:space:retrieve, minutes:minutes:readonly, minutes:minutes.transcript:export, search:docs:read, minutes:minutes.search:read, im:chat:read, im:chat:readonly, im:message:readonly, im:message.group_msg:get_as_user, im:message.p2p_msg:get_as_user, drive:file:download, contact:user.base:readonly, contact:contact.base:readonly。権限を公開し、必要な管理者承認を得た後、不足する権限を追加するため再認可してください。送信者名の補完は認可後に自動で再試行されます。"
+            "value": "ナレッジ同期には、次のユーザー権限も許可します：offline_access, search:message, space:document:retrieve, drive:file:download, drive:drive.metadata:readonly, docx:document:readonly, docs:document.content:read, sheets:spreadsheet:readonly, base:table:read, base:record:retrieve, wiki:node:read, wiki:node:retrieve, wiki:space:retrieve, minutes:minutes.basic:read, minutes:minutes.transcript:export, search:docs:read, minutes:minutes.search:read, im:chat:read, im:chat.members:read, im:message:readonly, im:message.group_msg:get_as_user, im:message.p2p_msg:get_as_user, contact:user.base:readonly, contact:contact.base:readonly。権限を公開し、必要な管理者承認を得た後、不足する権限を追加するため再認可してください。送信者名の補完は認可後に自動で再試行されます。"
           }
         }
       }
@@ -248178,6 +248178,162 @@
           "stringUnit": {
             "state": "translated",
             "value": "Hub 未确认偏好记忆整理设置，请刷新后重试。"
+          }
+        }
+      }
+    },
+    "Show full text": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show full text"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全文を表示"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "展开全文"
+          }
+        }
+      }
+    },
+    "Show less": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show less"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "折りたたむ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "收起"
+          }
+        }
+      }
+    },
+    "Task Orchestration": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Task Orchestration"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "任务编排方式"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "タスク編成スタイル"
+          }
+        }
+      }
+    },
+    "Guided (default)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Guided (default)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "标准引导（默认）"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ガイド付き（既定）"
+          }
+        }
+      }
+    },
+    "Model-led": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Model-led"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原则优先"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原則ベース"
+          }
+        }
+      }
+    },
+    "Model-led keeps safety and approval guardrails, replaces step-by-step workflow rules with concise principles, and shows unstarted backlog after task closeout. Best with flagship models.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Model-led keeps safety and approval guardrails, replaces step-by-step workflow rules with concise principles, and shows unstarted backlog after task closeout. Best with flagship models."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「原则优先」保留所有安全与审批护栏，将细碎流程规则收敛为简洁原则，并在任务结单后提示剩余待办，适合主力强模型。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "安全・承認ガードレールを維持したまま細かい手順を原則へ簡素化し、完了後に未着手タスクを提示します。高性能モデル向けです。"
+          }
+        }
+      }
+    },
+    "The assistant did not confirm the task orchestration policy. Reload before trying again.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The assistant did not confirm the task orchestration policy. Reload before trying again."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "助手未能确认任务编排方式设置，请重新加载后再试。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "タスク編成スタイルの設定を確認できませんでした。再読み込みして再試行してください。"
           }
         }
       }

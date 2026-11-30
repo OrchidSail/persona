@@ -213,6 +213,8 @@ type TaskReview struct {
 	// SupersededReason records the supervisor's natural-language reason when this task_review superseded an earlier
 	// pending needs_user decision without fabricating an owner selection (#13112).
 	SupersededReason string `json:"superseded_reason,omitempty"`
+	// OutwardPreviousState is the state before an automated outward-promise decision.
+	OutwardPreviousState string `json:"outward_previous_state,omitempty"`
 	// WithdrewNeedsUser: this accepted review is the supervisor taking back the needs_user it had raised
 	// (task_review withdraw_needs_user): no owner answered it, and nothing was pushed or carded for it.
 	WithdrewNeedsUser bool `json:"withdrew_needs_user,omitempty"`
@@ -431,13 +433,17 @@ func (v *Supervision) stalledReworkRounds() int {
 // reworkBlocked checks whether a rework of kind is blocked by either the overall safety valve
 // (maxTotalReworkRounds) or the strict stalled/low-ROI circuit breaker (maxReworkRounds).
 func (v *Supervision) reworkBlocked(kind string) (blocked, safetyCap bool, count int) {
+	return v.reworkBlockedForPolicy(kind, false)
+}
+
+func (v *Supervision) reworkBlockedForPolicy(kind string, modelLed bool) (blocked, safetyCap bool, count int) {
 	if v == nil {
 		return false, false, 0
 	}
 	if v.Round >= maxTotalReworkRounds {
 		return true, true, v.Round
 	}
-	if isStalledReworkKind(kind) {
+	if !modelLed && isStalledReworkKind(kind) {
 		if stalled := v.stalledReworkRounds(); stalled >= maxReworkRounds {
 			return true, false, stalled
 		}
@@ -601,6 +607,11 @@ func (s *Service) updateSupervisionGuardedWithClose(ctx context.Context, id stri
 	if closing == nil {
 		return s.updateSupervisionGuarded(ctx, id, guard, change, guards...)
 	}
+	if closing.accepted {
+		if err := s.outboundCompletionError(ctx, id); err != nil {
+			return Supervision{}, false, err
+		}
+	}
 	s.loadSeen(ctx)
 	_ = s.loadTaskActivity(ctx)
 	// Match guarded supervision writes: the to-do writer must be acquired before the ledger writer.
@@ -656,6 +667,13 @@ func (s *Service) updateSupervisionGuardedLockedAt(ctx context.Context, id strin
 	}
 	if guard != nil && !guard(t) {
 		return *v, false, nil
+	}
+	var run *db.TodoExternalRunReview
+	if len(guards) > 0 {
+		run = guards[0].ExternalRun
+	}
+	if run != nil && s.todoDB() != nil && s.supervisionDB() == nil {
+		return Supervision{}, false, errors.New("to-do supervision store unavailable")
 	}
 	var direction *string
 	if len(guards) > 0 && (!guards[0].DirectionIfEmpty || t.DirectionID == "") {
@@ -729,6 +747,10 @@ func (s *Service) updateSupervisionGuardedLockedAt(ctx context.Context, id strin
 			cur.DirectionID, cur.directionStored = *direction, true
 		}
 		cur.Supervision = next
+		if run != nil {
+			cur.ExternalRun = cloneExternalRun(&run.Next)
+			cur.UpdatedAt = now.UTC()
+		}
 	}
 	s.todos.mu.Unlock()
 	s.todosChanged(ctx)

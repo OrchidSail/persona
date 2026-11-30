@@ -42,7 +42,7 @@ func (s *Service) physicalHistoryCall(ctx context.Context, machine, method strin
 	}
 	data, handled, err := s.historyCall(ctx, machine, method, raw)
 	if !handled {
-		data, err = s.logicalPhysical(ctx, machine, method, p)
+		data, err = s.logicalPhysical(readOnlyPhysical(ctx), machine, method, p)
 	}
 	if err != nil {
 		return err
@@ -108,7 +108,7 @@ func (s *Service) logicalHistoryCall(ctx context.Context, st logicalConversation
 		return json.Marshal(h)
 	}
 	if p.UserInputs {
-		return s.logicalUserInputs(ctx, st, c, p.MetaOnly)
+		return s.logicalUserInputs(ctx, st, c, p.MetaOnly, p.Highlights, p.PendingToolUseIDs, p.StarredItemIDs)
 	}
 	page, err := s.logicalHistoryPage(ctx, st, c, p)
 	if err != nil {
@@ -226,6 +226,9 @@ func (s *Service) logicalHistoryPage(ctx context.Context, st logicalConversation
 	moreSource := false
 	moreOlder := false
 	const maxSegmentBackwardPages = 8
+	strictQueried := 0
+	allStrict := p.Strict
+	var committedToSeq *int
 	for index, seg := range segs {
 		if p.Before != nil && *p.Before > 0 && seg.Offset >= *p.Before {
 			continue
@@ -323,6 +326,8 @@ func (s *Service) logicalHistoryPage(ctx context.Context, st logicalConversation
 					return page, err
 				}
 			}
+			strictQueried++
+			allStrict = allStrict && source.StrictRead
 			// A fold must be built after combining segments, never imported as source data.
 			for _, it := range source.Items {
 				if !forward && inner > 0 && reqBefore > 0 && it.Seq >= reqBefore {
@@ -348,12 +353,16 @@ func (s *Service) logicalHistoryPage(ctx context.Context, st logicalConversation
 			}
 			sourceHasMore := source.HasMore != nil && *source.HasMore
 			from, to := intValue(source.FromSeq), intValue(source.ToSeq)
-			if !forward && source.FromSeq == nil && (source.HasMore == nil || *source.HasMore) && len(source.Items) > 0 {
-				from = max(0, source.Items[0].Seq-1)
-			}
 			if source.ToSeq == nil {
 				for _, it := range source.Items {
 					to = max(to, it.Seq)
+				}
+			}
+			if !forward && source.FromSeq == nil && (source.HasMore == nil || *source.HasMore) {
+				if len(source.Items) > 0 {
+					from = max(0, source.Items[0].Seq-1)
+				} else if source.HasMore != nil && *source.HasMore {
+					from = to
 				}
 			}
 			if !forward && source.ToSeq == nil && reqBefore > 1 && to < reqBefore-1 && (inner > 0 || seg.FrozenEnd != nil) {
@@ -363,6 +372,11 @@ func (s *Service) logicalHistoryPage(ctx context.Context, st logicalConversation
 			coverage, end, err = mergeLogicalSpan(coverage, end, seg, from, to)
 			if err != nil {
 				return page, err
+			}
+			if !forward && (p.Before == nil || *p.Before <= 0) && index == 0 && inner == 0 && seg.FrozenEnd == nil &&
+				source.CommittedToSeq != nil && *source.CommittedToSeq >= 0 {
+				projectedCommitted := seg.Offset + *source.CommittedToSeq
+				committedToSeq = &projectedCommitted
 			}
 			if seg.FrozenEnd != nil {
 				segEnd := seg.Offset + *seg.FrozenEnd
@@ -421,6 +435,7 @@ func (s *Service) logicalHistoryPage(ctx context.Context, st logicalConversation
 		}
 	}
 	sort.SliceStable(page.Items, func(i, j int) bool { return page.Items[i].Seq < page.Items[j].Seq })
+	trimmedFront := false
 	if len(page.Items) > limit {
 		if forward {
 			last := limit
@@ -433,6 +448,7 @@ func (s *Service) logicalHistoryPage(ctx context.Context, st logicalConversation
 			for first > 0 && page.Items[first].Seq == page.Items[first-1].Seq {
 				first--
 			}
+			trimmedFront = first > 0
 			page.Items = page.Items[first:]
 		}
 	}
@@ -446,6 +462,9 @@ func (s *Service) logicalHistoryPage(ctx context.Context, st logicalConversation
 		}
 		for first > 0 && page.Items[first].Seq == page.Items[first-1].Seq {
 			first--
+		}
+		if first > 0 {
+			trimmedFront = true
 		}
 		page.Items = page.Items[first:]
 	}
@@ -464,20 +483,25 @@ func (s *Service) logicalHistoryPage(ctx context.Context, st logicalConversation
 	if p.Before != nil && *p.Before > 0 {
 		to = min(to, *p.Before-1)
 	}
-	if len(page.Items) > 0 && len(page.Items) >= limit {
-		if forward {
-			to = min(to, page.Items[len(page.Items)-1].Seq)
-		} else {
-			from = max(from, page.Items[0].Seq-1)
-		}
+	if forward && len(page.Items) > 0 && len(page.Items) >= limit {
+		to = min(to, page.Items[len(page.Items)-1].Seq)
 	}
-	if p.Turns > 0 && len(page.Items) > 0 {
+	if trimmedFront && len(page.Items) > 0 {
 		from = max(from, page.Items[0].Seq-1)
 	}
 	if to < from {
 		to = from
 	}
-	page.FromSeq, page.ToSeq = &from, &to
+	page.ToSeq = &to
+	if forward || p.Strict {
+		page.FromSeq = &from
+	}
+	if p.Strict && strictQueried > 0 && allStrict {
+		page.StrictRead = true
+	}
+	if committedToSeq != nil && *committedToSeq < to {
+		page.CommittedToSeq = committedToSeq
+	}
 	page.Partial = page.Partial || !conversationlog.Covers(coverage, from, to)
 	if forward {
 		page.MoreAfter = moreSource || to < end
@@ -525,7 +549,7 @@ func (s *Service) checkLogicalRead(ctx context.Context, st logicalConversationSt
 	return nil
 }
 
-func (s *Service) logicalUserInputs(ctx context.Context, st logicalConversationStore, c *db.LogicalConversation, metaOnly bool) (json.RawMessage, error) {
+func (s *Service) logicalUserInputs(ctx context.Context, st logicalConversationStore, c *db.LogicalConversation, metaOnly, highlights bool, pendingToolUseIDs, starredItemIDs []string) (json.RawMessage, error) {
 	out := proto.UserInputIndex{History: c.History, Inputs: []proto.UserInputPosition{}}
 	for _, seg := range visibleSegments(c) {
 		if seg.FrozenEnd != nil && *seg.FrozenEnd == 0 {
@@ -534,6 +558,15 @@ func (s *Service) logicalUserInputs(ctx context.Context, st logicalConversationS
 		params := map[string]any{"session_id": seg.SessionID, "user_inputs": true}
 		if metaOnly {
 			params["meta_only"] = true
+		}
+		if highlights {
+			params["highlights"] = true
+			if len(pendingToolUseIDs) > 0 {
+				params["pending_tool_use_ids"] = pendingToolUseIDs
+			}
+			if segStars := segmentStarredItemIDs(seg, starredItemIDs); len(segStars) > 0 {
+				params["starred_item_ids"] = segStars
+			}
 		}
 		if seg.FrozenEnd != nil {
 			// Scope excerpts as well as positions. The final visible input can have a reply in the private tail.

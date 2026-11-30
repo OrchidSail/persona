@@ -138,6 +138,7 @@ type Service struct {
 	// id is Options.ID: the manager this assistant is.
 	id               string
 	repositoriesMu   sync.Mutex
+	commitments      outboundBook
 	repositoryConfig string
 	repositoryCheck  func(context.Context, repository.Identity) error // tests only; production uses the guarded checker
 	// gitlabReview reads a GitLab merge request (tests only; production uses the guarded checker, code_host_gitlab.go).
@@ -331,9 +332,10 @@ type Service struct {
 	outcomeLines         outcomeLines   // todo_outcome.go
 	workerOutcomes       workerOutcomes // worker_memory.go
 	conversationWrites   sync.RWMutex
+	conversationsOut     conversationInflight // conversation_inflight.go
 
 	modelPicks modelPickBook // model_pick.go
-	// execChannels caches the managed channels for reads (execution_channels.go); execPools caches materialized
+	// execChannels caches the managed channels for reads (execution_channels.go); execPools caches saved
 	// execution pools (execution_pools.go); lastGood is the conversations' last known good execution (execution_lastgood.go).
 	execChannels execChannelBook
 	execPools    execPoolBook
@@ -742,11 +744,15 @@ func (s *Service) lang(ctx context.Context) i18n.Lang {
 // call is a DeviceCall whose answer is read into out (nil: not read).
 func (s *Service) call(ctx context.Context, device, method string, params, out any) error {
 	sessionSend := method == DeviceSessionSend || method == DeviceSessionSendOnce || a2aDeliveryMethod(method)
+	// A write is checked and counted under conversationWrites; the lock is not held across the node call (#18578,
+	// conversation_inflight.go).
 	if conversationWrite(method) {
-		s.conversationWrites.RLock()
-		defer s.conversationWrites.RUnlock()
-	}
-	if method != DeviceSessionGet && method != "session.unwatch" {
+		leave, err := s.admitConversationWrite(params, func() error { return s.conversationParamsAvailable(ctx, device, params) })
+		if err != nil {
+			return beforeNodeWrite(method, err)
+		}
+		defer leave()
+	} else if method != DeviceSessionGet && method != "session.unwatch" {
 		if err := s.conversationParamsAvailable(ctx, device, params); err != nil {
 			return beforeNodeWrite(method, err)
 		}
@@ -1317,6 +1323,7 @@ func (s *Service) userSpokeText(ctx context.Context, r SessionRef, text string) 
 func (s *Service) userSpokeMessage(ctx context.Context, r SessionRef, text, clientMsgID string) {
 	s.rememberTaskCloseExcerpt(r, text)
 	s.rememberSessionActivity(ctx, r.MachineID, r.SessionID)
+	s.recordSessionUserMessage(ctx, r.MachineID, r.SessionID)
 	s.clearSpawnedDone(r.MachineID, r.SessionID)
 	s.availOwnerSpoke(r, time.Now()) // before anything else: what the conversation is doing as the message comes (availability.go)
 	s.noteMainAutoCompactInput(r.MachineID, r.SessionID)

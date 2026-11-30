@@ -299,10 +299,25 @@ private fun ChatPage(
     var clearingPane by clearingPaneState
     val timelineFollow = flags.timelineFollow
     val submittedContextState = flags.submittedContexts
+    val sendFlight = rememberChatSendFlightController(key)
+    val onUserSendStarted = remember(sendFlight) {
+        { id: String, draft: ChatComposerDraft, contexts: List<ChatLinkContext>, wireText: String ->
+            sendFlight.beginSend(
+                clientMessageId = id,
+                displayText = draft.text,
+                wireText = wireText,
+                hasAttachments = draft.attachments.isNotEmpty(),
+                hasLinkContexts = contexts.isNotEmpty(),
+            )
+            Unit
+        }
+    }
+    val onUserSendCancelled = remember(sendFlight) { { id: String -> sendFlight.cancelSend(id) } }
     val interactionController = rememberChatInteractionController(key, sender, interactions, sessions, composer,
         composerService, scope, res, feedback, haptics, pageRequests, pageTrays, rememberUpdatedState(canSend),
         rememberUpdatedState(readOnly), statusSheetState,
-        deliveryActions, clearingPaneState, pageCloseout.drawnSwitch, switchSession, tasks, timelineFollow, submittedContextState)
+        deliveryActions, clearingPaneState, pageCloseout.drawnSwitch, switchSession, tasks, timelineFollow, submittedContextState,
+        onUserSendStarted = onUserSendStarted, onUserSendCancelled = onUserSendCancelled)
     var notice by interactionController.notice
     val takeoverClient = remember(chrome.takeoverActions, chrome.hubScope) {
         chrome.takeoverActions?.let { CodexTakeoverClient.of(it, chrome.hubScope) }
@@ -690,6 +705,7 @@ private fun ChatPage(
         LocalChatTaskIndex provides projection.tasks, LocalChatJumpToCall provides callJumps::jump, LocalToolNames provides toolNames,
         LocalReplyUsage provides replyUsage, LocalLiveAnswerId provides liveAnswerId, LocalChatChildren provides childCards,
         LocalStarredChatContext provides starredChat,
+        LocalChatSendFlight provides sendFlight,
         LocalSubagentHarness provides session?.let { subagentHarness(it, res) }) {
         // Under the files pane or the terminal's cover: hidden from screen readers too.
         val isListScrolling = remember(list) { { list.isScrollInProgress } }
@@ -1149,6 +1165,7 @@ private fun ChatPage(
                         messageMenu = messageMenu, turnLauncher = session?.launcher,
                         hasPendingCards = requests.isNotEmpty() || taskAsk != null)
                 }
+                ChatSendFlightOverlay(sendFlight)
             }
             ChatPageOverlays(pushedDetail, taskHost, search, searchableItems, projection.turns.size, snapshot.hasOlder,
                 repository, key, snapshot.history, terminalHelpState, activitySheetState, session, readOnly, canSend,

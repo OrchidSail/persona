@@ -1,5 +1,16 @@
 # Lessons: Claude Code, Codex, and herdr
 
+## Assistant does not mean the owner is present (#18619)
+
+The scheduled runner, inbox worker and an interactive side chat all have `Assistant=true`. A routing exception for
+the owner's side chat must check current-turn provenance after selecting candidates from persisted origin/run bindings.
+A user can later speak in the same scheduled conversation, or join a scheduled round; historical membership alone
+never proves the owner is absent.
+Keep routing and `interaction_answer` admission aligned: a zero-push test alone misses a reviewer that cannot answer.
+Exercise the actual answer, its assistant attribution, origin reload and expiry, with the interactive side chat as a
+negative control. Bypass still permits a conservative command gate to ask about an unresolved executable expansion;
+that card's recipient is a separate decision from whether the shell command was classified.
+
 ## A stopped Agent's row is a contract beyond the node (#17809)
 
 - `send` missing from a stopped row is what the assistant's `stoppedAgent` reads. Making stopped Codex rows sendable,
@@ -1002,6 +1013,10 @@ Quota can recover before the reported reset. Skipping every on-demand probe unti
   start then runs on fallback metadata with no list at all. A 200 whose body does not arrive whole says nothing about
   the catalog. `$CODEX_HOME/models_cache.json` is one file for every provider in that home, used only for its writer,
   the same version and 5 minutes (#8814).
+- `model/list` can mark a catalog recommendation as `isDefault` while a fresh conversation uses the launcher's
+  configured model. Read the effective `CODEX_HOME` and command-line overrides before looking up the cached list.
+  Project the configured default only onto a unique catalog match, and use the configured effort only if that entry
+  supports it.
 - Observe Codex against a local fake gateway with a temporary `CODEX_HOME`: the requests it makes (path, query,
   `Authorization`), what `model/list` returns and whether `codex exec` warns about fallback metadata. Never point the
   experiment at a real gateway with the user's key. See `docs/integrations/codex.md` ("Gateway model catalog").

@@ -112,7 +112,7 @@ func TestLogicalUserInputsKeepsExcerptsWithinVisibleSegments(t *testing.T) {
 		{ID: "segment:two:input#0", Seq: 7, Attachments: 2, Answer: "I see the files."},
 		{ID: "segment:two:legacy#0", Seq: 10},
 	}
-	if index.Total != len(want) || !slices.Equal(index.Inputs, want) || index.History != c.History {
+	if index.Total != len(want) || !slices.EqualFunc(index.Inputs, want, proto.UserInputPosition.Equal) || index.History != c.History {
 		t.Fatalf("user input index %+v, want %+v", index, want)
 	}
 }
@@ -1517,7 +1517,7 @@ func TestLogicalProviderScopeUsesTheActualExecutionMachine(t *testing.T) {
 	if _, err := s.logicalTarget(ctx, "server", "target-only"); codeOf(err) != proto.CodeLauncherOutOfScope {
 		t.Fatalf("target scope: %v", err)
 	}
-	if _, err := s.logicalPhysical(ctx, "server", DeviceAssistantSend, map[string]any{"session_id": "physical-scoped", "launcher": "target-only", "text": "must not send"}); codeOf(err) != proto.CodeLauncherOutOfScope {
+	if _, err := s.logicalPhysical(leasedPhysicalForTest(ctx, 1), "server", DeviceAssistantSend, map[string]any{"session_id": "physical-scoped", "launcher": "target-only", "text": "must not send"}); codeOf(err) != proto.CodeLauncherOutOfScope {
 		t.Fatalf("release scope: %v", err)
 	}
 }

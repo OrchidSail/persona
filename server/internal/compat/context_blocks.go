@@ -16,10 +16,19 @@ type ContextBlock struct {
 	attrs   string
 }
 
-func (b ContextBlock) Start() int    { return b.start }
-func (b ContextBlock) OpenEnd() int  { return b.openEnd }
-func (b ContextBlock) CloseAt() int  { return b.closeAt }
-func (b ContextBlock) End() int      { return b.end }
+// Start returns the byte offset of the opening tag.
+func (b ContextBlock) Start() int { return b.start }
+
+// OpenEnd returns the byte offset immediately after the opening tag.
+func (b ContextBlock) OpenEnd() int { return b.openEnd }
+
+// CloseAt returns the byte offset of the closing tag.
+func (b ContextBlock) CloseAt() int { return b.closeAt }
+
+// End returns the byte offset immediately after the closing tag.
+func (b ContextBlock) End() int { return b.end }
+
+// Attrs returns the raw slice between the tag name and ">".
 func (b ContextBlock) Attrs() string { return b.attrs }
 
 type contextTagToken struct {
