@@ -14,8 +14,11 @@ import persona.core.contracts.TaskProgress
 import persona.core.contracts.Todo
 import persona.core.contracts.TodoAgent
 import java.time.Instant
+import persona.core.contracts.PlanTask
 import persona.core.contracts.TaskPlan
+import persona.core.contracts.TaskStartQueue
 import persona.core.contracts.TodoOrphaned
+import persona.core.contracts.WorkState
 import persona.core.contracts.TodoPRStatus
 import persona.core.contracts.generated.TodoListSection
 import persona.core.contracts.generated.TodoReason
@@ -517,5 +520,200 @@ class AssistantOverviewTest {
         val step2 = concernItem.steps.first { it.todo.id == "t-step-2" }
         assertTrue(step2.queued)
         assertEquals(listOf("Implement backend"), step2.waitingOnTitles)
+    }
+
+    @Test
+    fun `end-to-end internal prerequisite with todo_handoff wait and parked view stays queued rather than external`() {
+        val worker = Session(
+            machineId = "box",
+            sessionId = "ses_schema",
+            title = "Schema worker",
+            state = "working",
+            status = "working",
+            updatedAt = recent,
+        )
+        val prereq = Todo(
+            id = "t-prereq",
+            title = "Finish schema migration",
+            origin = "main",
+            agents = listOf(TodoAgent(machineId = "box", sessionId = "ses_schema", title = "Schema worker")),
+            createdAt = recent,
+            updatedAt = recent,
+        )
+        val internalBlocked = Todo(
+            id = "t-handoff-blocked",
+            title = "Wire client decoder",
+            origin = "main",
+            prerequisiteBlockers = listOf("t-prereq"),
+            supervision = Supervision(state = "parked"),
+            wait = TodoWait(kind = TodoWaitKind.TodoHandoff, reason = "Waiting on Finish schema migration"),
+            view = TodoSummary(section = TodoListSection.Waiting, reason = TodoReason.Parked),
+            createdAt = recent,
+            updatedAt = recent,
+        )
+
+        val todos = listOf(prereq, internalBlocked)
+        val entries = assistantEntries(
+            conversation = "main",
+            main = "main",
+            todos = todos,
+            sessions = listOf(worker),
+            interactions = emptyList(),
+            plans = emptyList(),
+            feed = emptyList(),
+            now = now,
+        )
+
+        val lookup = { key: SessionKey -> if (key == worker.key) worker else null }
+        val overview = buildRunningOverview(entries.running, todos, lookup, now = now)
+        val details = partitionRunningDetails(entries.running, todos, lookup, now = now)
+
+        assertEquals(1, overview.activeCount)
+        assertEquals(listOf("t-prereq"), overview.activeItems.map { it.id })
+        assertEquals(1, overview.queuedCount)
+        assertEquals(listOf("t-handoff-blocked"), overview.queuedItems.map { it.id })
+        assertEquals(listOf("Finish schema migration"), overview.queuedItems.single().waitingOnTitles)
+        assertEquals(0, overview.externalCount)
+
+        assertEquals(listOf("t-handoff-blocked"), details.queued.map { it.entry.todo.id })
+        assertEquals(listOf("Finish schema migration"), details.queued.single().waitingOnTitles)
+    }
+
+    @Test
+    fun `end-to-end started plan with PlanTask queue admission slot routes to queued without synthetic view`() {
+        val queuedSlotTodo = Todo(
+            id = "t-slot-queued",
+            title = "Run nightly verification",
+            origin = "main",
+            planId = "plan-started-1",
+            createdAt = recent,
+            updatedAt = recent,
+        )
+        val startedPlan = TaskPlan(
+            id = "plan-started-1",
+            conversation = "main",
+            state = "started",
+            tasks = listOf(
+                PlanTask(
+                    title = "Run nightly verification",
+                    todoId = "t-slot-queued",
+                    queue = TaskStartQueue(
+                        key = "admission_launcher_group_full",
+                        reason = "Waiting for an available launcher slot",
+                    ),
+                ),
+            ),
+        )
+
+        val todos = listOf(queuedSlotTodo)
+        val plans = listOf(startedPlan)
+        val entries = assistantEntries(
+            conversation = "main",
+            main = "main",
+            todos = todos,
+            sessions = emptyList(),
+            interactions = emptyList(),
+            plans = plans,
+            feed = emptyList(),
+            now = now,
+        )
+
+        val overview = buildRunningOverview(entries.running, todos, { null }, now = now, plans = plans)
+        val details = partitionRunningDetails(entries.running, todos, { null }, now = now, plans = plans)
+
+        assertEquals(0, overview.activeCount)
+        assertEquals(1, overview.queuedCount)
+        assertEquals(listOf("t-slot-queued"), overview.queuedItems.map { it.id })
+        assertTrue(overview.queuedItems.single().queued)
+        assertEquals(0, overview.externalCount)
+
+        assertTrue(details.active.isEmpty())
+        assertEquals(listOf("t-slot-queued"), details.queued.map { it.entry.todo.id })
+    }
+
+    @Test
+    fun `end-to-end legacy agent external block is excluded from queued and 72h inactive child stays out of overview queued steps`() {
+        val inactive72hIso = Instant.ofEpochMilli(now - 72 * 3_600_000L).toString()
+        val externalBlockedAgent = Session(
+            machineId = "box",
+            sessionId = "ses_ext_blocked",
+            title = "External wait worker",
+            state = "idle",
+            status = "done",
+            work = WorkState(phase = "blocked", on = "external"),
+            updatedAt = recent,
+        )
+        val legacyExternalTodo = Todo(
+            id = "t-legacy-ext",
+            title = "Wait on upstream release",
+            origin = "main",
+            agents = listOf(TodoAgent(machineId = "box", sessionId = "ses_ext_blocked", title = "External wait worker")),
+            createdAt = recent,
+            updatedAt = recent,
+        )
+
+        val activeWorker = Session(
+            machineId = "box",
+            sessionId = "ses_parent_worker",
+            title = "Active step worker",
+            state = "working",
+            status = "working",
+            updatedAt = recent,
+        )
+        val parentConcern = Todo(
+            id = "c-parent",
+            title = "Quarterly migration",
+            kind = "concern",
+            origin = "main",
+            createdAt = inactive72hIso,
+            updatedAt = recent,
+        )
+        val activeChild = Todo(
+            id = "t-child-active",
+            title = "Migrate storage",
+            partOf = "c-parent",
+            origin = "main",
+            agents = listOf(TodoAgent(machineId = "box", sessionId = "ses_parent_worker", title = "Active step worker")),
+            createdAt = recent,
+            updatedAt = recent,
+        )
+        val shelved72hChild = Todo(
+            id = "t-child-72h",
+            title = "Stale follow-up step",
+            partOf = "c-parent",
+            origin = "main",
+            createdAt = inactive72hIso,
+            updatedAt = inactive72hIso,
+        )
+
+        val todos = listOf(legacyExternalTodo, parentConcern, activeChild, shelved72hChild)
+        val sessions = listOf(externalBlockedAgent, activeWorker)
+        val sessionMap = sessions.associateBy { it.key }
+        val entries = assistantEntries(
+            conversation = "main",
+            main = "main",
+            todos = todos,
+            sessions = sessions,
+            interactions = emptyList(),
+            plans = emptyList(),
+            feed = emptyList(),
+            now = now,
+        )
+
+        // 72h child is in entries.shelved and NOT in entries.running
+        assertEquals(listOf("t-child-72h"), entries.shelved.filterIsInstance<RunningEntry.Task>().map { it.todo.id })
+
+        val overview = buildRunningOverview(entries.running, todos, { sessionMap[it] }, now = now)
+        val details = partitionRunningDetails(entries.running, todos, { sessionMap[it] }, now = now)
+
+        // Legacy agent work.phase == blocked on external is externalItems, NOT queued
+        assertEquals(0, overview.queuedCount)
+        assertEquals(listOf("t-legacy-ext"), overview.externalItems.map { it.id })
+        assertTrue(details.queued.isEmpty())
+
+        // Active parent overview group does NOT include the 72h shelved child as a queued step
+        val parentItem = overview.activeItems.single { it.id == "c-parent" }
+        assertFalse(parentItem.steps.any { it.todo.id == "t-child-72h" })
+        assertEquals(listOf("t-child-active"), parentItem.steps.map { it.todo.id })
     }
 }

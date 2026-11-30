@@ -5,9 +5,11 @@ import persona.core.contracts.Interaction
 import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
 import persona.core.contracts.TaskPlan
+import persona.core.contracts.TaskStartQueue
 import persona.core.contracts.Todo
 import persona.core.contracts.generated.TodoListSection
 import persona.core.contracts.generated.TodoReason
+import persona.core.contracts.generated.TodoWaitKind
 import persona.core.contracts.parseTime
 
 /**
@@ -171,8 +173,51 @@ private fun isNeedsStartTodo(todo: Todo, plans: Collection<TaskPlan>): Boolean {
     return plans.any { it.id == planId && it.state == "open" }
 }
 
-private fun isTodoPassiveExternal(todo: Todo, restStatus: TodoRestStatus?): Boolean {
+internal fun planStartQueueFor(todo: Todo, plans: Collection<TaskPlan>): TaskStartQueue? {
+    val id = todo.id.takeIf(String::isNotBlank) ?: return null
+    for (plan in plans) {
+        if (plan.state != "started") continue
+        if (!todo.planId.isNullOrBlank() && todo.planId != plan.id) continue
+        for (task in plan.tasks) {
+            if (task.todoId == id) {
+                val q = task.queue ?: continue
+                if (!q.key.isNullOrBlank() || q.reason.isNotBlank()) return q
+            }
+        }
+    }
+    return null
+}
+
+private fun isInternalPrerequisiteHold(
+    todo: Todo,
+    byId: Map<String, Todo>,
+    restStatus: TodoRestStatus?,
+): Boolean {
+    if (!hasUnmetPrerequisites(todo, byId)) return false
+    if (restStatus in EXTERNAL_PR_STATUSES) return false
+    val waitKind = todo.wait?.kind
+    if (waitKind != null && waitKind != TodoWaitKind.TodoHandoff && waitKind != TodoWaitKind.Parked) {
+        return false
+    }
+    if (todo.view?.section == TodoListSection.CanWait) return false
+    return true
+}
+
+private fun hasLegacyExternalAgentBlock(todo: Todo, lookup: (SessionKey) -> Session?): Boolean =
+    todo.currentAgents.any { agent ->
+        val s = lookup(agent.key) ?: return@any false
+        s.work?.phase == "blocked" && s.work?.on == "external"
+    }
+
+private fun isTodoPassiveExternal(
+    todo: Todo,
+    restStatus: TodoRestStatus?,
+    byId: Map<String, Todo> = emptyMap(),
+    lookup: (SessionKey) -> Session? = { null },
+): Boolean {
     if (todo.isDone || todo.isCancelled) return false
+    if (hasLegacyExternalAgentBlock(todo, lookup)) return true
+    if (isInternalPrerequisiteHold(todo, byId, restStatus)) return false
     if (todo.supervision?.state == "parked") return true
     if (todo.wait != null) return true
     if (restStatus in PASSIVE_EXTERNAL_STATUSES) return true
@@ -181,6 +226,25 @@ private fun isTodoPassiveExternal(todo: Todo, restStatus: TodoRestStatus?): Bool
         if (view.reason == TodoReason.Parked) return true
         if (view.section == TodoListSection.CanWait) return true
         if (view.section == TodoListSection.Waiting && view.reason != TodoReason.Queued && view.reason != TodoReason.StepsProposed) return true
+    }
+    return false
+}
+
+private fun hasActiveDescendant(
+    parentId: String,
+    byId: Map<String, Todo>,
+    lookup: (SessionKey) -> Session?,
+    visited: MutableSet<String>,
+): Boolean {
+    if (!visited.add(parentId)) return false
+    for (td in byId.values) {
+        if (td.id == parentId || td.isDone || td.isCancelled) continue
+        if (td.partOf?.trim() != parentId) continue
+        val hasWorking = td.currentAgents.any { agent ->
+            val s = lookup(agent.key) ?: return@any false
+            s.agentState == AgentState.Working || s.starting || s.waitsWithoutBackground() || s.waitsInBackground
+        }
+        if (hasWorking || hasActiveDescendant(td.id, byId, lookup, visited)) return true
     }
     return false
 }
@@ -225,13 +289,18 @@ fun isQueuedTodo(
     val waiting = runningEntry?.waiting
         ?: (activity == null && todo.activeAgents.mapNotNull { lookup(it.key) }.any { it.waitsWithoutBackground() || it.waitsInBackground })
     if (todoHasRunningOrWaitingAgent(todo, runningEntry, status, waiting, lookup)) return false
+    if (hasActiveDescendant(todo.id, byId, lookup, HashSet())) return false
 
     if (isNeedsStartTodo(todo, plans)) return false
     val restStatus = todo.restStatus(lookup, now, pendingCards)
-    if (isTodoPassiveExternal(todo, restStatus)) return false
+    if (isTodoPassiveExternal(todo, restStatus, byId, lookup)) return false
+    if (runningEntry == null && todo.triage(lookup, now, pendingCards = pendingCards).section == TriageSection.Shelved) {
+        return false
+    }
 
     if (hasUnmetPrerequisites(todo, byId)) return true
     if (todo.view?.reason == TodoReason.Queued) return true
+    if (planStartQueueFor(todo, plans) != null) return true
     if (todo.orphaned != null) return false
     return status == TriageStatus.NotStarted
 }
@@ -317,11 +386,16 @@ fun buildRunningOverview(
         rootOrder.putIfAbsent(root.id, root)
     }
 
-    // Collect all descendants (including completed non-cancelled children) for each discovered top-level root.
+    // Collect all descendants (including completed non-cancelled children, excluding 48h+ shelved children
+    // that are not in `running` so Overview and Details share the exact same inactivity boundary).
     val childrenByRoot = HashMap<String, MutableList<Todo>>()
     for (td in byId.values) {
         if (td.id in rootOrder) continue
         if (td.partOf.isNullOrBlank()) continue
+        if (!td.isDone && !td.isCancelled && td.id !in runningById &&
+            td.triage(lookup, now, pendingCards = pendingCards).section == TriageSection.Shelved) {
+            continue
+        }
         val ancestor = resolveTopLevelOpenRoot(td, byId)
         if (ancestor.id in rootOrder && ancestor.id != td.id) {
             childrenByRoot.getOrPut(ancestor.id) { mutableListOf() }.add(td)
@@ -353,7 +427,7 @@ fun buildRunningOverview(
 
         val hasActiveAgent = allRelevantSteps.any { isStepActivelyRunning(it, lookup) || it.supervisorReview }
         val openSteps = allRelevantSteps.filter { !it.done && !it.cancelled }
-        val isPassiveExternal = !hasActiveAgent && openSteps.any { isStepPassiveExternal(it) }
+        val isPassiveExternal = !hasActiveAgent && openSteps.any { isStepPassiveExternal(it, byId, lookup) }
         val isQueued = !hasActiveAgent && !isPassiveExternal && openSteps.isNotEmpty() && openSteps.any { it.queued }
 
         val waitingOnTitles = LinkedHashSet<String>()
@@ -460,8 +534,11 @@ private fun isStepActivelyRunning(step: OverviewStep, lookup: (SessionKey) -> Se
     }
 }
 
-private fun isStepPassiveExternal(step: OverviewStep): Boolean =
-    isTodoPassiveExternal(step.todo, step.restStatus)
+private fun isStepPassiveExternal(
+    step: OverviewStep,
+    byId: Map<String, Todo>,
+    lookup: (SessionKey) -> Session?,
+): Boolean = isTodoPassiveExternal(step.todo, step.restStatus, byId, lookup)
 
 private fun stepSortRank(step: OverviewStep): Int = when {
     step.done || step.cancelled -> 5
@@ -533,8 +610,8 @@ private fun computeSummary(
     // 4. External / parked wait
     val waitReason = (openSteps.map { it.todo } + root)
         .firstNotNullOfOrNull { sanitizeSummaryText(it.wait?.reason) }
-    val hasExternalWait = waitReason != null || openSteps.any { isStepPassiveExternal(it) } ||
-        root.supervision?.state == "parked" || root.wait != null
+    val hasExternalWait = waitReason != null || openSteps.any { isStepPassiveExternal(it, byId, lookup) } ||
+        isTodoPassiveExternal(root, root.restStatus(lookup, now, pendingCards), byId, lookup)
     if (hasExternalWait) {
         return OverviewSummary.ExternalWait(waitReason)
     }

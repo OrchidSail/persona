@@ -1121,7 +1121,7 @@ internal fun formatTrayScheduleTime(raw: String, locale: Locale, zone: ZoneId = 
 private fun TrayProgressRow(row: TrayProgress, activity: BackgroundWork? = null, agentWaiting: Boolean = false,
     working: Boolean = false, supervisorReview: Boolean = false, supervisorHandling: Boolean = false,
     queued: Boolean = false, waitingOnTitles: List<String> = emptyList(), onClick: () -> Unit) {
-    val waiting = agentWaiting || row.placementWait != null
+    val waiting = agentWaiting || (!queued && row.placementWait != null)
     val live = !row.done && !row.cancelled
     val work = activity.takeIf { live }
     val detail = trayBackgroundLine(work) ?: row.text
@@ -1154,6 +1154,7 @@ private fun TrayProgressRow(row: TrayProgress, activity: BackgroundWork? = null,
                 )
             } else null
             val text = queuedAfterText
+                ?: (if (queued) row.placementWait else null)
                 ?: row.whyNotDone?.let { if (it.isEmpty()) stringResource(R.string.chat_tray_stopped) else stringResource(R.string.chat_tray_stopped_reason, it) }
                 ?: row.text
             // nobody works on it: said where the row says what it does, in the caution color (never only the color: the words say it)
