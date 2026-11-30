@@ -849,36 +849,64 @@ func TestConclusionVerificationCopyFollowsDeliveryState(t *testing.T) {
 	}
 }
 
-// askConclusion preserves a needs_user decision's Reason up to readDecision's 200-rune limit instead of re-clipping it
-// to 120 runes (#14659), while still capping values beyond 200 runes at 200.
-func TestAskConclusionPreservesDecisionReasonUpTo200Runes(t *testing.T) {
+// askConclusion preserves a needs_user decision's full multi-paragraph Reason up to decisionReasonMaxRunes (2000),
+// preserves longer leads_to/cost_of_waiting up to 400 runes, and keeps single-line summaries compact.
+func TestAskConclusionPreservesLongDecisionTextAndCompactSummary(t *testing.T) {
 	s, f, todo, _, _ := conclusionService(t, false)
 	waitsForReview(t, s, f, todo.ID, "MR is ready and waiting on reviewer assignment.")
-	reason180 := strings.Repeat("a", 180)
+	para1 := "Context: " + strings.Repeat("a", 180)
+	para2 := "Question: " + strings.Repeat("b", 180)
+	rawReason := "  " + para1 + "\r\n\r\n\r\n  " + para2 + "  \n"
+	wantReason := para1 + "\n\n" + para2
+	longLeads := strings.Repeat("c", 320)
+	longCost := strings.Repeat("d", 320)
 	reviewTask(t, s, todo.ID, map[string]any{
-		"verdict":   "needs_user",
-		"reason":    reason180,
-		"recommend": "Assign reviewers now",
+		"verdict":         "needs_user",
+		"reason":          rawReason,
+		"recommend":       "Assign reviewers now",
+		"cost_of_waiting": longCost,
+		"options": []map[string]any{
+			{"label": "Assign reviewers now", "leads_to": longLeads},
+			{"label": "Wait until tomorrow", "leads_to": "Delays release by one day."},
+		},
 	})
 	a := askOf(s, todo.ID)
-	if a == nil || a.Reason != reason180 {
-		t.Fatalf("decision reason clipped early: len=%d got=%q", utf8.RuneCountInString(a.Reason), a.Reason)
+	if a == nil || a.Reason != wantReason {
+		t.Fatalf("decision reason = %q (len=%d), want %q (len=%d)", a.Reason, utf8.RuneCountInString(a.Reason), wantReason, utf8.RuneCountInString(wantReason))
+	}
+	if a.CostOfWaiting != longCost {
+		t.Fatalf("cost_of_waiting len=%d, want %d", utf8.RuneCountInString(a.CostOfWaiting), utf8.RuneCountInString(longCost))
+	}
+	if len(a.Options) < 1 || a.Options[0].LeadsTo != longLeads {
+		t.Fatalf("option[0].LeadsTo len=%d, want %d", utf8.RuneCountInString(a.Options[0].LeadsTo), utf8.RuneCountInString(longLeads))
 	}
 	ask := listedAsk(t, s, todo.ID)
-	if ask == nil || ask["question"] != reason180 {
-		t.Fatalf("listed ask.question = %v, want 180-rune reason", ask["question"])
+	if ask == nil || ask["question"] != wantReason {
+		t.Fatalf("listed ask.question = %v, want multi-paragraph full reason", ask["question"])
+	}
+	if ask["cost_of_waiting"] != longCost {
+		t.Fatalf("listed ask.cost_of_waiting = %v, want 320-rune cost", ask["cost_of_waiting"])
+	}
+	// Single-line summary / push fallback stays compact and free of newlines.
+	summary := askSummary(i18n.En, a)
+	if strings.Contains(summary, "\n") {
+		t.Fatalf("askSummary should stay single-line, got %q", summary)
+	}
+	if n := utf8.RuneCountInString(summary); n > decisionSummaryMaxRunes+1 {
+		t.Fatalf("askSummary len=%d exceeds compact limit %d", n, decisionSummaryMaxRunes+1)
 	}
 
-	reason240 := strings.Repeat("b", 240)
+	// Over-limit values still clip cleanly at decisionReasonMaxRunes.
+	overLimit := strings.Repeat("x", decisionReasonMaxRunes+100)
 	reviewTask(t, s, todo.ID, map[string]any{
 		"verdict":   "needs_user",
-		"reason":    reason240,
+		"reason":    overLimit,
 		"recommend": "Assign reviewers now",
 	})
 	a = askOf(s, todo.ID)
-	wantClipped := clip(reason240, decisionReasonMaxRunes)
+	wantClipped := clip(overLimit, decisionReasonMaxRunes)
 	if a == nil || a.Reason != wantClipped {
-		t.Fatalf("over-limit decision reason = %q (len=%d), want %q (len=%d)", a.Reason, utf8.RuneCountInString(a.Reason), wantClipped, utf8.RuneCountInString(wantClipped))
+		t.Fatalf("over-limit decision reason len=%d, want %d", utf8.RuneCountInString(a.Reason), utf8.RuneCountInString(wantClipped))
 	}
 }
 
