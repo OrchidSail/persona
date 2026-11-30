@@ -299,4 +299,96 @@ class AssistantRunningOverviewTrayTest {
         rule.waitForIdle()
         rule.onNodeWithTag("assistant-overview-item-todo-external-mirror").assertIsDisplayed()
     }
+
+    @Test
+    fun `renders queued state and after prerequisite hints in both details and overview without counting 48h shelved`() {
+        val staleIso = Instant.now().minusSeconds(49 * 3600L).toString()
+        val workerSession = Session(
+            machineId = "box",
+            sessionId = "worker-queued-test",
+            title = "Backend worker",
+            cwd = "/demo",
+            state = "working",
+            status = "working",
+            activity = "Building API",
+            updatedAt = nowIso,
+        )
+        val activeTask = Todo(
+            id = "todo-active-q",
+            title = "Build API endpoint",
+            origin = "main",
+            agents = listOf(TodoAgent(machineId = "box", sessionId = "worker-queued-test", title = "Backend worker")),
+            createdAt = nowIso,
+            updatedAt = nowIso,
+        )
+        val queuedAfterTask = Todo(
+            id = "todo-queued-after",
+            title = "Update Android drawer",
+            origin = "main",
+            after = listOf("todo-active-q"),
+            createdAt = nowIso,
+            updatedAt = nowIso,
+        )
+        val parkedExternalTask = Todo(
+            id = "todo-external-q",
+            title = "Upstream PR merge",
+            origin = "main",
+            supervision = Supervision(state = "parked"),
+            prStatus = TodoPRStatus(url = "https://example.test/pr/42", state = "open", checks = "passing", review = "required"),
+            createdAt = nowIso,
+            updatedAt = nowIso,
+        )
+        val shelvedTask = Todo(
+            id = "todo-shelved-q",
+            title = "Stale 48h task",
+            origin = "main",
+            createdAt = staleIso,
+            updatedAt = staleIso,
+        )
+
+        val host = hostFor(
+            todos = listOf(activeTask, queuedAfterTask, parkedExternalTask, shelvedTask),
+            sessions = listOf(workerSession),
+            onOpen = {},
+        )
+        val store = AppStyleStore(rule.activity)
+        val trayState = AssistantTrayState()
+
+        rule.setContent {
+            CompositionLocalProvider(LocalAppStyleStore provides store) {
+                PersonaTheme(reduceMotion = true) {
+                    AssistantTrays(
+                        host, trayState, emptyList(), emptyList(), emptyList(), { 640.dp },
+                        busy = false, enabled = true, onApprove = {}, onReview = {}, onSend = {}, onSchedule = {},
+                    )
+                }
+            }
+        }
+        rule.waitForIdle()
+
+        // Open In progress tray (defaults to Details)
+        rule.onNodeWithTag("assistant-entry-running").performClick()
+        rule.waitForIdle()
+
+        // Details shows Queued section with prerequisite hint, while 48h shelved stays folded separately
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("assistant-details-queued-header"))
+        rule.onNodeWithTag("assistant-details-queued-header").assertIsDisplayed()
+        rule.onNodeWithText("Queued (1)", useUnmergedTree = true).assertIsDisplayed()
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("assistant-progress-todo:todo-queued-after"))
+        rule.onNodeWithTag("assistant-progress-todo:todo-queued-after").assertIsDisplayed()
+        rule.onNodeWithText("Update Android drawer", useUnmergedTree = true).assertIsDisplayed()
+        rule.onNodeWithText("Waiting on Build API endpoint", useUnmergedTree = true).assertIsDisplayed()
+
+        // Scroll back to mode toggle and switch to Overview
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("assistant-running-mode-toggle"))
+        rule.onNodeWithText("Overview", useUnmergedTree = true).performClick()
+        rule.waitForIdle()
+
+        rule.onNodeWithTag("assistant-overview-summary").assertIsDisplayed()
+        rule.onNodeWithText("In progress: 1 · Queued: 1 · Waiting external: 1", useUnmergedTree = true).assertIsDisplayed()
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("assistant-overview-item-todo-queued-after"))
+        rule.onNodeWithTag("assistant-overview-queued-header").assertIsDisplayed()
+        rule.onNodeWithTag("assistant-overview-item-todo-queued-after").assertIsDisplayed()
+        rule.onNodeWithText("Waiting on Build API endpoint", useUnmergedTree = true).assertIsDisplayed()
+    }
 }

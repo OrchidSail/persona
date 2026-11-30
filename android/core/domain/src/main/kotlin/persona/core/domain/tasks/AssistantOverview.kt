@@ -4,7 +4,10 @@ import persona.core.contracts.AgentState
 import persona.core.contracts.Interaction
 import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
+import persona.core.contracts.TaskPlan
 import persona.core.contracts.Todo
+import persona.core.contracts.generated.TodoListSection
+import persona.core.contracts.generated.TodoReason
 import persona.core.contracts.parseTime
 
 /**
@@ -32,6 +35,8 @@ data class OverviewStep(
     val status: TriageStatus,
     val restStatus: TodoRestStatus?,
     val waiting: Boolean,
+    val queued: Boolean = false,
+    val waitingOnTitles: List<String> = emptyList(),
     val activity: BackgroundWork?,
     val supervisorReview: Boolean,
     val supervisorHandling: Boolean,
@@ -48,7 +53,9 @@ data class OverviewItem(
     val totalCount: Int,
     val ratio: Float,
     val active: Boolean,
+    val queued: Boolean = false,
     val passiveExternal: Boolean,
+    val waitingOnTitles: List<String> = emptyList(),
     val summary: OverviewSummary?,
     val steps: List<OverviewStep>,
     val primaryAgentKey: SessionKey?,
@@ -61,11 +68,25 @@ data class RunningOverview(
     val activeItems: List<OverviewItem>,
     val externalItems: List<OverviewItem>,
     val standaloneAgents: List<RunningEntry.Agent>,
+    val queuedItems: List<OverviewItem> = emptyList(),
 ) {
     val activeCount: Int get() = activeItems.size + standaloneAgents.size
+    val queuedCount: Int get() = queuedItems.size
     val externalCount: Int get() = externalItems.size
-    val isEmpty: Boolean get() = activeItems.isEmpty() && externalItems.isEmpty() && standaloneAgents.isEmpty()
+    val isEmpty: Boolean get() = activeItems.isEmpty() && queuedItems.isEmpty() && externalItems.isEmpty() && standaloneAgents.isEmpty()
 }
+
+/** A queued task row in the Running tray Details view, carrying any unmet prerequisite titles. */
+data class QueuedRunningTask(
+    val entry: RunningEntry.Task,
+    val waitingOnTitles: List<String>,
+)
+
+/** Partition of Running tray Details entries into active/non-queued items and natively queued tasks. */
+data class RunningDetailsPartition(
+    val active: List<RunningEntry>,
+    val queued: List<QueuedRunningTask>,
+)
 
 private val EXTERNAL_PR_STATUSES = setOf(
     TodoRestStatus.PrConflicts,
@@ -79,6 +100,14 @@ private val EXTERNAL_PR_STATUSES = setOf(
 private val PASSIVE_EXTERNAL_STATUSES = EXTERNAL_PR_STATUSES + setOf(
     TodoRestStatus.ParkedMergeReview,
     TodoRestStatus.Parked,
+)
+
+private val NON_QUEUED_STATUSES = setOf(
+    TriageStatus.NeedsYou,
+    TriageStatus.Interrupted,
+    TriageStatus.Failed,
+    TriageStatus.UsageLimit,
+    TriageStatus.Done,
 )
 
 private val PR_SEVERITY_ORDER = listOf(
@@ -109,6 +138,143 @@ internal fun resolveTopLevelOpenRoot(todo: Todo, byId: Map<String, Todo>): Todo 
     }
 }
 
+/** Returns clean, deduplicated titles of open prerequisite to-dos blocking [todo] via `after` or `prerequisite_blockers`. */
+fun unmetPrerequisiteTitles(todo: Todo, byId: Map<String, Todo>): List<String> {
+    if (todo.isDone || todo.isCancelled) return emptyList()
+    val titles = LinkedHashSet<String>()
+    val ids = LinkedHashSet<String>()
+    for (depId in todo.after) depId.trim().takeIf(String::isNotEmpty)?.let { ids += it }
+    for (depId in todo.prerequisiteBlockers.orEmpty()) depId.trim().takeIf(String::isNotEmpty)?.let { ids += it }
+    for (depId in ids) {
+        val dep = byId[depId] ?: continue
+        if (!dep.isDone && !dep.isCancelled) {
+            dep.title.trim().takeIf(String::isNotEmpty)?.let { titles += it }
+        }
+    }
+    return titles.toList()
+}
+
+private fun hasUnmetPrerequisites(todo: Todo, byId: Map<String, Todo>): Boolean {
+    if (todo.isDone || todo.isCancelled) return false
+    if (unmetPrerequisiteTitles(todo, byId).isNotEmpty()) return true
+    return todo.prerequisiteBlockers.orEmpty().any { raw ->
+        val id = raw.trim()
+        if (id.isEmpty()) return@any false
+        val dep = byId[id]
+        dep == null || (!dep.isDone && !dep.isCancelled)
+    }
+}
+
+private fun isNeedsStartTodo(todo: Todo, plans: Collection<TaskPlan>): Boolean {
+    if (todo.view?.reason == TodoReason.StepsProposed) return true
+    val planId = todo.planId?.takeIf(String::isNotBlank) ?: return false
+    return plans.any { it.id == planId && it.state == "open" }
+}
+
+private fun isTodoPassiveExternal(todo: Todo, restStatus: TodoRestStatus?): Boolean {
+    if (todo.isDone || todo.isCancelled) return false
+    if (todo.supervision?.state == "parked") return true
+    if (todo.wait != null) return true
+    if (restStatus in PASSIVE_EXTERNAL_STATUSES) return true
+    val view = todo.view
+    if (view != null) {
+        if (view.reason == TodoReason.Parked) return true
+        if (view.section == TodoListSection.CanWait) return true
+        if (view.section == TodoListSection.Waiting && view.reason != TodoReason.Queued && view.reason != TodoReason.StepsProposed) return true
+    }
+    return false
+}
+
+private fun todoHasRunningOrWaitingAgent(
+    todo: Todo,
+    runningEntry: RunningEntry.Task?,
+    status: TriageStatus,
+    waiting: Boolean,
+    lookup: (SessionKey) -> Session?,
+): Boolean {
+    if (runningEntry?.activity != null || runningEntry?.supervisorHandling == true || runningEntry?.supervisorReview == true) {
+        return true
+    }
+    if (status == TriageStatus.Working || waiting) return true
+    return todo.currentAgents.any { agent ->
+        val s = lookup(agent.key) ?: return@any false
+        s.agentState == AgentState.Working || s.starting || s.waitsWithoutBackground() || s.waitsInBackground
+    }
+}
+
+/**
+ * Classifies whether an open to-do should be shown in the native **Queued** state in the In progress drawer:
+ * open, no active running/background-waiting Agent, not waiting for the user to click Start (`needs_start`),
+ * not parked or externally waiting, and either unstarted, waiting on unmet `after` prerequisites, or carrying
+ * server-projected `view.reason == TodoReason.Queued`.
+ */
+fun isQueuedTodo(
+    todo: Todo,
+    runningEntry: RunningEntry.Task? = null,
+    byId: Map<String, Todo> = emptyMap(),
+    lookup: (SessionKey) -> Session?,
+    now: Long = System.currentTimeMillis(),
+    pendingCards: Map<SessionKey, List<Interaction>> = emptyMap(),
+    plans: Collection<TaskPlan> = emptyList(),
+): Boolean {
+    if (todo.isDone || todo.isCancelled) return false
+    val status = runningEntry?.status ?: todo.triageStatus(lookup, now, pendingCards)
+    if (status in NON_QUEUED_STATUSES) return false
+
+    val activity = runningEntry?.activity ?: todo.backgroundWork(lookup)
+    val waiting = runningEntry?.waiting
+        ?: (activity == null && todo.activeAgents.mapNotNull { lookup(it.key) }.any { it.waitsWithoutBackground() || it.waitsInBackground })
+    if (todoHasRunningOrWaitingAgent(todo, runningEntry, status, waiting, lookup)) return false
+
+    if (isNeedsStartTodo(todo, plans)) return false
+    val restStatus = todo.restStatus(lookup, now, pendingCards)
+    if (isTodoPassiveExternal(todo, restStatus)) return false
+
+    if (hasUnmetPrerequisites(todo, byId)) return true
+    if (todo.view?.reason == TodoReason.Queued) return true
+    if (todo.orphaned != null) return false
+    return status == TriageStatus.NotStarted
+}
+
+/**
+ * Partitions Running tray Details entries into active/non-queued entries and natively queued tasks,
+ * preserving order within each group and attaching concise unmet `after` prerequisite titles.
+ */
+fun partitionRunningDetails(
+    running: List<RunningEntry>,
+    allTodos: List<Todo>,
+    lookup: (SessionKey) -> Session?,
+    now: Long = System.currentTimeMillis(),
+    pendingCards: Map<SessionKey, List<Interaction>> = emptyMap(),
+    plans: Collection<TaskPlan> = emptyList(),
+): RunningDetailsPartition {
+    if (running.isEmpty()) return RunningDetailsPartition(emptyList(), emptyList())
+    val byId = LinkedHashMap<String, Todo>(allTodos.size + running.size)
+    for (td in allTodos) byId[td.id] = td
+    for (entry in running) {
+        if (entry is RunningEntry.Task) byId.putIfAbsent(entry.todo.id, entry.todo)
+    }
+
+    val active = mutableListOf<RunningEntry>()
+    val queued = mutableListOf<QueuedRunningTask>()
+    for (entry in running) {
+        if (entry !is RunningEntry.Task) {
+            active += entry
+            continue
+        }
+        val todo = byId[entry.todo.id] ?: entry.todo
+        if (isQueuedTodo(todo, entry, byId, lookup, now, pendingCards, plans)) {
+            queued += QueuedRunningTask(
+                entry = entry,
+                waitingOnTitles = unmetPrerequisiteTitles(todo, byId),
+            )
+        } else {
+            active += entry
+        }
+    }
+    return RunningDetailsPartition(active = active, queued = queued)
+}
+
 /**
  * Builds the deterministic top-level [RunningOverview] from [running] entries and the full [allTodos] list.
  *
@@ -117,6 +283,7 @@ internal fun resolveTopLevelOpenRoot(todo: Todo, byId: Map<String, Todo>): Todo 
  * - Computes completion progress (`doneCount / totalCount`, `ratio`).
  * - Derives a single-line status/blocker summary with priority:
  *   active child status -> waiting `after` predecessor title -> external PR wait/conflict -> external/parked wait -> notes line 1.
+ * - Separates natively queued items (no active running Agent, not parked/external, not needs_start) into [RunningOverview.queuedItems].
  * - Separates items with no active running Agent that are parked / waiting on external PR merge into [RunningOverview.externalItems].
  * - Preserves standalone [RunningEntry.Agent] entries.
  */
@@ -126,11 +293,17 @@ fun buildRunningOverview(
     lookup: (SessionKey) -> Session?,
     now: Long = System.currentTimeMillis(),
     pendingCards: Map<SessionKey, List<Interaction>> = emptyMap(),
+    plans: Collection<TaskPlan> = emptyList(),
 ): RunningOverview {
     val runningTasks = running.filterIsInstance<RunningEntry.Task>()
     val standaloneAgents = running.filterIsInstance<RunningEntry.Agent>()
     if (runningTasks.isEmpty()) {
-        return RunningOverview(emptyList(), emptyList(), standaloneAgents)
+        return RunningOverview(
+            activeItems = emptyList(),
+            externalItems = emptyList(),
+            standaloneAgents = standaloneAgents,
+            queuedItems = emptyList(),
+        )
     }
 
     val byId = LinkedHashMap<String, Todo>(allTodos.size + runningTasks.size)
@@ -156,6 +329,7 @@ fun buildRunningOverview(
     }
 
     val activeItems = mutableListOf<OverviewItem>()
+    val queuedItems = mutableListOf<OverviewItem>()
     val externalItems = mutableListOf<OverviewItem>()
 
     for ((rootId, root) in rootOrder) {
@@ -164,7 +338,7 @@ fun buildRunningOverview(
         val stepTodos = if (nonCancelledChildren.isNotEmpty()) nonCancelledChildren else listOf(root)
 
         val steps = stepTodos.map { td ->
-            toOverviewStep(td, runningById[td.id], lookup, now, pendingCards)
+            toOverviewStep(td, runningById[td.id], byId, lookup, now, pendingCards, plans)
         }.sortedWith(
             compareBy<OverviewStep> { stepSortRank(it) }
                 .thenBy { parseTime(it.todo.createdAt)?.toEpochMilli() ?: Long.MAX_VALUE }
@@ -174,12 +348,18 @@ fun buildRunningOverview(
         val (doneCount, totalCount) = computeProgress(root, nonCancelledChildren, lookup)
         val ratio = if (totalCount > 0) (doneCount.toFloat() / totalCount.toFloat()).coerceIn(0f, 1f) else 0f
 
-        val rootStep = toOverviewStep(root, runningById[root.id], lookup, now, pendingCards)
+        val rootStep = toOverviewStep(root, runningById[root.id], byId, lookup, now, pendingCards, plans)
         val allRelevantSteps = if (nonCancelledChildren.isNotEmpty()) steps + rootStep else steps
 
-        val hasActiveAgent = allRelevantSteps.any { isStepActivelyRunning(it, lookup) }
+        val hasActiveAgent = allRelevantSteps.any { isStepActivelyRunning(it, lookup) || it.supervisorReview }
         val openSteps = allRelevantSteps.filter { !it.done && !it.cancelled }
         val isPassiveExternal = !hasActiveAgent && openSteps.any { isStepPassiveExternal(it) }
+        val isQueued = !hasActiveAgent && !isPassiveExternal && openSteps.isNotEmpty() && openSteps.any { it.queued }
+
+        val waitingOnTitles = LinkedHashSet<String>()
+        for (td in openSteps.map { it.todo } + root) {
+            waitingOnTitles += unmetPrerequisiteTitles(td, byId)
+        }
 
         val summary = computeSummary(root, steps, byId, lookup, now, pendingCards)
         val (primaryAgentKey, primaryAgentTitle) = resolvePrimaryAgent(root, lookup)
@@ -195,14 +375,20 @@ fun buildRunningOverview(
             totalCount = totalCount,
             ratio = ratio,
             active = hasActiveAgent,
+            queued = isQueued,
             passiveExternal = isPassiveExternal,
+            waitingOnTitles = waitingOnTitles.toList(),
             summary = summary,
             steps = steps,
             primaryAgentKey = primaryAgentKey,
             primaryAgentTitle = primaryAgentTitle,
             latestAt = latestAt,
         )
-        if (isPassiveExternal) externalItems += item else activeItems += item
+        when {
+            isPassiveExternal -> externalItems += item
+            isQueued -> queuedItems += item
+            else -> activeItems += item
+        }
     }
 
     val comparator = compareByDescending<OverviewItem> { it.active }
@@ -213,21 +399,26 @@ fun buildRunningOverview(
         activeItems = activeItems.sortedWith(comparator),
         externalItems = externalItems.sortedWith(comparator),
         standaloneAgents = standaloneAgents,
+        queuedItems = queuedItems.sortedWith(comparator),
     )
 }
 
 private fun toOverviewStep(
     todo: Todo,
     runningEntry: RunningEntry.Task?,
+    byId: Map<String, Todo>,
     lookup: (SessionKey) -> Session?,
     now: Long,
     pendingCards: Map<SessionKey, List<Interaction>>,
+    plans: Collection<TaskPlan>,
 ): OverviewStep {
     val status = runningEntry?.status ?: todo.triageStatus(lookup, now, pendingCards)
     val restStatus = todo.restStatus(lookup, now, pendingCards)
     val activity = runningEntry?.activity ?: todo.backgroundWork(lookup)
     val waiting = runningEntry?.waiting
         ?: (activity == null && todo.activeAgents.mapNotNull { lookup(it.key) }.any { it.waitsWithoutBackground() || it.waitsInBackground })
+    val waitingOnTitles = unmetPrerequisiteTitles(todo, byId)
+    val queued = isQueuedTodo(todo, runningEntry, byId, lookup, now, pendingCards, plans)
     val (agentKey, agentTitle) = resolvePrimaryAgent(todo, lookup)
     return OverviewStep(
         todo = todo,
@@ -236,6 +427,8 @@ private fun toOverviewStep(
         status = status,
         restStatus = restStatus,
         waiting = waiting,
+        queued = queued,
+        waitingOnTitles = waitingOnTitles,
         activity = activity,
         supervisorReview = runningEntry?.supervisorReview == true,
         supervisorHandling = runningEntry?.supervisorHandling == true,
@@ -267,20 +460,16 @@ private fun isStepActivelyRunning(step: OverviewStep, lookup: (SessionKey) -> Se
     }
 }
 
-private fun isStepPassiveExternal(step: OverviewStep): Boolean {
-    if (step.done || step.cancelled) return false
-    if (step.todo.supervision?.state == "parked") return true
-    if (step.todo.wait != null) return true
-    if (step.restStatus in PASSIVE_EXTERNAL_STATUSES) return true
-    return false
-}
+private fun isStepPassiveExternal(step: OverviewStep): Boolean =
+    isTodoPassiveExternal(step.todo, step.restStatus)
 
 private fun stepSortRank(step: OverviewStep): Int = when {
-    step.done || step.cancelled -> 4
-    step.activity != null || step.status == TriageStatus.Working -> 0
+    step.done || step.cancelled -> 5
+    step.activity != null || (step.status == TriageStatus.Working && !step.waiting) -> 0
     step.supervisorHandling || step.supervisorReview -> 1
-    step.waiting || step.restStatus != null -> 2
-    else -> 3
+    step.queued -> 2
+    step.waiting || step.restStatus != null -> 3
+    else -> 4
 }
 
 private fun computeProgress(
@@ -324,15 +513,10 @@ private fun computeSummary(
         return OverviewSummary.ActiveChild(activeStep.todo.title, cleanText)
     }
 
-    // 2. Waiting on open prerequisite `after` titles
+    // 2. Waiting on open prerequisite `after` / `prerequisite_blockers` titles
     val openAfterTitles = LinkedHashSet<String>()
     for (td in openSteps.map { it.todo } + root) {
-        for (depId in td.after) {
-            val dep = byId[depId.trim()] ?: continue
-            if (!dep.isDone && !dep.isCancelled) {
-                dep.title.trim().takeIf(String::isNotEmpty)?.let { openAfterTitles += it }
-            }
-        }
+        openAfterTitles += unmetPrerequisiteTitles(td, byId)
     }
     if (openAfterTitles.isNotEmpty()) {
         return OverviewSummary.WaitingAfter(openAfterTitles.take(2))
