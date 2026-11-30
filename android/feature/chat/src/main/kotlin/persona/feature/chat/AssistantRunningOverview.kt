@@ -209,7 +209,7 @@ internal fun OverviewItemCard(
                         maxLines = 1,
                     )
                 }
-                val displaySummary = summaryText ?: if (item.queued) stringResource(R.string.chat_tray_queued) else null
+                val displaySummary = summaryText ?: if (item.queued && item.totalCount > 1) stringResource(R.string.chat_tray_queued) else null
                 if (!displaySummary.isNullOrBlank()) {
                     Text(
                         text = displaySummary,

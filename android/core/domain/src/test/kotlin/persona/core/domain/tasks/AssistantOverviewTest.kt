@@ -716,4 +716,38 @@ class AssistantOverviewTest {
         assertFalse(parentItem.steps.any { it.todo.id == "t-child-72h" })
         assertEquals(listOf("t-child-active"), parentItem.steps.map { it.todo.id })
     }
+
+    @Test
+    fun `idle open concern without children or queue blockers stays out of queued in overview and details`() {
+        val idleConcern = Todo(
+            id = "c-idle-open",
+            title = "Q4 reliability track",
+            kind = "concern",
+            origin = "main",
+            createdAt = recent,
+            updatedAt = recent,
+        )
+
+        val todos = listOf(idleConcern)
+        val entries = assistantEntries(
+            conversation = "main",
+            main = "main",
+            todos = todos,
+            sessions = emptyList(),
+            interactions = emptyList(),
+            plans = emptyList(),
+            feed = emptyList(),
+            now = now,
+        )
+
+        val overview = buildRunningOverview(entries.running, todos, { null }, now = now)
+        val details = partitionRunningDetails(entries.running, todos, { null }, now = now)
+
+        assertEquals(0, overview.queuedCount)
+        assertTrue(overview.queuedItems.isEmpty())
+        assertEquals(listOf("c-idle-open"), overview.activeItems.map { it.id })
+        assertFalse(overview.activeItems.single().queued)
+        assertTrue(details.queued.isEmpty())
+        assertEquals(listOf("c-idle-open"), details.active.filterIsInstance<RunningEntry.Task>().map { it.todo.id })
+    }
 }

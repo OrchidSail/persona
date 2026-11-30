@@ -10,7 +10,10 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.hasScrollToNodeAction
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.unit.dp
@@ -390,5 +393,47 @@ class AssistantRunningOverviewTrayTest {
         rule.onNodeWithTag("assistant-overview-queued-header").assertIsDisplayed()
         rule.onNodeWithTag("assistant-overview-item-todo-queued-after").assertIsDisplayed()
         rule.onNodeWithText("Waiting on Build API endpoint", useUnmergedTree = true).assertIsDisplayed()
+    }
+
+    @Test
+    fun `single-step queued overview card without summary renders Queued label only once`() {
+        val plainQueuedTask = Todo(
+            id = "todo-queued-plain",
+            title = "Prepare release checklist",
+            origin = "main",
+            createdAt = nowIso,
+            updatedAt = nowIso,
+        )
+
+        val host = hostFor(
+            todos = listOf(plainQueuedTask),
+            sessions = emptyList(),
+            onOpen = {},
+        )
+        val store = AppStyleStore(rule.activity)
+        val trayState = AssistantTrayState()
+
+        rule.setContent {
+            CompositionLocalProvider(LocalAppStyleStore provides store) {
+                PersonaTheme(reduceMotion = true) {
+                    AssistantTrays(
+                        host, trayState, emptyList(), emptyList(), emptyList(), { 640.dp },
+                        busy = false, enabled = true, onApprove = {}, onReview = {}, onSend = {}, onSchedule = {},
+                    )
+                }
+            }
+        }
+        rule.waitForIdle()
+
+        rule.onNodeWithTag("assistant-entry-running").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("Overview", useUnmergedTree = true).performClick()
+        rule.waitForIdle()
+
+        rule.onNodeWithTag("assistant-overview-item-todo-queued-plain").assertIsDisplayed()
+        rule.onAllNodes(
+            hasText("Queued") and hasAnyAncestor(hasTestTag("assistant-overview-item-todo-queued-plain")),
+            useUnmergedTree = true,
+        ).assertCountEquals(1)
     }
 }

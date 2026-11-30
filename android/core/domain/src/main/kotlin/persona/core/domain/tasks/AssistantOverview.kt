@@ -302,6 +302,7 @@ fun isQueuedTodo(
     if (todo.view?.reason == TodoReason.Queued) return true
     if (planStartQueueFor(todo, plans) != null) return true
     if (todo.orphaned != null) return false
+    if (todo.kind == "concern" || restStatus == TodoRestStatus.ConcernTracking) return false
     return status == TriageStatus.NotStarted
 }
 
