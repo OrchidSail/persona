@@ -59,7 +59,10 @@ const (
 )
 
 // maxReparks is how many times in a row a task is parked again with no agent turn in between; one more is refused.
-const maxReparks = 3
+const (
+	maxReparks         = 3
+	maxReparksModelLed = 10
+)
 
 // Parked is what a parked task waits for, as the apps get it on the to-do (supervision.parked): the reason in one
 // sentence, until when, what kind of thing it waits on, and how many times in a row it was parked with no agent turn

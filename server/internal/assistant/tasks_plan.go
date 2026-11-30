@@ -96,8 +96,10 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 	if err := s.ensureTodosLoaded(ctx); err != nil {
 		return "", fmt.Errorf("todos are unavailable: %v", err)
 	}
+	modelLed := s.modelLedOrchestration(ctx)
 	// Inspect the original fields before goal clipping or any workspace/brief side effects.
-	if err := s.checkPlanRepositoryDuplicates(ctx, a.Tasks); err != nil {
+	policyWarnings, err := s.checkPlanRepositoryDuplicatesForPolicy(ctx, a.Tasks, modelLed)
+	if err != nil {
 		return "", err
 	}
 	reused := map[string]bool{}
@@ -171,6 +173,9 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 		} else {
 			t.BlockedByPR = nil
 		}
+		if modelLed && scope == nil && strings.TrimSpace(t.Role) == "" {
+			t.Role = "worker"
+		}
 		if err := t.checkRole(scope != nil); err != nil {
 			return "", fmt.Errorf("task %d: %w", i+1, err)
 		}
@@ -207,8 +212,10 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 		if t.Continues == "" || t.ExpectMinutes > 0 {
 			t.ExpectMinutes, t.EstimateSource = automaticEstimate(t.ExpectMinutes, "")
 		}
-		if err := briefRequired(t); err != nil && !(s.briefsOptional && t.Continues == "") {
+		if advisory, err := briefRequiredForPolicy(t, modelLed); err != nil && !(s.briefsOptional && t.Continues == "") {
 			return "", fmt.Errorf("task %d (%s): %w", i+1, t.Title, err)
+		} else if advisory != "" {
+			policyWarnings = append(policyWarnings, advisory)
 		}
 		if scope == nil {
 			if err := s.takeOver(ctx, sessionID, t); err != nil {
@@ -518,6 +525,9 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 	// are worded too differently for planDuplicates (#13192). A hint, never a refusal.
 	reuse := reuseHintText("task_plan", s.planReuseHints(ctx, sessionID, a.Tasks))
 	conflictHints := s.planWriteScopeConflicts(ctx, a.Tasks)
+	if len(policyWarnings) > 0 {
+		conflictHints += "\n" + strings.Join(policyWarnings, "\n")
+	}
 	now := time.Now().UTC()
 	p := &TaskPlan{ID: "plan_" + randomHex(6), Conversation: sessionID, Tasks: a.Tasks, State: planOpen,
 		CreatedAt: now, UpdatedAt: now}
