@@ -1001,3 +1001,62 @@ func TestConclusionLinkFallbackOrderIncludesRepositoryDeliveryPRs(t *testing.T) 
 		t.Fatalf("todo page fallback: got %q", got)
 	}
 }
+
+// Multi-paragraph long needs_user reasons stay single-line and bounded in boardRows / briefing summaries
+// while the decision card API (listedAsk) still delivers the full multi-paragraph text.
+func TestBoardRowsAndBriefAskKeepLongDecisionSummaryCompactSingleLine(t *testing.T) {
+	s, f, todo, _, _ := conclusionService(t, false)
+	waitsForReview(t, s, f, todo.ID, "Release candidate is ready for owner decision.")
+	para1 := "Background: " + strings.Repeat("a", 280)
+	para2 := "Decision needed: " + strings.Repeat("b", 280)
+	fullReason := para1 + "\n\n" + para2
+	reviewTask(t, s, todo.ID, map[string]any{
+		"verdict":   "needs_user",
+		"reason":    fullReason,
+		"recommend": "Ship today",
+		"options": []map[string]any{
+			{"label": "Ship today", "leads_to": "Deploys to production tonight."},
+			{"label": "Hold", "leads_to": "Waits for tomorrow morning."},
+		},
+	})
+
+	// Full multi-paragraph text is preserved in TodoAsk API.
+	ask := listedAsk(t, s, todo.ID)
+	if ask == nil || ask["question"] != fullReason {
+		t.Fatalf("listed ask.question = %v, want full multi-paragraph reason", ask["question"])
+	}
+
+	// Board rows (used by boardRowMarkdown, boardCard, briefing, workbench) stay single-line and compact.
+	rows := s.boardRows(t.Context(), i18n.En, "https://hub.example.com", time.Now())
+	var found *boardRow
+	for i := range rows {
+		if rows[i].id == todo.ID {
+			found = &rows[i]
+			break
+		}
+	}
+	if found == nil {
+		t.Fatalf("todo %s missing from boardRows", todo.ID)
+	}
+	if strings.Contains(found.summary, "\n") || strings.Contains(found.detail, "\n") {
+		t.Fatalf("boardRow must stay single-line: summary=%q detail=%q", found.summary, found.detail)
+	}
+	if n := utf8.RuneCountInString(found.detail); n > decisionSummaryMaxRunes+1 {
+		t.Fatalf("boardRow.detail len=%d exceeds decisionSummaryMaxRunes+1 (%d)", n, decisionSummaryMaxRunes+1)
+	}
+	if n := utf8.RuneCountInString(found.summary); n > decisionSummaryMaxRunes+80 {
+		t.Fatalf("boardRow.summary len=%d unexpectedly large: %q", n, found.summary)
+	}
+
+	// BriefAsk port stays single-line and compact too.
+	briefAsk, ok := (briefTaskPort{s: s}).AskCopy(todo.ID, string(i18n.En))
+	if !ok {
+		t.Fatalf("briefTaskPort.AskCopy returned !ok for %s", todo.ID)
+	}
+	if strings.Contains(briefAsk.Verdict, "\n") {
+		t.Fatalf("briefAsk.Verdict must stay single-line, got %q", briefAsk.Verdict)
+	}
+	if n := utf8.RuneCountInString(briefAsk.Verdict); n > decisionSummaryMaxRunes+1 {
+		t.Fatalf("briefAsk.Verdict len=%d exceeds decisionSummaryMaxRunes+1 (%d)", n, decisionSummaryMaxRunes+1)
+	}
+}
