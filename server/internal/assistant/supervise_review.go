@@ -523,11 +523,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 				// Parked again while it still is (its agent's turn would have ended that): one more in a row.
 				park.Count = 1
 				if prev := v.parking(); prev != nil {
-					reparkLimit := maxReparks
-					if modelLed {
-						reparkLimit = maxReparksModelLed - 1
-					}
-					if prev.Parks > reparkLimit {
+					if prev.Parks > reparkLimitForPolicy(modelLed) {
 						parks = prev.Parks // refused: nothing is written
 						return false
 					}
@@ -893,9 +889,14 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 		return fmt.Sprintf("Task %s waits for the user. Ask them (ask_user, or in your answer, pushed with notify_user if they are away); "+
 			"review it again once they decide (that also ends the decision the briefing lists for it).%s", t.ID, pushed), nil
 	case reviewParked:
-		ans := parkedAnswer(t.ID, park, s.location(ctx))
+		ans := parkedAnswerForPolicy(t.ID, park, s.location(ctx), modelLed)
 		if modelLed && park.Count > maxReparks {
-			ans += fmt.Sprintf(" Note: this task has now been re-parked %d times without an agent turn (hard safety limit %d).", park.Count, maxReparksModelLed)
+			left := max(0, 1+reparkLimitForPolicy(true)-park.Count)
+			if left > 0 {
+				ans += fmt.Sprintf(" Note: this task has been parked %d times in a row (re-parked %d time(s)) without an agent turn; %d re-park(s) remain before the hard safety limit of %d consecutive re-parks.", park.Count, park.Count-1, left, maxReparksModelLed)
+			} else {
+				ans += fmt.Sprintf(" Note: this task has reached the hard safety limit of %d consecutive re-parks (%d parks in a row) without an agent turn.", maxReparksModelLed, park.Count)
+			}
 		}
 		return ans, nil
 	}

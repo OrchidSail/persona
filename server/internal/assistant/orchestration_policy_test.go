@@ -3,6 +3,7 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"reflect"
 	"strings"
@@ -612,6 +613,12 @@ func TestOrchestrationPolicyClassBCeremonySoftening(t *testing.T) {
 				if !strings.Contains(res, "re-parked") {
 					t.Fatalf("model_led missing re-park advisory: %s", res)
 				}
+				if strings.Contains(res, "cannot be parked again") {
+					t.Fatalf("model_led contradicted remaining budget at Count=5: %s", res)
+				}
+				if !strings.Contains(res, "6 more time(s)") {
+					t.Fatalf("model_led expected 6 more time(s) at Count=5, got: %s", res)
+				}
 			}
 		}
 
@@ -840,7 +847,7 @@ func TestOrchestrationPolicyClassAHardGuardrailsMatrix(t *testing.T) {
 		if blocked, safety, count := v.reworkBlockedForPolicy(reworkSubstantiveNew, true); !blocked || !safety || count != maxTotalReworkRounds {
 			t.Fatalf("A8 violated: global safety cap failed: blocked=%v safety=%v count=%d", blocked, safety, count)
 		}
-		// Hard re-park cap (10) MUST still block in model_led!
+		// Hard re-park cap (maxReparksModelLed = 10 consecutive re-parks, i.e. 11 consecutive parks) MUST still block in model_led!
 		s2, _, todo := newSupervisedService(t)
 		setSettings(t, s2, func(v *Settings) { v.OrchestrationPolicy = orchestrationModelLed })
 		until := time.Now().Add(2 * time.Hour).UTC().Format(time.RFC3339)
@@ -851,7 +858,7 @@ func TestOrchestrationPolicyClassAHardGuardrailsMatrix(t *testing.T) {
 			Verdict:   reviewParked,
 			WaitingOn: parkDate,
 			Until:     time.Now().Add(time.Hour).UTC(),
-			Parks:     maxReparksModelLed,
+			Parks:     1 + maxReparksModelLed,
 		}}
 		s2.todos.mu.Unlock()
 		parkArgs, _ := json.Marshal(map[string]any{
@@ -1117,4 +1124,166 @@ func TestOrchestrationPolicyC2ScheduledWorkQueueInjection(t *testing.T) {
 	if runes := utf8.RuneCountInString(block); runes > scheduledWorkQueueMaxRunes {
 		t.Fatalf("truncated work queue exceeded %d runes: %d", scheduledWorkQueueMaxRunes, runes)
 	}
+}
+
+func TestOrchestrationPolicyReparkRemainingBudget(t *testing.T) {
+	ctx := t.Context()
+	now := time.Now().UTC()
+	untilTime := now.Add(2 * time.Hour)
+	until := untilTime.Format(time.RFC3339)
+
+	makeParkArgs := func(todoID string) json.RawMessage {
+		b, _ := json.Marshal(map[string]any{
+			"todo_id":    todoID,
+			"verdict":    reviewParked,
+			"waiting_on": parkDate,
+			"until":      until,
+			"reason":     "Waiting for scheduled deploy window",
+			"evidence": map[string]any{
+				"kind":       "date",
+				"target":     until,
+				"wake":       "scheduled deploy window opens",
+				"next_actor": nextActorExternal,
+			},
+		})
+		return b
+	}
+
+	t.Run("model_led_count_4_reports_remaining_and_no_contradiction", func(t *testing.T) {
+		s, _, todo := newSupervisedService(t)
+		setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy = orchestrationModelLed })
+
+		// Direct helper check at Count == 4 (3rd consecutive re-park -> 7 remain under limit 10).
+		directAns := parkedAnswerForPolicy(todo.ID, Parked{
+			Reason:    "Waiting for scheduled deploy window",
+			Until:     untilTime,
+			WaitingOn: parkDate,
+			Count:     4,
+		}, time.UTC, true)
+		wantLeft := 1 + maxReparksModelLed - 4 // 7
+		if !strings.Contains(directAns, fmt.Sprintf("%d more time(s)", wantLeft)) {
+			t.Fatalf("parkedAnswerForPolicy(model_led, Count=4) missing %d more time(s): %s", wantLeft, directAns)
+		}
+		if strings.Contains(directAns, "cannot be parked again") {
+			t.Fatalf("parkedAnswerForPolicy(model_led, Count=4) falsely claimed cannot be parked again: %s", directAns)
+		}
+
+		// End-to-end toolTaskReview moving Parks 3 -> 4 under model_led.
+		s.todos.mu.Lock()
+		s.todos.todos[todo.ID].Supervision.State = reviewParked
+		s.todos.todos[todo.ID].Supervision.Reviews = []TaskReview{{
+			At:        now,
+			Verdict:   reviewParked,
+			WaitingOn: parkDate,
+			Until:     now.Add(time.Hour),
+			Parks:     maxReparks, // 3 -> next park has Count == 4
+		}}
+		s.todos.mu.Unlock()
+
+		res, err := s.toolTaskReview(ctx, "conv1", makeParkArgs(todo.ID))
+		if err != nil {
+			t.Fatalf("model_led park to Count=4 failed: %v", err)
+		}
+		if strings.Contains(res, "cannot be parked again") {
+			t.Fatalf("model_led Count=4 reply contradicted itself with cannot be parked again: %s", res)
+		}
+		if !strings.Contains(res, fmt.Sprintf("%d more time(s)", wantLeft)) {
+			t.Fatalf("model_led Count=4 reply missing remaining budget (%d): %s", wantLeft, res)
+		}
+		if !strings.Contains(res, fmt.Sprintf("%d re-park(s) remain", wantLeft)) {
+			t.Fatalf("model_led Count=4 advisory missing consistent remaining count (%d): %s", wantLeft, res)
+		}
+
+		entry := s.parkedEntry(ctx, todoNow(s, todo.ID).Supervision.parking())
+		if entry == nil || entry.Count != 4 || entry.Left != wantLeft {
+			t.Fatalf("model_led parkedEntry at Count=4 = %+v, want Count=4 Left=%d", entry, wantLeft)
+		}
+	})
+
+	t.Run("model_led_count_11_exhausts_budget_and_blocks_next", func(t *testing.T) {
+		s, _, todo := newSupervisedService(t)
+		setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy = orchestrationModelLed })
+
+		// Direct helper check at Count == 1 + maxReparksModelLed (11).
+		finalCount := 1 + maxReparksModelLed
+		directAns := parkedAnswerForPolicy(todo.ID, Parked{
+			Reason:    "Waiting for scheduled deploy window",
+			Until:     untilTime,
+			WaitingOn: parkDate,
+			Count:     finalCount,
+		}, time.UTC, true)
+		if !strings.Contains(directAns, "cannot be parked again") {
+			t.Fatalf("parkedAnswerForPolicy(model_led, Count=%d) should report cannot be parked again: %s", finalCount, directAns)
+		}
+
+		// End-to-end toolTaskReview moving Parks 10 -> 11 (10th re-park, final allowed).
+		s.todos.mu.Lock()
+		s.todos.todos[todo.ID].Supervision.State = reviewParked
+		s.todos.todos[todo.ID].Supervision.Reviews = []TaskReview{{
+			At:        now,
+			Verdict:   reviewParked,
+			WaitingOn: parkDate,
+			Until:     now.Add(time.Hour),
+			Parks:     maxReparksModelLed, // 10 -> next park has Count == 11
+		}}
+		s.todos.mu.Unlock()
+
+		res, err := s.toolTaskReview(ctx, "conv1", makeParkArgs(todo.ID))
+		if err != nil {
+			t.Fatalf("model_led final allowed park to Count=%d failed: %v", finalCount, err)
+		}
+		if !strings.Contains(res, "cannot be parked again") {
+			t.Fatalf("model_led Count=%d reply should report cannot be parked again: %s", finalCount, res)
+		}
+		if !strings.Contains(res, "reached the hard safety limit") {
+			t.Fatalf("model_led Count=%d advisory should report limit reached: %s", finalCount, res)
+		}
+
+		entry := s.parkedEntry(ctx, todoNow(s, todo.ID).Supervision.parking())
+		if entry == nil || entry.Count != finalCount || entry.Left != 0 {
+			t.Fatalf("model_led parkedEntry at Count=%d = %+v, want Count=%d Left=0", finalCount, entry, finalCount)
+		}
+
+		// One more attempt past Count == 11 must be refused.
+		if _, err := s.toolTaskReview(ctx, "conv1", makeParkArgs(todo.ID)); err == nil {
+			t.Fatalf("model_led allowed re-park past Count=%d", finalCount)
+		}
+	})
+
+	t.Run("guided_count_4_preserves_original_zero_remaining_behavior", func(t *testing.T) {
+		s, _, todo := newSupervisedService(t)
+		setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy = orchestrationGuided })
+
+		s.todos.mu.Lock()
+		s.todos.todos[todo.ID].Supervision.State = reviewParked
+		s.todos.todos[todo.ID].Supervision.Reviews = []TaskReview{{
+			At:        now,
+			Verdict:   reviewParked,
+			WaitingOn: parkDate,
+			Until:     now.Add(time.Hour),
+			Parks:     maxReparks, // 3 -> next park has Count == 4
+		}}
+		s.todos.mu.Unlock()
+
+		res, err := s.toolTaskReview(ctx, "conv1", makeParkArgs(todo.ID))
+		if err != nil {
+			t.Fatalf("guided park to Count=4 failed: %v", err)
+		}
+		if !strings.Contains(res, "cannot be parked again") {
+			t.Fatalf("guided Count=4 reply must still say cannot be parked again: %s", res)
+		}
+		if strings.Contains(res, "hard safety limit") {
+			t.Fatalf("guided Count=4 reply must not append model_led advisory: %s", res)
+		}
+
+		entry := s.parkedEntry(ctx, todoNow(s, todo.ID).Supervision.parking())
+		if entry == nil || entry.Count != 4 || entry.Left != 0 {
+			t.Fatalf("guided parkedEntry at Count=4 = %+v, want Count=4 Left=0", entry)
+		}
+
+		// One more attempt past Count == 4 must be refused in guided mode.
+		if _, err := s.toolTaskReview(ctx, "conv1", makeParkArgs(todo.ID)); err == nil {
+			t.Fatal("guided allowed re-park past Count=4")
+		}
+	})
 }
