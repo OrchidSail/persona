@@ -375,7 +375,7 @@ class TaskLaunchReconciliationTest {
             }
         }
         val connection = Connection()
-        val store = TasksStore(api, connection, backgroundScope)
+        val store = TasksStore(api, connection, backgroundScope, todoEventDebounceMillis = 0L)
         connection.events.emit(TodosEvent()); runCurrent()
         assertEquals(1, calls)
 
