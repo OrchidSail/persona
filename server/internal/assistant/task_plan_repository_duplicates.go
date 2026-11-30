@@ -143,13 +143,21 @@ func (s *Service) checkPlanRepositoryDuplicatesForPolicy(ctx context.Context, ta
 		}
 		if len(conflicts) != 0 {
 			if modelLed {
-				warn := fmt.Sprintf("Advisory: task %d (%s) references repository links already bound to open %s.",
-					i+1, t.Title, strings.Join(conflicts, "; "))
-				t.RepositoryDuplicateWarnings = append(t.RepositoryDuplicateWarnings, conflicts...)
+				label := fmt.Sprintf("task %d (%s)", i+1, t.Title)
+				if strings.TrimSpace(t.Title) == "" {
+					label = fmt.Sprintf("task %d", i+1)
+				}
+				warn := fmt.Sprintf("Advisory: %s references repository links already bound to open %s.",
+					label, strings.Join(conflicts, "; "))
+				for _, c := range conflicts {
+					if !slices.Contains(t.RepositoryDuplicateWarnings, c) {
+						t.RepositoryDuplicateWarnings = append(t.RepositoryDuplicateWarnings, c)
+					}
+				}
 				warnings = append(warnings, warn)
 				continue
 			}
-			return nil, fmt.Errorf("task %d (%s): repository references already belong to open %s. For the same work, use continues "+
+			return nil, fmt.Errorf("task %d (%s): repository references already belong to open %s. For the same work, send to its Agent with agent_send if available, or use continues "+
 				"with continues_why, or todo_id, naming that to-do; do not create another one. For different work, give "+
 				"distinct_from: [{\"todo_id\":\"<existing to-do>\",\"reason\":\"<why this is separate work>\"}] for every "+
 				"conflicting to-do; the reasons are kept in the new task's brief. Nothing was dispatched",
