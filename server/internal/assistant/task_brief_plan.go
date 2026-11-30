@@ -101,7 +101,10 @@ func (s *Service) takeOver(ctx context.Context, conversation string, t *PlanTask
 // that task's brief, with its criteria and expected time as they stand. The optional contracts from task_plan
 // are in task order.
 func (s *Service) planBriefs(ctx context.Context, machine, conversation string, tasks []PlanTask, contracts ...taskContract) error {
-	var origin *briefRecord
+	return s.planBriefsFromOrigin(ctx, machine, conversation, tasks, nil, contracts...)
+}
+
+func (s *Service) planBriefsFromOrigin(ctx context.Context, machine, conversation string, tasks []PlanTask, origin *briefRecord, contracts ...taskContract) error {
 	for i := range tasks {
 		t := &tasks[i]
 		var contract taskContract
@@ -152,7 +155,8 @@ func (s *Service) planBriefs(ctx context.Context, machine, conversation string, 
 			if contract.changesFrom(current) != (taskContract{}) {
 				return fmt.Errorf("task %d: this to-do already has a task contract. Use task_scope to change work_mode or completion_mode", i+1)
 			}
-			rec.taskContract = taskContract{WorkMode: current.WorkModeNow, CompletionMode: current.CompletionModeNow}
+			rec.taskContract = taskContract{WorkMode: current.WorkModeNow, CompletionMode: current.CompletionModeNow,
+				WorkModeDeclared: current.workModeDeclared()}
 		} else {
 			rec.taskContract = contract.withDefaultWorkMode(t.Readonly)
 		}
@@ -182,13 +186,17 @@ func (s *Service) checkContinuationScope(t *PlanTask) error {
 	}
 	current, ok := s.briefOfTodo(t.Continues)
 	if !ok || t.Brief == nil || current.ID != t.Brief.ID || !current.scopeRevision().Equal(t.Brief.scopeRevision()) {
-		return fmt.Errorf("the scope of %s changed or is unavailable; read its brief and plan the continuation again", t.Continues)
+		return continuationScopeChanged(t.Continues)
 	}
 	if !current.ClockAt.Equal(t.Brief.ClockAt) {
 		t.ExpectMinutes, t.EstimateSource = automaticEstimate(current.ExpectNow, current.EstimateSourceNow)
 		t.EstimateEvidence, t.Brief = current.EstimateEvidenceNow, &current
 	}
 	return nil
+}
+
+func continuationScopeChanged(todoID string) error {
+	return fmt.Errorf("the scope of %s changed or is unavailable; read its brief and plan the continuation again", todoID)
 }
 
 // briefStarted keeps the brief of plan p's task t and appends one dispatch round: the card's brief, dated from the

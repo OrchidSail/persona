@@ -72,16 +72,16 @@ func (s sessionNotes) apply(text string) string {
 	var b strings.Builder
 	prev, changed := 0, false
 	for _, blk := range blocks {
-		block := text[prev:blk.End]
-		if machine, session, ok := mentionedSession(blk.Attrs); ok {
-			body := text[blk.OpenEnd:blk.CloseAt]
+		block := text[prev:blk.End()]
+		if machine, session, ok := mentionedSession(blk.Attrs()); ok {
+			body := text[blk.OpenEnd():blk.CloseAt()]
 			if !s.noted(body, machine, session) {
-				block = text[prev:blk.OpenEnd] + strings.TrimRight(body, "\r\n") + "\n\n" + s.note(s.language, machine, session) + "\n" + text[blk.CloseAt:blk.End]
+				block = text[prev:blk.OpenEnd()] + strings.TrimRight(body, "\r\n") + "\n\n" + s.note(s.language, machine, session) + "\n" + text[blk.CloseAt():blk.End()]
 				changed = true
 			}
 		}
 		b.WriteString(block)
-		prev = blk.End
+		prev = blk.End()
 	}
 	if !changed {
 		return text

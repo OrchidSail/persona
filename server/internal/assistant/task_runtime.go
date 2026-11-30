@@ -21,6 +21,8 @@ func (st todoStage) hasTaskRuntime() bool { return st.Phase != "" || st.WaitStat
 
 func (st todoStage) applyRuntime(t *Todo) {
 	t.Phase, t.WaitState, t.runtimeAt = st.Phase, st.WaitState, st.RuntimeAt
+	t.runtimeObservedWait = st.ObservedWait
+	t.mergeTrain = st.MergeTrain
 }
 
 func sameTaskWait(a, b *assistantwire.TaskWaitState) bool {
@@ -31,7 +33,8 @@ func sameTaskWait(a, b *assistantwire.TaskWaitState) bool {
 }
 
 func sameTaskRuntime(a, b Todo) bool {
-	return a.Phase == b.Phase && a.runtimeAt.Equal(b.runtimeAt) && sameTaskWait(a.WaitState, b.WaitState)
+	return a.Phase == b.Phase && a.runtimeObservedWait == b.runtimeObservedWait &&
+		a.runtimeAt.Equal(b.runtimeAt) && sameTaskWait(a.WaitState, b.WaitState)
 }
 
 func taskRuntimeWork(t Todo, lang i18n.Lang) *proto.WorkState {
@@ -88,9 +91,9 @@ func (s *Service) recordTaskRuntimeReport(ctx context.Context, t Todo, machine, 
 	if phase == "" && deliveryPR == "" && t.hasTaskRuntime() {
 		return nil // reports omitting runtime fields leave the last explicit state in place
 	}
+	brief, _ := s.committedBriefOfTodo(t.ID)
 	var initial assistantwire.TaskPhase
 	if phase == "" {
-		brief, _ := s.committedBriefOfTodo(t.ID)
 		if deliveryPR != "" || brief.WorkModeNow.Valid() {
 			switch kind {
 			case upReportProgress, upReportQuestion:
@@ -136,7 +139,7 @@ func (s *Service) recordTaskRuntimeReport(ctx context.Context, t Todo, machine, 
 		st.RuntimeAt = at.UTC()
 		newPR := st.bindPR(pr)
 		if newPR || !wasStructured {
-			st.refreshRuntimeDelivery(at)
+			st.refreshRuntimeDelivery(at, brief.CompletionModeNow)
 		}
 		return true, nil
 	})
@@ -157,13 +160,15 @@ func (s *Service) reportedRuntimeDeliveryPR(ctx context.Context, t Todo, machine
 	}
 	for _, row := range rows {
 		for _, saved := range row.Links {
-			if sameReplyPR(saved.CanonicalURL, pr) {
-				if saved.Role == repository.LinkRoleDelivery {
-					return saved.CanonicalURL, nil
-				}
-				if saved.Role == repository.LinkRoleReference {
-					return "", errors.New("delivery_pr is recorded as a reference")
-				}
+			if saved.Kind != "pull_request" || !sameReplyPR(saved.CanonicalURL, pr) {
+				continue
+			}
+			role, _ := repository.NormalizeLinkRole(saved.Role)
+			switch role {
+			case repository.LinkRoleDelivery:
+				return saved.CanonicalURL, nil
+			case repository.LinkRoleReference:
+				return "", errors.New("delivery_pr is recorded as a reference")
 			}
 		}
 	}
@@ -251,7 +256,7 @@ func (st todoStage) runtimeDeploy(p *TodoPRStatus) *deployWatch {
 	return nil
 }
 
-func (st *todoStage) refreshRuntimeDelivery(at time.Time) {
+func (st *todoStage) refreshRuntimeDelivery(at time.Time, mode assistantwire.CompletionMode) {
 	if st.PR == "" && len(st.PRs) == 0 {
 		return
 	}
@@ -262,15 +267,15 @@ func (st *todoStage) refreshRuntimeDelivery(at time.Time) {
 	case w != nil && w.State == deployIn:
 		d.State = deliveryLive
 	case w != nil && (w.State == deployOut || w.State == deployNotIn && w.Merged):
-		d.State, d.Gate, d.Unblock = deliveryMerged, w.Gate, unblockOther
+		d.State, d.Unblock = deliveryMerged, unblockAgent
+		if mode != assistantwire.CompletionModeLanded {
+			d.Gate, d.Unblock = w.Gate, unblockOther
+		}
 	case p != nil && p.State == "merged":
 		d.State, d.Unblock = deliveryMerged, unblockAgent
 	}
 	if prev := st.Delivery; prev == nil || prev.State != d.State || prev.Gate != d.Gate || prev.Unblock != d.Unblock {
 		st.Delivery = &d
-	}
-	if stage := deliveryStage(d.State); stageIndex(stage) > stageIndex(st.Stage) {
-		st.Stage = stage
 	}
 }
 
@@ -280,8 +285,12 @@ func prNeedsWork(p TodoPRStatus) bool {
 
 // Structured waits for other people, dates and dependencies live independently
 // of delivery. Only evidence about the exact observed dependency can clear it.
-func (st *todoStage) refreshRuntimeFromProviders(at time.Time, checksReason string) {
-	st.refreshRuntimeDelivery(at)
+func (st *todoStage) refreshRuntimeFromProviders(at time.Time, checksReason string, mode assistantwire.CompletionMode, deliveryPending bool) {
+	if !deliveryPending {
+		st.refreshRuntimeDelivery(at, mode)
+	} else if st.Delivery == nil || st.Delivery.State != deliveryPR {
+		st.Delivery = &TodoDelivery{State: deliveryPR, At: at.UTC()}
+	}
 	if !st.Phase.Valid() || at.Before(st.RuntimeAt) {
 		return
 	}
@@ -318,7 +327,10 @@ func (st *todoStage) refreshRuntimeFromProviders(at time.Time, checksReason stri
 	case w != nil && w.State == deployIn:
 		st.Phase = assistantwire.TaskPhaseReviewing
 	case w != nil && (w.State == deployOut || w.State == deployNotIn && w.Merged):
-		st.Phase, url, reason = assistantwire.TaskPhaseWaiting, w.PR, w.Gate
+		st.Phase = assistantwire.TaskPhaseReviewing
+		if mode != assistantwire.CompletionModeLanded {
+			st.Phase, url, reason = assistantwire.TaskPhaseWaiting, w.PR, w.Gate
+		}
 	case w != nil && w.State == deployUnmerged && p == nil:
 		st.Phase = assistantwire.TaskPhaseWorking
 	case p == nil:
@@ -382,10 +394,20 @@ func (s *Service) updateTaskRuntime(ctx context.Context, id string, update func(
 }
 
 func (s *Service) keepTodoStageLocked(ctx context.Context, id string, st todoStage) error {
+	return s.keepTodoStageWithClaimLocked(ctx, id, st, nil)
+}
+
+func (s *Service) keepTodoStageWithClaimLocked(ctx context.Context, id string, st todoStage, claim *prStatusClaim) error {
 	next := maps.Clone(s.reports.stages)
 	next[id] = st
 	if store := s.store(); store != nil {
-		if err := store.PutSetting(ctx, reportStagesKey, next); err != nil {
+		var err error
+		if claim == nil {
+			err = store.PutSetting(ctx, reportStagesKey, next)
+		} else {
+			err = putPRStatusClaim(ctx, store, *claim, next)
+		}
+		if err != nil {
 			return fmt.Errorf("save task stage: %w", err)
 		}
 	}
@@ -397,8 +419,10 @@ func (s *Service) publishRuntimeStage(id string, st todoStage) {
 	s.todos.mu.Lock()
 	defer s.todos.mu.Unlock()
 	if t := s.todos.todos[id]; t != nil {
+		s.todos.indexTodoLocked(t, false)
 		st.applyRuntime(t)
 		t.Stage, t.StageKind, t.Delivery = st.Stage, st.Kind, st.Delivery
 		t.PRURL, t.PRs, t.PRStatus, t.OtherPRs = st.PR, st.PRs, st.PRStatus, st.otherPRFacts()
+		s.todos.indexTodoLocked(t, true)
 	}
 }

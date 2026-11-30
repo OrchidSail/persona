@@ -14,10 +14,10 @@ func Split(text string) (prefix, body string) {
 	blocks, _ := compat.FindLeadingContextBlocks(text)
 	pos := 0
 	for _, blk := range blocks {
-		if pos > 0 && strings.Count(text[pos:blk.Start], "\n") >= 2 {
+		if pos > 0 && strings.Count(text[pos:blk.Start()], "\n") >= 2 {
 			break
 		}
-		pos = blk.End
+		pos = blk.End()
 	}
 	return text[:pos], text[pos:]
 }
@@ -31,7 +31,7 @@ func Files(text string) ([]File, error) {
 	var out []File
 	blocks, _ := compat.FindLeadingContextBlocks(text)
 	for _, blk := range blocks {
-		tag := blk.Attrs
+		tag := blk.Attrs()
 		token, err := xml.NewDecoder(strings.NewReader("<context" + tag + "/>")).Token()
 		if err != nil {
 			if strings.Contains(tag, `"file"`) {

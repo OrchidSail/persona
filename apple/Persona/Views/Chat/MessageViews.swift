@@ -411,6 +411,7 @@ struct PendingBubble: View {
                                 .scaledFrame(width: msg.images.count == 1 ? Theme.Size.box120 : Theme.Size.box76, height: msg.images.count == 1 ? Theme.Size.box120 : Theme.Size.box76)
                                 .overlay { ChatThumbnail(payload: p) }
                                 .clipShape(.rect(cornerRadius: Theme.Radius.control, style: .continuous))
+                                .contentShape([.interaction, .accessibility], .rect) // its square only (`SentPhotos`)
                         }
                         .buttonStyle(.plain)
                         .disabled(viewImages == nil)
@@ -554,7 +555,7 @@ struct UndeliveredBubble: View {
         // Copy, and Delete, from the long-press bar as on a message only on this phone (#6427).
         .messageActionBar(id: "undelivered-" + message.id, text: shown, isUser: true, date: message.at, pending: true,
                           delete: canManage ? MessageBarDelete(title: String(localized: "Delete"), run: requestDelete) : nil)
-        .alert("Delete this held message?", isPresented: $confirmingDelete) {
+        .accessibleConfirmationDialog("Delete this held message?", isPresented: $confirmingDelete, titleVisibility: .visible, hasCancel: true) {
             Button("Delete", role: .destructive, action: discard)
             Button("Cancel", role: .cancel) {}
         }
@@ -588,6 +589,9 @@ struct SentPhotos: View {
                         .overlay { ChatThumbnail(payload: p) }
                         .clipShape(.rect(cornerRadius: Theme.Radius.control, style: .continuous))
                         .overlay(RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous).stroke(Color.primary.opacity(0.1), lineWidth: 0.5))
+                        // Taps and VoiceOver's frame on the square only: the photo filling it is laid out past it (a tall
+                        // or wide picture, by its whole length), and the clip hides that, not its taps (#18234).
+                        .contentShape([.interaction, .accessibility], .rect)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(again ? Text("Image didn't load. Tap to retry") : Text("Image \(i + 1), tap to view full size"))
@@ -669,7 +673,7 @@ struct AttachedImages: View {
             }
             .clipShape(.rect(cornerRadius: Theme.Radius.control, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous).stroke(Color.primary.opacity(0.1), lineWidth: 0.5))
-            .contentShape(.rect)
+            .contentShape([.interaction, .accessibility], .rect) // its square only (`SentPhotos`)
     }
 }
 
@@ -1511,6 +1515,18 @@ nonisolated enum RowMemo {
     static func prewarm(_ items: [Item], scope: String) {
         for it in items {
             if Task.isCancelled { return }
+            if it.botmux?.isInbound == true {
+                let shown = BotmuxPresentation.user(it)
+                _ = user(key(scope, shown.id)) { _ in UserRowText(shown.text ?? "") }
+            }
+            if let reply = it.botmux, reply.kind == "reply" {
+                let shown = BotmuxPresentation.reply(reply, from: it)
+                _ = assistant(key(scope, shown.id)) { _ in AssistantRowText(reply.text) }
+            }
+            for (index, reply) in (it.fold?.botmux ?? []).enumerated() where reply.kind == "reply" {
+                let shown = BotmuxPresentation.reply(reply, from: it, index: index)
+                _ = assistant(key(scope, shown.id)) { _ in AssistantRowText(reply.text) }
+            }
             if it.kind == .toolUse { ToolDiffMemo.prewarm(it) }
             if it.kind == .toolUse || it.kind == .toolResult { ToolTextMemo.prewarm(it, scope: scope) }
             guard it.kind == .text else { continue }

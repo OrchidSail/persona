@@ -9,12 +9,27 @@ import (
 // ContextBlock describes one top-level <persona-context> or legacy context block in text.
 // Attrs is the raw slice between the tag name and '>' (empty or whitespace-only for a bare snapshot tag).
 type ContextBlock struct {
-	Start   int
-	OpenEnd int
-	CloseAt int
-	End     int
-	Attrs   string
+	start   int
+	openEnd int
+	closeAt int
+	end     int
+	attrs   string
 }
+
+// Start returns the byte offset of the opening tag.
+func (b ContextBlock) Start() int { return b.start }
+
+// OpenEnd returns the byte offset immediately after the opening tag.
+func (b ContextBlock) OpenEnd() int { return b.openEnd }
+
+// CloseAt returns the byte offset of the closing tag.
+func (b ContextBlock) CloseAt() int { return b.closeAt }
+
+// End returns the byte offset immediately after the closing tag.
+func (b ContextBlock) End() int { return b.end }
+
+// Attrs returns the raw slice between the tag name and ">".
+func (b ContextBlock) Attrs() string { return b.attrs }
 
 type contextTagToken struct {
 	start   int
@@ -105,11 +120,11 @@ func FindContextBlocks(s string) []ContextBlock {
 		}
 		j := match[i]
 		blocks = append(blocks, ContextBlock{
-			Start:   tokens[i].start,
-			OpenEnd: tokens[i].end,
-			CloseAt: tokens[j].start,
-			End:     tokens[j].end,
-			Attrs:   tokens[i].attrs,
+			start:   tokens[i].start,
+			openEnd: tokens[i].end,
+			closeAt: tokens[j].start,
+			end:     tokens[j].end,
+			attrs:   tokens[i].attrs,
 		})
 		i = j + 1
 	}
@@ -126,11 +141,11 @@ func FindLeadingContextBlocks(s string) ([]ContextBlock, int) {
 	pos := 0
 	count := 0
 	for _, b := range blocks {
-		if strings.TrimSpace(s[pos:b.Start]) != "" {
+		if strings.TrimSpace(s[pos:b.start]) != "" {
 			break
 		}
 		count++
-		pos = b.End
+		pos = b.end
 	}
 	return blocks[:count], pos
 }
@@ -146,12 +161,12 @@ func StripContextBlocks(s, replacement string, trimTrailingSpace bool) string {
 	out.Grow(len(s))
 	prev := 0
 	for _, b := range blocks {
-		if b.Start < prev {
+		if b.start < prev {
 			continue
 		}
-		out.WriteString(s[prev:b.Start])
+		out.WriteString(s[prev:b.start])
 		out.WriteString(replacement)
-		end := b.End
+		end := b.end
 		if trimTrailingSpace {
 			for end < len(s) && isASCIISpace(s[end]) {
 				end++
@@ -192,18 +207,18 @@ func stripSnapshotBlocks(s string, unicodeSpace bool) string {
 	prev := 0
 	changed := false
 	for _, b := range blocks {
-		if b.Start < prev || strings.TrimSpace(b.Attrs) != "" {
+		if b.start < prev || strings.TrimSpace(b.attrs) != "" {
 			continue
 		}
-		if contextTagName(s[b.Start:b.OpenEnd]) != contextTagName(s[b.CloseAt:b.End]) {
+		if contextTagName(s[b.start:b.openEnd]) != contextTagName(s[b.closeAt:b.end]) {
 			continue
 		}
 		if !changed {
 			out.Grow(len(s))
 			changed = true
 		}
-		out.WriteString(s[prev:b.Start])
-		end := b.End
+		out.WriteString(s[prev:b.start])
+		end := b.end
 		if unicodeSpace {
 			for end < len(s) {
 				r, size := utf8.DecodeRuneInString(s[end:])

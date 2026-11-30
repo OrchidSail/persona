@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -62,6 +63,8 @@ type persistedInboxState struct {
 	Seen         []string                            `json:"seen,omitempty"`
 	TopicsSeeded bool                                `json:"topics_seeded,omitempty"`
 	Things       map[string]connectorwire.InboxThing `json:"things,omitempty"`
+	PromiseOwner string                              `json:"promise_owner,omitempty"`
+	PromiseSince map[string]time.Time                `json:"promise_since,omitempty"`
 }
 
 type inboxGroup struct {
@@ -172,13 +175,15 @@ func (c *Connector) pollChat(ctx context.Context) (bool, error) {
 	}
 	c.inboxMu.Unlock()
 
+	promisesMoved, promiseErr := c.pollOwnerPromises(ctx, auth, c.currentTime())
+
 	visibilityEnabled := c.replyVisibilityEnabled()
 	if !seeded && !visibilityEnabled {
 		// Seed the topic set from the user's own history. Search is bounded just
 		// like the live round; later rounds extend it whenever a user message or
 		// mention is observed.
 		if err := c.seedTopics(ctx, auth.OpenID, start, pageLimit); err != nil {
-			return false, err
+			return promisesMoved, errors.Join(err, promiseErr)
 		}
 		c.inboxMu.Lock()
 		c.inboxState.TopicsSeeded = true
@@ -189,6 +194,10 @@ func (c *Connector) pollChat(ctx context.Context) (bool, error) {
 		}
 		c.inboxMu.Unlock()
 	}
+
+	// The apps whose messages are Persona's own bot talking: the app bound to lark-cli and the bot of Persona's
+	// channel config, which are different apps when the user picked another lark-cli profile.
+	ownApps := c.ownAppIDs(ctx, auth.AppID)
 
 	var found []adapter.Message
 	pageToken := state.PageToken
@@ -201,7 +210,7 @@ func (c *Connector) pollChat(ctx context.Context) (bool, error) {
 			Start: start, PageToken: pageToken, Limit: 50,
 		})
 		if err != nil {
-			return false, err
+			return promisesMoved, errors.Join(err, promiseErr)
 		}
 		for _, message := range page.Messages {
 			if t := messageTime(message); !t.IsZero() && t.After(newest) {
@@ -212,10 +221,11 @@ func (c *Connector) pollChat(ctx context.Context) (bool, error) {
 					c.markSeen(message.MessageID)
 					continue
 				}
-				if !conversationMessage(message) || isBoundAppMessage(message, auth.AppID) {
-					// The app bound to lark-cli is Persona's own bot in the
-					// recommended setup. Consume its messages and non-conversation
-					// events without waking Inbox, but keep cursor/seen progress.
+				if !conversationMessage(message) || isOwnAppMessage(message, ownApps) {
+					// Persona's own bot (the app bound to lark-cli in the
+					// recommended setup, and the channel config's bot). Consume its
+					// messages and non-conversation events without waking Inbox,
+					// but keep cursor/seen progress.
 					c.markSeen(message.MessageID)
 					continue
 				}
@@ -241,7 +251,7 @@ func (c *Connector) pollChat(ctx context.Context) (bool, error) {
 			c.markSeen(message.MessageID)
 			continue
 		}
-		if !conversationMessage(message) || isBoundAppMessage(message, auth.AppID) {
+		if !conversationMessage(message) || isOwnAppMessage(message, ownApps) {
 			c.markSeen(message.MessageID)
 			continue
 		}
@@ -254,7 +264,7 @@ func (c *Connector) pollChat(ctx context.Context) (bool, error) {
 
 	newMessages := c.dedupMessages(found)
 	groups := c.groupMessages(newMessages, auth.OpenID, topicsBefore)
-	changed := false
+	changed := promisesMoved
 	for _, group := range groups {
 		thing := c.thingForGroup(ctx, group, auth.OpenID)
 		if thing.Thread == "" {
@@ -292,7 +302,7 @@ func (c *Connector) pollChat(ctx context.Context) (bool, error) {
 		return changed, err
 	}
 	c.inboxMu.Unlock()
-	return changed, directErr
+	return changed, errors.Join(directErr, promiseErr)
 }
 
 // sweepDirectChats rotates through recent direct chats' history, back to inboxDirectLookback.
@@ -413,6 +423,12 @@ func (c *Connector) Collect(context.Context) ([]connectorwire.InboxThing, error)
 	out := make([]connectorwire.InboxThing, 0, len(c.inboxThings))
 	if c.inboxCollecting {
 		for _, thing := range c.inboxThings {
+			if thing.OwnerPromise != nil {
+				thing = c.ownerPromiseThingLocked(thing, c.currentTime())
+				if thing.Thread == "" {
+					continue
+				}
+			}
 			if !c.replyThingExcludedLocked(thing) {
 				out = append(out, thing)
 			}
@@ -436,36 +452,55 @@ func (c *Connector) Collect(context.Context) ([]connectorwire.InboxThing, error)
 	return out, nil
 }
 
+var _ connectorwire.RefInbox = (*Connector)(nil)
+
 // Reply is the existing Inbox Send path: the user's tap is the confirmation,
 // and the CLI write itself is explicitly made as the bot identity decided in
 // the L4 plan. A message id lets us preserve a topic reply; a chat-only thing
 // falls back to messages-send.
 func (c *Connector) Reply(ctx context.Context, r connectorwire.InboxReply) error {
+	_, err := c.ReplyRef(ctx, r)
+	return err
+}
+
+// ReplyRef sends the Inbox reply and returns the created Lark message_id when
+// lark-cli reports one.
+func (c *Connector) ReplyRef(ctx context.Context, r connectorwire.InboxReply) (string, error) {
 	if strings.HasPrefix(r.Thread, "doc:") {
-		return fmt.Errorf("%w: lark-cli document comments are read-only", connectorwire.ErrCannotReply)
+		return "", fmt.Errorf("%w: lark-cli document comments are read-only", connectorwire.ErrCannotReply)
 	}
 	if c == nil || c.runner == nil {
-		return &adapter.Error{Kind: adapter.KindNotInstalled}
+		return "", &adapter.Error{Kind: adapter.KindNotInstalled}
 	}
 	chatID, ok := chatIDFromThread(r.Thread)
 	if !ok {
-		return fmt.Errorf("%w: the thread names no chat", connectorwire.ErrCannotReply) // never the thread: it is a private id
+		return "", fmt.Errorf("%w: the thread names no chat", connectorwire.ErrCannotReply) // never the thread: it is a private id
 	}
-	var err error
+	var (
+		raw       json.RawMessage
+		err       error
+		repliedTo string
+	)
 	identity := connectorwire.SendIdentity(ctx)
 	if identity == "" {
 		identity = "bot"
 	}
 	if identity != "bot" && identity != "user" {
-		return errors.New("unsupported message sender identity")
+		return "", errors.New("unsupported message sender identity")
 	}
 	if strings.TrimSpace(r.Last) != "" && strings.Contains(r.Thread, ":thread:") {
-		_, err = c.runner.ReplyTextAs(ctx, identity, r.Last, r.Text, r.ClientID, strings.Contains(r.Thread, ":thread:"))
+		repliedTo = strings.TrimSpace(r.Last)
+		raw, err = c.runner.ReplyTextAs(ctx, identity, r.Last, r.Text, r.ClientID, true)
 	} else {
-		_, err = c.runner.SendTextAs(ctx, identity, chatID, r.Text, r.ClientID)
+		raw, err = c.runner.SendTextAs(ctx, identity, chatID, r.Text, r.ClientID)
 	}
 	if err != nil {
-		return err
+		return "", err
+	}
+	ref := adapter.SentMessageID(raw)
+	if repliedTo != "" && ref == repliedTo {
+		// Never record the parent message id as the newly created reply's ref.
+		ref = ""
 	}
 	c.inboxMu.Lock()
 	if c.inboxThings != nil {
@@ -475,7 +510,7 @@ func (c *Connector) Reply(ctx context.Context, r connectorwire.InboxReply) error
 		}
 	}
 	c.inboxMu.Unlock()
-	return nil
+	return ref, nil
 }
 
 func (c *Connector) inboxShouldCollect(ctx context.Context) bool {
@@ -551,7 +586,8 @@ func (c *Connector) saveInboxStateLocked(ctx context.Context) error {
 		return nil
 	}
 	state := persistedInboxState{Cursor: c.inboxState.Cursor, PageToken: c.inboxState.PageToken, TopicsSeeded: c.inboxState.TopicsSeeded,
-		Things: make(map[string]connectorwire.InboxThing, len(c.inboxThings))}
+		Things:       make(map[string]connectorwire.InboxThing, len(c.inboxThings)),
+		PromiseOwner: c.inboxState.PromiseOwner, PromiseSince: c.inboxState.PromiseSince}
 	for thread, thing := range c.inboxThings {
 		state.Things[thread] = thing
 	}
@@ -1014,12 +1050,37 @@ func latestSenderTag(messages []adapter.Message, me string) (connectorwire.Tag, 
 	return connectorwire.Tag{}, false
 }
 
-func isBoundAppMessage(message adapter.Message, appID string) bool {
-	appID = strings.TrimSpace(appID)
-	if appID == "" || strings.TrimSpace(message.Sender.ID) != appID {
+// ownAppIDs are the apps whose messages are Persona's own bot speaking: the app bound to lark-cli and, when the
+// host knows it, the bot of Persona's channel config. They are the same app in the recommended setup; a user who
+// picks another lark-cli profile makes them differ, and the bot's replies in the owner's chat then arrive through
+// the user's own search as a message from a foreign app.
+func (c *Connector) ownAppIDs(ctx context.Context, boundAppID string) []string {
+	var ids []string
+	if id := strings.TrimSpace(boundAppID); id != "" {
+		ids = append(ids, id)
+	}
+	if c.ownBotAppID != nil {
+		if id := strings.TrimSpace(c.ownBotAppID(ctx)); id != "" && !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+// isOwnAppMessage reports a message sent by one of Persona's own apps (ownAppIDs). Other apps' bots stay: their
+// messages are real notifications.
+func isOwnAppMessage(message adapter.Message, appIDs []string) bool {
+	if !senderIsBot(message.Sender) {
 		return false
 	}
-	return senderIsBot(message.Sender)
+	id := strings.TrimSpace(message.Sender.ID)
+	appID := strings.TrimSpace(message.Sender.AppID)
+	for _, own := range appIDs {
+		if own != "" && (id == own || appID == own) {
+			return true
+		}
+	}
+	return false
 }
 
 // System events are not new conversation requests. Keep real attachments and bot

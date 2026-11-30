@@ -290,3 +290,88 @@ func mustJSON(t *testing.T, v any) string {
 	}
 	return string(b)
 }
+
+func TestSentAsUserExactMessageReceipt(t *testing.T) {
+	d := open(t)
+	ctx := context.Background()
+	at := time.Now().UTC()
+	_, err := d.RecordSentAsUser(ctx, SentAsUser{At: at, Connector: "larkcli", Action: "send", MessageRef: "om_example_sent"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		message string
+		since   time.Time
+		want    bool
+	}{
+		{"om_example_sent", at.Add(-time.Minute), true},
+		{"om_example_other", at.Add(-time.Minute), false},
+		{"om_example_sent", at.Add(time.Minute), false},
+	} {
+		got, err := d.HasSentAsUserMessage(ctx, tc.message, tc.since)
+		if err != nil || got != tc.want {
+			t.Errorf("%s: got %v, error %v, want %v", tc.message, got, err, tc.want)
+		}
+	}
+}
+
+func TestSentAsUserSetResult(t *testing.T) {
+	d := open(t)
+	ctx := context.Background()
+	id, err := d.RecordSentAsUser(ctx, SentAsUser{
+		Connector:  "larkcli",
+		Action:     "message_send",
+		Target:     json.RawMessage(`{"chat":"oc_example","identity":"bot"}`),
+		Text:       "hello",
+		LetThrough: json.RawMessage(`{"kind":"card","outcome":"pending"}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SetSentAsUserResult(ctx, id, "sent", "  om_example_sent  "); err != nil {
+		t.Fatal(err)
+	}
+	row, ok, err := d.SentAsUserByID(ctx, id)
+	if err != nil || !ok || row.MessageRef != "om_example_sent" {
+		t.Fatalf("after first result: row=%+v ok=%v err=%v", row, ok, err)
+	}
+	var through map[string]string
+	_ = json.Unmarshal(row.LetThrough, &through)
+	if through["outcome"] != "sent" || through["kind"] != "card" {
+		t.Fatalf("let_through = %s", row.LetThrough)
+	}
+
+	// Repeated updates must never overwrite an already-recorded message_ref.
+	if err := d.SetSentAsUserResult(ctx, id, "sent", "om_different_ref"); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SetSentAsUserOutcome(ctx, id, "already_delivered"); err != nil {
+		t.Fatal(err)
+	}
+	row, _, err = d.SentAsUserByID(ctx, id)
+	if err != nil || row.MessageRef != "om_example_sent" {
+		t.Fatalf("message_ref changed on repeat update: row=%+v err=%v", row, err)
+	}
+	through = nil
+	_ = json.Unmarshal(row.LetThrough, &through)
+	if through["outcome"] != "already_delivered" {
+		t.Fatalf("outcome not updated: %s", row.LetThrough)
+	}
+
+	// Oversize or empty refs leave message_ref empty.
+	id2, err := d.RecordSentAsUser(ctx, SentAsUser{
+		Connector:  "larkcli",
+		Action:     "message_send",
+		LetThrough: json.RawMessage(`{"outcome":"pending"}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SetSentAsUserResult(ctx, id2, "sent", strings.Repeat("x", 201)); err != nil {
+		t.Fatal(err)
+	}
+	row2, _, err := d.SentAsUserByID(ctx, id2)
+	if err != nil || row2.MessageRef != "" {
+		t.Fatalf("oversize ref was persisted: %+v %v", row2, err)
+	}
+}

@@ -120,6 +120,12 @@ func (s *Service) relayArrived(machine, to string, msg relayMsg) (bool, error) {
 		if !it.TS.IsZero() && it.TS.Before(msg.TriedAt.Add(-relayClockSlack)) {
 			continue
 		}
+		if msg.TodoDeliveryID != "" {
+			if !it.Queued && prompts.RelayMessageID(it.Text) == relayMsgID(to, msg) {
+				return true, nil
+			}
+			continue
+		}
 		if fromConversation {
 			if src := prompts.ItemSource(it); src == nil || src.Kind != proto.SourceConversation || src.ConversationID != msg.From {
 				continue
@@ -156,7 +162,7 @@ var errSupervisionConfirmExhausted = errors.New("supervision send unconfirmed af
 // lookForRelay notes a match as delivered. Otherwise it advances the relay's look schedule.
 func (s *Service) lookForRelay(machine, to string, msg *relayMsg) bool {
 	landed, err := s.relayArrived(machine, to, *msg)
-	if landed {
+	if landed && s.confirmTodoRelay(context.Background(), *msg) {
 		s.logf("relay to %s: a try in doubt is in the conversation, taken as delivered", short(to))
 		s.relayDelivered(context.Background(), to, *msg)
 		return true
@@ -200,7 +206,7 @@ func (s *Service) confirmSupervisionRelay(ctx context.Context, machine, to strin
 			}
 		}
 	}
-	if landed {
+	if landed && s.confirmTodoRelay(ctx, *msg) {
 		if inDoubt {
 			s.logf("relay to %s: a try in doubt is in the conversation, taken as delivered", short(to))
 		}
@@ -262,7 +268,7 @@ func (s *Service) recordQueuedDoubt(to string, msg *relayMsg) {
 			}
 			q[i].Looks, q[i].LookAfter, q[i].ConfirmFails = msg.Looks, msg.LookAfter, msg.ConfirmFails
 			b.st.Queue[to] = q
-			_ = s.saveRelayLocked()
+			s.saveRelayBestEffortLocked()
 			break
 		}
 	}
@@ -311,6 +317,9 @@ func (s *Service) tryQueuedRelay(ctx context.Context, machine, to string, head *
 // either unremovable after success or stale after a restart.
 func (s *Service) tryQueuedRelayText(ctx context.Context, machine, to string, head *relayMsg, msg relayMsg) (relayMsg, time.Duration, error) {
 	queued := *head
+	if err := s.noteTodoRelay(ctx, msg, false); err != nil {
+		return queued, relayRetryGap, err
+	}
 	previous := msg
 	if msg.TriedAt.IsZero() {
 		msg.TriedAt = time.Now().UTC()
@@ -393,7 +402,7 @@ func (s *Service) relayLanded(machine, to string, msg relayMsg) bool {
 	}
 	msg.TriedAt = tried
 	landed, err := s.relayArrived(machine, to, msg)
-	if err != nil || !landed {
+	if err != nil || !landed || !s.confirmTodoRelay(context.Background(), msg) {
 		return false
 	}
 	s.logf("relay to %s: an earlier try in doubt is in the conversation, taken as delivered", short(to))

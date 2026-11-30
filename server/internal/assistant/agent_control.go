@@ -271,9 +271,6 @@ func (s *Service) toolAgentSupervise(ctx context.Context, self string, args json
 	if err := s.leadTakeAllowed(ctx, self, am, c); err != nil {
 		return "", fmt.Errorf("%w. Nothing changed", err)
 	}
-	if err := s.leaderOnWorkMachine(&PlanTask{Role: a.Role}, am); err != nil {
-		return "", err
-	}
 	todo, made, err := s.adoptAgentFor(ctx, self, self, am, c, a.Title, "", i18n.T(s.lang(ctx), "assistant-tasks.adopt_notes",
 		i18n.Args{"agent": agentLabel(c), "machine": am.Name, "cwd": c.Cwd}), a.DoneWhen, a.ExpectMinutes,
 		adoptionOptions{update: true, role: a.Role, contract: &contract})
@@ -410,7 +407,12 @@ func (s *Service) adoptAgentFor(ctx context.Context, self, supervisor string, am
 		}
 	}
 	title, retitle := s.adoptedTitle(ctx, c, title, prompt)
-	todo, err := s.newTodo(ctx, title, notes, self, "", opts.quiet || s.quietTask(ctx, self))
+	row := s.newTaskTodoRow(ctx, "todo_"+randomHex(8), title, notes, self, "", "", "", "", "")
+	row.Quiet = opts.quiet || row.Quiet
+	if s.isLeader(ctx, supervisor) {
+		row.DirectionID = supervisor
+	}
+	todo, err := s.insertTodo(ctx, row)
 	if err != nil {
 		return Todo{}, false, err
 	}
@@ -1046,7 +1048,15 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 		if phase != "" || a.PR != "" {
 			return "", errors.New("task runtime fields belong to the task report, outside a handoff receipt")
 		}
-		return s.reportTaskHandoff(ctx, machine, session, *a.Handoff, a.Kind, text, a.Evidence, now)
+		res, err := s.reportTaskHandoff(ctx, machine, session, *a.Handoff, a.Kind, text, a.Evidence, now)
+		if err == nil {
+			if a.Kind == upReportDone {
+				s.noteSpawnedDone(machine, session, now)
+			} else {
+				s.clearSpawnedDone(machine, session)
+			}
+		}
+		return res, err
 	}
 	if err := s.ensureTodosLoaded(ctx); err != nil {
 		return "", err
@@ -1086,7 +1096,9 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 		if err != nil {
 			return "", err
 		}
-		text = fmt.Sprintf("Investigation findings version %d; review the list on the to-do before parking or closing.\n%s", version, clip(text, 1850))
+		if version > 0 {
+			text = fmt.Sprintf("Investigation findings version %d; review the list on the to-do before parking or closing.\n%s", version, clip(text, 1850))
+		}
 	}
 	if err := s.recordCriterionReports(ctx, t, machine, session, reports, now.UTC()); err != nil {
 		return "", err
@@ -1114,13 +1126,24 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 	if notUrgent && a.Kind == upReportQuestion {
 		answer, queued := s.reportLater(ctx, t, machine, session, text, evidence, byMode, now)
 		if queued {
+			s.clearSpawnedDone(machine, session)
 			return answer, nil
 		}
 		prefix := answer // it goes as an urgent one: the answer says so first
 		res, err := s.reportNow(ctx, t, machine, session, a.Kind, text, evidence, step, steps, now)
+		if err == nil {
+			s.clearSpawnedDone(machine, session)
+		}
 		return prefix + res, err
 	}
 	res, err := s.reportNow(ctx, t, machine, session, a.Kind, text, evidence, step, steps, now)
+	if err == nil {
+		if a.Kind == upReportDone {
+			s.noteSpawnedDone(machine, session, now)
+		} else {
+			s.clearSpawnedDone(machine, session)
+		}
+	}
 	if notUrgent {
 		res = "urgent only applies to a question (kind question); this was sent as usual. " + res
 	}

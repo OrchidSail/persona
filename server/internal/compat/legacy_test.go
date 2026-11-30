@@ -169,7 +169,7 @@ func TestFindAndStripContextBlocksEdgeCases(t *testing.T) {
 		t.Fatalf("StripSnapshotBlocks(paired) corrupted quote: %q", got)
 	}
 	blocks := FindContextBlocks(paired)
-	if len(blocks) != 1 || strings.TrimSpace(paired[blocks[0].OpenEnd:blocks[0].CloseAt]) != "解释 <persona-context>示例</persona-context> 后半段" {
+	if len(blocks) != 1 || strings.TrimSpace(paired[blocks[0].OpenEnd():blocks[0].CloseAt()]) != "解释 <persona-context>示例</persona-context> 后半段" {
 		t.Fatalf("FindContextBlocks(paired) = %+v", blocks)
 	}
 	if got := strings.TrimSpace(StripContextBlocks(paired, "", false)); got != "修" {
@@ -182,11 +182,11 @@ func TestFindAndStripContextBlocksEdgeCases(t *testing.T) {
 	if len(blocks) != 2 {
 		t.Fatalf("FindContextBlocks(twoBlocks) count = %d, want 2: %+v", len(blocks), blocks)
 	}
-	if strings.TrimSpace(twoBlocks[blocks[0].OpenEnd:blocks[0].CloseAt]) != "含 <persona-context> 标签" {
-		t.Fatalf("block 0 body = %q", twoBlocks[blocks[0].OpenEnd:blocks[0].CloseAt])
+	if strings.TrimSpace(twoBlocks[blocks[0].OpenEnd():blocks[0].CloseAt()]) != "含 <persona-context> 标签" {
+		t.Fatalf("block 0 body = %q", twoBlocks[blocks[0].OpenEnd():blocks[0].CloseAt()])
 	}
-	if strings.TrimSpace(twoBlocks[blocks[1].OpenEnd:blocks[1].CloseAt]) != "正常块" {
-		t.Fatalf("block 1 body = %q", twoBlocks[blocks[1].OpenEnd:blocks[1].CloseAt])
+	if strings.TrimSpace(twoBlocks[blocks[1].OpenEnd():blocks[1].CloseAt()]) != "正常块" {
+		t.Fatalf("block 1 body = %q", twoBlocks[blocks[1].OpenEnd():blocks[1].CloseAt()])
 	}
 	if got := strings.TrimSpace(StripContextBlocks(twoBlocks, "", false)); got != "修" {
 		t.Fatalf("StripContextBlocks(twoBlocks) = %q, want %q", got, "修")

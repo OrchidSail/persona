@@ -7,11 +7,14 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -156,8 +159,9 @@ func TestTodoContextHandoffClaudeToCodexAndProfileSwitch(t *testing.T) {
 			ctx := context.Background()
 			setSettings(t, e.s, func(v *Settings) { enabled := true; v.AgentTasks = &enabled })
 
-			// Even with user_requested=true and readonly=false, a cross-launcher continuation must wait
-			// for explicit owner approval on the plan card rather than auto-starting.
+			e.s.mainPlansWait = false
+			// The main conversation may select another provider as part of its existing dispatch
+			// authority. user_requested records provenance; it is not an extra Start requirement.
 			args, _ := json.Marshal(map[string]any{
 				"tasks": []map[string]any{{
 					"title":          "Continue auth fix on " + tc.targetLauncher,
@@ -176,20 +180,17 @@ func TestTodoContextHandoffClaudeToCodexAndProfileSwitch(t *testing.T) {
 			if err != nil {
 				t.Fatalf("toolTaskPlan: %v", err)
 			}
-			if !strings.Contains(planRes, "nothing has started") {
-				t.Fatalf("cross-launcher continuation auto-started without owner approval: %s", planRes)
-			}
-			if len(e.f.starts) != 0 {
-				t.Fatalf("started before owner approval: %d", len(e.f.starts))
+			if !strings.Contains(planRes, "without asking") {
+				t.Fatalf("authorized cross-launcher continuation waited for Start: %s", planRes)
 			}
 
 			planID := planIDRe.FindString(planRes)
 			if planID == "" {
 				t.Fatalf("no plan id in response: %s", planRes)
 			}
-			// Owner explicitly approves and starts the plan.
-			if _, err := e.s.startPlan(ownerStart(ctx), planID, nil, false); err != nil {
-				t.Fatalf("startPlan: %v", err)
+			// Repeating the already-started plan must not dispatch or inject the handoff twice.
+			if _, err := e.s.startPlan(ctx, planID, nil, false); !errors.Is(err, errPlanNotOpen) {
+				t.Fatalf("repeated start must reject the closed plan: %v", err)
 			}
 			waitFor(t, "replacement agent linked", func() bool {
 				return len(todoNow(e.s, todo.ID).Agents) == 2 && e.s.taskStarting.Load() == 0
@@ -839,6 +840,75 @@ func TestTodoContextHandoffPostgresPersistence(t *testing.T) {
 	}
 }
 
+func TestTodoContextHandoffPostgresWriteFailureKeepsPredecessor(t *testing.T) {
+	for _, path := range []string{"owner", "plan"} {
+		t.Run(path, func(t *testing.T) {
+			url := newMigratedDatabase(t, db.ManagerSet)
+			database, err := db.Open(t.Context(), url, db.ManagerSet)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(database.Close)
+			e, todo, brief := setupHandoffFixture(t, database, "claude", "claude", "default", proto.Session{
+				SessionID: "agent01", Status: proto.StatusWorking, State: proto.StateWorking,
+			})
+			stops := 0
+			setHub(e.s, &stopHookHub{Hub: e.f, onStop: func(string) { stops++ }})
+			conn, err := pgx.Connect(t.Context(), url)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close(context.Background())
+			if _, err := conn.Exec(t.Context(), "ALTER TABLE todo_context_handoffs ADD CONSTRAINT test_reject_snapshot CHECK (false) NOT VALID"); err != nil {
+				t.Fatal(err)
+			}
+
+			switch path {
+			case "owner":
+				response := todoHandoffHTTPReq(t, e.s, "POST", "/api/v1/todos/"+todo.ID+"/handoff",
+					`{"operation_id":"op_write_failure","launcher":"codex"}`, "")
+				if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), "handoff_persist_failed") {
+					t.Fatalf("handoff = %d %s", response.Code, response.Body.String())
+				}
+			case "plan":
+				args, err := json.Marshal(map[string]any{"tasks": []map[string]any{{
+					"title": "Continue the task", "prompt": "Finish the remaining verification.",
+					"machine": "box", "cwd": "/code/app", "launcher": "codex", "role": "worker",
+					"continues": todo.ID, "continues_why": "Switch launchers to finish verification",
+				}}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				result, err := e.s.toolTaskPlan(t.Context(), "m1", args)
+				if err != nil {
+					t.Fatal(err)
+				}
+				plan, err := e.s.startPlan(ownerStart(t.Context()), planIDRe.FindString(result), nil, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(plan.Tasks[0].Error, "test_reject_snapshot") {
+					t.Fatalf("plan start error = %q", plan.Tasks[0].Error)
+				}
+			}
+			if stops != 0 || len(e.f.starts) != 0 {
+				t.Fatalf("failed snapshot write stopped %d predecessors and launched %d replacements", stops, len(e.f.starts))
+			}
+			current := todoNow(e.s, todo.ID)
+			if len(current.Agents) != 1 || current.Agents[0].SessionID != "agent01" || !current.Agents[0].active() {
+				t.Fatalf("failed snapshot write changed the predecessor link: %+v", current.Agents)
+			}
+			saved, err := database.ListTodoContextHandoffs(t.Context(), todo.ID)
+			if err != nil || len(saved) != 0 {
+				t.Fatalf("handoffs after rejected write = %+v, %v", saved, err)
+			}
+			if currentBrief, ok := e.s.briefOfTodo(todo.ID); !ok || !currentBrief.scopeRevision().Equal(brief.scopeRevision()) {
+				t.Fatal("failed snapshot write changed the brief revision")
+			}
+		})
+	}
+}
+
 // Regression tests for PR #14334 review findings on task_plan ordering and owner handoff validation/state.
 
 func TestTodoContextHandoffPlanContinuationOrderingGuards(t *testing.T) {
@@ -966,7 +1036,7 @@ func TestTodoContextHandoffPlanContinuationOrderingGuards(t *testing.T) {
 			t.Fatalf("expected permission escalation refusal when omitted launcher resolves to codex, got: %v", err)
 		}
 
-		// Omitted permission & launcher must wait for owner approval and preserve predecessor permission.
+		// The supervisor may use the resolved launcher while preserving predecessor permission.
 		okArgs, _ := json.Marshal(map[string]any{
 			"tasks": []map[string]any{{
 				"title":          "Continue via omitted launcher",
@@ -983,8 +1053,8 @@ func TestTodoContextHandoffPlanContinuationOrderingGuards(t *testing.T) {
 		if err != nil {
 			t.Fatalf("toolTaskPlan: %v", err)
 		}
-		if !strings.Contains(planRes, "nothing has started") {
-			t.Fatalf("cross-provider continuation with omitted launcher auto-started without owner approval: %s", planRes)
+		if strings.Contains(planRes, "nothing has started") {
+			t.Fatalf("resolved launcher continuation waited for Start: %s", planRes)
 		}
 		plan, err := e.s.loadPlan(ctx, planIDRe.FindString(planRes))
 		if err != nil {
@@ -1047,8 +1117,8 @@ func TestTodoContextHandoffPlanContinuationOrderingGuards(t *testing.T) {
 		if err != nil {
 			t.Fatalf("toolTaskPlan: %v", err)
 		}
-		if !strings.Contains(planRes, "nothing has started") {
-			t.Fatalf("swapped-launcher continuation auto-started without owner approval: %s", planRes)
+		if strings.Contains(planRes, "nothing has started") {
+			t.Fatalf("swapped launcher continuation waited for Start: %s", planRes)
 		}
 		plan, err := e.s.loadPlan(ctx, planIDRe.FindString(planRes))
 		if err != nil {
@@ -1231,58 +1301,54 @@ func (h *stopHookHub) DeviceCall(ctx context.Context, p DeviceCall) (json.RawMes
 	return h.Hub.DeviceCall(ctx, p)
 }
 
-func TestTodoContextHandoffRefreshesMetadataAfterLockAndStop(t *testing.T) {
-	e, todo, _ := setupHandoffFixture(t, nil, "claude", "claude", "default", proto.Session{
-		SessionID: "agent01",
-		Status:    proto.StatusWorking,
-		State:     proto.StateWorking,
-		TurnError: "stale initial error",
+func TestTodoContextHandoffSnapshotIsCommittedBeforeStop(t *testing.T) {
+	database := taskRecoveryDatabase(t)
+	e, todo, brief := setupHandoffFixture(t, database, "claude", "claude", "default", proto.Session{
+		SessionID: "agent01", Status: proto.StatusWorking, State: proto.StateWorking, TurnError: "pre-stop failure",
 	})
-	var priorID string
+	prior, _, err := e.s.persistTodoContextHandoff(t.Context(), TodoContextHandoff{
+		ID: "handoff_prior", OperationID: "op_prior", TodoID: todo.ID, Summary: "prior handoff",
+		DeliveryStatus: handoffDeliveryRejected,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seen *db.TodoContextHandoffRow
 	setHub(e.s, &stopHookHub{
 		Hub: e.f,
 		onStop: func(machine string) {
-			// Simulate final predecessor failure & an intervening handoff record arriving by the time stop completes.
-			e.sessions(machine, proto.Session{
-				SessionID:      "agent01",
-				MachineID:      machine,
-				Cwd:            "/code/app",
-				Agent:          "claude",
-				Launcher:       "claude",
-				PermissionMode: "default",
-				Status:         proto.StatusDone,
-				State:          proto.StateIdle,
-				TurnError:      "API Error: 503 fresh post-stop failure",
-				UpdatedAt:      time.Now().UTC(),
-			})
-			saved, _, err := e.s.persistTodoContextHandoff(context.Background(), TodoContextHandoff{
-				OperationID:    "op_intervening_prior",
-				TodoID:         todo.ID,
-				Summary:        "prior handoff",
-				DeliveryStatus: handoffDeliveryRejected,
-			})
-			if err == nil {
-				priorID = saved.ID
+			var readErr error
+			seen, readErr = database.GetTodoContextHandoffByOperation(t.Context(), todo.ID, "op_before_stop")
+			if readErr != nil {
+				t.Error(readErr)
 			}
+			e.sessions(machine, proto.Session{
+				MachineID: machine, SessionID: "agent01", Cwd: "/code/app",
+				Agent: "claude", Launcher: "claude", PermissionMode: "default",
+				Status: proto.StatusDone, State: proto.StateIdle, TurnError: "post-stop failure",
+			})
 		},
 	})
 
-	w := todoHandoffHTTPReq(t, e.s, "POST", "/api/v1/todos/"+todo.ID+"/handoff",
-		`{"operation_id":"op_fresh_meta","launcher":"codex"}`, "")
-	if w.Code != http.StatusOK {
-		t.Fatalf("handoff = %d %s", w.Code, w.Body.String())
+	response := todoHandoffHTTPReq(t, e.s, "POST", "/api/v1/todos/"+todo.ID+"/handoff",
+		`{"operation_id":"op_before_stop","launcher":"codex"}`, "")
+	if response.Code != http.StatusOK {
+		t.Fatalf("handoff = %d %s", response.Code, response.Body.String())
 	}
-	var resp struct {
+	var result struct {
 		Handoff TodoContextHandoff `json:"handoff"`
 	}
-	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(resp.Handoff.Summary, "API Error: 503 fresh post-stop failure") {
-		t.Fatalf("handoff recorded stale failure instead of post-stop failure:\n%s", resp.Handoff.Summary)
+	if seen == nil || seen.ID != result.Handoff.ID || seen.DeliveryStatus != handoffDeliveryPending ||
+		seen.BriefRevision != handoffBriefRevision(&brief) || seen.SupersedesID != prior.ID ||
+		seen.Summary != result.Handoff.Summary || !strings.Contains(seen.Summary, "pre-stop failure") ||
+		strings.Contains(seen.Summary, "post-stop failure") {
+		t.Fatalf("snapshot visible at stop = %+v", seen)
 	}
-	if priorID == "" || resp.Handoff.SupersedesID != priorID {
-		t.Fatalf("supersedes_id = %q, want %q (refreshed under lock/after stop)", resp.Handoff.SupersedesID, priorID)
+	if starts := startCalls(e.f); len(starts) != 1 || starts[0]["op_id"] != seen.ID {
+		t.Fatalf("standard launch did not use the committed handoff identity: %+v", starts)
 	}
 }
 
@@ -1334,12 +1400,21 @@ func (f *failingHandoffStore) UpdateTodoContextHandoffDelivery(_ context.Context
 	if !ok {
 		return nil, errors.New("not found")
 	}
-	r.TargetMachine = targetMachine
-	r.TargetSession = targetSession
-	r.TargetAgent = targetAgent
+	if targetMachine != "" {
+		r.TargetMachine = targetMachine
+	}
+	if targetSession != "" {
+		r.TargetSession = targetSession
+	}
+	if targetAgent != "" {
+		r.TargetAgent = targetAgent
+	}
 	r.DeliveryStatus = deliveryStatus
 	r.DeliveryError = deliveryError
 	r.UpdatedAt = at
+	if deliveryStatus == handoffDeliveryAccepted && r.DeliveredAt == nil {
+		r.DeliveredAt = &at
+	}
 	f.rows[id] = r
 	cp := r
 	return &cp, nil
@@ -1374,6 +1449,12 @@ func (f *failingHandoffStore) ListTodoContextHandoffs(_ context.Context, todoID 
 			out = append(out, r)
 		}
 	}
+	slices.SortFunc(out, func(a, b db.TodoContextHandoffRow) int {
+		if byTime := b.CreatedAt.Compare(a.CreatedAt); byTime != 0 {
+			return byTime
+		}
+		return strings.Compare(b.ID, a.ID)
+	})
 	return out, nil
 }
 
@@ -1381,7 +1462,7 @@ func (f *failingHandoffStore) ListTodoDecisions(_ context.Context, _ string, _ b
 	return nil, nil
 }
 
-func (f *failingHandoffStore) LinkTodoAgentWithSource(_ context.Context, _, _, _, _, _, _, _, _, _ string, _ time.Time) ([]string, error) {
+func (f *failingHandoffStore) LinkTodoAgentWithSource(_ context.Context, _, _, _, _, _, _, _, _, _ string, _ time.Time, _ ...*db.TodoRun) ([]string, error) {
 	f.mu.Lock()
 	f.linkAttempts++
 	err := f.failLinkAgent
@@ -1675,7 +1756,7 @@ func TestTodoContextHandoffSameEngineCrossMachineAutoStart(t *testing.T) {
 		}
 	})
 
-	t.Run("safety_invariants_and_cross_provider_still_enforced_on_cross_machine_continuation", func(t *testing.T) {
+	t.Run("safety_invariants_and_provider_authority_on_cross_machine_continuation", func(t *testing.T) {
 		e, todo, _ := setupHandoffFixture(t, nil, "claude", "claude", "default", proto.Session{
 			SessionID: "agent01",
 			Status:    proto.StatusIdle,
@@ -1731,7 +1812,7 @@ func TestTodoContextHandoffSameEngineCrossMachineAutoStart(t *testing.T) {
 			t.Fatalf("owner_step continuation auto-started: %s", ownerRes)
 		}
 
-		// 3) Cross-machine AND cross-provider (claude -> codex) still requires explicit owner Start card.
+		// 3) Cross-machine AND cross-provider choice is also within the main supervisor's authority.
 		crossProvArgs, _ := json.Marshal(map[string]any{
 			"tasks": []map[string]any{{
 				"title":          "Switch to codex on box2",
@@ -1749,9 +1830,13 @@ func TestTodoContextHandoffSameEngineCrossMachineAutoStart(t *testing.T) {
 		if err != nil {
 			t.Fatalf("toolTaskPlan cross-provider: %v", err)
 		}
-		if !strings.Contains(crossRes, "nothing has started") {
-			t.Fatalf("cross-provider cross-machine continuation auto-started: %s", crossRes)
+		if strings.Contains(crossRes, "nothing has started") {
+			t.Fatalf("authorized provider continuation waited for Start: %s", crossRes)
 		}
+
+		waitFor(t, "cross-provider replacement linked", func() bool {
+			return len(todoNow(e.s, todo.ID).Agents) == 2 && e.s.taskStarting.Load() == 0
+		})
 
 		// 4) Non-orchestrator (ordinary conversation) moving across machines on same launcher still waits for Start.
 		e.sessions("box",
@@ -1792,4 +1877,140 @@ func TestTodoContextHandoffSameEngineCrossMachineAutoStart(t *testing.T) {
 			t.Fatalf("ordinary conversation cross-machine continuation auto-started: %s", ordRes)
 		}
 	})
+}
+
+// Launcher selection belongs to the supervisor's existing dispatch authority. These are the three
+// observed switch shapes, including provenance-only user_requested and a read-only retry. No new
+// owner permission, duplicate to-do or unaudited handoff may result from that choice.
+func TestTodoContextHandoffAuthorizedLauncherSwitches(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		source   string
+		agent    string
+		target   string
+		readonly bool
+		mixed    bool
+	}{
+		{name: "gateway_to_agy", source: "gateway-claude", agent: "claude", target: "agy"},
+		{name: "codex_gateway_to_agy", source: "gateway-codex", agent: "codex", target: "agy"},
+		{name: "agy_to_claude", source: "agy", agent: "agy", target: "claude"},
+		{name: "readonly_plan_retry", source: "gateway-claude", agent: "claude", target: "agy", readonly: true},
+		{name: "mixed_new_and_continuations", source: "gateway-claude", agent: "claude", target: "agy", mixed: true},
+	} {
+		for _, leader := range []bool{false, true} {
+			for _, requested := range []bool{false, true} {
+				name := tc.name
+				if leader {
+					name += "/leader"
+				} else {
+					name += "/main"
+				}
+				if requested {
+					name += "/user_requested"
+				}
+				t.Run(name, func(t *testing.T) {
+					e, todo, brief := setupHandoffFixture(t, nil, tc.source, tc.agent, "bypassPermissions", proto.Session{
+						SessionID: "agent01", Status: proto.StatusIdle, State: proto.StateIdle,
+					})
+					e.s.mainPlansWait = false
+					if leader {
+						setSettings(t, e.s, func(v *Settings) { v.Main, v.Leaders = "other-main", []string{"m1"} })
+					}
+					e.f.launcherList = append(e.f.launcherList,
+						proto.Launcher{Name: "gateway-claude", Agent: "claude"},
+						proto.Launcher{Name: "gateway-codex", Agent: "codex"},
+						proto.Launcher{Name: "agy", Agent: "agy", Source: proto.HostAgy},
+					)
+					ctx := context.Background()
+					continued := map[string]any{
+						"title": "Continue the refresh fix", "prompt": "Finish the regression test.",
+						"machine": "box", "cwd": "/code/app", "launcher": tc.target,
+						"continues": todo.ID, "continues_why": "Use an available launcher",
+						"user_requested": requested, "role": "worker",
+					}
+					if tc.readonly {
+						continued["readonly"], continued["permission"] = true, "plan"
+					}
+					tasks := []map[string]any{continued}
+					wantTodos := 1
+					if tc.mixed {
+						second, err := e.s.createTaskTodo(ctx, "Check refresh diagnostics", "Inspect diagnostics.", "m1", "", "")
+						if err != nil {
+							t.Fatal(err)
+						}
+						if _, err := e.s.putTaskBrief(ctx, briefRecord{StartedBy: briefByOwner, Conversation: "m1", Goal: "Inspect diagnostics", DoneWhen: []string{"diagnosis recorded"}}, second.ID); err != nil {
+							t.Fatal(err)
+						}
+						if err := e.s.linkTodoAgent(ctx, second.ID, "box", "agent02", second.Title, "/code/diagnostics", "codex"); err != nil {
+							t.Fatal(err)
+						}
+						e.sessions("box",
+							proto.Session{SessionID: "agent01", MachineID: "box", Cwd: "/code/app", Launcher: tc.source, Agent: tc.agent, PermissionMode: "bypassPermissions", Status: proto.StatusIdle, State: proto.StateIdle},
+							proto.Session{SessionID: "agent02", MachineID: "box", Cwd: "/code/diagnostics", Launcher: "gateway-codex", Agent: "codex", PermissionMode: "default", Status: proto.StatusIdle, State: proto.StateIdle},
+						)
+						tasks = append(tasks, map[string]any{
+							"title": second.Title, "prompt": "Continue diagnostics.", "machine": "box", "cwd": "/code/diagnostics",
+							"launcher": "agy", "continues": second.ID, "continues_why": "Use an available launcher", "role": "worker",
+						}, map[string]any{
+							"title": "Independent verification", "prompt": "Verify refresh behavior.", "goal": "Verify refresh behavior",
+							"done_when": []string{"verification recorded"}, "machine": "box", "cwd": "/code/verification", "launcher": "claude", "role": "worker",
+						})
+						wantTodos = 3
+					}
+					raw, err := json.Marshal(map[string]any{"tasks": tasks})
+					if err != nil {
+						t.Fatal(err)
+					}
+					res, err := e.s.toolTaskPlan(ctx, "m1", raw)
+					if err != nil || !strings.Contains(res, "without asking") {
+						t.Fatalf("authorized switch did not auto-start: %s %v", res, err)
+					}
+					planID := planIDRe.FindString(res)
+					waitFor(t, "authorized plan dispatched", func() bool {
+						return len(todoNow(e.s, todo.ID).Agents) == 2 && e.s.taskStarting.Load() == 0
+					})
+					plan, err := e.s.loadPlan(ctx, planID)
+					if err != nil || plan.State != planStarted {
+						t.Fatalf("plan not started: %+v %v", plan, err)
+					}
+					for _, task := range plan.Tasks {
+						if task.Error != "" {
+							t.Fatalf("dispatch failed: %+v", task)
+						}
+						if task.Continues == "" {
+							continue
+						}
+						h := e.s.latestTodoContextHandoff(ctx, task.TodoID)
+						if task.TodoID != task.Continues || h == nil || h.ID != task.HandoffID || h.OperationID != task.HandoffOperationID || h.DeliveryStatus != handoffDeliveryAccepted || len(h.SourceRanges) == 0 || h.DiffRef == nil {
+							t.Fatalf("continuation audit broken: task=%+v handoff=%+v", task, h)
+						}
+					}
+					if tc.readonly && (!plan.Tasks[0].Readonly || plan.Tasks[0].Permission != "plan") {
+						t.Fatalf("read-only retry lost its constraint: %+v", plan.Tasks[0])
+					}
+					if kept, ok := e.s.briefOfTodo(todo.ID); !ok || kept.ID != brief.ID {
+						t.Fatalf("brief lost: %+v", kept)
+					}
+					// Retrying the same plan must not create another todo, replacement or audit record.
+					if _, err := e.s.startPlan(ctx, planID, nil, false); !errors.Is(err, errPlanNotOpen) {
+						t.Fatalf("repeated start must reject the closed plan: %v", err)
+					}
+					if todoCount(e.s) != wantTodos || len(taskStartMachines(e.f)) != len(tasks) || len(todoNow(e.s, todo.ID).Agents) != 2 {
+						t.Fatalf("duplicate dispatch: todos=%d starts=%v", todoCount(e.s), taskStartMachines(e.f))
+					}
+					if handoffs, err := e.s.listTodoContextHandoffs(ctx, todo.ID); err != nil || len(handoffs) != 1 {
+						t.Fatalf("duplicate audit: %+v %v", handoffs, err)
+					}
+					for _, push := range e.f.pushed() {
+						if push.CardID == planID {
+							t.Fatalf("authorized continuation produced owner push: %+v", push)
+						}
+					}
+					if c := cardsToday(t, e.s)[cardPlanWaiting]; c.N != 0 {
+						t.Fatalf("category-zero plan was emitted: %+v", c)
+					}
+				})
+			}
+		}
+	}
 }
