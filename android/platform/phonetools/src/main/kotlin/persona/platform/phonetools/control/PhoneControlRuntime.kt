@@ -402,46 +402,54 @@ class PhoneControlRuntime(
         }
         val token = returnToken
         handbackJob = scope.launch {
-            val degraded = withContext(Dispatchers.IO) {
-                val vdId = virtualDisplay.displayId.value
-                var movedBack = false
-                if (vdId != null && token != null && token.movedTaskId > 0) {
-                    movedBack = virtualDisplay.moveTaskBackToVirtualDisplay(token.movedTaskId)
-                }
-                if (movedBack && token != null) {
-                    val _ = virtualDisplay.restoreMainTask(token)
-                }
-                if (movedBack && vdId != null) {
-                    val a11y = PhoneControlAccessibilityService.instance.value
-                    var stabilized = false
-                    repeat(HANDBACK_SETTLE_POLLS) {
-                        delay(HANDBACK_SETTLE_INTERVAL_MS)
-                        val hasVdPkg = virtualDisplay.topTaskPackage() != null
-                        val hasVdWin = a11y?.let {
-                            ScreenTreeCollector.hasRenderableContentWindows(it.windowsOnDisplay(vdId), appContext.packageName)
-                        } ?: hasVdPkg
-                        if (hasVdPkg && hasVdWin) {
-                            stabilized = true
-                            return@repeat
-                        }
+            var completed = false
+            try {
+                val degraded = withContext(Dispatchers.IO) {
+                    val vdId = virtualDisplay.displayId.value
+                    var movedBack = false
+                    if (vdId != null && token != null && token.movedTaskId > 0) {
+                        movedBack = virtualDisplay.moveTaskBackToVirtualDisplay(token.movedTaskId)
                     }
-                    if (stabilized) {
-                        androidController?.syncActiveDisplay(vdId)
-                        false
+                    if (movedBack && token != null) {
+                        val _ = virtualDisplay.restoreMainTask(token)
+                    }
+                    if (movedBack && vdId != null) {
+                        val a11y = PhoneControlAccessibilityService.instance.value
+                        var stabilized = false
+                        repeat(HANDBACK_SETTLE_POLLS) {
+                            delay(HANDBACK_SETTLE_INTERVAL_MS)
+                            val hasVdPkg = virtualDisplay.topTaskPackage() != null
+                            val hasVdWin = a11y?.let {
+                                ScreenTreeCollector.hasRenderableContentWindows(it.windowsOnDisplay(vdId), appContext.packageName)
+                            } ?: hasVdPkg
+                            if (hasVdPkg && hasVdWin) {
+                                stabilized = true
+                                return@repeat
+                            }
+                        }
+                        if (stabilized) {
+                            androidController?.syncActiveDisplay(vdId)
+                            false
+                        } else {
+                            androidController?.syncActiveDisplay(Display.DEFAULT_DISPLAY)
+                            true
+                        }
                     } else {
                         androidController?.syncActiveDisplay(Display.DEFAULT_DISPLAY)
                         true
                     }
-                } else {
-                    androidController?.syncActiveDisplay(Display.DEFAULT_DISPLAY)
-                    true
+                }
+                if (!degraded) {
+                    returnToken = null
+                    everUsedMainDisplayForTask = false
+                }
+                completed = true
+                onComplete(degraded)
+            } finally {
+                if (!completed) {
+                    executor.releaseAssistSuspension()
                 }
             }
-            if (!degraded) {
-                returnToken = null
-                everUsedMainDisplayForTask = false
-            }
-            onComplete(degraded)
         }
     }
 
@@ -665,7 +673,11 @@ class PhoneControlRuntime(
         notifications.cancelAttentionBanner()
         inFlightJobs.values.forEach { it.cancel(CancellationException("control_disabled")) }
         inFlightJobs.clear()
-        executor.resetSession()
+        try {
+            executor.resetSession()
+        } finally {
+            executor.releaseAssistSuspension()
+        }
         val _ = virtualDisplay.detachInteractiveSurface()
         overlay?.hide()
         overlay = null

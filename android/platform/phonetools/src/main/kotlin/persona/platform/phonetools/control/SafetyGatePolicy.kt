@@ -67,10 +67,18 @@ class SafetyGatePolicy(
             }
         }
 
-        if (isPhysicalBiometricOrCaptcha(screenBlob, ctx.currentPackage)) {
+        if (isPhysicalBiometric(screenBlob, ctx.currentPackage)) {
             return GateDecision.RequirePhone(
                 waitingFor = "biometric_or_captcha",
-                reason = "Biometric prompt or graphic CAPTCHA detected; complete on phone",
+                reason = "Biometric prompt detected; complete on phone",
+                app = ctx.currentPackage.ifBlank { null },
+            )
+        }
+
+        if (isGraphicCaptcha(screenBlob)) {
+            return GateDecision.RequirePhone(
+                waitingFor = "biometric_or_captcha",
+                reason = "Graphic CAPTCHA detected; complete on phone",
                 app = ctx.currentPackage.ifBlank { null },
             )
         }
@@ -94,10 +102,13 @@ class SafetyGatePolicy(
         return GateDecision.Allow
     }
 
-    private fun isPhysicalBiometricOrCaptcha(screenBlob: String, pkg: String): Boolean {
+    private fun isPhysicalBiometric(screenBlob: String, pkg: String): Boolean {
         if (pkg.contains("biometric", ignoreCase = true)) return true
-        return BIOMETRIC_OR_CAPTCHA_MARKERS.any { it in screenBlob }
+        return BIOMETRIC_MARKERS.any { it in screenBlob }
     }
+
+    private fun isGraphicCaptcha(screenBlob: String): Boolean =
+        GRAPHIC_CAPTCHA_MARKERS.any { it in screenBlob }
 
     private fun isOtpLoginAction(targetBlob: String, screenBlob: String): Boolean {
         val onOtpScreen = OTP_SCREEN_MARKERS.any { it in screenBlob }
@@ -123,11 +134,15 @@ class SafetyGatePolicy(
         private val INTERACTIVE_ACTIONS = setOf("tap", "tap_xy", "double_tap", "long_press", "input_text")
         private val OTP_ACTIONS = setOf("read_verification_code", "fill_verification_code", "otp_consume", "read_notifications")
 
-        private val BIOMETRIC_OR_CAPTCHA_MARKERS = listOf(
+        private val BIOMETRIC_MARKERS = listOf(
+            "指纹验证", "面容识别", "刷脸验证", "人脸核验", "验证指纹", // i18n-ignore: matches third-party biometric screens
+            "touch the fingerprint sensor", "verify your fingerprint", "face authentication",
+        )
+
+        private val GRAPHIC_CAPTCHA_MARKERS = listOf(
             "向右滑动完成拼图", "拖动下方滑块", "滑动拼图", "滑动验证", "安全验证滑块", // i18n-ignore: matches third-party CAPTCHA screens
-            "请按顺序点击", "点击图中", "指纹验证", "面容识别", "刷脸验证", "人脸核验", // i18n-ignore: matches third-party biometric screens
-            "验证指纹", "touch the fingerprint sensor", "verify your fingerprint", // i18n-ignore: matches biometric prompt text
-            "face authentication", "slide to verify", "drag the slider", "puzzle captcha",
+            "请按顺序点击", "点击图中", // i18n-ignore: matches third-party CAPTCHA screens
+            "slide to verify", "drag the slider", "puzzle captcha",
         )
 
         private val OTP_SCREEN_MARKERS = listOf(

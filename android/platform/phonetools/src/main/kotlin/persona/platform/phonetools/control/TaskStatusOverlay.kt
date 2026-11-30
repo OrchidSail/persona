@@ -538,6 +538,10 @@ class TaskStatusOverlay(
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                         layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
                     }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        // Cover behind system bars as well so edge touches never leak to underlying overlays.
+                        fitInsetsTypes = 0
+                    }
                 }
                 view to params
             }
@@ -1022,6 +1026,8 @@ class TaskStatusOverlay(
         val modalRadius = dimenPx(R.dimen.phonetools_overlay_inline_corner_radius).toFloat()
         val modal = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
+            isClickable = true
+            isFocusable = false
             setPadding(modalPad, modalPad, modalPad, modalPad)
             elevation = dimenPx(R.dimen.phonetools_overlay_elevation).toFloat() * 2f
             background = GradientDrawable().apply {
@@ -1116,6 +1122,9 @@ class TaskStatusOverlay(
                 applySystemGestureExclusions(v)
             }
             setOnTouchListener { v, event ->
+                if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                    v.parent?.requestDisallowInterceptTouchEvent(true)
+                }
                 val vw = v.width.coerceAtLeast(1).toFloat()
                 val vh = v.height.coerceAtLeast(1).toFloat()
                 val (dw, dh) = virtualDisplaySizeProvider()

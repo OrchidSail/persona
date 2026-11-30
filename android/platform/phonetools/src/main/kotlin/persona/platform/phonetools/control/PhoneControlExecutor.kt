@@ -21,6 +21,7 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -69,7 +70,9 @@ class PhoneControlExecutor(
     private val onHandbackControl: ((prevPhase: HandoverPhase, onComplete: (degradedToMainDisplay: Boolean) -> Unit) -> Unit)? = null,
     private val onTerminalCleanup: (status: String, summary: String, targetPackage: String?) -> Unit = { _, _, _ -> },
     private val appLabelResolver: (String?) -> String? = { it },
+    private val assistHandoverBus: AssistOverlayHandoverBus = AssistOverlayHandoverBus,
 ) {
+    private val assistSuspensionKey = "phone-control-executor-${EXECUTOR_SEQ.incrementAndGet()}"
     private val gate = SafetyGatePolicy(safetyPolicyProvider)
     private val screenRef = AtomicReference<ScreenPort?>(null)
     private val executionMutex = Mutex()
@@ -602,6 +605,7 @@ class PhoneControlExecutor(
             lastTargetPackage = appPkg
         }
         if (clearFlags) {
+            assistHandoverBus.releaseFullscreen(assistSuspensionKey)
             _controlState.value = OverlayControlState(taskId = taskId)
             attentionNotifiedForWait = false
             pendingWaitingFor = null
@@ -616,9 +620,12 @@ class PhoneControlExecutor(
             val effectiveWaiting = waitingFor ?: pendingWaitingFor ?: "hand_to_user"
             val effectiveReason = summary.ifBlank { pendingReason ?: copy.attentionNeeded }
             val effectiveApp = appPkg ?: lastTargetPackage ?: lastSnapshot?.topPackage
-            val requiresFg = reqFgExplicit
-                ?: (handoverHint.equals("fullscreen", ignoreCase = true) ||
-                    needsFullscreenForGate(effectiveWaiting, effectiveReason, effectiveApp))
+            val hardFullscreenRequired = !virtualDisplayActiveProvider() || protectedFrameProvider()
+            val requiresFg = hardFullscreenRequired || (
+                reqFgExplicit
+                    ?: (handoverHint.equals("fullscreen", ignoreCase = true) ||
+                        needsFullscreenForGate(effectiveWaiting, effectiveReason, effectiveApp))
+            )
             val curPhase = _controlState.value.handoverPhase
             if (curPhase == HandoverPhase.NONE || curPhase == HandoverPhase.PENDING_ATTENTION) {
                 enterPendingAttention(
@@ -632,6 +639,7 @@ class PhoneControlExecutor(
                 )
             }
         } else if (status.isNotEmpty()) {
+            assistHandoverBus.releaseFullscreen(assistSuspensionKey)
             attentionNotifiedForWait = false
             pendingWaitingFor = null
             pendingReason = null
@@ -656,10 +664,13 @@ class PhoneControlExecutor(
 
         if (terminal) {
             val targetPkg = lastTargetPackage ?: lastSnapshot?.topPackage
-            onAttentionCleared()
-            onTerminalCleanup(status, summary, targetPkg)
-            clearSessionResources()
-            onSessionLifecycle(false, true)
+            try {
+                onAttentionCleared()
+                onTerminalCleanup(status, summary, targetPkg)
+            } finally {
+                clearSessionResources()
+                onSessionLifecycle(false, true)
+            }
         } else {
             onSessionLifecycle(true, false)
         }
@@ -735,6 +746,7 @@ class PhoneControlExecutor(
             return beginFullscreenInteractionFromUser()
         }
         onAttentionCleared()
+        assistHandoverBus.releaseFullscreen(assistSuspensionKey)
         _controlState.value = cur.copy(
             resumedFromPhone = false,
             handoverPhase = HandoverPhase.INLINE,
@@ -757,23 +769,32 @@ class PhoneControlExecutor(
         val cur = _controlState.value
         if (cur.taskId == null) return false
         onAttentionCleared()
-        (onEnterFullscreenHandover ?: onBringTaskToForeground).invoke()
-        _controlState.value = cur.copy(
-            resumedFromPhone = false,
-            handoverPhase = HandoverPhase.FULLSCREEN,
-        )
-        publishOverlay(
-            taskId = cur.taskId,
-            status = "waiting_on_phone",
-            step = lastKnownStep,
-            summary = pendingReason ?: copy.takeoverActive,
-            isWaitingOnPhone = true,
-            isActive = true,
-            handoverPhase = HandoverPhase.FULLSCREEN,
-            waitingFor = pendingWaitingFor,
-            requiresForeground = true,
-        )
-        return true
+        assistHandoverBus.suspendForFullscreen(assistSuspensionKey)
+        var enteredFullscreen = false
+        try {
+            (onEnterFullscreenHandover ?: onBringTaskToForeground).invoke()
+            _controlState.value = cur.copy(
+                resumedFromPhone = false,
+                handoverPhase = HandoverPhase.FULLSCREEN,
+            )
+            publishOverlay(
+                taskId = cur.taskId,
+                status = "waiting_on_phone",
+                step = lastKnownStep,
+                summary = pendingReason ?: copy.takeoverActive,
+                isWaitingOnPhone = true,
+                isActive = true,
+                handoverPhase = HandoverPhase.FULLSCREEN,
+                waitingFor = pendingWaitingFor,
+                requiresForeground = true,
+            )
+            enteredFullscreen = true
+            return true
+        } finally {
+            if (!enteredFullscreen) {
+                assistHandoverBus.releaseFullscreen(assistSuspensionKey)
+            }
+        }
     }
 
     fun togglePauseFromOverlay(): Boolean {
@@ -797,31 +818,44 @@ class PhoneControlExecutor(
         if (cur.taskId == null) return false
         onAttentionCleared()
         val useInline = !preferFullscreen && virtualDisplayActiveProvider() && !protectedFrameProvider()
-        val nextPhase = if (useInline) {
-            HandoverPhase.INLINE
+        if (useInline) {
+            assistHandoverBus.releaseFullscreen(assistSuspensionKey)
         } else {
-            (onEnterFullscreenHandover ?: onBringTaskToForeground).invoke()
-            HandoverPhase.FULLSCREEN
+            assistHandoverBus.suspendForFullscreen(assistSuspensionKey)
         }
-        pendingWaitingFor = "manual_takeover"
-        pendingReason = copy.takeoverActive
-        _controlState.value = cur.copy(
-            takeoverRequested = true,
-            resumedFromPhone = false,
-            handoverPhase = nextPhase,
-        )
-        publishOverlay(
-            taskId = cur.taskId,
-            status = "waiting_on_phone",
-            step = lastKnownStep,
-            summary = copy.takeoverActive,
-            isWaitingOnPhone = true,
-            isActive = true,
-            handoverPhase = nextPhase,
-            waitingFor = "manual_takeover",
-            requiresForeground = nextPhase == HandoverPhase.FULLSCREEN,
-        )
-        return true
+        var committed = false
+        try {
+            val nextPhase = if (useInline) {
+                HandoverPhase.INLINE
+            } else {
+                (onEnterFullscreenHandover ?: onBringTaskToForeground).invoke()
+                HandoverPhase.FULLSCREEN
+            }
+            pendingWaitingFor = "manual_takeover"
+            pendingReason = copy.takeoverActive
+            _controlState.value = cur.copy(
+                takeoverRequested = true,
+                resumedFromPhone = false,
+                handoverPhase = nextPhase,
+            )
+            publishOverlay(
+                taskId = cur.taskId,
+                status = "waiting_on_phone",
+                step = lastKnownStep,
+                summary = copy.takeoverActive,
+                isWaitingOnPhone = true,
+                isActive = true,
+                handoverPhase = nextPhase,
+                waitingFor = "manual_takeover",
+                requiresForeground = nextPhase == HandoverPhase.FULLSCREEN,
+            )
+            committed = true
+            return true
+        } finally {
+            if (!useInline && !committed) {
+                assistHandoverBus.releaseFullscreen(assistSuspensionKey)
+            }
+        }
     }
 
     fun resumeFromPhoneOverlay(): Boolean {
@@ -846,35 +880,44 @@ class PhoneControlExecutor(
             isActive = true,
             handoverPhase = HandoverPhase.RETURNING,
         )
-        handback(prevPhase) { degraded ->
-            finishHandback(cur.taskId, degradedToMainDisplay = degraded)
+        try {
+            handback(prevPhase) { degraded ->
+                finishHandback(cur.taskId, degradedToMainDisplay = degraded)
+            }
+        } catch (t: Throwable) {
+            assistHandoverBus.releaseFullscreen(assistSuspensionKey)
+            throw t
         }
         return true
     }
 
     private fun finishHandback(taskId: String, degradedToMainDisplay: Boolean) {
-        val cur = _controlState.value
-        if (cur.taskId != taskId || cur.stopRequested) return
-        attentionNotifiedForWait = false
-        pendingWaitingFor = null
-        pendingReason = null
-        pendingRequiresForeground = false
-        keepScreenOnForeground = degradedToMainDisplay
-        _controlState.value = cur.copy(
-            takeoverRequested = false,
-            paused = false,
-            resumedFromPhone = true,
-            handoverPhase = HandoverPhase.NONE,
-        )
-        publishOverlay(
-            taskId = taskId,
-            status = "running",
-            step = lastKnownStep,
-            summary = if (degradedToMainDisplay) copy.degradedForegroundHint else copy.controlReturned,
-            isWaitingOnPhone = false,
-            isActive = true,
-            handoverPhase = HandoverPhase.NONE,
-        )
+        try {
+            val cur = _controlState.value
+            if (cur.taskId != taskId || cur.stopRequested) return
+            attentionNotifiedForWait = false
+            pendingWaitingFor = null
+            pendingReason = null
+            pendingRequiresForeground = false
+            keepScreenOnForeground = degradedToMainDisplay
+            _controlState.value = cur.copy(
+                takeoverRequested = false,
+                paused = false,
+                resumedFromPhone = true,
+                handoverPhase = HandoverPhase.NONE,
+            )
+            publishOverlay(
+                taskId = taskId,
+                status = "running",
+                step = lastKnownStep,
+                summary = if (degradedToMainDisplay) copy.degradedForegroundHint else copy.controlReturned,
+                isWaitingOnPhone = false,
+                isActive = true,
+                handoverPhase = HandoverPhase.NONE,
+            )
+        } finally {
+            assistHandoverBus.releaseFullscreen(assistSuspensionKey)
+        }
     }
 
     fun emergencyStopFromOverlay(): Boolean {
@@ -882,27 +925,31 @@ class PhoneControlExecutor(
         if (cur.taskId == null) return false
         val stoppedStep = lastKnownStep
         val targetPkg = lastTargetPackage ?: lastSnapshot?.topPackage
-        onAttentionCleared()
-        _controlState.value = cur.copy(
-            stopRequested = true,
-            userCancelled = true,
-            paused = false,
-            takeoverRequested = false,
-            handoverPhase = HandoverPhase.NONE,
-        )
-        keepScreenOnForeground = false
-        publishOverlay(
-            taskId = cur.taskId,
-            status = "cancelled",
-            step = stoppedStep,
-            summary = copy.stoppedOnOverlay,
-            isActive = false,
-            handoverPhase = HandoverPhase.NONE,
-        )
-        onTerminalCleanup("cancelled", copy.stoppedOnOverlay, targetPkg)
-        clearCachesAndVirtualDisplay()
-        onSessionLifecycle(false, true)
-        return true
+        try {
+            onAttentionCleared()
+            _controlState.value = cur.copy(
+                stopRequested = true,
+                userCancelled = true,
+                paused = false,
+                takeoverRequested = false,
+                handoverPhase = HandoverPhase.NONE,
+            )
+            keepScreenOnForeground = false
+            publishOverlay(
+                taskId = cur.taskId,
+                status = "cancelled",
+                step = stoppedStep,
+                summary = copy.stoppedOnOverlay,
+                isActive = false,
+                handoverPhase = HandoverPhase.NONE,
+            )
+            onTerminalCleanup("cancelled", copy.stoppedOnOverlay, targetPkg)
+            clearCachesAndVirtualDisplay()
+            onSessionLifecycle(false, true)
+            return true
+        } finally {
+            assistHandoverBus.releaseFullscreen(assistSuspensionKey)
+        }
     }
 
     fun pauseForDisconnect() {
@@ -925,7 +972,12 @@ class PhoneControlExecutor(
         publishOverlay(taskId = null, status = "idle", step = 0, summary = "", isActive = false)
     }
 
+    internal fun releaseAssistSuspension() {
+        assistHandoverBus.releaseFullscreen(assistSuspensionKey)
+    }
+
     private fun clearSessionResources() {
+        assistHandoverBus.releaseFullscreen(assistSuspensionKey)
         _controlState.value = OverlayControlState()
         lastKnownStep = 0
         attentionNotifiedForWait = false
@@ -947,6 +999,7 @@ class PhoneControlExecutor(
     private fun ensureSessionTaskId(taskId: String) {
         val cur = _controlState.value
         if (cur.taskId != taskId) {
+            assistHandoverBus.releaseFullscreen(assistSuspensionKey)
             _controlState.value = OverlayControlState(taskId = taskId)
             lastKnownStep = 0
             attentionNotifiedForWait = false
@@ -963,11 +1016,17 @@ class PhoneControlExecutor(
         }
     }
 
-    private fun needsFullscreenForGate(waitingFor: String, reason: String, appPkg: String?): Boolean {
+    internal fun needsFullscreenForGate(waitingFor: String, reason: String, appPkg: String?): Boolean {
         if (!virtualDisplayActiveProvider() || protectedFrameProvider()) return true
-        if (waitingFor == "screen_locked") return true
-        val blob = listOf(waitingFor, reason, appPkg.orEmpty()).joinToString(" ").lowercase()
-        return FULLSCREEN_REQUIRED_MARKERS.any { it in blob }
+        val normalizedWaiting = waitingFor.trim().lowercase()
+        if (normalizedWaiting == "screen_locked") return true
+        // "biometric_or_captcha" covers both graphic CAPTCHAs (inline-capable) and system biometric
+        // prompts (fullscreen-required); evaluate actual reason/package rather than matching the
+        // composite category token itself.
+        val waitingToken = if (normalizedWaiting == "biometric_or_captcha") "" else normalizedWaiting
+        val blob = listOf(waitingToken, reason, appPkg.orEmpty()).joinToString(" ").lowercase()
+        if (FULLSCREEN_REQUIRED_MARKERS.any { it in blob }) return true
+        return containsAsciiWord(blob, "face")
     }
 
     private fun publishOverlay(
@@ -1046,12 +1105,29 @@ class PhoneControlExecutor(
         put("overlay_control", _controlState.value.toJson())
     }
 
-    private companion object {
+    internal companion object {
+        private val EXECUTOR_SEQ = AtomicLong(0L)
         const val DEFAULT_HANDOVER_TIMEOUT_S = 300
         val TERMINAL_STATUSES = setOf("done", "failed", "cancelled")
         val FULLSCREEN_REQUIRED_MARKERS = listOf(
-            "biometric", "fingerprint", "face authentication", "flag_secure", "protected",
-            "指纹", "面容", "刷脸", "人脸", "安全键盘", "静态密码", // i18n-ignore: matches system biometric/security prompts
+            "screen_locked", "biometric", "fingerprint", "faceid", "face authentication", "flag_secure", "protected",
+            "指纹", "面容", "刷脸", "人脸", // i18n-ignore: matches system biometric/security prompts
         )
+
+        internal fun containsAsciiWord(text: String, word: String): Boolean {
+            if (word.isEmpty() || text.length < word.length) return false
+            fun isWordChar(c: Char): Boolean = (c in 'a'..'z') || (c in '0'..'9')
+            var from = 0
+            while (from <= text.length - word.length) {
+                val idx = text.indexOf(word, startIndex = from)
+                if (idx < 0) return false
+                val end = idx + word.length
+                val leftOk = idx == 0 || !isWordChar(text[idx - 1])
+                val rightOk = end == text.length || !isWordChar(text[end])
+                if (leftOk && rightOk) return true
+                from = idx + 1
+            }
+            return false
+        }
     }
 }
