@@ -231,8 +231,11 @@ refresh replaces it, including removals. There is no new setting or model depend
   - **Creation keeps project identity** (#9726, #14844): an explicitly selected workspace supplies its own project ID without
     re-resolving its folder. With a directory alone, the bridge reads the active projects and compares physical paths for the
     directory, Git checkout and main checkout. A main-checkout project wins over legacy projects rooted at the linked worktree
-    or its subdirectories. Duplicate active records at the selected physical root use the lowest project ID, independent of
-    registry order; matches at different non-main roots are `project_ambiguous` for new creation. Names and remote URLs are
+    or its subdirectories. Duplicate active records at the selected physical root (symlink spellings of one directory) resolve
+    independent of registry order: the record registered at the physical path itself, then the one with more workspaces, then
+    the lowest project ID; matches at different non-main roots are `project_ambiguous` for new creation. When no project matches,
+    the bridge hands Paseo the physical path rather than the symlink spelling, so the new project is registered at its canonical
+    root. Names and remote URLs are
     never used to merge independent clones. A failed or malformed project list stops new creation. Only a successful list with no
     match allows Paseo to allocate a project. Project discovery is best effort only for an implicit start that already has a
     worktree workspace: on failure or ambiguity it falls back to the original owner-less workspace lookup, and rethrows the
@@ -534,7 +537,7 @@ launcher ran on another account, and a provider added in Persona never applied i
     directory lists under the session's ID if there is one, and asks again otherwise; within the 25 seconds the start answers as
     usual, later as above. Before, the phone was told the start failed while Paseo made the Agent, and a retry made a second one.
   - **Agent MCP tools** (#3655): the bridge reads the node's `mcp.json` (the one terminal Agents load) at each creation and puts its stdio servers (`personad mcp`) into the request's `config.mcpServers`.
-    The tool list is the hub's, as for terminal Agents: it decides per computer (personal machine: phone, connector and agent tools; work machine: agent tools only), and the bridge adds no filter.
+    The tool list is the hub's, as for terminal Agents: it decides per session (phone, connector and agent tools), and the bridge adds no filter.
     Each server's environment gets `PERSONA_SESSION_ID` set to that Agent's own `persona.session` label (the ID the hub named, else `paseo-<uuid>` from the first Paseo agent ID of that start), not the provider's session ID, so `report_to_supervisor` and the other
     tools resolve the same task link as for terminal Agents. Paseo keeps `mcpServers` when it reloads the Agent. If `mcp.json` is missing or has no stdio server, the Agent is created without the tools and the bridge logs why.
     Only new Agents are given them: taken-over sessions (`import_agent`) and Agents created in Paseo itself are left as they are.

@@ -64,7 +64,20 @@ func TestCalibratedEstimateUsesTheMostSpecificSupportedMedian(t *testing.T) {
 
 func startCalibrationFixture(t *testing.T, s *Service, title string, override any) (Todo, TaskBrief, string) {
 	t.Helper()
-	answer, isErr := tool(t, s, "task_plan", briefTask(map[string]any{"title": title, "expect_minutes": override}))
+	args := map[string]any{"title": title, "expect_minutes": override}
+	var distinct []TaskDistinctFrom
+	s.todos.mu.RLock()
+	for _, existing := range s.todos.todos {
+		if existing.DoneAt == nil && !existing.Cancelled() {
+			distinct = append(distinct, TaskDistinctFrom{TodoID: existing.ID, Reason: "separate calibration fixture task"})
+		}
+	}
+	s.todos.mu.RUnlock()
+	if len(distinct) > 0 {
+		slices.SortFunc(distinct, func(a, b TaskDistinctFrom) int { return strings.Compare(a.TodoID, b.TodoID) })
+		args["distinct_from"] = distinct
+	}
+	answer, isErr := tool(t, s, "task_plan", briefTask(args))
 	if isErr {
 		t.Fatalf("task_plan: %s", answer)
 	}
@@ -209,7 +222,7 @@ func TestTaskEstimateCalibrationAfterProcessRestart(t *testing.T) {
 	}
 
 	var reopen string
-	dsn := newDatabase(t)
+	dsn := newMigratedDatabase(t, db.ManagerSet)
 	if !t.Run("seed", func(t *testing.T) {
 		database, err := db.Open(t.Context(), dsn, db.ManagerSet)
 		if err != nil {
@@ -316,7 +329,7 @@ func TestTaskEstimateCalibrationAfterProcessRestart(t *testing.T) {
 	}
 
 	t.Run("another manager starts without this history", func(t *testing.T) {
-		isolated, err := db.Open(t.Context(), newDatabase(t), db.ManagerSet)
+		isolated, err := db.Open(t.Context(), newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -332,7 +345,7 @@ func TestTaskEstimateCalibrationAfterProcessRestart(t *testing.T) {
 }
 
 func TestTaskPlanEstimateProvenanceSurvivesOwnerStart(t *testing.T) {
-	dsn := newDatabase(t)
+	dsn := newMigratedDatabase(t, db.ManagerSet)
 	database, err := db.Open(t.Context(), dsn, db.ManagerSet)
 	if err != nil {
 		t.Fatal(err)

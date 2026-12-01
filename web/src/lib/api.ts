@@ -6,9 +6,11 @@ import { BASE } from "./base";
 import { intercepted, reloadForSignIn } from "./edge-auth";
 import { requestCrumb } from "./error-reports";
 import { currentLanguage, t } from "../i18n";
+import { HubUnreachableError, isNetworkFailure, isProgramError } from "./network-failure";
 import type { Item } from "./types";
 import { clearFeedCache } from "./feed-cache";
 import { credentialEpoch, renewCredentialEpoch } from "./credential-epoch";
+import { clientInstance } from "./device-id";
 
 let ownerToken: string | undefined;
 let ownerEpoch: string | undefined;
@@ -128,8 +130,9 @@ export function handleUnauthorized(fn: () => void): () => void {
 
 /**
  * Who this page is to the hub: the platform and version its socket's client_hello names, and every request's
- * X-Persona-Client. The hub answers a request with what this page's socket declared (MCP forms and links: only to a
- * request whose platform and version match a connection that declared them, docs/protocol/protocol.md "MCP elicitation").
+ * X-Persona-Client and X-Persona-Features. X-Persona-Client-Instance names this tab and matches client_hello.instance,
+ * so approval_mirrors cannot be borrowed from another tab. MCP forms and links are answered only to a request whose
+ * platform and version match a connection that declared them (docs/protocol/protocol.md "MCP elicitation").
  */
 export const CLIENT_PLATFORM = "web";
 export const CLIENT_VERSION = "1";
@@ -145,7 +148,8 @@ export const CLIENT_VERSION = "1";
  * limit, so a dead link is still dropped. Only the timeout is asked for: the 20 s interval stays the hub's.
  */
 export const CLIENT_PONG_TIMEOUT = 45;
-export const CLIENT_FEATURES = ["elicitation", "extension_operations", "extension_auth", "managers", "extension_ui_stream_v1", "persona_contracts_v1", "persona_card_ring", "closeout.markdown.v1", "agent_message_hold", "tool_views"];
+// Keep the socket replay features at 4–6 so the store can reuse them without repeating their strings.
+export const CLIENT_FEATURES = ["elicitation", "extension_operations", "extension_auth", "managers", "extension_ui_stream_v1", "persona_contracts_v1", "approval_mirrors", "persona_card_ring", "closeout.markdown.v1", "agent_message_hold", "tool_views", "counts_view"];
 
 // A read the hub has not answered by then fails instead of loading forever (#4492): a restarting hub, a stuck node or a
 // half-dead network. Longer than the hub's own cut-offs for asking a computer (30–40 s), so when the hub has an error
@@ -168,7 +172,7 @@ export class HubTimeoutError extends Error {
   }
 }
 
-type ApiOptions = RequestInit & { json?: unknown; token?: string; tokenOwner?: string; isAuthContextCurrent?: () => boolean; onResponse?: (headers: Headers, status: number) => void; readBlob?: (response: Response, signal?: AbortSignal | null) => Promise<Blob>; allowHtmlResponse?: boolean; dedupe?: boolean };
+type ApiOptions = RequestInit & { json?: unknown; query?: Record<string, string>; token?: string; tokenOwner?: string; isAuthContextCurrent?: () => boolean; onResponse?: (headers: Headers, status: number) => void; readBlob?: (response: Response, signal?: AbortSignal | null) => Promise<Blob>; allowHtmlResponse?: boolean; dedupe?: boolean; skipManagerSelection?: boolean };
 
 /** Detach in-flight GET entries so subsequent reads issue a fresh request (writes, store mutations, resets). */
 export function invalidateInFlightGets(prefix?: string): void {
@@ -193,12 +197,15 @@ function buildHeaders(path: string, init: ApiOptions): Headers {
   // the hub writes its error and status text in the interface language (docs/protocol/i18n.md "Protocol")
   if (!headers.has("Accept-Language")) headers.set("Accept-Language", currentLanguage());
   CLIENT_HEADERS.forEach(name => headers.set(name, `${CLIENT_PLATFORM}/${CLIENT_VERSION}`));
+  headers.set(CLIENT_HEADERS[0] + "-Instance", clientInstance);
   if (!headers.has("X-Persona-Features")) headers.set("X-Persona-Features", CLIENT_FEATURES.join(","));
   const op = OP_HEADERS.map(name => headers.get(name)).find(Boolean);
   if (op) OP_HEADERS.forEach(name => headers.set(name, op));
   // the manager the assistant page shows, on the assistant's requests (lib/manager-choice.ts); none for the default
-  const manager = managerHeaderFor(path);
-  if (manager && !headers.has(MANAGER_HEADER)) headers.set(MANAGER_HEADER, manager);
+  if (!init.skipManagerSelection && !headers.has(MANAGER_HEADER)) {
+    const manager = managerHeaderFor(path);
+    if (manager) headers.set(MANAGER_HEADER, manager);
+  }
   return headers;
 }
 
@@ -207,8 +214,14 @@ function dedupeKey(path: string, owner: string | undefined, init: ApiOptions, he
   return JSON.stringify([path, owner ?? "", init.token ?? "", init.allowHtmlResponse ? 1 : 0, init.credentials ?? "", init.cache ?? "", entries]);
 }
 
+function withQuery(path: string, query?: Record<string, string>): string {
+  const q = new URLSearchParams(query);
+  return q.size ? `${path}${path.includes("?") ? "&" : "?"}${q}` : path;
+}
+
 /** `tokenOwner`: explicit credentials opt into 401 recovery only while both the token and credential generation are current.
  *  `isAuthContextCurrent`: an optional additional lifetime fence for a request scoped to a view or manager.
+ *  `skipManagerSelection`: omit the browser's implicit manager for an explicitly verified legacy request.
  *  `timeout`: ms before a read gives up with HubTimeoutError (default READ_TIMEOUT_MS for GET, none otherwise; 0: none).
  *  `dedupe`: coalesce identical in-flight GET requests (default true; pass false for reads that must bypass an older in-flight GET). */
 export function api<T>(path: string, init: ApiOptions & { timeout?: number } = {}): Promise<T> {
@@ -223,15 +236,16 @@ export function apiBlob(path: string, init: ApiOptions & { timeout?: number } = 
 }
 
 async function call<T>(path: string, init: ApiOptions & { timeout?: number }, binary: boolean): Promise<T> {
-  const { timeout, dedupe, ...rest } = init;
+  const { timeout, dedupe, query, ...rest } = init;
+  const requestPath = withQuery(path, query);
   const read = (init.method ?? "GET").toUpperCase() === "GET";
   if (!read) inFlightGets.clear();
   const limit = timeout ?? (read ? READ_TIMEOUT_MS : 0);
   const canDedupe = !binary && read && dedupe !== false && init.body === undefined && init.json === undefined && !init.isAuthContextCurrent;
-  if (canDedupe) return callSharedGet<T>(path, rest, limit);
+  if (canDedupe) return callSharedGet<T>(requestPath, rest, limit);
   if (!limit) {
     try {
-      return await request<T>(path, rest, binary);
+      return await request<T>(requestPath, rest, binary);
     } finally {
       if (!read) inFlightGets.clear();
     }
@@ -250,7 +264,7 @@ async function call<T>(path: string, init: ApiOptions & { timeout?: number }, bi
   try {
     for (let tries = 0; ; tries++) {
       try {
-        return await request<T>(path, { ...rest, signal: controller.signal }, binary);
+        return await request<T>(requestPath, { ...rest, signal: controller.signal }, binary);
       } catch (e) {
         // asking again is safe for a read: a gap gets a couple more tries, all inside the read's own time limit
         if (!read || tries >= readRetryMs().length || !isTransient(e)) throw e;
@@ -342,7 +356,7 @@ function pause(ms: number, signal: AbortSignal): Promise<void> {
 }
 
 async function runSharedGet(key: string, entry: InFlightGet, path: string, init: ApiOptions, owner: string | undefined, headers: Headers): Promise<SharedGetResult> {
-  const { onResponse: _onResponse, isAuthContextCurrent: _fence, readBlob: _readBlob, allowHtmlResponse, dedupe: _dedupe, ...fetchOptions } = init;
+  const { onResponse: _onResponse, isAuthContextCurrent: _fence, readBlob: _readBlob, allowHtmlResponse, dedupe: _dedupe, skipManagerSelection: _skipManagerSelection, ...fetchOptions } = init;
   const method = init.method ?? "GET";
   try {
     for (let tries = 0; ; tries++) {
@@ -353,7 +367,7 @@ async function runSharedGet(key: string, entry: InFlightGet, path: string, init:
           res = await entry.fetcher.call(globalThis, `${BASE}/api/v1${path}`, { redirect: "manual", ...fetchOptions, headers });
         } catch (e) {
           if (!isAbort(e)) requestCrumb(method, path, 0);
-          throw e;
+          throw unreachable(e);
         }
         const notModified = res.status === 304 && headers.has("If-None-Match");
         if (!notModified && !allowHtmlResponse && intercepted(res)) {
@@ -363,7 +377,7 @@ async function runSharedGet(key: string, entry: InFlightGet, path: string, init:
           }
           throw new ApiError(res.status || 401, t("lib-api.hub_no_response"), {}, false);
         }
-        const text = await res.text();
+        const text = await bodyText(res);
         let data: Record<string, unknown> = {};
         let isJson = false;
         try {
@@ -393,7 +407,7 @@ async function runSharedGet(key: string, entry: InFlightGet, path: string, init:
 }
 
 async function request<T>(path: string, init: ApiOptions, binary = false): Promise<T> {
-  const { onResponse, isAuthContextCurrent, readBlob, allowHtmlResponse, dedupe: _dedupe, ...fetchOptions } = init;
+  const { onResponse, isAuthContextCurrent, readBlob, allowHtmlResponse, dedupe: _dedupe, skipManagerSelection: _skipManagerSelection, ...fetchOptions } = init;
   const owner = init.token === undefined ? credentialOwner() : init.tokenOwner;
   const headers = buildHeaders(path, init);
   let body = init.body;
@@ -410,7 +424,7 @@ async function request<T>(path: string, init: ApiOptions, binary = false): Promi
   } catch (e) {
     // a breadcrumb for an error report: the method, the path's pattern (no ids, no query) and that it did not get there
     if (!isAbort(e)) requestCrumb(method, path, 0);
-    throw e;
+    throw unreachable(e);
   }
   // A 304 answers a request that sent a validator (If-None-Match): the caller keeps what it has. It is neither the
   // sign-in layer's redirect nor an error.
@@ -428,9 +442,9 @@ async function request<T>(path: string, init: ApiOptions, binary = false): Promi
   }
   if (binary && res.ok) {
     onResponse?.(res.headers, res.status);
-    return (await (readBlob ? readBlob(res, init.signal) : res.blob())) as T;
+    return (await (readBlob ? readBlob(res, init.signal) : res.blob().catch((e: unknown) => { throw isAbort(e) ? e : unreachable(e); }))) as T;
   }
-  const text = await res.text();
+  const text = await bodyText(res);
   let data: Record<string, unknown> = {};
   let isJson = false;
   try {
@@ -500,7 +514,7 @@ export function isAbort(e: unknown): e is DOMException {
 
 /** Whether the request may not have reached a running hub: fetch failed, or something in front of it answered 502/503/504. */
 export function isTransient(e: unknown): boolean {
-  if (e instanceof TypeError) return true; // fetch: the connection failed (an abort is a DOMException)
+  if (isNetworkFailure(e)) return true; // fetch: the connection failed (an abort is a DOMException); a page bug is no gap
   // the hub's own errors carry a code or say what was delivered (a machine offline, a node timing out): those are
   // answers, not gaps
   return e instanceof ApiError && [502, 503, 504].includes(e.status) && (!e.isJson || (!e.code && e.body.delivered === undefined));
@@ -525,8 +539,36 @@ function businessFailureText(e: ApiError): string | undefined {
   return undefined;
 }
 
+export { HubUnreachableError, isNetworkFailure } from "./network-failure";
+
+/** fetch's own rejection as HubUnreachableError (an abort stays an AbortError): only a request that never got its answer
+ *  may later read "Can't reach the hub" (errorText). */
+function unreachable(e: unknown): unknown {
+  return e instanceof TypeError && !(e instanceof HubUnreachableError) ? new HubUnreachableError(e) : e;
+}
+
+/** The answer's body, a connection that drops partway through it counting as never reached (the hub logged its 200). */
+async function bodyText(res: Response): Promise<string> {
+  try {
+    return await res.text();
+  } catch (e) {
+    throw isAbort(e) ? e : unreachable(e);
+  }
+}
+
+/** The hub itself answered with a sentence for the reader: a to-do write's refusal (it says what reached the Agent,
+ *  `delivered`) with its own error and a business code. Other coded 5xx bodies keep the generic line. */
+function hubWorded(e: ApiError): boolean {
+  return e.isJson && typeof e.body.error === "string" && e.body.error.trim() !== "" && !!e.code && e.code !== "internal"
+    && typeof e.body.delivered === "string";
+}
+
 export function errorText(e: unknown): string {
   if (e instanceof ApiError) {
+    // Prefer the hub's localized, computer-named explanation when provided (5xx computer calls & mode refusals),
+    // keeping HTTP status and X-Request-Id as secondary detail on 5xx.
+    const um = typeof e.body.user_message === "string" ? e.body.user_message.trim() : "";
+    if (um) return e.status >= 500 && e.status < 600 ? `${um} (HTTP ${e.status}${e.requestId ? `, ${e.requestId}` : ""})` : um;
     const business = businessFailureText(e);
     if (business) return business;
     // Keep both the status and the original reason for diagnostics and existing error-specific explanations.
@@ -536,10 +578,17 @@ export function errorText(e: unknown): string {
     if (e.status === 404 || e.code === "not_found" || /^not[ _]found$/i.test(e.message.trim())) {
       return t("lib-api.not_found", { detail });
     }
-    if (e.status === 502 || e.status === 503 || e.status === 504) return t("lib-api.hub_unavailable", { detail });
+    // The hub's own answer says why in the reader's language (an accept its Agent did not take, #17431): that, not
+    // "the service couldn't complete this request". The generic line is for what stands in front of the hub (an empty
+    // or non-JSON gateway page) and for an internal error, whose words are not for the reader.
+    if (e.status === 502 || e.status === 503 || e.status === 504) {
+      return hubWorded(e) ? e.message : t("lib-api.hub_unavailable", { detail });
+    }
     if (e.status >= 500 && e.status < 600) return t("lib-api.server_error", { detail });
     return e.message;
   }
-  if (e instanceof TypeError) return t("lib-api.cant_reach_hub");
+  if (isNetworkFailure(e)) return t("lib-api.cant_reach_hub");
+  // a TypeError from this page's own code (a row it did not expect) is not a network gap: say what broke
+  if (isProgramError(e)) return t("lib-api.page_error", { detail: e.message });
   return e instanceof Error ? e.message : String(e);
 }

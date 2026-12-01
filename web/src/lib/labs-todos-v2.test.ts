@@ -5,6 +5,8 @@ import { parseDocument } from "./configuration/contract";
 import {
   DEFAULT_TODOS_V2_ATTENTION_PREFS,
   getTodosV2State,
+  isValidTodosV2QuietHours,
+  parseTodosV2QuietHours,
   resetTodosV2StateForTest,
   resolveTodosV2AttentionPrefs,
   saveTodosV2AttentionPrefs,
@@ -55,6 +57,25 @@ it("binds the Labs read, save and reset to the manager whose form was opened", a
   }));
 });
 
+it("carries the server settings revision through the Labs form and the selected assistant", async () => {
+  const manager = "example";
+  chooseManager(manager);
+  const source = todosV2LabsSource(manager);
+  const request = vi.mocked(api);
+  request.mockResolvedValueOnce({ manager, todos_v2: false, settings_revision: "standard" });
+  const { doc } = parseDocument(await source.read());
+  expect(doc.revision).toBe("standard");
+
+  request.mockResolvedValueOnce({ manager, todos_v2: true, settings_revision: "slim" });
+  const { doc: saved } = parseDocument(await source.update({ ...doc, changes: { todos_v2: true } }));
+  expect(saved.revision).toBe("slim");
+  expect(request).toHaveBeenLastCalledWith("/assistant", expect.objectContaining({
+    json: { todos_v2: true, expected_todos_v2: false },
+  }));
+  expect(patchAssistant).toHaveBeenCalledWith(expect.objectContaining({ todos_v2: true, settings_revision: "slim" }));
+  expect(refreshTodos).toHaveBeenCalledWith({ invalidate: true });
+});
+
 it("leaves older managers read-only, reports unconfirmed saves, and surfaces 409 conflicts", async () => {
   const source = todosV2LabsSource("example");
   vi.mocked(api).mockResolvedValueOnce({ manager: "example" });
@@ -78,18 +99,45 @@ it("resolves attention preferences with older-hub defaults and preserves explici
     todos_v2_pending_review_sla_hours: 24,
     todos_v2_can_wait_sla_hours: 48,
     todos_v2_fold_children: true,
+    todos_v2_quiet_hours: "",
+    todos_v2_digest_window_minutes: 0,
   });
   expect(resolveTodosV2AttentionPrefs({
     todos_v2_auto_seen: "off",
     todos_v2_pending_review_sla_hours: 0,
     todos_v2_can_wait_sla_hours: 0,
     todos_v2_fold_children: false,
+    todos_v2_quiet_hours: "22:00-08:00",
+    todos_v2_digest_window_minutes: 60,
   })).toEqual({
     todos_v2_auto_seen: "off",
     todos_v2_pending_review_sla_hours: 0,
     todos_v2_can_wait_sla_hours: 0,
     todos_v2_fold_children: false,
+    todos_v2_quiet_hours: "22:00-08:00",
+    todos_v2_digest_window_minutes: 60,
   });
+  // Invalid quiet hours or unsupported digest window fall back to defaults.
+  expect(resolveTodosV2AttentionPrefs({
+    todos_v2_quiet_hours: "22:00-22:00",
+    todos_v2_digest_window_minutes: 45 as unknown as 30,
+  })).toMatchObject({
+    todos_v2_quiet_hours: "",
+    todos_v2_digest_window_minutes: 0,
+  });
+});
+
+it("validates and parses strict 24-hour quiet hours ranges", () => {
+  expect(isValidTodosV2QuietHours("")).toBe(true);
+  expect(isValidTodosV2QuietHours("22:00-08:00")).toBe(true);
+  expect(isValidTodosV2QuietHours("00:00-23:59")).toBe(true);
+  expect(isValidTodosV2QuietHours("22:00-22:00")).toBe(false);
+  expect(isValidTodosV2QuietHours("24:00-08:00")).toBe(false);
+  expect(isValidTodosV2QuietHours("9:00-17:00")).toBe(false);
+  expect(isValidTodosV2QuietHours("invalid")).toBe(false);
+  expect(parseTodosV2QuietHours("22:00-08:00")).toEqual({ start: "22:00", end: "08:00" });
+  expect(parseTodosV2QuietHours("")).toBeNull();
+  expect(parseTodosV2QuietHours("22:00-22:00")).toBeNull();
 });
 
 it("saves attention preferences without expected_todos_v2, updates store, and refreshes to-dos", async () => {
@@ -115,6 +163,8 @@ it("saves attention preferences without expected_todos_v2, updates store, and re
     todos_v2_pending_review_sla_hours: 12,
     todos_v2_can_wait_sla_hours: 72,
     todos_v2_fold_children: false,
+    todos_v2_quiet_hours: "",
+    todos_v2_digest_window_minutes: 0,
   });
   expect(getTodosV2State(manager)).toEqual({ enabled: true, prefs: saved });
   expect(patchAssistant).toHaveBeenCalledWith(saved);

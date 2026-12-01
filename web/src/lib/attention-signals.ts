@@ -3,9 +3,9 @@
 // continuity immediately, while loading the heavy background notification, desktop presence, Web Push, and Service
 // Worker reply runtime asynchronously (lib/attention-signals-runtime.ts). `<AttentionSignals>` is what App renders.
 import { useEffect, useRef } from "react";
-import { attentionSoundEnabled, badgeText, onAttentionSoundChange, tabTitle } from "./attention";
+import { attentionSoundEnabled, badgeText, cardArrivalKey, onAttentionSoundChange, tabTitle } from "./attention";
 import { homeKey } from "./folded-rows";
-import { stateOf } from "./format";
+import { activityOf, stateOf } from "./format";
 import { agentKey } from "./pins";
 import { useAgentSessions, useCounts } from "./sessions";
 import { onHello, onHubEvent, sayHello, setHelloExtras, useStore } from "./store";
@@ -240,7 +240,7 @@ function recordColdSnapshot(buf: ColdBuffer | null, snap: AttentionSnapshot, now
       firstPushGrading: snap.pushGrading,
       baselineSessions,
       baselineInteractions: [...snap.interactions],
-      baselineInteractionIds: new Set(snap.interactions.map((ix) => ix.id)),
+      baselineInteractionIds: new Set(snap.interactions.map(cardArrivalKey)),
       latest: snap,
     };
   }
@@ -251,21 +251,22 @@ function recordColdSnapshot(buf: ColdBuffer | null, snap: AttentionSnapshot, now
     if (s.hidden_by_directory) continue;
     const k = agentKey(s);
     liveKeys.add(k);
-    const st = stateOf(s);
+    const st = activityOf(s);
     const prev = buf.baselineSessions.get(k);
     if (!prev) {
       buf.baselineSessions.set(k, stampWorking(s, now));
       // A brand-new session first appearing already waiting should not treat its initial cards as newly added cards.
       if (st === "needs_you") {
         for (const ix of snap.interactions) {
-          if (ix.session_id !== "" && homeKey(ix) === k && !buf.baselineInteractionIds.has(ix.id)) {
-            buf.baselineInteractionIds.add(ix.id);
+          const arrivalKey = cardArrivalKey(ix);
+          if (ix.session_id !== "" && homeKey(ix) === k && !buf.baselineInteractionIds.has(arrivalKey)) {
+            buf.baselineInteractionIds.add(arrivalKey);
             buf.baselineInteractions.push(ix);
           }
         }
       }
     } else {
-      const prevSt = stateOf(prev);
+      const prevSt = activityOf(prev);
       // Preserve intermediate working/non-waiting baselines so idle -> working -> unread and
       // needs_you -> working -> needs_you transitions survive arbitrary snapshot churn before runtime loads.
       if (st === "working" && prevSt !== "working") {
@@ -285,6 +286,15 @@ function recordColdSnapshot(buf: ColdBuffer | null, snap: AttentionSnapshot, now
 
 // ── the hook ─────────────────────────────────────────────
 
+/** Remove the signed-in page's native badge before it leaves. */
+export function clearDesktopBadge(): void {
+  try {
+    window.personaDesktop?.setBadge?.(0);
+  } catch {
+    // A closing desktop bridge must not interrupt sign-out.
+  }
+}
+
 /**
  * The tab title (`label` is the page's label, as App works it out), the favicon badge, the sounds and the system
  * notifications. `pane` is the agent conversation on the page, if any: it is not announced while the window is focused.
@@ -300,6 +310,8 @@ export function useAttentionSignals(label: string, pane: { mid: string; sid: str
     setFaviconBadge(needs);
     window.personaDesktop?.setBadge(needs);
   }, [needs]);
+  // A revoked credential unmounts the signed-in shell without navigating.
+  useEffect(() => clearDesktopBadge, []);
 
   // Arm gesture-driven AudioContext unlock synchronously so a first-paint click or key is never missed.
   useEffect(armAudio, []);
