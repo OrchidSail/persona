@@ -2,16 +2,14 @@ package persona.core.hub
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.JsonNull
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.buildJsonObject
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
-import persona.core.contracts.JsonCodec
 import persona.core.contracts.api.NavigationFetchResult
 import persona.core.contracts.api.NavigationPreferencesApi
 import persona.core.contracts.api.NavigationSaveResult
+import persona.core.contracts.api.NavigationWire
 import persona.core.contracts.api.RequestManager
+import persona.core.contracts.api.SidebarPrefs
 
 /**
  * Hub HTTP transport for `GET`/`PUT /api/v1/navigation` (default manager, docs/protocol/protocol.md "Navigation").
@@ -30,7 +28,7 @@ class HttpNavigationApi(
                 if (!isCurrent()) throw CancellationException("Pairing changed")
                 response.body?.string().orEmpty()
             }
-            NavigationFetchResult.Loaded(extractPages(raw))
+            NavigationFetchResult.Loaded(NavigationWire.decodePagesResponse(raw))
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: HubFailure) {
@@ -39,15 +37,15 @@ class HttpNavigationApi(
         }
     }
 
-    override suspend fun putSidebarPages(pages: JsonObject): NavigationSaveResult = withContext(RequestManager("")) {
+    override suspend fun putSidebarPages(pages: SidebarPrefs): NavigationSaveResult = withContext(RequestManager("")) {
         if (!isCurrent()) throw CancellationException("Pairing changed")
-        val payload = buildJsonObject { put("pages", pages) }.toString()
+        val payload = NavigationWire.encodePagesUpdate(pages)
         try {
             val raw = connection.request(PATH, "PUT", payload.toRequestBody(JsonMediaType)).use { response ->
                 if (!isCurrent()) throw CancellationException("Pairing changed")
                 response.body?.string().orEmpty()
             }
-            NavigationSaveResult.Saved(extractPages(raw) ?: pages)
+            NavigationSaveResult.Saved(NavigationWire.decodePagesResponse(raw) ?: pages)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: HubFailure) {
@@ -58,12 +56,6 @@ class HttpNavigationApi(
             }
         }
     }
-
-    private fun extractPages(raw: String) =
-        if (raw.isBlank()) null
-        else runCatching {
-            (JsonCodec.parseToJsonElement(raw) as? JsonObject)?.get("pages")?.takeUnless { it is JsonNull }
-        }.getOrNull()
 
     private companion object {
         const val PATH = "/api/v1/navigation"

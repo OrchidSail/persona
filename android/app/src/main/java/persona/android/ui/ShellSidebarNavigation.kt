@@ -6,8 +6,8 @@ import androidx.compose.ui.res.stringResource
 import persona.core.contracts.api.SidebarPageGroup
 import persona.core.designsystem.NavItem
 import persona.core.designsystem.icons.PersonaIcons
+import persona.core.contracts.api.canonicalSidebarPageKey
 import persona.core.domain.navigation.SIDEBAR_LOCKED_PAGE
-import persona.core.domain.navigation.canonicalSidebarPageKey
 import persona.feature.settings.ExtensionSlots
 import persona.feature.settings.SettingsServices
 import persona.feature.settings.SidebarOrganizerPage

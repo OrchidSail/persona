@@ -21,23 +21,19 @@ import persona.core.contracts.api.NavigationSyncStatus
 import persona.core.contracts.api.SidebarNavigationState
 import persona.core.contracts.api.SidebarNavigationStore
 import persona.core.contracts.api.SidebarPrefs
-import persona.core.domain.navigation.encodeSidebarPrefs
-import persona.core.domain.navigation.parseSidebarPrefs
-import persona.core.domain.navigation.readSidebarPrefs
-import persona.core.domain.navigation.sidebarPrefsChosen
-import persona.core.domain.navigation.sidebarPrefsToJson
 import java.util.concurrent.atomic.AtomicLong
 
 @Serializable
 private data class CachedSidebarNavigation(
-    val prefsJson: String = "",
+    val prefs: SidebarPrefs = SidebarPrefs.Empty,
     val pendingUpload: Boolean = false,
 )
 
 /**
  * Hub-backed and locally cached sidebar navigation preferences (`GET`/`PUT /api/v1/navigation` + live `navigation`
  * WebSocket events). Restores cached preferences immediately for offline/cold-start rendering, degrades gracefully on
- * older hubs (404/405 -> local-only) and read-only devices (403 -> clear read-only notice, hub state preserved).
+ * older hubs (404/405 -> local-only) and read-only devices (403 -> clear read-only notice; reverts to hub state when
+ * an authoritative hub record exists, or preserves local cached prefs when the hub has no record yet).
  */
 class SidebarNavigationRepository(
     private val api: NavigationPreferencesApi?,
@@ -56,16 +52,14 @@ class SidebarNavigationRepository(
 
     private val lock = Mutex()
     private val editSeq = AtomicLong(0L)
-    private var lastAuthoritative: SidebarPrefs = initialPrefs
+    private var authoritativeRemote: SidebarPrefs? = null
     private var pendingUpload: Boolean = false
 
     private val restored = scope.async {
         val cached = snapshots.restore<CachedSidebarNavigation>(SNAPSHOT_KEY) ?: return@async
-        val prefs = parseSidebarPrefs(cached.prefsJson)
-        lastAuthoritative = prefs
         pendingUpload = cached.pendingUpload
         if (editSeq.get() == 0L) {
-            mutableState.update { it.copy(prefs = prefs) }
+            mutableState.update { it.copy(prefs = cached.prefs) }
         }
     }
 
@@ -104,6 +98,7 @@ class SidebarNavigationRepository(
         }
         when (fetched) {
             NavigationFetchResult.Unsupported -> {
+                authoritativeRemote = null
                 pendingUpload = false
                 saveCache(mutableState.value.prefs, pending = false)
                 mutableState.update { it.copy(syncStatus = NavigationSyncStatus.LocalOnly, errorMessage = null) }
@@ -111,24 +106,22 @@ class SidebarNavigationRepository(
             is NavigationFetchResult.Loaded -> {
                 if (editSeq.get() != seqAtStart) return@withLock
                 val remotePages = fetched.pages
+                authoritativeRemote = remotePages
                 if (pendingUpload) {
                     pushLocked(remoteApi, mutableState.value.prefs, seqAtStart)
                 } else if (remotePages != null) {
-                    val remotePrefs = readSidebarPrefs(remotePages)
-                    lastAuthoritative = remotePrefs
                     if (editSeq.get() != seqAtStart) return@withLock
                     pendingUpload = false
-                    saveCache(remotePrefs, pending = false)
+                    saveCache(remotePages, pending = false)
                     if (editSeq.get() != seqAtStart) return@withLock
                     mutableState.update {
-                        it.copy(prefs = remotePrefs, syncStatus = NavigationSyncStatus.Synced, errorMessage = null)
+                        it.copy(prefs = remotePages, syncStatus = NavigationSyncStatus.Synced, errorMessage = null)
                     }
-                } else if (sidebarPrefsChosen(mutableState.value.prefs)) {
+                } else if (mutableState.value.prefs.isChosen) {
                     // Hand over local preferences once when the hub has no stored record yet (matching Web).
-                    lastAuthoritative = SidebarPrefs.Empty
+                    // authoritativeRemote stays null so a 403 ReadOnly keeps the device's cached prefs intact.
                     pushLocked(remoteApi, mutableState.value.prefs, seqAtStart)
                 } else {
-                    lastAuthoritative = SidebarPrefs.Empty
                     mutableState.update {
                         it.copy(syncStatus = NavigationSyncStatus.Synced, errorMessage = null)
                     }
@@ -144,7 +137,7 @@ class SidebarNavigationRepository(
             restored.await()
             val remoteApi = api
             if (remoteApi == null) {
-                lastAuthoritative = prefs
+                authoritativeRemote = null
                 pendingUpload = false
                 saveCache(prefs, pending = false)
                 mutableState.update {
@@ -170,14 +163,21 @@ class SidebarNavigationRepository(
         mutableState.update { it.copy(errorMessage = null) }
     }
 
-    private suspend fun adoptPush(pages: kotlinx.serialization.json.JsonElement) = lock.withLock {
+    private suspend fun adoptPush(remotePrefs: SidebarPrefs) = lock.withLock {
         restored.await()
         if (pendingUpload || mutableState.value.saving) return@withLock
-        val remotePrefs = readSidebarPrefs(pages)
-        lastAuthoritative = remotePrefs
+        authoritativeRemote = remotePrefs
         saveCache(remotePrefs, pending = false)
         mutableState.update {
-            it.copy(prefs = remotePrefs, syncStatus = NavigationSyncStatus.Synced, errorMessage = null)
+            it.copy(
+                prefs = remotePrefs,
+                syncStatus = if (it.syncStatus == NavigationSyncStatus.ReadOnly) {
+                    NavigationSyncStatus.ReadOnly
+                } else {
+                    NavigationSyncStatus.Synced
+                },
+                errorMessage = null,
+            )
         }
     }
 
@@ -188,7 +188,7 @@ class SidebarNavigationRepository(
     ): Boolean {
         saveCache(prefs, pending = true)
         val result = try {
-            remoteApi.putSidebarPages(sidebarPrefsToJson(prefs))
+            remoteApi.putSidebarPages(prefs)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
@@ -206,8 +206,8 @@ class SidebarNavigationRepository(
         }
         return when (result) {
             is NavigationSaveResult.Saved -> {
-                val settled = result.pages?.let(::readSidebarPrefs) ?: prefs
-                lastAuthoritative = settled
+                val settled = result.pages ?: prefs
+                authoritativeRemote = settled
                 pendingUpload = false
                 saveCache(settled, pending = false)
                 mutableState.update {
@@ -221,7 +221,7 @@ class SidebarNavigationRepository(
                 true
             }
             NavigationSaveResult.Unsupported -> {
-                lastAuthoritative = prefs
+                authoritativeRemote = null
                 pendingUpload = false
                 saveCache(prefs, pending = false)
                 mutableState.update {
@@ -236,15 +236,27 @@ class SidebarNavigationRepository(
             }
             NavigationSaveResult.ReadOnly -> {
                 pendingUpload = false
-                val reverted = lastAuthoritative
-                saveCache(reverted, pending = false)
-                mutableState.update {
-                    it.copy(
-                        prefs = reverted,
-                        syncStatus = NavigationSyncStatus.ReadOnly,
-                        saving = false,
-                        errorMessage = null,
-                    )
+                val authoritative = authoritativeRemote
+                if (authoritative != null) {
+                    saveCache(authoritative, pending = false)
+                    mutableState.update {
+                        it.copy(
+                            prefs = authoritative,
+                            syncStatus = NavigationSyncStatus.ReadOnly,
+                            saving = false,
+                            errorMessage = null,
+                        )
+                    }
+                } else {
+                    saveCache(prefs, pending = false)
+                    mutableState.update {
+                        it.copy(
+                            prefs = if (editSeq.get() == seq) prefs else it.prefs,
+                            syncStatus = NavigationSyncStatus.ReadOnly,
+                            saving = editSeq.get() != seq,
+                            errorMessage = null,
+                        )
+                    }
                 }
                 false
             }
@@ -252,8 +264,7 @@ class SidebarNavigationRepository(
     }
 
     private suspend fun saveCache(prefs: SidebarPrefs, pending: Boolean) {
-        val encoded = if (sidebarPrefsChosen(prefs)) encodeSidebarPrefs(prefs) else ""
-        snapshots.save(SNAPSHOT_KEY, CachedSidebarNavigation(prefsJson = encoded, pendingUpload = pending))
+        snapshots.save(SNAPSHOT_KEY, CachedSidebarNavigation(prefs = prefs, pendingUpload = pending))
     }
 
     private companion object {

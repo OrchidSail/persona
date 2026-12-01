@@ -27,7 +27,6 @@ import persona.core.contracts.api.NavigationSaveResult
 import persona.core.contracts.api.NavigationSyncStatus
 import persona.core.contracts.api.SidebarPageGroup
 import persona.core.contracts.api.SidebarPrefs
-import persona.core.domain.navigation.sidebarPrefsToJson
 import java.io.IOException
 
 class SidebarNavigationRepositoryTest {
@@ -42,15 +41,15 @@ class SidebarNavigationRepositoryTest {
 
     private class FakeNavigationApi(
         var fetch: suspend () -> NavigationFetchResult = { NavigationFetchResult.Loaded(null) },
-        var save: suspend (JsonObject) -> NavigationSaveResult = { NavigationSaveResult.Saved(it) },
+        var save: suspend (SidebarPrefs) -> NavigationSaveResult = { NavigationSaveResult.Saved(it) },
     ) : NavigationPreferencesApi {
-        val puts = mutableListOf<JsonObject>()
+        val puts = mutableListOf<SidebarPrefs>()
         var reads = 0
         override suspend fun readNavigation(): NavigationFetchResult {
             reads++
             return fetch()
         }
-        override suspend fun putSidebarPages(pages: JsonObject): NavigationSaveResult {
+        override suspend fun putSidebarPages(pages: SidebarPrefs): NavigationSaveResult {
             puts += pages
             return save(pages)
         }
@@ -86,7 +85,7 @@ class SidebarNavigationRepositoryTest {
             assign = mapOf("inbox" to "u:work"),
         )
         val conn2 = FakeConnection()
-        val api2 = FakeNavigationApi(fetch = { NavigationFetchResult.Loaded(sidebarPrefsToJson(remote)) })
+        val api2 = FakeNavigationApi(fetch = { NavigationFetchResult.Loaded(remote) })
         val repo2 = SidebarNavigationRepository(api2, conn2, scope, disk)
         repo2.refresh()
         assertEquals(remote, repo2.state.value.prefs)
@@ -96,7 +95,7 @@ class SidebarNavigationRepositoryTest {
         withTimeout(5000) { conn2.events.subscriptionCount.first { it > 0 } }
         val pushed = SidebarPrefs(hidden = listOf("health"))
         val readsBeforePush = api2.reads
-        conn2.events.emit(NavigationEvent(pages = sidebarPrefsToJson(pushed)))
+        conn2.events.emit(NavigationEvent(pages = pushed))
         withTimeout(5000) { repo2.state.first { it.prefs == pushed } }
         assertEquals(pushed, repo2.state.value.prefs)
         assertEquals(readsBeforePush, api2.reads)
@@ -113,16 +112,62 @@ class SidebarNavigationRepositoryTest {
         val syncedRepo = SidebarNavigationRepository(api, conn, scope, disk)
         syncedRepo.refresh()
         assertTrue(api.puts.isNotEmpty())
+        assertEquals(local, api.puts.first())
         assertEquals(local, syncedRepo.state.value.prefs)
         assertEquals(NavigationSyncStatus.Synced, syncedRepo.state.value.syncStatus)
     }
 
-    @Test fun readOnly403RevertsOptimisticEditAndReportsReadOnly() = withScope { scope ->
+    @Test fun readOnly403HandoverPreservesCachedLocalPrefsInMemoryAndOnDisk() = withScope { scope ->
+        val disk = ListSnapshotStore(temporary.newFolder())
+        val cachedLocal = SidebarPrefs(
+            order = listOf("todos", "inbox"),
+            hidden = listOf("routines"),
+            groups = listOf(SidebarPageGroup("u:daily", "Daily"), SidebarPageGroup("")),
+            assign = mapOf("todos" to "u:daily"),
+        )
+
+        // 1. Older hub without /api/v1/navigation: device caches chosen arrangement locally.
+        val oldHubApi = FakeNavigationApi(
+            fetch = { NavigationFetchResult.Unsupported },
+            save = { NavigationSaveResult.Unsupported },
+        )
+        val oldRepo = SidebarNavigationRepository(oldHubApi, FakeConnection(), scope, disk)
+        oldRepo.refresh()
+        assertTrue(oldRepo.update(cachedLocal))
+        assertEquals(NavigationSyncStatus.LocalOnly, oldRepo.state.value.syncStatus)
+
+        // 2. Hub upgrades with no stored record yet (remotePages == null), while this device is read-only (403).
+        val upgradedConn = FakeConnection()
+        val upgradedApi = FakeNavigationApi(
+            fetch = { NavigationFetchResult.Loaded(null) },
+            save = { NavigationSaveResult.ReadOnly },
+        )
+        val upgradedRepo = SidebarNavigationRepository(upgradedApi, upgradedConn, scope, disk)
+        upgradedRepo.refresh()
+        assertTrue(upgradedApi.puts.isNotEmpty())
+        assertEquals(cachedLocal, upgradedRepo.state.value.prefs)
+        assertEquals(NavigationSyncStatus.ReadOnly, upgradedRepo.state.value.syncStatus)
+
+        // 3. Cold restart from disk must still restore cachedLocal (disk was not overwritten with Empty).
+        val coldRestartRepo = SidebarNavigationRepository(null, null, scope, disk)
+        coldRestartRepo.refresh()
+        assertEquals(cachedLocal, coldRestartRepo.state.value.prefs)
+
+        // 4. Once a full-access device writes to the hub, a live navigation push updates this read-only device.
+        withTimeout(5000) { upgradedConn.events.subscriptionCount.first { it > 0 } }
+        val remoteWritten = SidebarPrefs(hidden = listOf("kb"))
+        upgradedConn.events.emit(NavigationEvent(pages = remoteWritten))
+        withTimeout(5000) { upgradedRepo.state.first { it.prefs == remoteWritten } }
+        assertEquals(remoteWritten, upgradedRepo.state.value.prefs)
+        assertEquals(NavigationSyncStatus.ReadOnly, upgradedRepo.state.value.syncStatus)
+    }
+
+    @Test fun readOnly403RevertsOptimisticEditWhenHubHasAuthoritativeRecord() = withScope { scope ->
         val disk = ListSnapshotStore(temporary.newFolder())
         val authoritative = SidebarPrefs(hidden = listOf("routines"))
         val conn = FakeConnection()
         val api = FakeNavigationApi(
-            fetch = { NavigationFetchResult.Loaded(sidebarPrefsToJson(authoritative)) },
+            fetch = { NavigationFetchResult.Loaded(authoritative) },
             save = { NavigationSaveResult.ReadOnly },
         )
         val repo = SidebarNavigationRepository(api, conn, scope, disk)
@@ -133,6 +178,34 @@ class SidebarNavigationRepositoryTest {
         assertFalse(ok)
         assertEquals(authoritative, repo.state.value.prefs)
         assertEquals(NavigationSyncStatus.ReadOnly, repo.state.value.syncStatus)
+
+        // Disk also reverted to the authoritative remote record.
+        val restarted = SidebarNavigationRepository(null, null, scope, disk)
+        restarted.refresh()
+        assertEquals(authoritative, restarted.state.value.prefs)
+    }
+
+    @Test fun pendingUploadRejectedWith403RevertsWhenHubHasAuthoritativeRecord() = withScope { scope ->
+        val disk = ListSnapshotStore(temporary.newFolder())
+        val offlineApi = FakeNavigationApi(
+            fetch = { throw IOException("offline") },
+            save = { throw IOException("offline") },
+        )
+        val offlineEdit = SidebarPrefs(hidden = listOf("kb"))
+        val repo1 = SidebarNavigationRepository(offlineApi, FakeConnection(), scope, disk)
+        assertFalse(repo1.update(offlineEdit))
+        assertEquals(NavigationSyncStatus.Error, repo1.state.value.syncStatus)
+
+        // After restart, hub holds an authoritative record and refuses this read-only device with 403.
+        val authoritative = SidebarPrefs(hidden = listOf("routines"))
+        val readOnlyApi = FakeNavigationApi(
+            fetch = { NavigationFetchResult.Loaded(authoritative) },
+            save = { NavigationSaveResult.ReadOnly },
+        )
+        val repo2 = SidebarNavigationRepository(readOnlyApi, FakeConnection(), scope, disk)
+        repo2.refresh()
+        assertEquals(authoritative, repo2.state.value.prefs)
+        assertEquals(NavigationSyncStatus.ReadOnly, repo2.state.value.syncStatus)
     }
 
     @Test fun failedWriteKeepsLocalEditAndRetriesOnReconnectHello() = withScope { scope ->
@@ -140,7 +213,7 @@ class SidebarNavigationRepositoryTest {
         val conn = FakeConnection()
         var failWrite = true
         val api = FakeNavigationApi(
-            fetch = { NavigationFetchResult.Loaded(sidebarPrefsToJson(SidebarPrefs.Empty)) },
+            fetch = { NavigationFetchResult.Loaded(SidebarPrefs.Empty) },
             save = { pages ->
                 if (failWrite) throw IOException("offline")
                 NavigationSaveResult.Saved(pages)

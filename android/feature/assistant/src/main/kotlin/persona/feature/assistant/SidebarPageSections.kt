@@ -22,8 +22,8 @@ import persona.core.designsystem.Status
 import persona.core.designsystem.Tokens
 import persona.core.designsystem.icons.PersonaIcons
 import persona.core.designsystem.icons.PhIcon
+import persona.core.contracts.api.canonicalSidebarPageKey
 import persona.core.domain.navigation.arrangeSidebarSections
-import persona.core.domain.navigation.canonicalSidebarPageKey
 
 internal data class SidebarPageEntry(
     val navKey: String,

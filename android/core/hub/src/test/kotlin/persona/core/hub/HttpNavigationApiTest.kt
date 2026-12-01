@@ -8,18 +8,16 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonArray
-import kotlinx.serialization.json.buildJsonObject
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Test
 import persona.core.contracts.Endpoint
 import persona.core.contracts.JsonCodec
@@ -27,8 +25,8 @@ import persona.core.contracts.api.ConnectionState
 import persona.core.contracts.api.NavigationFetchResult
 import persona.core.contracts.api.NavigationSaveResult
 import persona.core.contracts.api.RequestManager
+import persona.core.contracts.api.SidebarPrefs
 import java.net.InetAddress
-import okhttp3.mockwebserver.MockWebServer
 
 class HttpNavigationApiTest {
     private val loopback = InetAddress.getLoopbackAddress().hostAddress!!
@@ -64,9 +62,9 @@ class HttpNavigationApiTest {
         )
     }
 
-    @Test fun getAndPutRoundTripPagesOnlyAndIgnoreNonDefaultManagerPin() = runBlocking {
+    @Test fun getAndPutRoundTripTypedPagesOnlyAndIgnoreNonDefaultManagerPin() = runBlocking {
         val requests = Channel<RecordedRequest>(Channel.UNLIMITED)
-        var storedPagesJson = """{"order":["inbox","todos"],"shown":[],"hidden":["routines"]}"""
+        var storedPagesJson = """{"order":["inbox","todos"],"shown":[],"hidden":["routines"],"more":false}"""
         startHub(requests) { req ->
             if (req.method == "PUT") {
                 val body = JsonCodec.parseToJsonElement(req.body.clone().readUtf8()) as JsonObject
@@ -81,17 +79,19 @@ class HttpNavigationApiTest {
                 val api = HttpNavigationApi(conn)
                 // Even when invoked under another manager context, /api/v1/navigation targets the default manager.
                 val loaded = withContext(RequestManager("m-other")) { api.readNavigation() }
-                assertTrue(loaded is NavigationFetchResult.Loaded)
-                val pagesObj = (loaded as NavigationFetchResult.Loaded).pages as JsonObject
-                assertEquals(listOf("routines"), (pagesObj["hidden"] as JsonArray).map { (it as JsonPrimitive).content })
+                assertEquals(
+                    NavigationFetchResult.Loaded(
+                        SidebarPrefs(order = listOf("inbox", "todos"), hidden = listOf("routines")),
+                    ),
+                    loaded,
+                )
 
-                val nextPages = buildJsonObject {
-                    put("order", buildJsonArray { add(JsonPrimitive("todos")); add(JsonPrimitive("inbox")) })
-                    put("shown", buildJsonArray {})
-                    put("hidden", buildJsonArray { add(JsonPrimitive("kb")) })
-                }
+                val nextPages = SidebarPrefs(
+                    order = listOf("todos", "inbox"),
+                    hidden = listOf("kb"),
+                )
                 val saved = withContext(RequestManager("m-other")) { api.putSidebarPages(nextPages) }
-                assertTrue(saved is NavigationSaveResult.Saved)
+                assertEquals(NavigationSaveResult.Saved(nextPages), saved)
 
                 val getReq = withTimeout(5000) { requests.receive() }
                 val putReq = withTimeout(5000) { requests.receive() }
@@ -103,6 +103,9 @@ class HttpNavigationApiTest {
                 assertEquals(setOf("pages"), putBody.keys)
                 assertFalse("start" in putBody)
                 assertFalse("overview" in putBody)
+                val sentPages = putBody["pages"] as JsonObject
+                assertEquals(listOf("todos", "inbox"), (sentPages["order"] as JsonArray).map { (it as JsonPrimitive).content })
+                assertEquals(listOf("kb"), (sentPages["hidden"] as JsonArray).map { (it as JsonPrimitive).content })
             }
         }
     }
@@ -125,16 +128,11 @@ class HttpNavigationApiTest {
             connectionFor(server).use { conn ->
                 withTimeout(5000) { conn.currentHello.first { it != null } }
                 val api = HttpNavigationApi(conn)
-                val payload = buildJsonObject {
-                    put("order", buildJsonArray {})
-                    put("shown", buildJsonArray {})
-                    put("hidden", buildJsonArray {})
-                }
                 assertEquals(NavigationFetchResult.Unsupported, api.readNavigation())
-                assertEquals(NavigationSaveResult.Unsupported, api.putSidebarPages(payload))
+                assertEquals(NavigationSaveResult.Unsupported, api.putSidebarPages(SidebarPrefs.Empty))
                 status = 405
                 assertEquals(NavigationFetchResult.Unsupported, api.readNavigation())
-                assertEquals(NavigationSaveResult.Unsupported, api.putSidebarPages(payload))
+                assertEquals(NavigationSaveResult.Unsupported, api.putSidebarPages(SidebarPrefs.Empty))
             }
         }
     }
@@ -152,13 +150,11 @@ class HttpNavigationApiTest {
             connectionFor(server).use { conn ->
                 withTimeout(5000) { conn.currentHello.first { it != null } }
                 val api = HttpNavigationApi(conn)
-                assertTrue(api.readNavigation() is NavigationFetchResult.Loaded)
-                val payload = buildJsonObject {
-                    put("order", buildJsonArray {})
-                    put("shown", buildJsonArray {})
-                    put("hidden", buildJsonArray {})
-                }
-                assertEquals(NavigationSaveResult.ReadOnly, api.putSidebarPages(payload))
+                assertEquals(
+                    NavigationFetchResult.Loaded(SidebarPrefs(hidden = listOf("routines"))),
+                    api.readNavigation(),
+                )
+                assertEquals(NavigationSaveResult.ReadOnly, api.putSidebarPages(SidebarPrefs.Empty))
                 assertEquals(ConnectionState.Online, conn.state.value)
             }
         }

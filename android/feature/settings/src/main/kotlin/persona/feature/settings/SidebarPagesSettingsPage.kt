@@ -25,6 +25,8 @@ import kotlinx.coroutines.launch
 import persona.core.contracts.api.NavigationSyncStatus
 import persona.core.contracts.api.SidebarNavigationStore
 import persona.core.contracts.api.SidebarPageGroup
+import persona.core.contracts.api.SIDEBAR_GROUPS_MAX
+import persona.core.contracts.api.SIDEBAR_GROUP_TITLE_MAX
 import persona.core.contracts.api.SidebarPrefs
 import persona.core.designsystem.FeedbackAction
 import persona.core.designsystem.FeedbackNotice
@@ -52,14 +54,11 @@ import persona.core.designsystem.Tokens
 import persona.core.designsystem.icons.PersonaIcons
 import persona.core.designsystem.rememberToastState
 import persona.core.domain.navigation.SIDEBAR_EXTENSION_CAP
-import persona.core.domain.navigation.SIDEBAR_GROUPS_MAX
-import persona.core.domain.navigation.SIDEBAR_GROUP_TITLE_MAX
 import persona.core.domain.navigation.SIDEBAR_LOCKED_PAGE
 import persona.core.domain.navigation.arrangeSidebarSections
 import persona.core.domain.navigation.inSidebarList
 import persona.core.domain.navigation.orderedSidebarPages
 import persona.core.domain.navigation.sidebarPageGroups
-import persona.core.domain.navigation.sidebarPrefsChosen
 import persona.core.domain.navigation.withSidebarGroupAdded
 import persona.core.domain.navigation.withSidebarGroupMoved
 import persona.core.domain.navigation.withSidebarGroupRemoved
@@ -142,7 +141,7 @@ internal fun SidebarPagesSettingsPage(
             title = stringResource(R.string.settings_sidebar_pages_title),
             onBack = onBack,
             actions = {
-                if (sidebarPrefsChosen(prefs) && !readOnly) {
+                if (prefs.isChosen && !readOnly) {
                     JButton(
                         text = stringResource(R.string.settings_sidebar_pages_reset),
                         onClick = {

@@ -1,15 +1,12 @@
 package persona.core.domain.navigation
 
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonArray
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
-import persona.core.contracts.JsonCodec
+import persona.core.contracts.api.SIDEBAR_GROUPS_MAX
+import persona.core.contracts.api.SIDEBAR_GROUP_TITLE_MAX
 import persona.core.contracts.api.SidebarPageGroup
 import persona.core.contracts.api.SidebarPrefs
+import persona.core.contracts.api.clampSidebarTitleCodePoints
+import persona.core.contracts.api.isExtensionSidebarPage
+import persona.core.contracts.api.isValidSidebarGroupId
 import kotlin.random.Random
 
 /**
@@ -20,147 +17,6 @@ const val SIDEBAR_EXTENSION_CAP = 3
 
 /** The page that is never hidden or moved out of the default Pages group (`LOCKED` in Web). */
 const val SIDEBAR_LOCKED_PAGE = "settings"
-
-/** Server-enforced bounds (`server/internal/assistant/navigation.go`). */
-const val SIDEBAR_PAGES_MAX = 256
-const val SIDEBAR_GROUPS_MAX = 32
-const val SIDEBAR_GROUP_TITLE_MAX = 40
-
-private val SidebarPageKeyPattern =
-    Regex("""^(?:[a-z][a-z0-9-]{0,63}|p:[^/\u0000-\u0020\u007f]{1,128}/[^/\u0000-\u0020\u007f]{1,128})$""")
-private val SidebarGroupIdPattern =
-    Regex("""^(?:u:[a-z0-9]{1,16}|[a-z][a-z0-9-]{0,31})$""")
-
-/** Whether [key] identifies an extension `nav_page` (`p:<extension>/<page>`). */
-fun isExtensionSidebarPage(key: String): Boolean = key.startsWith("p:")
-
-/** Converts an Android sidebar item key (including `extension:<ext>/<id>`) to its `/api/v1/navigation` page key. */
-fun canonicalSidebarPageKey(key: String): String =
-    if (key.startsWith("extension:")) "p:" + key.removePrefix("extension:") else key
-
-fun isValidSidebarPageKey(key: String): Boolean = key.isNotEmpty() && SidebarPageKeyPattern.matches(key)
-
-fun isValidSidebarGroupId(id: String): Boolean = id.isEmpty() || SidebarGroupIdPattern.matches(id)
-
-/** Clamps [text] to at most [maxCodePoints] Unicode code points (matching Go `utf8.RuneCountInString`). */
-internal fun clampCodePoints(text: String, maxCodePoints: Int): String {
-    if (maxCodePoints <= 0 || text.isEmpty()) return ""
-    var codePoints = 0
-    var index = 0
-    while (index < text.length && codePoints < maxCodePoints) {
-        index += Character.charCount(text.codePointAt(index))
-        codePoints++
-    }
-    return if (index >= text.length) text else text.substring(0, index)
-}
-
-private fun JsonElement?.asNonEmptyStrings(): List<String> {
-    val array = this as? JsonArray ?: return emptyList()
-    return array.mapNotNull { item ->
-        (item as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotEmpty() }
-    }
-}
-
-/**
- * Decodes [element] as `SidebarPrefs`, tolerating missing, unknown (including legacy `more`), or malformed fields
- * (`readPrefs` in `web/src/lib/sidebar-pages.ts`).
- */
-fun readSidebarPrefs(element: JsonElement?): SidebarPrefs {
-    val obj = element as? JsonObject ?: return SidebarPrefs.Empty
-    val order = obj["order"].asNonEmptyStrings()
-    val shown = obj["shown"].asNonEmptyStrings()
-    val hidden = obj["hidden"].asNonEmptyStrings()
-    val groups = (obj["groups"] as? JsonArray).orEmpty().mapNotNull { item ->
-        val groupObj = item as? JsonObject ?: return@mapNotNull null
-        val id = (groupObj["id"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return@mapNotNull null
-        val title = (groupObj["title"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotEmpty() }
-        SidebarPageGroup(id = id, title = title)
-    }
-    val assign = buildMap<String, String> {
-        val assignObj = obj["assign"] as? JsonObject ?: return@buildMap
-        for ((key, value) in assignObj) {
-            val groupId = (value as? JsonPrimitive)?.takeIf { it.isString }?.content ?: continue
-            put(key, groupId)
-        }
-    }
-    val removed = obj["removed"].asNonEmptyStrings()
-    return SidebarPrefs(
-        order = order,
-        shown = shown,
-        hidden = hidden,
-        groups = groups,
-        assign = assign,
-        removed = removed,
-    )
-}
-
-/** Parses raw JSON into [SidebarPrefs]; unreadable or malformed input yields [SidebarPrefs.Empty]. */
-fun parseSidebarPrefs(raw: String?): SidebarPrefs {
-    if (raw.isNullOrBlank()) return SidebarPrefs.Empty
-    return runCatching { readSidebarPrefs(JsonCodec.parseToJsonElement(raw)) }.getOrDefault(SidebarPrefs.Empty)
-}
-
-/**
- * Encodes [prefs] to the exact wire shape accepted by `PUT /api/v1/navigation` (`pages` object):
- * always includes `order`, `shown`, and `hidden` arrays, omits empty optional fields, and respects server limits.
- */
-fun sidebarPrefsToJson(prefs: SidebarPrefs): JsonObject {
-    fun cleanKeys(keys: List<String>): List<String> =
-        keys.asSequence().filter(::isValidSidebarPageKey).distinct().take(SIDEBAR_PAGES_MAX).toList()
-
-    val order = cleanKeys(prefs.order)
-    val shown = cleanKeys(prefs.shown)
-    val hidden = cleanKeys(prefs.hidden)
-    val seenGroups = LinkedHashSet<String>()
-    val groups = prefs.groups.mapNotNull { g ->
-        if (!isValidSidebarGroupId(g.id) || !seenGroups.add(g.id)) return@mapNotNull null
-        val title = g.title?.trim()?.let { clampCodePoints(it, SIDEBAR_GROUP_TITLE_MAX) }?.takeIf { it.isNotEmpty() }
-        if (g.id.startsWith("u:") && title == null) return@mapNotNull null
-        SidebarPageGroup(g.id, title)
-    }.take(SIDEBAR_GROUPS_MAX)
-    val assign = prefs.assign.entries.asSequence()
-        .filter { (k, v) -> isValidSidebarPageKey(k) && isValidSidebarGroupId(v) }
-        .take(SIDEBAR_PAGES_MAX)
-        .associate { it.key to it.value }
-    val removed = prefs.removed.asSequence()
-        .filter { it.isNotEmpty() && !it.startsWith("u:") && isValidSidebarGroupId(it) }
-        .distinct()
-        .take(SIDEBAR_GROUPS_MAX)
-        .toList()
-
-    return buildJsonObject {
-        put("order", buildJsonArray { order.forEach { add(JsonPrimitive(it)) } })
-        put("shown", buildJsonArray { shown.forEach { add(JsonPrimitive(it)) } })
-        put("hidden", buildJsonArray { hidden.forEach { add(JsonPrimitive(it)) } })
-        if (groups.isNotEmpty()) {
-            put("groups", buildJsonArray {
-                groups.forEach { g ->
-                    add(buildJsonObject {
-                        put("id", g.id)
-                        g.title?.let { put("title", it) }
-                    })
-                }
-            })
-        }
-        if (assign.isNotEmpty()) {
-            put("assign", buildJsonObject { assign.forEach { (k, v) -> put(k, v) } })
-        }
-        if (removed.isNotEmpty()) {
-            put("removed", buildJsonArray { removed.forEach { add(JsonPrimitive(it)) } })
-        }
-    }
-}
-
-fun encodeSidebarPrefs(prefs: SidebarPrefs): String = sidebarPrefsToJson(prefs).toString()
-
-/** Whether [prefs] holds any user customization at all (`chosen` in `web/src/lib/sidebar-pages.ts`). */
-fun sidebarPrefsChosen(prefs: SidebarPrefs): Boolean =
-    prefs.order.isNotEmpty() ||
-        prefs.shown.isNotEmpty() ||
-        prefs.hidden.isNotEmpty() ||
-        prefs.groups.isNotEmpty() ||
-        prefs.removed.isNotEmpty() ||
-        prefs.assign.isNotEmpty()
 
 /**
  * Returns [keys] in the user's [order]. Any key absent from [order] (a newly added page or extension) is inserted
@@ -221,66 +77,88 @@ fun <T> arrangeSidebarPages(
     keyOf: (T) -> String,
 ): ArrangedSidebarPages<T> {
     val byKey = LinkedHashMap<String, T>(pages.size)
-    for (page in pages) byKey[keyOf(page)] = page
-    val keys = orderedSidebarPages(pages.map(keyOf), prefs.order)
-    val listed = inSidebarList(keys, prefs)
-    val all = keys.mapNotNull(byKey::get)
-    return ArrangedSidebarPages(
-        shown = all.filter { keyOf(it) in listed },
-        more = all.filter { keyOf(it) !in listed },
-    )
+    val defaultKeys = ArrayList<String>(pages.size)
+    for (page in pages) {
+        val key = keyOf(page)
+        if (byKey.putIfAbsent(key, page) == null) defaultKeys.add(key)
+    }
+    val orderedKeys = orderedSidebarPages(defaultKeys, prefs.order)
+    val listed = inSidebarList(orderedKeys, prefs)
+    val shown = ArrayList<T>(orderedKeys.size)
+    val more = ArrayList<T>()
+    for (key in orderedKeys) {
+        val page = byKey[key] ?: continue
+        if (key in listed) shown.add(page) else more.add(page)
+    }
+    return ArrangedSidebarPages(shown = shown, more = more)
 }
 
-/** One rendered sidebar group and its ordered visible pages. */
-data class SidebarPageSection<T>(
-    val id: String,
-    val title: String?,
-    val pages: List<T>,
-)
-
-/** Grouped visible pages in user group order plus overflow/hidden pages waiting under More. */
-data class ArrangedSidebarSections<T>(
-    val sections: List<SidebarPageSection<T>>,
-    val more: List<T>,
-)
-
 /**
- * Computes the sidebar groups in the user's order with resolved titles (`pageGroups` in `web/src/lib/sidebar-pages.ts`):
- * Pages (`""`) first unless moved, user groups (`u:*`), and non-removed extension groups.
+ * Computes the sidebar groups in display order (`pageGroups` in `web/src/lib/sidebar-pages.ts`):
+ * - `""` (built-in Pages) is always present;
+ * - User groups (`u:*`) survive even when empty until removed;
+ * - Extension-declared groups appear when at least one current page declares them and they are not in `removed`;
+ * - Saved `prefs.groups` controls order and optional renamed titles; newly discovered groups append at the end.
  */
 fun <T> sidebarPageGroups(
     pages: List<T>,
     prefs: SidebarPrefs,
     groupOf: (T) -> SidebarPageGroup?,
 ): List<SidebarPageGroup> {
-    val removed = prefs.removed.toSet()
-    val named = LinkedHashMap<String, String>()
+    val declared = LinkedHashMap<String, String>()
     for (page in pages) {
-        val group = groupOf(page) ?: continue
-        if (group.id.isNotEmpty() && group.id !in removed && group.id !in named) {
-            named[group.id] = group.title.orEmpty()
+        val g = groupOf(page) ?: continue
+        if (g.id.isNotEmpty() && g.id !in declared) {
+            declared[g.id] = g.title.orEmpty()
         }
     }
+    val removed = prefs.removed.toSet()
     val out = mutableListOf<SidebarPageGroup>()
-    fun add(id: String, title: String?) {
-        if (out.none { it.id == id }) {
-            out.add(SidebarPageGroup(id, title?.takeIf { it.isNotEmpty() }))
-        }
+    val seen = LinkedHashSet<String>()
+
+    fun addGroup(id: String, title: String?) {
+        if (!seen.add(id)) return
+        if (id.isNotEmpty() && !id.startsWith("u:") && (id in removed || id !in declared)) return
+        if (id.startsWith("u:") && title.isNullOrEmpty()) return
+        out.add(SidebarPageGroup(id, title?.takeIf { it.isNotEmpty() }))
     }
-    if (prefs.groups.none { it.id == "" }) add("", null)
+
     for (g in prefs.groups) {
-        if (g.id == "" || g.id.startsWith("u:") || g.id in named) {
-            add(g.id, g.title?.trim()?.takeIf { it.isNotEmpty() } ?: named[g.id])
-        }
+        addGroup(g.id, g.title ?: declared[g.id])
     }
-    for ((id, title) in named) add(id, title)
+    addGroup("", null)
+    for ((id, title) in declared) {
+        addGroup(id, title)
+    }
     return out
 }
 
-/**
- * Splits [pages] into their resolved groups in order, plus the pages waiting under More (`arrangeSections` in Web).
- * Settings always stays in the default Pages (`""`) group.
- */
+/** Resolves which group id owns a page (`groupOf` in `web/src/lib/sidebar-pages.ts`); Settings always stays in `""`. */
+fun sidebarGroupForPage(
+    key: String,
+    declaredGroupId: String?,
+    prefs: SidebarPrefs,
+    validGroupIds: Set<String>,
+): String {
+    if (key == SIDEBAR_LOCKED_PAGE) return ""
+    val assigned = prefs.assign[key]
+    if (assigned != null) return if (assigned in validGroupIds) assigned else ""
+    return if (!declaredGroupId.isNullOrEmpty() && declaredGroupId in validGroupIds) declaredGroupId else ""
+}
+
+/** One rendered group section in the sidebar or organizer. */
+data class SidebarPageSection<T>(
+    val id: String,
+    val title: String?,
+    val pages: List<T>,
+)
+
+/** Full sidebar arrangement: grouped visible sections plus folded More pages. */
+data class ArrangedSidebarSections<T>(
+    val sections: List<SidebarPageSection<T>>,
+    val more: List<T>,
+)
+
 fun <T> arrangeSidebarSections(
     pages: List<T>,
     prefs: SidebarPrefs,
@@ -289,40 +167,40 @@ fun <T> arrangeSidebarSections(
 ): ArrangedSidebarSections<T> {
     val arranged = arrangeSidebarPages(pages, prefs, keyOf)
     val groups = sidebarPageGroups(pages, prefs, groupOf)
-    val ids = groups.map { it.id }.toSet()
-    fun resolvedGroup(page: T): String {
-        val key = keyOf(page)
-        if (key == SIDEBAR_LOCKED_PAGE) return ""
-        val moved = prefs.assign[key]
-        if (moved != null && moved in ids) return moved
-        val extGroup = groupOf(page)?.id
-        if (extGroup != null && extGroup in ids) return extGroup
-        return ""
+    val validIds = groups.mapTo(LinkedHashSet()) { it.id }
+    val buckets = LinkedHashMap<String, MutableList<T>>(groups.size).apply {
+        groups.forEach { put(it.id, mutableListOf()) }
     }
-    val sections = groups.map { g ->
-        SidebarPageSection(g.id, g.title, arranged.shown.filter { resolvedGroup(it) == g.id })
+    for (page in arranged.shown) {
+        val groupId = sidebarGroupForPage(keyOf(page), groupOf(page)?.id, prefs, validIds)
+        buckets.getOrPut(groupId) { mutableListOf() }.add(page)
+    }
+    val sections = groups.map { group ->
+        SidebarPageSection(
+            id = group.id,
+            title = group.title,
+            pages = buckets[group.id].orEmpty(),
+        )
     }
     return ArrangedSidebarSections(sections = sections, more = arranged.more)
 }
 
-// ── Immutable mutations (aligned with web/src/lib/sidebar-pages.ts) ──────────────
-
-/** Generates a user group id matching server `^u:[a-z0-9]{1,16}$`. */
+/** Generates a valid user group id matching `u:[a-z0-9]{1,16}` (`server/internal/assistant/navigation.go`). */
 fun generateSidebarUserGroupId(
-    nowMillis: Long = System.currentTimeMillis(),
-    suffix: Int = Random.nextInt(1296),
+    timeMillis: Long = System.currentTimeMillis(),
+    randomSeed: Int = Random.nextInt(1296),
 ): String {
-    val ts = nowMillis.coerceAtLeast(0L).toString(36).lowercase()
-    val rnd = suffix.mod(1296).toString(36).lowercase()
-    return "u:" + (ts + rnd).take(16).ifEmpty { "1" }
+    val ts = (timeMillis.coerceAtLeast(0L)).toString(36).takeLast(12)
+    val suffix = (randomSeed and 0x7fffffff).toString(36).padStart(2, '0').takeLast(2)
+    return "u:$ts$suffix"
 }
 
-/** Puts page [key] in the sidebar (`on = true`) or under More (`on = false`); Settings is locked. */
-fun SidebarPrefs.withSidebarPageShown(key: String, on: Boolean): SidebarPrefs {
+/** Moves [key] between main list (`shown = true`) and More (`shown = false`). Settings is locked and ignored. */
+fun SidebarPrefs.withSidebarPageShown(key: String, shown: Boolean): SidebarPrefs {
     if (key == SIDEBAR_LOCKED_PAGE) return this
     return copy(
-        shown = if (on) shown.filterNot { it == key } + key else shown.filterNot { it == key },
-        hidden = if (on) hidden.filterNot { it == key } else hidden.filterNot { it == key } + key,
+        shown = if (shown) this.shown.filterNot { it == key } + key else this.shown.filterNot { it == key },
+        hidden = if (shown) hidden.filterNot { it == key } else hidden.filterNot { it == key } + key,
     )
 }
 
@@ -365,7 +243,7 @@ fun SidebarPrefs.withSidebarGroupAdded(
     title: String,
     idGenerator: () -> String = ::generateSidebarUserGroupId,
 ): Pair<SidebarPrefs, String>? {
-    val trimmed = clampCodePoints(title.trim(), SIDEBAR_GROUP_TITLE_MAX)
+    val trimmed = clampSidebarTitleCodePoints(title.trim(), SIDEBAR_GROUP_TITLE_MAX)
     if (trimmed.isEmpty()) return null
     val existing = listedGroups(currentGroupIds)
     if (existing.size >= SIDEBAR_GROUPS_MAX) return null
@@ -385,7 +263,7 @@ fun SidebarPrefs.withSidebarGroupRenamed(
     groupId: String,
     title: String,
 ): SidebarPrefs {
-    val trimmed = clampCodePoints(title.trim(), SIDEBAR_GROUP_TITLE_MAX)
+    val trimmed = clampSidebarTitleCodePoints(title.trim(), SIDEBAR_GROUP_TITLE_MAX)
     if (groupId.startsWith("u:") && trimmed.isEmpty()) return this
     val updated = listedGroups(currentGroupIds).map { g ->
         if (g.id == groupId) SidebarPageGroup(groupId, trimmed.takeIf { it.isNotEmpty() }) else g

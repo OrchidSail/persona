@@ -2,6 +2,8 @@
 
 package persona.core.contracts
 
+import persona.core.contracts.api.SidebarPrefs
+import persona.core.contracts.api.decodeSidebarPrefsOrNull
 import persona.core.contracts.stream.NativeStreamSchema
 import persona.core.contracts.generated.ExtensionNotification
 import persona.core.contracts.generated.ExtensionUIStreamServerEnvelope
@@ -313,7 +315,7 @@ data object AssistantPagesEvent : ServerEvent
 @Serializable
 data class NavigationEvent(
     val start: String? = null,
-    val pages: JsonElement? = null,
+    val pages: SidebarPrefs? = null,
     val overview: JsonElement? = null,
 ) : ServerEvent
 
@@ -331,6 +333,13 @@ fun pushManager(manager: String?): String = manager?.takeIf { it.isNotBlank() } 
 data object ManagersEvent : ServerEvent
 
 data object UnknownEvent : ServerEvent
+
+/** A malformed optional `pages` payload is ignored instead of wiping the arrangement or dropping the event. */
+private fun decodeNavigationEvent(obj: JsonObject): NavigationEvent = NavigationEvent(
+    start = (obj["start"] as? JsonPrimitive)?.takeIf { it.isString }?.content,
+    pages = decodeSidebarPrefsOrNull(obj["pages"]),
+    overview = obj["overview"]?.takeUnless { it is JsonNull },
+)
 
 /** A malformed optional extension payload degrades to the ordinary alert instead of dropping the whole event. */
 private fun decodeNotifyEvent(json: Json, obj: JsonObject): NotifyEvent {
@@ -413,7 +422,7 @@ object ServerEventSerializer : KSerializer<ServerEvent> {
             }
             "directions" -> DirectionsEvent
             "assistant_pages" -> AssistantPagesEvent
-            "navigation" -> input.json.decodeFromJsonElement<NavigationEvent>(obj)
+            "navigation" -> decodeNavigationEvent(obj)
             "task_plan" -> input.json.decodeFromJsonElement<TaskPlanEvent>(obj)
             "assistant_view" -> input.json.decodeFromJsonElement<AssistantViewEvent>(obj)
             "assistant_view_action" -> input.json.decodeFromJsonElement<AssistantViewActionEvent>(obj)
