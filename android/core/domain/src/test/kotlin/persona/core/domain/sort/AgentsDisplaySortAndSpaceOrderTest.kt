@@ -4,6 +4,9 @@ import org.junit.Assert.*
 import org.junit.Test
 import persona.core.contracts.Machine
 import persona.core.contracts.Session
+import persona.core.contracts.api.AgentsDisplayGrouping
+import persona.core.contracts.api.AgentsDisplayRowStyle
+import persona.core.contracts.api.AgentsDisplaySort
 import persona.core.contracts.api.SpaceOrderRef
 import persona.core.contracts.generated.AgentPhase
 import persona.core.contracts.generated.AgentView
@@ -44,38 +47,34 @@ class AgentsDisplaySortAndSpaceOrderTest {
         stateSince = stateSince,
     )
 
-    @Test fun wireWordRoundTripsAndUnknownValues() {
+    @Test fun typedContractEnumRoundTripsCoverEveryClosedValue() {
         val groupingCases = listOf(
-            "repo" to AgentGrouping.Repo,
-            "space" to AgentGrouping.MachineSpace,
-            "todo" to AgentGrouping.Todo,
-            "state" to AgentGrouping.State,
-            "machine" to AgentGrouping.Machine,
-            "app" to AgentGrouping.App,
-            "recent" to AgentGrouping.Recent,
-            "direction" to AgentGrouping.Direction,
+            AgentsDisplayGrouping.Repo to AgentGrouping.Repo,
+            AgentsDisplayGrouping.Space to AgentGrouping.MachineSpace,
+            AgentsDisplayGrouping.Todo to AgentGrouping.Todo,
+            AgentsDisplayGrouping.State to AgentGrouping.State,
+            AgentsDisplayGrouping.Machine to AgentGrouping.Machine,
+            AgentsDisplayGrouping.App to AgentGrouping.App,
+            AgentsDisplayGrouping.Recent to AgentGrouping.Recent,
+            AgentsDisplayGrouping.Direction to AgentGrouping.Direction,
         )
+        assertEquals(AgentsDisplayGrouping.entries.size, groupingCases.size)
         for ((wire, grouping) in groupingCases) {
-            assertEquals(grouping, AgentGrouping.fromHubWire(wire))
-            assertEquals(wire, grouping.hubWire)
+            assertEquals(grouping, AgentGrouping.fromDisplayWire(wire))
+            assertEquals(wire, grouping.displayWire)
         }
-        assertEquals("space", AgentGrouping.Space.hubWire)
-        assertNull(AgentGrouping.fromHubWire(""))
-        assertNull(AgentGrouping.fromHubWire(null))
-        assertNull(AgentGrouping.fromHubWire("unknown_future_grouping"))
+        assertEquals(AgentsDisplayGrouping.Space, AgentGrouping.Space.displayWire)
 
         val sortCases = listOf(
-            "priority" to AgentSort.State,
-            "updated" to AgentSort.Updated,
-            "structural" to AgentSort.Structural,
+            AgentsDisplaySort.Priority to AgentSort.State,
+            AgentsDisplaySort.Updated to AgentSort.Updated,
+            AgentsDisplaySort.Structural to AgentSort.Structural,
         )
+        assertEquals(AgentsDisplaySort.entries.size, sortCases.size)
         for ((wire, sort) in sortCases) {
-            assertEquals(sort, AgentSort.fromHubWire(wire))
-            assertEquals(wire, sort.hubWire)
+            assertEquals(sort, AgentSort.fromDisplayWire(wire))
+            assertEquals(wire, sort.displayWire)
         }
-        assertNull(AgentSort.fromHubWire(""))
-        assertNull(AgentSort.fromHubWire(null))
-        assertNull(AgentSort.fromHubWire("alphabetical"))
 
         // sort_by_activity is true strictly when effective sort is updated.
         assertFalse(AgentSort.State.sortByActivity)
@@ -83,18 +82,16 @@ class AgentsDisplaySortAndSpaceOrderTest {
         assertFalse(AgentSort.Structural.sortByActivity)
 
         val rowStyleCases = listOf(
-            "avatar" to AgentListDisplay.Avatar,
-            "compact" to AgentListDisplay.TwoLines,
-            "cards" to AgentListDisplay.Cards,
-            "list" to AgentListDisplay.CompactList,
+            AgentsDisplayRowStyle.Avatar to AgentListDisplay.Avatar,
+            AgentsDisplayRowStyle.Compact to AgentListDisplay.TwoLines,
+            AgentsDisplayRowStyle.Cards to AgentListDisplay.Cards,
+            AgentsDisplayRowStyle.List to AgentListDisplay.CompactList,
         )
+        assertEquals(AgentsDisplayRowStyle.entries.size, rowStyleCases.size)
         for ((wire, display) in rowStyleCases) {
-            assertEquals(display, AgentListDisplay.fromHubWire(wire))
-            assertEquals(wire, display.hubWire)
+            assertEquals(display, AgentListDisplay.fromDisplayWire(wire))
+            assertEquals(wire, display.displayWire)
         }
-        assertNull(AgentListDisplay.fromHubWire(""))
-        assertNull(AgentListDisplay.fromHubWire(null))
-        assertNull(AgentListDisplay.fromHubWire("grid"))
     }
 
     @Test fun prioritySortStrictlyUsesHubViewRankThenUpdatedThenSessionId() {

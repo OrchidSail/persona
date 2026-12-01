@@ -8,6 +8,8 @@ import persona.core.contracts.Machine
 import persona.core.contracts.SessionKey
 import persona.core.contracts.Todo
 import persona.core.contracts.api.AgentWorkspace
+import persona.core.contracts.api.AgentsDisplayGrouping
+import persona.core.contracts.api.AgentsDisplaySort
 import persona.core.contracts.api.SpaceOrderRef
 import persona.core.contracts.countsAsNeedsYou
 import persona.core.contracts.generated.AgentPhase
@@ -73,11 +75,11 @@ data class AgentListSettings(
 enum class AgentSort {
     State, Updated, Structural;
 
-    /** Wire word for `GET/PUT /api/v1/agents/display-settings` (`sort`, #18750). */
-    val hubWire: String get() = when (this) {
-        State -> "priority"
-        Updated -> "updated"
-        Structural -> "structural"
+    /** Contract wire enum for `GET/PUT /api/v1/agents/display-settings` (`sort`, #18750/#18770). */
+    val displayWire: AgentsDisplaySort get() = when (this) {
+        State -> AgentsDisplaySort.Priority
+        Updated -> AgentsDisplaySort.Updated
+        Structural -> AgentsDisplaySort.Structural
     }
 
     /** `sort_by_activity` is true exactly when the effective sort is `updated` (#18750/#18770). */
@@ -86,12 +88,11 @@ enum class AgentSort {
     companion object {
         fun fromPreference(value: String?): AgentSort = entries.firstOrNull { it.name == value } ?: State
 
-        /** Parses the hub's `sort` word; null for unset ("") or any word this build does not know. */
-        fun fromHubWire(value: String?): AgentSort? = when (value) {
-            "priority" -> State
-            "updated" -> Updated
-            "structural" -> Structural
-            else -> null
+        /** Maps a validated contract [AgentsDisplaySort] value to this domain sort. */
+        fun fromDisplayWire(value: AgentsDisplaySort): AgentSort = when (value) {
+            AgentsDisplaySort.Priority -> State
+            AgentsDisplaySort.Updated -> Updated
+            AgentsDisplaySort.Structural -> Structural
         }
     }
 }
@@ -112,16 +113,16 @@ enum class AgentGrouping {
     // Retained for callers of the original list projection; a stored "Space" preference migrates to MachineSpace.
     Space;
 
-    /** Wire word for `GET/PUT /api/v1/agents/display-settings` (`grouping`, #18750). */
-    val hubWire: String get() = when (this) {
-        Repo -> "repo"
-        MachineSpace, Space -> "space"
-        Todo -> "todo"
-        State -> "state"
-        Machine -> "machine"
-        App -> "app"
-        Recent -> "recent"
-        Direction -> "direction"
+    /** Contract wire enum for `GET/PUT /api/v1/agents/display-settings` (`grouping`, #18750/#18770). */
+    val displayWire: AgentsDisplayGrouping get() = when (this) {
+        Repo -> AgentsDisplayGrouping.Repo
+        MachineSpace, Space -> AgentsDisplayGrouping.Space
+        Todo -> AgentsDisplayGrouping.Todo
+        State -> AgentsDisplayGrouping.State
+        Machine -> AgentsDisplayGrouping.Machine
+        App -> AgentsDisplayGrouping.App
+        Recent -> AgentsDisplayGrouping.Recent
+        Direction -> AgentsDisplayGrouping.Direction
     }
 
     companion object {
@@ -142,17 +143,16 @@ enum class AgentGrouping {
          */
         val selectable = listOf(Repo, MachineSpace, State, Todo, Machine, App, Recent, Direction)
 
-        /** Parses the hub's `grouping` word; null for unset ("") or any grouping this client does not offer. */
-        fun fromHubWire(value: String?): AgentGrouping? = when (value) {
-            "repo" -> Repo
-            "space" -> MachineSpace
-            "todo" -> Todo
-            "state" -> State
-            "machine" -> Machine
-            "app" -> App
-            "recent" -> Recent
-            "direction" -> Direction
-            else -> null
+        /** Maps a validated contract [AgentsDisplayGrouping] value to this domain grouping. */
+        fun fromDisplayWire(value: AgentsDisplayGrouping): AgentGrouping = when (value) {
+            AgentsDisplayGrouping.Repo -> Repo
+            AgentsDisplayGrouping.Space -> MachineSpace
+            AgentsDisplayGrouping.Todo -> Todo
+            AgentsDisplayGrouping.State -> State
+            AgentsDisplayGrouping.Machine -> Machine
+            AgentsDisplayGrouping.App -> App
+            AgentsDisplayGrouping.Recent -> Recent
+            AgentsDisplayGrouping.Direction -> Direction
         }
     }
 }

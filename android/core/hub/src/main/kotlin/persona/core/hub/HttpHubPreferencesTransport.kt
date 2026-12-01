@@ -5,7 +5,10 @@ import persona.core.contracts.SessionKey
 import persona.core.contracts.api.HubPreferenceSet
 import persona.core.contracts.api.HubPreferencesTransport
 import persona.core.contracts.api.AgentDisplayApi
+import persona.core.contracts.api.AgentsDisplayGrouping
+import persona.core.contracts.api.AgentsDisplayRowStyle
 import persona.core.contracts.api.AgentsDisplaySettings
+import persona.core.contracts.api.AgentsDisplaySort
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.buildJsonObject
@@ -44,11 +47,11 @@ class HttpHubPreferencesTransport(
         request("PUT", displayPath, """{"show_botmux":false,"only_if_unset":true}"""))
     override suspend fun setUseHerdrTabName(enabled: Boolean) = JsonCodec.decodeFromString<AgentsDisplaySettings>(
         request("PUT", displayPath, """{"use_herdr_tab_name":$enabled}"""))
-    override suspend fun setGrouping(grouping: String) = putDisplayField("grouping", grouping)
-    override suspend fun setSort(sort: String) = putDisplayField("sort", sort)
+    override suspend fun setGrouping(grouping: AgentsDisplayGrouping) = putDisplayField("grouping", grouping.wire)
+    override suspend fun setSort(sort: AgentsDisplaySort) = putDisplayField("sort", sort.wire)
     override suspend fun setSortByActivity(enabled: Boolean) = JsonCodec.decodeFromString<AgentsDisplaySettings>(
         request("PUT", displayPath, """{"sort_by_activity":$enabled}"""))
-    override suspend fun setRowStyle(rowStyle: String) = putDisplayField("row_style", rowStyle)
+    override suspend fun setRowStyle(rowStyle: AgentsDisplayRowStyle) = putDisplayField("row_style", rowStyle.wire)
 
     private suspend fun putDisplayField(key: String, value: String): AgentsDisplaySettings {
         val payload = buildJsonObject { put(key, value) }.toString()

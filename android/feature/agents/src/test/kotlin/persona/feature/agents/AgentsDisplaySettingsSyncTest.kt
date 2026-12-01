@@ -13,6 +13,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*
 import org.junit.Test
 import persona.core.contracts.Hello
+import persona.core.contracts.JsonCodec
 import persona.core.contracts.SessionKey
 import persona.core.contracts.api.*
 import persona.core.domain.sort.AgentGrouping
@@ -52,17 +53,17 @@ class AgentsDisplaySettingsSyncTest {
 
         override suspend fun migrateHidden(): AgentsDisplaySettings = setting
 
-        override suspend fun setGrouping(grouping: String): AgentsDisplaySettings {
-            writes += "grouping" to grouping
+        override suspend fun setGrouping(grouping: AgentsDisplayGrouping): AgentsDisplaySettings {
+            writes += "grouping" to grouping.wire
             writeFailure?.let { throw it }
-            setting = setting.copy(grouping = grouping)
+            setting = setting.copy(grouping = grouping, groupingSupported = true)
             return setting
         }
 
-        override suspend fun setSort(sort: String): AgentsDisplaySettings {
-            writes += "sort" to sort
+        override suspend fun setSort(sort: AgentsDisplaySort): AgentsDisplaySettings {
+            writes += "sort" to sort.wire
             writeFailure?.let { throw it }
-            setting = setting.copy(sort = sort, sortByActivity = sort == "updated")
+            setting = setting.copy(sort = sort, sortSupported = true, sortByActivity = sort == AgentsDisplaySort.Updated)
             return setting
         }
 
@@ -73,10 +74,10 @@ class AgentsDisplaySettingsSyncTest {
             return setting
         }
 
-        override suspend fun setRowStyle(rowStyle: String): AgentsDisplaySettings {
-            writes += "row_style" to rowStyle
+        override suspend fun setRowStyle(rowStyle: AgentsDisplayRowStyle): AgentsDisplaySettings {
+            writes += "row_style" to rowStyle.wire
             writeFailure?.let { throw it }
-            setting = setting.copy(rowStyle = rowStyle)
+            setting = setting.copy(rowStyle = rowStyle, rowStyleSupported = true)
             return setting
         }
     }
@@ -90,9 +91,9 @@ class AgentsDisplaySettingsSyncTest {
                 showBotmux = true,
                 configured = true,
                 sortByActivity = false,
-                grouping = "todo",
-                sort = "priority",
-                rowStyle = "cards",
+                grouping = AgentsDisplayGrouping.Todo,
+                sort = AgentsDisplaySort.Priority,
+                rowStyle = AgentsDisplayRowStyle.Cards,
             ),
         )
         val hubs = MutableStateFlow(listOf(AgentsDisplayHub("hub-1", null, selected = true, onlineHello, api)))
@@ -144,7 +145,7 @@ class AgentsDisplaySettingsSyncTest {
         assertFalse(snap.sortByActivity)
 
         // Another device changes all three on the hub -> next refresh follows immediately.
-        api.setting = api.setting.copy(grouping = "direction", sort = "priority", sortByActivity = false, rowStyle = "avatar")
+        api.setting = api.setting.copy(grouping = AgentsDisplayGrouping.Direction, sort = AgentsDisplaySort.Priority, sortByActivity = false, rowStyle = AgentsDisplayRowStyle.Avatar)
         refresh.value++
         runCurrent()
         snap = prefs.snapshots.first()
@@ -157,12 +158,8 @@ class AgentsDisplaySettingsSyncTest {
     @Test fun unknownOrEmptyHubGroupingKeepsDeviceChoiceAndSavesWhenChosenLocally() = runTest {
         val store = MemoryStore()
         val api = FakeDisplayApi(
-            AgentsDisplaySettings(
-                showBotmux = true,
-                configured = true,
-                grouping = "unoffered_future_grouping",
-                sort = "",
-                rowStyle = "",
+            JsonCodec.decodeFromString<AgentsDisplaySettings>(
+                """{"show_botmux":true,"configured":true,"grouping":"unoffered_future_grouping","sort":"","row_style":""}""",
             ),
         )
         val hubs = MutableStateFlow(listOf(AgentsDisplayHub("hub-1", null, selected = true, onlineHello, api)))
@@ -222,9 +219,9 @@ class AgentsDisplaySettingsSyncTest {
             AgentsDisplaySettings(
                 showBotmux = true,
                 configured = true,
-                grouping = "space",
-                sort = "priority",
-                rowStyle = "cards",
+                grouping = AgentsDisplayGrouping.Space,
+                sort = AgentsDisplaySort.Priority,
+                rowStyle = AgentsDisplayRowStyle.Cards,
             ),
         )
         val hubs = MutableStateFlow(listOf(AgentsDisplayHub("ro-hub", null, selected = true, onlineHello, api)))
@@ -251,9 +248,9 @@ class AgentsDisplaySettingsSyncTest {
             AgentsDisplaySettings(
                 showBotmux = true,
                 configured = true,
-                grouping = "repo",
-                sort = "priority",
-                rowStyle = "avatar",
+                grouping = AgentsDisplayGrouping.Repo,
+                sort = AgentsDisplaySort.Priority,
+                rowStyle = AgentsDisplayRowStyle.Avatar,
             ),
         )
         val hubs = MutableStateFlow(listOf(AgentsDisplayHub("hub-1", null, selected = true, onlineHello, api)))
@@ -277,7 +274,7 @@ class AgentsDisplaySettingsSyncTest {
         writeJob.join()
 
         assertEquals(AgentGrouping.Todo, prefs.snapshots.first().grouping)
-        assertEquals("todo", api.setting.grouping)
+        assertEquals(AgentsDisplayGrouping.Todo, api.setting.grouping)
     }
 
     @Test fun omittedOrEmptySortHonorsHubSortByActivityTrueAndPersistsAcrossRestart() = runTest {
@@ -330,7 +327,7 @@ class AgentsDisplaySettingsSyncTest {
         assertEquals(AgentSort.State, prefs.snapshots.first().sort)
 
         // Empty "" or unknown sort with sort_by_activity: true also opens in Updated; valid sort overrides it.
-        api.setting = AgentsDisplaySettings(showBotmux = true, configured = true, sort = "", sortByActivity = true)
+        api.setting = AgentsDisplaySettings(showBotmux = true, configured = true, sort = null, sortSupported = true, sortByActivity = true)
         refresh.value++
         runCurrent()
         assertEquals(AgentSort.Updated, prefs.snapshots.first().sort)
@@ -342,18 +339,20 @@ class AgentsDisplaySettingsSyncTest {
         assertEquals(AgentSort.Updated, prefs.snapshots.first().sort)
         api.writeFailure = null
 
-        api.setting = AgentsDisplaySettings(showBotmux = true, configured = true, sort = "future_word", sortByActivity = true)
+        api.setting = JsonCodec.decodeFromString<AgentsDisplaySettings>(
+            """{"show_botmux":true,"configured":true,"sort":"future_word","sort_by_activity":true}""",
+        )
         refresh.value++
         runCurrent()
         assertEquals(AgentSort.Updated, prefs.snapshots.first().sort)
 
         // Valid hub `sort` wins over `sort_by_activity`; `sort: ""` + `sort_by_activity: false` keeps local choice.
-        api.setting = AgentsDisplaySettings(showBotmux = true, configured = true, sort = "structural", sortByActivity = true)
+        api.setting = AgentsDisplaySettings(showBotmux = true, configured = true, sort = AgentsDisplaySort.Structural, sortByActivity = true)
         refresh.value++
         runCurrent()
         assertEquals(AgentSort.Structural, prefs.snapshots.first().sort)
 
-        api.setting = AgentsDisplaySettings(showBotmux = true, configured = true, sort = "", sortByActivity = false)
+        api.setting = AgentsDisplaySettings(showBotmux = true, configured = true, sort = null, sortSupported = true, sortByActivity = false)
         refresh.value++
         runCurrent()
         assertEquals(AgentSort.State, prefs.snapshots.first().sort)

@@ -20,6 +20,9 @@ import org.junit.Test
 import persona.core.contracts.Endpoint
 import persona.core.contracts.JsonCodec
 import persona.core.contracts.SESSIONS_SPACE_ORDER
+import persona.core.contracts.api.AgentsDisplayGrouping
+import persona.core.contracts.api.AgentsDisplayRowStyle
+import persona.core.contracts.api.AgentsDisplaySort
 import persona.core.contracts.api.SessionListFilter
 import persona.core.contracts.api.SpaceOrderRef
 import persona.core.hub.ProtocolCompatibilityMockServer
@@ -73,18 +76,18 @@ class HttpAgentsDisplaySettingsTest {
                 val api = HttpHubPreferencesTransport(connection)
 
                 val initial = api.read()
-                assertEquals("repo", initial.grouping)
-                assertEquals("priority", initial.sort)
+                assertEquals(AgentsDisplayGrouping.Repo, initial.grouping)
+                assertEquals(AgentsDisplaySort.Priority, initial.sort)
                 assertEquals(false, initial.sortByActivity)
-                assertEquals("avatar", initial.rowStyle)
+                assertEquals(AgentsDisplayRowStyle.Avatar, initial.rowStyle)
 
-                val g = api.setGrouping("space")
-                assertEquals("space", g.grouping)
-                val s = api.setSort("updated")
-                assertEquals("updated", s.sort)
+                val g = api.setGrouping(AgentsDisplayGrouping.Space)
+                assertEquals(AgentsDisplayGrouping.Space, g.grouping)
+                val s = api.setSort(AgentsDisplaySort.Updated)
+                assertEquals(AgentsDisplaySort.Updated, s.sort)
                 assertEquals(true, s.sortByActivity)
-                val r = api.setRowStyle("compact")
-                assertEquals("compact", r.rowStyle)
+                val r = api.setRowStyle(AgentsDisplayRowStyle.Compact)
+                assertEquals(AgentsDisplayRowStyle.Compact, r.rowStyle)
                 val a = api.setSortByActivity(true)
                 assertEquals(true, a.sortByActivity)
 
@@ -101,7 +104,7 @@ class HttpAgentsDisplaySettingsTest {
 
                 // 403 read-only device refusal maps to HubFailure(status = 403).
                 putStatus = 403
-                val forbidden = assertThrows(HubFailure::class.java) { runBlocking { api.setGrouping("todo") } }
+                val forbidden = assertThrows(HubFailure::class.java) { runBlocking { api.setGrouping(AgentsDisplayGrouping.Todo) } }
                 assertEquals(403, forbidden.status)
 
                 // 404 older hub maps to HubFailure(status = 404).

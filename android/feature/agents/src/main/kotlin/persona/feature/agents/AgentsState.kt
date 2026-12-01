@@ -8,7 +8,10 @@ import androidx.datastore.preferences.core.*
 import persona.core.contracts.*
 import persona.core.contracts.api.AgentsDisplayHub
 import persona.core.contracts.api.AgentsDisplayHubs
+import persona.core.contracts.api.AgentsDisplayGrouping
+import persona.core.contracts.api.AgentsDisplayRowStyle
 import persona.core.contracts.api.AgentsDisplaySettings
+import persona.core.contracts.api.AgentsDisplaySort
 import persona.core.contracts.api.HubPreferences
 import persona.core.contracts.api.hubCodedFailure
 import persona.core.domain.sort.*
@@ -59,11 +62,13 @@ class AgentsPreferences @Inject constructor(
     private fun selectedHub(hubs: List<AgentsDisplayHub>): AgentsDisplayHub? =
         hubs.firstOrNull { it.selected } ?: hubs.singleOrNull()
     private fun effectiveGrouping(p: Preferences, selectedScope: String?): AgentGrouping {
-        val hubValue = selectedScope?.let { p[hubGroupingKey(it)] }?.let(AgentGrouping::fromHubWire)
+        val hubValue = selectedScope?.let { p[hubGroupingKey(it)] }
+            ?.let(AgentsDisplayGrouping::fromWire)?.let(AgentGrouping::fromDisplayWire)
         return hubValue ?: AgentGrouping.fromPreference(p[groupingKey])
     }
     private fun effectiveSort(p: Preferences, selectedScope: String?): AgentSort {
-        val hubValue = selectedScope?.let { p[hubSortKey(it)] }?.let(AgentSort::fromHubWire)
+        val hubValue = selectedScope?.let { p[hubSortKey(it)] }
+            ?.let(AgentsDisplaySort::fromWire)?.let(AgentSort::fromDisplayWire)
         if (hubValue != null) return hubValue
         // Match web `agentSort` / docs/protocol/protocol.md: when `sort` is omitted, empty, or unknown,
         // a hub reporting `sort_by_activity: true` stands for "Recently updated".
@@ -71,7 +76,8 @@ class AgentsPreferences @Inject constructor(
         return AgentSort.fromPreference(p[sortKey])
     }
     private fun effectiveDisplay(p: Preferences, selectedScope: String?): AgentListDisplay {
-        val hubValue = selectedScope?.let { p[hubRowStyleKey(it)] }?.let(AgentListDisplay::fromHubWire)
+        val hubValue = selectedScope?.let { p[hubRowStyleKey(it)] }
+            ?.let(AgentsDisplayRowStyle::fromWire)?.let(AgentListDisplay::fromDisplayWire)
         return hubValue ?: AgentListDisplay.of(AgentRowStyle.fromPreference(p[rowStyleKey]), p[compactKey] ?: false)
     }
     val snapshots: Flow<AgentsPreferencesSnapshot> get() = snapshots("")
@@ -121,7 +127,8 @@ class AgentsPreferences @Inject constructor(
      */
     suspend fun grouping(value: AgentGrouping): Boolean = updateHubDisplayField(
         field = FIELD_GROUPING,
-        wireValue = value.hubWire,
+        wire = value.displayWire,
+        encode = AgentsDisplayGrouping::wire,
         hubKey = ::hubGroupingKey,
         writeLocal = { p -> p[groupingKey] = value.name },
         restoreLocal = { p, before -> before[groupingKey]?.let { p[groupingKey] = it } ?: p.remove(groupingKey) },
@@ -143,7 +150,7 @@ class AgentsPreferences @Inject constructor(
         store.edit { p ->
             p[sortKey] = value.name
             if (sortHubKey != null && knownSortSupported) {
-                p[sortHubKey] = value.hubWire
+                p[sortHubKey] = value.displayWire.wire
                 if (activityHubKey != null && knownActivitySupported) p[activityHubKey] = value.sortByActivity
             } else if (activityHubKey != null && shouldSyncActivity) {
                 p[activityHubKey] = value.sortByActivity
@@ -159,7 +166,7 @@ class AgentsPreferences @Inject constructor(
             val sendActivity = !supportsSort && supportsActivity && (value == AgentSort.Updated || (previousActivity ?: latest[activityHubKey]) == true)
             if (!sendSort && !sendActivity) return@withLock
             try {
-                val acknowledged = if (sendSort) selected.api.setSort(value.hubWire)
+                val acknowledged = if (sendSort) selected.api.setSort(value.displayWire)
                     else selected.api.setSortByActivity(value.sortByActivity)
                 recordSupport(scope, acknowledged)
                 if (revisionOf(scope) == mine) {
@@ -213,10 +220,10 @@ class AgentsPreferences @Inject constructor(
 
     private fun recordSupport(scope: String, acknowledged: AgentsDisplaySettings) {
         supportedFields[scope] = buildSet {
-            if (acknowledged.grouping != null) add(FIELD_GROUPING)
-            if (acknowledged.sort != null) add(FIELD_SORT)
+            if (acknowledged.groupingSupported) add(FIELD_GROUPING)
+            if (acknowledged.sortSupported) add(FIELD_SORT)
             if (acknowledged.sortByActivity != null) add(FIELD_SORT_BY_ACTIVITY)
-            if (acknowledged.rowStyle != null) add(FIELD_ROW_STYLE)
+            if (acknowledged.rowStyleSupported) add(FIELD_ROW_STYLE)
         }
     }
 
@@ -224,14 +231,14 @@ class AgentsPreferences @Inject constructor(
         this[showBotmuxKey(scope)] = acknowledged.showBotmux
         acknowledged.useHerdrTabName?.let { enabled -> this[useHerdrTabNameKey(scope)] = enabled }
             ?: remove(useHerdrTabNameKey(scope))
-        acknowledged.grouping?.let { value -> this[hubGroupingKey(scope)] = value }
-            ?: remove(hubGroupingKey(scope))
-        acknowledged.sort?.let { value -> this[hubSortKey(scope)] = value }
-            ?: remove(hubSortKey(scope))
+        if (acknowledged.groupingSupported) this[hubGroupingKey(scope)] = acknowledged.grouping?.wire.orEmpty()
+        else remove(hubGroupingKey(scope))
+        if (acknowledged.sortSupported) this[hubSortKey(scope)] = acknowledged.sort?.wire.orEmpty()
+        else remove(hubSortKey(scope))
         acknowledged.sortByActivity?.let { enabled -> this[hubSortByActivityKey(scope)] = enabled }
             ?: remove(hubSortByActivityKey(scope))
-        acknowledged.rowStyle?.let { value -> this[hubRowStyleKey(scope)] = value }
-            ?: remove(hubRowStyleKey(scope))
+        if (acknowledged.rowStyleSupported) this[hubRowStyleKey(scope)] = acknowledged.rowStyle?.wire.orEmpty()
+        else remove(hubRowStyleKey(scope))
     }
 
     private suspend fun refreshDisplay(pair: AgentsDisplayHub) = displayLocks.getOrPut(pair.scope) { Mutex() }.withLock {
@@ -279,13 +286,14 @@ class AgentsPreferences @Inject constructor(
         }
     }
 
-    private suspend fun updateHubDisplayField(
+    private suspend fun <T> updateHubDisplayField(
         field: String,
-        wireValue: String,
+        wire: T,
+        encode: (T) -> String,
         hubKey: (String) -> Preferences.Key<String>,
         writeLocal: (MutablePreferences) -> Unit,
         restoreLocal: (MutablePreferences, Preferences) -> Unit,
-        send: suspend (AgentsDisplayHub, String) -> AgentsDisplaySettings,
+        send: suspend (AgentsDisplayHub, T) -> AgentsDisplaySettings,
     ): Boolean {
         val selected = selectedHub(displayHubs.paired().first())
         val scope = selected?.scope
@@ -296,7 +304,7 @@ class AgentsPreferences @Inject constructor(
         val knownSupported = previousHub != null || (scope != null && field in supportedFields[scope].orEmpty())
         store.edit { p ->
             writeLocal(p)
-            if (key != null && knownSupported) p[key] = wireValue
+            if (key != null && knownSupported) p[key] = encode(wire)
         }
         if (selected == null || scope == null || key == null || mine == null) return true
         return displayLocks.getOrPut(scope) { Mutex() }.withLock {
@@ -304,7 +312,7 @@ class AgentsPreferences @Inject constructor(
             val supported = knownSupported || latest[key] != null || field in supportedFields[scope].orEmpty()
             if (!supported || revisionOf(scope) != mine) return@withLock true
             try {
-                val acknowledged = send(selected, wireValue)
+                val acknowledged = send(selected, wire)
                 recordSupport(scope, acknowledged)
                 if (revisionOf(scope) == mine) {
                     store.edit { it.applyAcknowledged(scope, acknowledged) }
@@ -396,7 +404,8 @@ class AgentsPreferences @Inject constructor(
     override suspend fun setDisplay(value: AgentListDisplay) {
         updateHubDisplayField(
             field = FIELD_ROW_STYLE,
-            wireValue = value.hubWire,
+            wire = value.displayWire,
+            encode = AgentsDisplayRowStyle::wire,
             hubKey = ::hubRowStyleKey,
             writeLocal = { p ->
                 value.style?.let { p[rowStyleKey] = it.name }

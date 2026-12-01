@@ -54,22 +54,22 @@ class AgentsDisplaySettingsUiTest {
         var failWith: Exception? = null
         override suspend fun read() = setting
         override suspend fun migrateHidden() = setting
-        override suspend fun setGrouping(grouping: String): AgentsDisplaySettings {
-            writes += "grouping" to grouping
+        override suspend fun setGrouping(grouping: AgentsDisplayGrouping): AgentsDisplaySettings {
+            writes += "grouping" to grouping.wire
             failWith?.let { throw it }
-            setting = setting.copy(grouping = grouping)
+            setting = setting.copy(grouping = grouping, groupingSupported = true)
             return setting
         }
-        override suspend fun setSort(sort: String): AgentsDisplaySettings {
-            writes += "sort" to sort
+        override suspend fun setSort(sort: AgentsDisplaySort): AgentsDisplaySettings {
+            writes += "sort" to sort.wire
             failWith?.let { throw it }
-            setting = setting.copy(sort = sort, sortByActivity = sort == "updated")
+            setting = setting.copy(sort = sort, sortSupported = true, sortByActivity = sort == AgentsDisplaySort.Updated)
             return setting
         }
-        override suspend fun setRowStyle(rowStyle: String): AgentsDisplaySettings {
-            writes += "row_style" to rowStyle
+        override suspend fun setRowStyle(rowStyle: AgentsDisplayRowStyle): AgentsDisplaySettings {
+            writes += "row_style" to rowStyle.wire
             failWith?.let { throw it }
-            setting = setting.copy(rowStyle = rowStyle)
+            setting = setting.copy(rowStyle = rowStyle, rowStyleSupported = true)
             return setting
         }
     }
@@ -99,9 +99,9 @@ class AgentsDisplaySettingsUiTest {
             AgentsDisplaySettings(
                 showBotmux = true,
                 configured = true,
-                grouping = "space",
-                sort = "priority",
-                rowStyle = "avatar",
+                grouping = AgentsDisplayGrouping.Space,
+                sort = AgentsDisplaySort.Priority,
+                rowStyle = AgentsDisplayRowStyle.Avatar,
             ),
         )
         val hello = MutableStateFlow<SocketHello?>(SocketHello(1, Hello(protocol = 1, serverVersion = "new")))
