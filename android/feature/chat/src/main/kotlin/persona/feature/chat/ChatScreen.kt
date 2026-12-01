@@ -200,7 +200,7 @@ private fun ChatPage(
     val sendReceipts = pageSources.sendReceipts
     val keptReceipts = remember(sendReceipts) { sendReceipts.filter { it.state == "kept" } }
     val pageSession = rememberChatPageSession(key, chrome, renderStyle, historyReadOnly, historyFooter, historySession, res,
-        sessionList, listedSessions, adoptedSessions, keptReceipts)
+        sessionList, listedSessions, adoptedSessions, keptReceipts, sessions, pageSources.optimisticUndelivered.value[key].orEmpty())
     val child = pageSession.child
     val workflowAgent = pageSession.workflowAgent
     val historyOnly = pageSession.historyOnly

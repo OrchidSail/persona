@@ -106,6 +106,7 @@ class GroupStacks @Inject constructor(application: Application, private val runt
         }
         val names = GroupNames(group.namespace)
         group.adoptSession = { previous, session -> if (current()) repositories.sessions.adoptThread(previous, session) }
+        group.showUndelivered = { session, kept -> if (current()) repositories.sessions.showHeld(session, kept) }
         group.heldActions = { session ->
             HttpHeldAgentActions(session, connection.serverFeatures, receipts, data.coroutineScope, { path, method, body ->
                 if (!current()) throw CancellationException("Pairing changed")
