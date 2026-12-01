@@ -161,10 +161,8 @@ const botBatchReplayWindow = 15 * time.Second
 
 const batchDoneMaxEntries = 256
 
-type batchPressState int
-
 const (
-	batchPressRun batchPressState = iota
+	batchPressRun = iota
 	batchPressInFlight
 	batchPressReplayed
 )
@@ -181,7 +179,7 @@ func batchReplayKey(mid string, a *botcard.CardAction) string {
 	return mid + "|" + hex.EncodeToString(sum[:8])
 }
 
-func (s core) acquireBatchCard(mid, replayKey string) batchPressState {
+func (s core) acquireBatchCard(mid, replayKey string) int {
 	if mid == "" {
 		return batchPressRun
 	}
