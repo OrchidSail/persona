@@ -151,7 +151,88 @@ describe('update_steps -> Session.plan mapping', () => {
     assert.equal(clippedMixed.current.endsWith('…'), true)
   })
 
-  it('never overwrites or clears an existing valid plan on empty, malformed, unconfirmed, or failed calls', () => {
+  it('clears an existing plan on confirmed empty update_steps ([] and "[]") and stays empty without churn when no prior plan exists', async () => {
+    const valid = [
+      callStep(0, {
+        steps: [
+          { title: 'Step 1', status: 'done' },
+          { title: 'Step 2', status: 'in_progress' },
+          { title: 'Step 3', status: 'pending' },
+        ],
+      }, { at: t(1) }),
+      resultStep(1, { at: t(2) }),
+    ]
+    const expected = { done: 1, total: 3, current: 'Step 2', at: t(2) }
+
+    const clearCases = [
+      ['empty array', [callStep(2, { steps: [] }, { at: t(3) }), resultStep(3, { at: t(4) })]],
+      ['empty json string', [callStep(2, { steps: '[]' }, { at: t(3) }), resultStep(3, { at: t(4) })]],
+      ['default_api empty array', [callStep(2, { steps: [] }, { name: 'default_api:update_steps', at: t(3) }), resultStep(3, { at: t(4) })]],
+    ]
+
+    for (const [label, suffix] of clearCases) {
+      const alone = stepsToItems(suffix)
+      assert.equal(alone.plan, undefined, `${label} alone should produce no plan`)
+      assert.equal('plan' in alone, false, `${label} alone should omit plan field`)
+
+      const cleared = stepsToItems([...valid, ...suffix])
+      assert.equal(cleared.plan, undefined, `${label} must clear existing plan`)
+      assert.equal('plan' in cleared, false, `${label} must omit plan field after clearing`)
+
+      const clearedSummary = stepsToItems([...valid, ...suffix], { summaryOnly: true })
+      assert.equal(clearedSummary.plan, undefined, `${label} summaryOnly must clear existing plan`)
+      assert.equal(clearedSummary.summaryState.plan, undefined, `${label} summaryState must clear plan`)
+    }
+
+    // Unconfirmed, failed, or rejected empty update_steps must NOT clear the prior plan
+    const rejectedClearCases = [
+      ['unconfirmed empty', [callStep(2, { steps: [] }, { at: t(3) })]],
+      ['failed empty ERROR', [callStep(2, { steps: [] }, { at: t(3) }), resultStep(3, { at: t(4), status: 'ERROR', error: 'Denied' })]],
+      ['cancelled empty', [callStep(2, { steps: [] }, { at: t(3) }), resultStep(3, { at: t(4), status: 'CANCELLED', content: 'Cancelled' })]],
+      ['rejected empty success:false', [callStep(2, { steps: [] }, { at: t(3) }), resultStep(3, { at: t(4), content: '{"success":false}' })]],
+      ['rejected empty error', [callStep(2, { steps: [] }, { at: t(3) }), resultStep(3, { at: t(4), content: '{"error":"denied"}' })]],
+    ]
+    for (const [label, suffix] of rejectedClearCases) {
+      assert.deepEqual(stepsToItems([...valid, ...suffix]).plan, expected, `${label} must preserve existing plan`)
+      assert.deepEqual(stepsToItems([...valid, ...suffix], { summaryOnly: true }).plan, expected, `${label} summaryOnly must preserve existing plan`)
+    }
+
+    // After clearing, a new valid plan (even with identical done/total/current) starts fresh with a new timestamp
+    const seq = [
+      ...valid,
+      callStep(2, { steps: [] }, { at: t(3) }),
+      resultStep(3, { at: t(4) }),
+      callStep(4, {
+        steps: [
+          { title: 'Step 1', status: 'done' },
+          { title: 'Step 2', status: 'in_progress' },
+          { title: 'Step 3', status: 'pending' },
+        ],
+      }, { at: t(9) }),
+      resultStep(5, { at: t(10) }),
+    ]
+    assert.deepEqual(stepsToItems(seq).plan, { done: 1, total: 3, current: 'Step 2', at: t(10) })
+
+    // Incremental summaryState split after valid plan and between empty call and result
+    const prefixBeforeClear = stepsToItems(seq.slice(0, 2), { summaryOnly: true })
+    const resumedCleared = await stepsToItemsAsync(seq.slice(0, 4), { summaryOnly: true, startIndex: 2, summaryState: prefixBeforeClear.summaryState })
+    assert.equal(resumedCleared.plan, undefined)
+    assert.deepEqual(prefixBeforeClear.summaryState.plan, expected)
+
+    const prefixPendingClear = stepsToItems(seq.slice(0, 3), { summaryOnly: true })
+    assert.deepEqual(prefixPendingClear.plan, expected)
+    const resumedAfterPendingClear = await stepsToItemsAsync(seq.slice(0, 4), { summaryOnly: true, startIndex: 3, summaryState: prefixPendingClear.summaryState })
+    assert.equal(resumedAfterPendingClear.plan, undefined)
+
+    // Incremental cacheKey path clearing prior cached plan
+    const cacheKey = 'plan-cache-key-clear-test'
+    assert.deepEqual(stepsToItems(seq.slice(0, 2), { cacheKey, immutablePrefix: 2 }).plan, expected)
+    const cachedCleared = stepsToItems(seq.slice(0, 4), { cacheKey, immutablePrefix: 4 })
+    assert.equal(cachedCleared.plan, undefined)
+    assert.equal('plan' in cachedCleared, false)
+  })
+
+  it('never overwrites or clears an existing valid plan on malformed, partially invalid, unconfirmed, failed, or non-plan calls', () => {
     const valid = [
       callStep(0, {
         steps: [
@@ -165,13 +246,18 @@ describe('update_steps -> Session.plan mapping', () => {
     const expected = { done: 1, total: 3, current: 'Step 2', at: t(2) }
 
     const badCases = [
-      ['empty array', [callStep(2, { steps: [] }, { at: t(3) }), resultStep(3, { at: t(4) })]],
-      ['empty json string', [callStep(2, { steps: '[]' }, { at: t(3) }), resultStep(3, { at: t(4) })]],
+      ['missing steps field', [callStep(2, {}, { at: t(3) }), resultStep(3, { at: t(4) })]],
+      ['null steps field', [callStep(2, { steps: null }, { at: t(3) }), resultStep(3, { at: t(4) })]],
       ['corrupted json string', [callStep(2, { steps: '[{"title":' }, { at: t(3) }), resultStep(3, { at: t(4) })]],
+      ['json string object', [callStep(2, { steps: '{}' }, { at: t(3) }), resultStep(3, { at: t(4) })]],
       ['non-array steps', [callStep(2, { steps: { title: 'x', status: 'done' } }, { at: t(3) }), resultStep(3, { at: t(4) })]],
       ['null args', [callStep(2, null, { at: t(3) }), resultStep(3, { at: t(4) })]],
       ['blank title item', [callStep(2, { steps: [{ title: '   ', status: 'done' }] }, { at: t(3) }), resultStep(3, { at: t(4) })]],
+      ['partially invalid blank title', [callStep(2, { steps: [{ title: 'Valid', status: 'done' }, { title: '   ', status: 'pending' }] }, { at: t(3) }), resultStep(3, { at: t(4) })]],
+      ['partially invalid unknown status', [callStep(2, { steps: [{ title: 'Valid', status: 'done' }, { title: 'Bad', status: 'bogus' }] }, { at: t(3) }), resultStep(3, { at: t(4) })]],
+      ['non-object item', [callStep(2, { steps: [null] }, { at: t(3) }), resultStep(3, { at: t(4) })]],
       ['unknown status', [callStep(2, { steps: [{ title: 'Step X', status: 'bogus' }] }, { at: t(3) }), resultStep(3, { at: t(4) })]],
+      ['other tool with empty steps', [callStep(2, { steps: [] }, { name: 'read_file', at: t(3) }), resultStep(3, { at: t(4) })]],
       ['unconfirmed call', [callStep(2, { steps: [{ title: 'Unconfirmed', status: 'in_progress' }] }, { at: t(3) })]],
       ['failed status ERROR', [callStep(2, { steps: [{ title: 'Err', status: 'in_progress' }] }, { at: t(3) }), resultStep(3, { at: t(4), status: 'ERROR', error: 'Denied' })]],
       ['cancelled status', [callStep(2, { steps: [{ title: 'Cancel', status: 'in_progress' }] }, { at: t(3) }), resultStep(3, { at: t(4), status: 'CANCELLED', content: 'Cancelled' })]],
@@ -279,6 +365,23 @@ describe('update_steps -> Session.plan mapping', () => {
         current: 'Write tests',
         at: t(2),
       })
+
+      // Appending a confirmed empty update_steps clears the replayed plan on both compact and full transcripts
+      const clearCompact = [
+        ...compactLines,
+        callStep(3, { steps: '[]' }, { at: t(3) }),
+        resultStep(4, { at: t(4) }),
+      ]
+      writeFileSync(join(logsDir, 'transcript.jsonl'), clearCompact.map((s) => JSON.stringify(s)).join('\n') + '\n')
+      assert.equal(stepsToItems(readTranscript(brainDir, false).steps, { summaryOnly: true }).plan, undefined)
+
+      const clearFull = [
+        ...fullLines,
+        callStep(3, { steps: [] }, { at: t(3) }),
+        resultStep(4, { at: t(4) }),
+      ]
+      writeFileSync(join(logsDir, 'transcript_full.jsonl'), clearFull.map((s) => JSON.stringify(s)).join('\n') + '\n')
+      assert.equal((await stepsToItemsAsync((await readTranscriptAsync(brainDir, true)).steps, { summaryOnly: true })).plan, undefined)
     } finally {
       rmSync(brainDir, { recursive: true, force: true })
     }
@@ -313,7 +416,7 @@ async function runtimeFixture(tctx) {
   return { node, directory, update, row }
 }
 
-test('AGY companion publishes Session.plan from live ACP update_steps events and preserves it across failed/empty updates', { timeout: 20_000 }, async (tctx) => {
+test('AGY companion publishes Session.plan from live ACP update_steps, preserves across invalid/failed calls, and clears on empty steps', { timeout: 20_000 }, async (tctx) => {
   const { node, directory, update, row } = await runtimeFixture(tctx)
   await node.peer.call('session.start', { cwd: directory })
   await until('initial session listed', () => !!row(), 5_000)
@@ -321,6 +424,10 @@ test('AGY companion publishes Session.plan from live ACP update_steps events and
 
   // Start a live turn (session NOT watched, proving plan updates still push runtime.sessions immediately)
   await node.peer.call('session.send', { session_id: SESSION, text: 'Build feature' })
+
+  // Empty update_steps when there is no prior plan keeps plan omitted
+  update({ sessionUpdate: 'tool_call', toolCallId: 'plan-init-empty', name: 'update_steps', rawInput: { steps: [] }, status: 'in_progress' })
+  update({ sessionUpdate: 'tool_call_update', toolCallId: 'plan-init-empty', status: 'completed', rawOutput: 'OK' })
 
   // Parallel tool calls: a slow run_command plus update_steps
   update({ sessionUpdate: 'tool_call', toolCallId: 'cmd-1', name: 'run_command', rawInput: { CommandLine: 'echo hi' }, status: 'in_progress' })
@@ -346,7 +453,7 @@ test('AGY companion publishes Session.plan from live ACP update_steps events and
   assert.equal(first.current, 'Implement mapper')
   assert.equal(Number.isFinite(Date.parse(first.at)), true)
 
-  // Failed, rejected, and empty live update_steps must NOT overwrite the valid plan
+  // Failed, rejected, malformed, and failed-empty live update_steps must NOT overwrite or clear the valid plan
   update({
     sessionUpdate: 'tool_call',
     toolCallId: 'plan-fail',
@@ -365,12 +472,20 @@ test('AGY companion publishes Session.plan from live ACP update_steps events and
   update({ sessionUpdate: 'tool_call_update', toolCallId: 'plan-rej', status: 'completed', rawOutput: { success: false } })
   update({
     sessionUpdate: 'tool_call',
-    toolCallId: 'plan-empty',
+    toolCallId: 'plan-bad',
+    name: 'update_steps',
+    rawInput: { steps: [{ title: 'Ok', status: 'done' }, { title: '   ', status: 'pending' }] },
+    status: 'in_progress',
+  })
+  update({ sessionUpdate: 'tool_call_update', toolCallId: 'plan-bad', status: 'completed', rawOutput: 'OK' })
+  update({
+    sessionUpdate: 'tool_call',
+    toolCallId: 'plan-empty-fail',
     name: 'update_steps',
     rawInput: { steps: [] },
     status: 'in_progress',
   })
-  update({ sessionUpdate: 'tool_call_update', toolCallId: 'plan-empty', status: 'completed', rawOutput: 'OK' })
+  update({ sessionUpdate: 'tool_call_update', toolCallId: 'plan-empty-fail', status: 'failed', rawOutput: 'Denied' })
 
   // Next valid update_steps where rawInput arrives via tool_call_update before completion
   update({ sessionUpdate: 'tool_call', toolCallId: 'plan-2', name: 'update_steps', rawInput: {}, status: 'pending' })
@@ -393,6 +508,33 @@ test('AGY companion publishes Session.plan from live ACP update_steps events and
   assert.equal(second.total, 3)
   assert.equal(second.current, 'Verify tests')
   assert.equal(Number.isFinite(Date.parse(second.at)), true)
+
+  // Confirmed empty update_steps clears the prior live plan immediately
+  update({
+    sessionUpdate: 'tool_call',
+    toolCallId: 'plan-clear',
+    name: 'update_steps',
+    rawInput: { steps: [] },
+    status: 'in_progress',
+  })
+  update({ sessionUpdate: 'tool_call_update', toolCallId: 'plan-clear', status: 'completed', rawOutput: 'OK' })
+
+  await until('live plan cleared by empty update_steps', () => row() && row().plan === undefined, 5_000)
+  assert.equal('plan' in row(), false)
+
+  // A subsequent valid update_steps restores Session.plan after clearing
+  update({
+    sessionUpdate: 'tool_call',
+    toolCallId: 'plan-3',
+    name: 'update_steps',
+    rawInput: { steps: [{ title: 'Follow-up check', status: 'in_progress' }] },
+    status: 'completed',
+    rawOutput: 'OK',
+  })
+  const third = await until('restored live plan published', () => row()?.plan?.total === 1 && row().plan, 5_000)
+  assert.equal(third.done, 0)
+  assert.equal(third.total, 1)
+  assert.equal(third.current, 'Follow-up check')
 
   // Finish the turn cleanly
   update({ sessionUpdate: 'tool_call_update', toolCallId: 'cmd-1', status: 'completed', rawOutput: 'hi' })

@@ -28,6 +28,11 @@ func TestRuntimePlanSanitizationAndForwarding(t *testing.T) {
 			Plan:      &proto.PlanInfo{Done: 0, Total: 0, Current: "bad", At: at},
 		},
 		{
+			SessionID: "agy-none",
+			Status:    proto.StatusWorking,
+			Cwd:       "/tmp/work",
+		},
+		{
 			SessionID: "agy-clamped",
 			Status:    proto.StatusWorking,
 			Cwd:       "/tmp/work",
@@ -53,6 +58,13 @@ func TestRuntimePlanSanitizationAndForwarding(t *testing.T) {
 	if byID["agy-empty"].Plan != nil {
 		t.Fatalf("empty runtime plan should be dropped: %+v", byID["agy-empty"].Plan)
 	}
+	// Dropping an empty plan produces the same listKey as a row that never had a plan (no churn).
+	emptyAsSameID := byID["agy-empty"]
+	emptyAsSameID.SessionID = byID["agy-none"].SessionID
+	emptyAsSameID.UpdatedAt = byID["agy-none"].UpdatedAt
+	if listKey([]proto.Session{emptyAsSameID}) != listKey([]proto.Session{byID["agy-none"]}) {
+		t.Fatalf("empty runtime plan changed listKey relative to nil plan")
+	}
 	clamped := byID["agy-clamped"].Plan
 	if clamped == nil || clamped.Done != 3 || clamped.Total != 3 {
 		t.Fatalf("clamped runtime plan counts = %+v", clamped)
@@ -66,11 +78,27 @@ func TestRuntimePlanSanitizationAndForwarding(t *testing.T) {
 	}
 }
 
-func TestRuntimeSessionsEventForwardsPlan(t *testing.T) {
+func TestRuntimeSessionsEventForwardsAndClearsPlan(t *testing.T) {
 	n, _ := runtimeNode(t)
 	h := dialRuntime(t, n, map[string]any{"runtime": agyRuntimeID, "agent": agyAgent, "name": "Antigravity"})
 	at := time.Date(2026, 12, 1, 14, 35, 36, 0, time.UTC)
 
+	// Empty plan when no prior plan exists stays nil.
+	_ = h.peer.Notify("runtime.sessions", map[string]any{
+		"sessions": []map[string]any{{
+			"session_id": "agy-plan-1",
+			"cwd":        "/tmp/work",
+			"status":     "working",
+			"plan":       map[string]any{"done": 0, "total": 0},
+		}},
+	})
+	waitFor(t, "runtime session with empty initial plan listed", func() bool {
+		s, ok := listed(t, n)["agy-plan-1"]
+		return ok && s.Plan == nil
+	})
+	keyBefore := listKey([]proto.Session{listed(t, n)["agy-plan-1"]})
+
+	// Non-empty plan is forwarded and changes listKey.
 	_ = h.peer.Notify("runtime.sessions", map[string]any{
 		"sessions": []map[string]any{{
 			"session_id": "agy-plan-1",
@@ -88,13 +116,61 @@ func TestRuntimeSessionsEventForwardsPlan(t *testing.T) {
 		s, ok := listed(t, n)["agy-plan-1"]
 		return ok && s.Plan != nil && s.Plan.Done == 1 && s.Plan.Total == 4
 	})
-	got := listed(t, n)["agy-plan-1"].Plan
+	gotRow := listed(t, n)["agy-plan-1"]
+	got := gotRow.Plan
 	if got == nil || got.Done != 1 || got.Total != 4 || got.Current != "Implement update_steps mapping" || !got.At.Equal(at) {
 		t.Fatalf("forwarded runtime Session.plan = %+v", got)
 	}
+	if listKey([]proto.Session{gotRow}) == keyBefore {
+		t.Fatalf("setting Session.plan did not change listKey")
+	}
+
+	// Explicit empty plan (total: 0) drops the prior plan back to nil.
+	_ = h.peer.Notify("runtime.sessions", map[string]any{
+		"sessions": []map[string]any{{
+			"session_id": "agy-plan-1",
+			"cwd":        "/tmp/work",
+			"status":     "working",
+			"plan":       map[string]any{"done": 0, "total": 0},
+		}},
+	})
+	waitFor(t, "runtime session plan cleared by total 0", func() bool {
+		s, ok := listed(t, n)["agy-plan-1"]
+		return ok && s.Plan == nil
+	})
+
+	// Re-setting a plan and then omitting plan (as the companion does after empty update_steps) also clears Session.plan to nil.
+	_ = h.peer.Notify("runtime.sessions", map[string]any{
+		"sessions": []map[string]any{{
+			"session_id": "agy-plan-1",
+			"cwd":        "/tmp/work",
+			"status":     "working",
+			"plan": map[string]any{
+				"done":    2,
+				"total":   4,
+				"current": "Run checks",
+				"at":      at.Add(time.Minute).Format(time.RFC3339),
+			},
+		}},
+	})
+	waitFor(t, "runtime session with second plan listed", func() bool {
+		s, ok := listed(t, n)["agy-plan-1"]
+		return ok && s.Plan != nil && s.Plan.Done == 2 && s.Plan.Total == 4
+	})
+	_ = h.peer.Notify("runtime.sessions", map[string]any{
+		"sessions": []map[string]any{{
+			"session_id": "agy-plan-1",
+			"cwd":        "/tmp/work",
+			"status":     "working",
+		}},
+	})
+	waitFor(t, "runtime session plan cleared when omitted", func() bool {
+		s, ok := listed(t, n)["agy-plan-1"]
+		return ok && s.Plan == nil
+	})
 }
 
-func TestAgyPaneListMergesRuntimeRowPlan(t *testing.T) {
+func TestAgyPaneListMergesAndClearsRuntimeRowPlan(t *testing.T) {
 	n, f, home := herdrNode(t)
 	t.Setenv("ANTIGRAVITY_CLI_CONFIG_DIR", "")
 	a := agyTestAgent(agyTestPane, home, agyTestID)
@@ -115,14 +191,17 @@ func TestAgyPaneListMergesRuntimeRowPlan(t *testing.T) {
 	}
 	n.runtimes.setSessions(h, normalizeRuntimeSessions(h, []proto.Session{row}))
 
-	var found *proto.Session
-	for _, s := range listSessions(t, n) {
-		if s.SessionID == agyTestRow {
-			cp := s
-			found = &cp
-			break
+	findPaneRow := func() *proto.Session {
+		for _, s := range listSessions(t, n) {
+			if s.SessionID == agyTestRow {
+				cp := s
+				return &cp
+			}
 		}
+		return nil
 	}
+
+	found := findPaneRow()
 	if found == nil || found.Plan == nil {
 		t.Fatalf("merged AGY pane row missing Plan: %+v", found)
 	}
@@ -134,5 +213,21 @@ func TestAgyPaneListMergesRuntimeRowPlan(t *testing.T) {
 	stored, _, ok := n.runtimes.agyPaneRuntimeRow(agyAgent + "-" + agyTestID)
 	if !ok || stored.Plan == nil || stored.Plan.Done != 2 {
 		t.Fatalf("runtime row Plan was aliased/mutated: %+v", stored.Plan)
+	}
+
+	// Clearing the companion row's plan (total: 0 normalized to nil) clears the merged AGY pane Session.plan.
+	clearedRow := proto.Session{
+		SessionID: agyAgent + "-" + agyTestID,
+		Status:    proto.StatusWorking,
+		Cwd:       home,
+		Plan:      &proto.PlanInfo{Done: 0, Total: 0},
+	}
+	n.runtimes.setSessions(h, normalizeRuntimeSessions(h, []proto.Session{clearedRow}))
+	afterClear := findPaneRow()
+	if afterClear == nil {
+		t.Fatalf("merged AGY pane row missing after clear")
+	}
+	if afterClear.Plan != nil {
+		t.Fatalf("merged AGY pane Plan should clear to nil, got %+v", afterClear.Plan)
 	}
 }
