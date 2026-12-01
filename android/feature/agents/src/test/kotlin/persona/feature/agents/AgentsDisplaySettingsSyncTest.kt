@@ -1,0 +1,275 @@
+package persona.feature.agents
+
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.emptyPreferences
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.*
+import org.junit.Test
+import persona.core.contracts.Hello
+import persona.core.contracts.SessionKey
+import persona.core.contracts.api.*
+import persona.core.domain.sort.AgentGrouping
+import persona.core.domain.sort.AgentListDisplay
+import persona.core.domain.sort.AgentRowStyle
+import persona.core.domain.sort.AgentSort
+import persona.core.hub.HubError
+import persona.core.hub.HubFailure
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class AgentsDisplaySettingsSyncTest {
+    private class MemoryStore : DataStore<Preferences> {
+        override val data = MutableStateFlow<Preferences>(emptyPreferences())
+        override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences =
+            transform(data.value).also { data.value = it }
+    }
+
+    private class FakeHubPreferences : HubPreferences {
+        override val preferences = MutableStateFlow(HubPreferencesSnapshot())
+        override suspend fun refresh() = Unit
+        override suspend fun togglePin(path: String, space: Boolean) = Unit
+        override suspend fun toggleMute(path: String, space: Boolean) = Unit
+        override suspend fun markSeen(session: SessionKey, version: String) = Unit
+    }
+
+    private class FakeDisplayApi(var setting: AgentsDisplaySettings) : AgentDisplayApi {
+        val writes = mutableListOf<Pair<String, String>>()
+        var readFailure: Exception? = null
+        var writeFailure: Exception? = null
+        var readGate: CompletableDeferred<Unit>? = null
+
+        override suspend fun read(): AgentsDisplaySettings {
+            readGate?.await()
+            readFailure?.let { throw it }
+            return setting
+        }
+
+        override suspend fun migrateHidden(): AgentsDisplaySettings = setting
+
+        override suspend fun setGrouping(grouping: String): AgentsDisplaySettings {
+            writes += "grouping" to grouping
+            writeFailure?.let { throw it }
+            setting = setting.copy(grouping = grouping)
+            return setting
+        }
+
+        override suspend fun setSort(sort: String): AgentsDisplaySettings {
+            writes += "sort" to sort
+            writeFailure?.let { throw it }
+            setting = setting.copy(sort = sort, sortByActivity = sort == "updated")
+            return setting
+        }
+
+        override suspend fun setRowStyle(rowStyle: String): AgentsDisplaySettings {
+            writes += "row_style" to rowStyle
+            writeFailure?.let { throw it }
+            setting = setting.copy(rowStyle = rowStyle)
+            return setting
+        }
+    }
+
+    private val onlineHello = MutableStateFlow<SocketHello?>(SocketHello(1, Hello(protocol = 1, serverVersion = "new")))
+
+    @Test fun syncsGroupingSortAndAllFourRowStylesBidirectionallyAndFollowsOtherDevices() = runTest {
+        val store = MemoryStore()
+        val api = FakeDisplayApi(
+            AgentsDisplaySettings(
+                showBotmux = true,
+                configured = true,
+                sortByActivity = false,
+                grouping = "todo",
+                sort = "priority",
+                rowStyle = "cards",
+            ),
+        )
+        val hubs = MutableStateFlow(listOf(AgentsDisplayHub("hub-1", null, selected = true, onlineHello, api)))
+        val refresh = MutableStateFlow(0)
+        val prefs = AgentsPreferences(store, FakeHubPreferences(), AgentsDisplayHubs { hubs })
+        backgroundScope.launch { prefs.watchDisplaySettings(refresh) }
+        runCurrent()
+
+        // Follows initial hub settings.
+        var snap = prefs.snapshots.first()
+        assertEquals(AgentGrouping.Todo, snap.grouping)
+        assertEquals(AgentSort.State, snap.sort)
+        assertFalse(snap.sortByActivity)
+        assertEquals(AgentListDisplay.Cards, snap.display)
+        assertEquals(AgentListDisplay.Cards, prefs.display.first())
+        assertFalse(snap.compact)
+
+        // Device choices write single-field PUTs to the hub.
+        assertTrue(prefs.grouping(AgentGrouping.MachineSpace))
+        prefs.sort(AgentSort.Updated)
+        prefs.setDisplay(AgentListDisplay.TwoLines)
+        assertEquals(listOf("grouping" to "space", "sort" to "updated", "row_style" to "compact"), api.writes)
+
+        snap = prefs.snapshots.first()
+        assertEquals(AgentGrouping.MachineSpace, snap.grouping)
+        assertEquals(AgentSort.Updated, snap.sort)
+        assertTrue(snap.sortByActivity)
+        assertEquals(AgentListDisplay.TwoLines, snap.display)
+        assertEquals(AgentRowStyle.TwoLines, snap.rowStyle)
+        assertFalse(snap.compact)
+
+        // Switching to CompactList writes "list" and preserves non-compact rowStyle locally; compact(false) writes back.
+        prefs.setDisplay(AgentListDisplay.CompactList)
+        assertEquals("row_style" to "list", api.writes.last())
+        snap = prefs.snapshots.first()
+        assertEquals(AgentListDisplay.CompactList, snap.display)
+        assertTrue(snap.compact)
+        assertEquals(AgentRowStyle.TwoLines, snap.rowStyle)
+
+        prefs.compact(false)
+        assertEquals("row_style" to "compact", api.writes.last())
+        assertEquals(AgentListDisplay.TwoLines, prefs.display.first())
+
+        // Structural sort sets sort_by_activity = false and writes "structural".
+        prefs.sort(AgentSort.Structural)
+        assertEquals("sort" to "structural", api.writes.last())
+        snap = prefs.snapshots.first()
+        assertEquals(AgentSort.Structural, snap.sort)
+        assertFalse(snap.sortByActivity)
+
+        // Another device changes all three on the hub -> next refresh follows immediately.
+        api.setting = api.setting.copy(grouping = "direction", sort = "priority", sortByActivity = false, rowStyle = "avatar")
+        refresh.value++
+        runCurrent()
+        snap = prefs.snapshots.first()
+        assertEquals(AgentGrouping.Direction, snap.grouping)
+        assertEquals(AgentSort.State, snap.sort)
+        assertFalse(snap.sortByActivity)
+        assertEquals(AgentListDisplay.Avatar, snap.display)
+    }
+
+    @Test fun unknownOrEmptyHubGroupingKeepsDeviceChoiceAndSavesWhenChosenLocally() = runTest {
+        val store = MemoryStore()
+        val api = FakeDisplayApi(
+            AgentsDisplaySettings(
+                showBotmux = true,
+                configured = true,
+                grouping = "unoffered_future_grouping",
+                sort = "",
+                rowStyle = "",
+            ),
+        )
+        val hubs = MutableStateFlow(listOf(AgentsDisplayHub("hub-1", null, selected = true, onlineHello, api)))
+        val prefs = AgentsPreferences(store, FakeHubPreferences(), AgentsDisplayHubs { hubs })
+        // Seed local device preferences before the hub responds.
+        prefs.grouping(AgentGrouping.State)
+        prefs.sort(AgentSort.Updated)
+        prefs.setDisplay(AgentListDisplay.Cards)
+        assertTrue(api.writes.isEmpty())
+
+        backgroundScope.launch { prefs.watchDisplaySettings(MutableStateFlow(0)) }
+        runCurrent()
+
+        // Unoffered grouping and empty "" sort/row_style preserve the device's own choices.
+        val snap = prefs.snapshots.first()
+        assertEquals(AgentGrouping.State, snap.grouping)
+        assertEquals(AgentSort.Updated, snap.sort)
+        assertEquals(AgentListDisplay.Cards, snap.display)
+
+        // Choosing a grouping on this device now saves it to the hub because the hub supports the field.
+        assertTrue(prefs.grouping(AgentGrouping.App))
+        assertEquals(listOf("grouping" to "app"), api.writes)
+        assertEquals(AgentGrouping.App, prefs.snapshots.first().grouping)
+    }
+
+    @Test fun olderHubOmittingFieldsOrReturning404KeepsLocalBehaviorWithoutPutting() = runTest {
+        val store = MemoryStore()
+        val olderApi = FakeDisplayApi(AgentsDisplaySettings(showBotmux = true, configured = true))
+        val hubs = MutableStateFlow(listOf(AgentsDisplayHub("old-hub", null, selected = true, onlineHello, olderApi)))
+        val refresh = MutableStateFlow(0)
+        val prefs = AgentsPreferences(store, FakeHubPreferences(), AgentsDisplayHubs { hubs })
+        backgroundScope.launch { prefs.watchDisplaySettings(refresh) }
+        runCurrent()
+
+        assertTrue(prefs.grouping(AgentGrouping.Machine))
+        prefs.sort(AgentSort.Structural)
+        prefs.setDisplay(AgentListDisplay.CompactList)
+        assertTrue("Older hub omitting fields must never receive PUTs", olderApi.writes.isEmpty())
+        var snap = prefs.snapshots.first()
+        assertEquals(AgentGrouping.Machine, snap.grouping)
+        assertEquals(AgentSort.Structural, snap.sort)
+        assertEquals(AgentListDisplay.CompactList, snap.display)
+
+        // Hub returning 404 clears hub-synced state and continues working locally without crashing.
+        olderApi.readFailure = HubFailure(HubError.Server, status = 404)
+        refresh.value++
+        runCurrent()
+        assertTrue(prefs.grouping(AgentGrouping.Recent))
+        assertTrue(olderApi.writes.isEmpty())
+        snap = prefs.snapshots.first()
+        assertEquals(AgentGrouping.Recent, snap.grouping)
+    }
+
+    @Test fun readOnly403RefusalDoesNotCrashAndPreservesAuthoritativeHubState() = runTest {
+        val store = MemoryStore()
+        val api = FakeDisplayApi(
+            AgentsDisplaySettings(
+                showBotmux = true,
+                configured = true,
+                grouping = "space",
+                sort = "priority",
+                rowStyle = "cards",
+            ),
+        )
+        val hubs = MutableStateFlow(listOf(AgentsDisplayHub("ro-hub", null, selected = true, onlineHello, api)))
+        val prefs = AgentsPreferences(store, FakeHubPreferences(), AgentsDisplayHubs { hubs })
+        backgroundScope.launch { prefs.watchDisplaySettings(MutableStateFlow(0)) }
+        runCurrent()
+
+        api.writeFailure = HubFailure(HubError.Server, status = 403, message = "read-only")
+        assertFalse(prefs.grouping(AgentGrouping.State))
+        prefs.sort(AgentSort.Updated)
+        prefs.setDisplay(AgentListDisplay.Avatar)
+
+        val snap = prefs.snapshots.first()
+        assertEquals(AgentGrouping.MachineSpace, snap.grouping)
+        assertEquals(AgentSort.State, snap.sort)
+        assertFalse(snap.sortByActivity)
+        assertEquals(AgentListDisplay.Cards, snap.display)
+        assertEquals(AgentListDisplay.Cards, prefs.display.first())
+    }
+
+    @Test fun staleGetCannotClobberNewerLocalWrite() = runTest {
+        val store = MemoryStore()
+        val api = FakeDisplayApi(
+            AgentsDisplaySettings(
+                showBotmux = true,
+                configured = true,
+                grouping = "repo",
+                sort = "priority",
+                rowStyle = "avatar",
+            ),
+        )
+        val hubs = MutableStateFlow(listOf(AgentsDisplayHub("hub-1", null, selected = true, onlineHello, api)))
+        val refresh = MutableStateFlow(0)
+        val prefs = AgentsPreferences(store, FakeHubPreferences(), AgentsDisplayHubs { hubs })
+        backgroundScope.launch { prefs.watchDisplaySettings(refresh) }
+        runCurrent()
+        assertEquals(AgentGrouping.Repo, prefs.snapshots.first().grouping)
+
+        // Start a GET that stalls in-flight, then perform a user write while it is pending.
+        val gate = CompletableDeferred<Unit>()
+        api.readGate = gate
+        refresh.value++
+        runCurrent()
+
+        val writeJob = launch { prefs.grouping(AgentGrouping.Todo) }
+        runCurrent()
+        // Release the stale GET ("repo"); the newer write ("todo") must win.
+        gate.complete(Unit)
+        runCurrent()
+        writeJob.join()
+
+        assertEquals(AgentGrouping.Todo, prefs.snapshots.first().grouping)
+        assertEquals("todo", api.setting.grouping)
+    }
+}

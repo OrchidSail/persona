@@ -29,17 +29,21 @@ enum class AgentRowStyle {
 enum class AgentListDisplay(
     /** The row style it keeps; Compact List keeps the one chosen before it. */
     val style: AgentRowStyle?,
+    /** Wire word for `GET/PUT /api/v1/agents/display-settings` (`row_style`, #18851). */
+    val hubWire: String,
 ) {
-    Avatar(AgentRowStyle.Avatar),
-    TwoLines(AgentRowStyle.TwoLines),
-    Cards(AgentRowStyle.Cards),
+    Avatar(AgentRowStyle.Avatar, "avatar"),
+    TwoLines(AgentRowStyle.TwoLines, "compact"),
+    Cards(AgentRowStyle.Cards, "cards"),
     /** One line per agent: its mark, its state, the title and the time. */
-    CompactList(null);
+    CompactList(null, "list");
 
     companion object {
         val Default = Avatar
         /** The display the two stored values make (iOS `init(style:list:)`): Compact List while [list], else the [style]. */
         fun of(style: AgentRowStyle, list: Boolean): AgentListDisplay = if (list) CompactList else entries.first { it.style == style }
+        /** Parses the hub's `row_style` word; null for unset ("") or any word this build does not know. */
+        fun fromHubWire(value: String?): AgentListDisplay? = entries.firstOrNull { it.hubWire == value }
     }
 }
 

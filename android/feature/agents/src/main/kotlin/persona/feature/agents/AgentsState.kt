@@ -6,9 +6,11 @@ import persona.core.designsystem.PendingStatus
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.*
 import persona.core.contracts.*
-import persona.core.contracts.api.HubPreferences
 import persona.core.contracts.api.AgentsDisplayHub
 import persona.core.contracts.api.AgentsDisplayHubs
+import persona.core.contracts.api.AgentsDisplaySettings
+import persona.core.contracts.api.HubPreferences
+import persona.core.contracts.api.hubCodedFailure
 import persona.core.domain.sort.*
 import persona.core.domain.answer.requestSourceLabel
 import persona.core.domain.answer.RequestExpiry
@@ -27,6 +29,7 @@ import kotlinx.serialization.json.*
 import java.time.Duration
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -42,21 +45,42 @@ private fun hubPreferences(raw: String): AgentPreferences {
     return AgentPreferences(strings("spaces"), strings("sessions"), strings("allowed").toSet())
 }
 
-/** Row presentation stays local; each paired hub owns its botmux display setting, pins and read receipts. */
+/** Paired hubs own display-settings (grouping, sort, row_style, botmux, herdr tab name), pins and read receipts; older hubs keep local choices. */
 @Singleton
 class AgentsPreferences @Inject constructor(
     private val store: DataStore<Preferences>, private val hub: HubPreferences,
     private val displayHubs: AgentsDisplayHubs = AgentsDisplayHubs { flowOf(emptyList()) },
 ) : AgentListDisplaySettings {
     private val displayLocks = ConcurrentHashMap<String, Mutex>()
+    private val writeRevisions = ConcurrentHashMap<String, AtomicLong>()
+    private val supportedFields = ConcurrentHashMap<String, Set<String>>()
+    private fun revisionOf(scope: String): Long = writeRevisions.getOrPut(scope) { AtomicLong(0L) }.get()
+    private fun nextRevision(scope: String): Long = writeRevisions.getOrPut(scope) { AtomicLong(0L) }.incrementAndGet()
+    private fun selectedHub(hubs: List<AgentsDisplayHub>): AgentsDisplayHub? =
+        hubs.firstOrNull { it.selected } ?: hubs.singleOrNull()
+    private fun effectiveGrouping(p: Preferences, selectedScope: String?): AgentGrouping {
+        val hubValue = selectedScope?.let { p[hubGroupingKey(it)] }?.let(AgentGrouping::fromHubWire)
+        return hubValue ?: AgentGrouping.fromPreference(p[groupingKey])
+    }
+    private fun effectiveSort(p: Preferences, selectedScope: String?): AgentSort {
+        val hubValue = selectedScope?.let { p[hubSortKey(it)] }?.let(AgentSort::fromHubWire)
+        return hubValue ?: AgentSort.fromPreference(p[sortKey])
+    }
+    private fun effectiveDisplay(p: Preferences, selectedScope: String?): AgentListDisplay {
+        val hubValue = selectedScope?.let { p[hubRowStyleKey(it)] }?.let(AgentListDisplay::fromHubWire)
+        return hubValue ?: AgentListDisplay.of(AgentRowStyle.fromPreference(p[rowStyleKey]), p[compactKey] ?: false)
+    }
     val snapshots: Flow<AgentsPreferencesSnapshot> get() = snapshots("")
     fun snapshots(scope: String): Flow<AgentsPreferencesSnapshot> = combine(store.data, hub.preferences, displayHubs.paired()) { p, remote, hubs ->
+        val selectedScope = selectedHub(hubs)?.scope
+        val display = effectiveDisplay(p, selectedScope)
+        val localRowStyle = AgentRowStyle.fromPreference(p[rowStyleKey])
         AgentsPreferencesSnapshot(
             range = AgentRange.entries.firstOrNull { it.name == p[agentRangeKey(scope)] } ?: AgentRange.Running,
-            grouping = AgentGrouping.fromPreference(p[stringPreferencesKey("grouping")]),
-            compact = p[compactKey] ?: false,
-            rowStyle = AgentRowStyle.fromPreference(p[rowStyleKey]),
-            sort = AgentSort.fromPreference(p[stringPreferencesKey("sort")]),
+            grouping = effectiveGrouping(p, selectedScope),
+            compact = display == AgentListDisplay.CompactList,
+            rowStyle = display.style ?: localRowStyle,
+            sort = effectiveSort(p, selectedScope),
             hiddenBotmuxHubs = hubs.filter { pair ->
                 p[showBotmuxKey(pair.scope)]?.let { !it } ?: (p[legacyHideBotmux] == true && p.ownsLegacy(pair))
             }.mapTo(mutableSetOf()) { it.namespace },
@@ -87,8 +111,30 @@ class AgentsPreferences @Inject constructor(
             }
         }
     }
-    suspend fun grouping(value: AgentGrouping) { store.edit { it[stringPreferencesKey("grouping")] = value.name } }
-    suspend fun sort(value: AgentSort) { store.edit { it[stringPreferencesKey("sort")] = value.name } }
+    /**
+     * Updates the Agents list grouping locally and syncs to the selected hub when it supports `grouping` (#18770).
+     * Returns false if a read-only (403) or rejecting hub refused the change and rolled back to authoritative state.
+     */
+    suspend fun grouping(value: AgentGrouping): Boolean = updateHubDisplayField(
+        field = FIELD_GROUPING,
+        wireValue = value.hubWire,
+        hubKey = ::hubGroupingKey,
+        writeLocal = { p -> p[groupingKey] = value.name },
+        restoreLocal = { p, before -> before[groupingKey]?.let { p[groupingKey] = it } ?: p.remove(groupingKey) },
+        send = { hub, wire -> hub.api.setGrouping(wire) },
+    )
+
+    suspend fun sort(value: AgentSort) {
+        updateHubDisplayField(
+            field = FIELD_SORT,
+            wireValue = value.hubWire,
+            hubKey = ::hubSortKey,
+            writeLocal = { p -> p[sortKey] = value.name },
+            restoreLocal = { p, before -> before[sortKey]?.let { p[sortKey] = it } ?: p.remove(sortKey) },
+            send = { hub, wire -> hub.api.setSort(wire) },
+        )
+    }
+
     suspend fun watchDisplaySettings(refresh: Flow<Int>) = displayHubs.paired().collectLatest { hubs ->
         coroutineScope {
             for (pair in hubs) launch {
@@ -101,7 +147,28 @@ class AgentsPreferences @Inject constructor(
         }
     }
 
+    private fun recordSupport(scope: String, acknowledged: AgentsDisplaySettings) {
+        supportedFields[scope] = buildSet {
+            if (acknowledged.grouping != null) add(FIELD_GROUPING)
+            if (acknowledged.sort != null) add(FIELD_SORT)
+            if (acknowledged.rowStyle != null) add(FIELD_ROW_STYLE)
+        }
+    }
+
+    private fun MutablePreferences.applyAcknowledged(scope: String, acknowledged: AgentsDisplaySettings) {
+        this[showBotmuxKey(scope)] = acknowledged.showBotmux
+        acknowledged.useHerdrTabName?.let { enabled -> this[useHerdrTabNameKey(scope)] = enabled }
+            ?: remove(useHerdrTabNameKey(scope))
+        acknowledged.grouping?.let { value -> this[hubGroupingKey(scope)] = value }
+            ?: remove(hubGroupingKey(scope))
+        acknowledged.sort?.let { value -> this[hubSortKey(scope)] = value }
+            ?: remove(hubSortKey(scope))
+        acknowledged.rowStyle?.let { value -> this[hubRowStyleKey(scope)] = value }
+            ?: remove(hubRowStyleKey(scope))
+    }
+
     private suspend fun refreshDisplay(pair: AgentsDisplayHub) = displayLocks.getOrPut(pair.scope) { Mutex() }.withLock {
+        val rev = revisionOf(pair.scope)
         // Bind the old phone-wide key to one pairing before network I/O. A failed request must not migrate it elsewhere.
         val local = store.data.first().let { p ->
             if (p[legacyHideBotmux] != null && p[migrationScope] == null && pair.selected) store.edit {
@@ -109,15 +176,34 @@ class AgentsPreferences @Inject constructor(
             } else p
         }
         val legacy = local[legacyHideBotmux].takeIf { local[migrationScope] == pair.scope }
-        var acknowledged = pair.api.read()
+        var acknowledged = try {
+            pair.api.read()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            if (hubCodedFailure(error)?.status in UNSUPPORTED_STATUSES) {
+                supportedFields[pair.scope] = emptySet()
+                if (revisionOf(pair.scope) == rev) {
+                    store.edit {
+                        it.remove(useHerdrTabNameKey(pair.scope))
+                        it.remove(hubGroupingKey(pair.scope))
+                        it.remove(hubSortKey(pair.scope))
+                        it.remove(hubRowStyleKey(pair.scope))
+                    }
+                }
+                return@withLock
+            }
+            throw error
+        }
         if (legacy == true && !acknowledged.configured) {
             acknowledged = pair.api.migrateHidden()
             check(acknowledged.configured)
         }
+        recordSupport(pair.scope, acknowledged)
+        // A newer user write started while this GET was in flight: keep capability info without clobbering the write.
+        if (revisionOf(pair.scope) != rev) return@withLock
         store.edit {
-            it[showBotmuxKey(pair.scope)] = acknowledged.showBotmux
-            acknowledged.useHerdrTabName?.let { enabled -> it[useHerdrTabNameKey(pair.scope)] = enabled }
-                ?: it.remove(useHerdrTabNameKey(pair.scope))
+            it.applyAcknowledged(pair.scope, acknowledged)
             if (it[migrationScope] == pair.scope) {
                 it.remove(legacyHideBotmux)
                 it.remove(migrationScope)
@@ -125,42 +211,102 @@ class AgentsPreferences @Inject constructor(
         }
     }
 
+    private suspend fun updateHubDisplayField(
+        field: String,
+        wireValue: String,
+        hubKey: (String) -> Preferences.Key<String>,
+        writeLocal: (MutablePreferences) -> Unit,
+        restoreLocal: (MutablePreferences, Preferences) -> Unit,
+        send: suspend (AgentsDisplayHub, String) -> AgentsDisplaySettings,
+    ): Boolean {
+        val selected = selectedHub(displayHubs.paired().first())
+        val scope = selected?.scope
+        val mine = scope?.let(::nextRevision)
+        val before = store.data.first()
+        val key = scope?.let(hubKey)
+        val previousHub = key?.let { before[it] }
+        val knownSupported = previousHub != null || (scope != null && field in supportedFields[scope].orEmpty())
+        store.edit { p ->
+            writeLocal(p)
+            if (key != null && knownSupported) p[key] = wireValue
+        }
+        if (selected == null || scope == null || key == null || mine == null) return true
+        return displayLocks.getOrPut(scope) { Mutex() }.withLock {
+            val latest = store.data.first()
+            val supported = knownSupported || latest[key] != null || field in supportedFields[scope].orEmpty()
+            if (!supported || revisionOf(scope) != mine) return@withLock true
+            try {
+                val acknowledged = send(selected, wireValue)
+                recordSupport(scope, acknowledged)
+                if (revisionOf(scope) == mine) {
+                    store.edit { it.applyAcknowledged(scope, acknowledged) }
+                }
+                true
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (revisionOf(scope) != mine) return@withLock true
+                val status = hubCodedFailure(error)?.status
+                when {
+                    status in UNSUPPORTED_STATUSES || error is UnsupportedOperationException -> {
+                        supportedFields[scope] = supportedFields[scope].orEmpty() - field
+                        store.edit { it.remove(key) }
+                        true
+                    }
+                    else -> {
+                        // Read-only (403), invalid (400) or offline failure: never overwrite authoritative hub state.
+                        val rollbackLocal = status == 403 || status == 400
+                        store.edit { p ->
+                            if (previousHub != null) p[key] = previousHub else p.remove(key)
+                            if (rollbackLocal) restoreLocal(p, before)
+                        }
+                        false
+                    }
+                }
+            }
+        }
+    }
+
     override val useHerdrTabName: Flow<Boolean?>
         get() = combine(store.data, displayHubs.paired()) { p, hubs ->
-            val selected = hubs.firstOrNull { it.selected } ?: hubs.singleOrNull() ?: return@combine null
+            val selected = selectedHub(hubs) ?: return@combine null
             p[useHerdrTabNameKey(selected.scope)]
         }
 
     override suspend fun refreshHerdrTabName() {
-        val hubs = displayHubs.paired().first()
-        val selected = hubs.firstOrNull { it.selected } ?: hubs.singleOrNull() ?: return
+        val selected = selectedHub(displayHubs.paired().first()) ?: return
         try { refreshDisplay(selected) }
         catch (cancelled: CancellationException) { throw cancelled }
         catch (_: Exception) { /* Offline and older hubs keep the last acknowledged value. */ }
     }
 
     override suspend fun setUseHerdrTabName(enabled: Boolean) {
-        val hubs = displayHubs.paired().first()
-        val selected = hubs.firstOrNull { it.selected } ?: hubs.singleOrNull()
+        val selected = selectedHub(displayHubs.paired().first())
             ?: throw IllegalStateException("No paired hub selected")
+        val mine = nextRevision(selected.scope)
         displayLocks.getOrPut(selected.scope) { Mutex() }.withLock {
             val acknowledged = selected.api.setUseHerdrTabName(enabled)
-            store.edit {
-                it[showBotmuxKey(selected.scope)] = acknowledged.showBotmux
-                acknowledged.useHerdrTabName?.let { value -> it[useHerdrTabNameKey(selected.scope)] = value }
-                    ?: it.remove(useHerdrTabNameKey(selected.scope))
+            recordSupport(selected.scope, acknowledged)
+            if (revisionOf(selected.scope) == mine) {
+                store.edit { it.applyAcknowledged(selected.scope, acknowledged) }
             }
         }
     }
     suspend fun range(scope: String, value: AgentRange) { store.edit { it[agentRangeKey(scope)] = value.name } }
-    suspend fun compact(value: Boolean) { store.edit { it[compactKey] = value } }
+    suspend fun compact(value: Boolean) {
+        val target = if (value) AgentListDisplay.CompactList else {
+            AgentListDisplay.of(AgentRowStyle.fromPreference(store.data.first()[rowStyleKey]), false)
+        }
+        setDisplay(target)
+    }
     /**
-     * The list's display, in the two values iOS keeps it in (`AgentListDisplayChoice`): Compact List is the `compact` the
-     * phone always kept (Brief and Board's Compact), so a phone that chose Compact before the styles came keeps it, and one
-     * that chose Detailed, with no style stored, reads as Avatar, the row Glass's Detailed list already drew. Compact List
-     * keeps the style chosen before it.
+     * The list's display, in the two values iOS keeps it in (`AgentListDisplayChoice`) and synced with the hub's
+     * `row_style` (#18851/#18770): Compact List is the `compact` the phone always kept (Brief and Board's Compact),
+     * so a phone that chose Compact before the styles came keeps it, and one that chose Detailed, with no style stored,
+     * reads as Avatar, the row Glass's Detailed list already drew. Compact List keeps the style chosen before it.
      */
-    override val display: Flow<AgentListDisplay> get() = store.data.map { AgentListDisplay.of(AgentRowStyle.fromPreference(it[rowStyleKey]), it[compactKey] ?: false) }
+    override val display: Flow<AgentListDisplay>
+        get() = combine(store.data, displayHubs.paired()) { p, hubs -> effectiveDisplay(p, selectedHub(hubs)?.scope) }
     override val seenRows: Flow<AgentSeenRows> get() = store.data.map { AgentSeenRows.fromPreference(it[seenRowsKey]) }
     override suspend fun setSeenRows(value: AgentSeenRows) {
         store.edit {
@@ -180,10 +326,20 @@ class AgentsPreferences @Inject constructor(
     }
 
     override suspend fun setDisplay(value: AgentListDisplay) {
-        store.edit { p ->
-            value.style?.let { p[rowStyleKey] = it.name }
-            p[compactKey] = value == AgentListDisplay.CompactList
-        }
+        updateHubDisplayField(
+            field = FIELD_ROW_STYLE,
+            wireValue = value.hubWire,
+            hubKey = ::hubRowStyleKey,
+            writeLocal = { p ->
+                value.style?.let { p[rowStyleKey] = it.name }
+                p[compactKey] = value == AgentListDisplay.CompactList
+            },
+            restoreLocal = { p, before ->
+                before[rowStyleKey]?.let { p[rowStyleKey] = it } ?: p.remove(rowStyleKey)
+                before[compactKey]?.let { p[compactKey] = it } ?: p.remove(compactKey)
+            },
+            send = { hub, wire -> hub.api.setRowStyle(wire) },
+        )
     }
     /** Folds or opens a herdr tab's agents in the list (#2320), kept on this phone by [AgentTab.foldKey]. */
     suspend fun foldTab(key: String, folded: Boolean) {
@@ -200,6 +356,13 @@ class AgentsPreferences @Inject constructor(
     }
 }
 
+private const val FIELD_GROUPING = "grouping"
+private const val FIELD_SORT = "sort"
+private const val FIELD_ROW_STYLE = "row_style"
+private val UNSUPPORTED_STATUSES = setOf(404, 405, 501)
+
+private val groupingKey = stringPreferencesKey("grouping")
+private val sortKey = stringPreferencesKey("sort")
 private val foldedTabsKey = stringSetPreferencesKey("folded-tabs")
 private val compactKey = booleanPreferencesKey("compact")
 private val rowStyleKey = stringPreferencesKey("row-style")
@@ -209,6 +372,9 @@ private val legacyHideBotmux = booleanPreferencesKey("hide-botmux")
 private val migrationScope = stringPreferencesKey("hide-botmux-migration-scope")
 private fun showBotmuxKey(scope: String) = booleanPreferencesKey("agents-show-botmux:$scope")
 private fun useHerdrTabNameKey(scope: String) = booleanPreferencesKey("agents-use-herdr-tab-name:$scope")
+private fun hubGroupingKey(scope: String) = stringPreferencesKey("agents-hub-grouping:$scope")
+private fun hubSortKey(scope: String) = stringPreferencesKey("agents-hub-sort:$scope")
+private fun hubRowStyleKey(scope: String) = stringPreferencesKey("agents-hub-row-style:$scope")
 private fun Preferences.ownsLegacy(pair: AgentsDisplayHub) = this[migrationScope]?.let { it == pair.scope } ?: pair.selected
 private fun foldsKey(grouping: AgentGrouping) = stringSetPreferencesKey("folds-${grouping.name}")
 
@@ -238,6 +404,8 @@ data class AgentsPreferencesSnapshot(
     fun prefersHerdrTabName(session: Session): Boolean = GroupKeys.namespaceOf(session.machineId) in herdrTabNameHubs
     /** What Glass draws the agents as (iOS `AgentListDisplay`); Brief and Board read [compact] alone. */
     val display: AgentListDisplay get() = AgentListDisplay.of(rowStyle, compact)
+    /** `sort_by_activity` is true exactly when the effective sort is `updated` (#18750/#18770). */
+    val sortByActivity: Boolean get() = sort.sortByActivity
 }
 
 /** Shared metadata supplied by the composition root for the active hub scope. */

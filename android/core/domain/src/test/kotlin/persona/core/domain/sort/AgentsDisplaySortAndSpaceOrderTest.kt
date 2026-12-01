@@ -1,0 +1,302 @@
+package persona.core.domain.sort
+
+import org.junit.Assert.*
+import org.junit.Test
+import persona.core.contracts.Machine
+import persona.core.contracts.Session
+import persona.core.contracts.api.SpaceOrderRef
+import persona.core.contracts.generated.AgentPhase
+import persona.core.contracts.generated.AgentView
+import persona.core.contracts.generated.ReasonSeen
+import persona.core.contracts.generated.ReasonTurn
+
+class AgentsDisplaySortAndSpaceOrderTest {
+    private fun row(
+        id: String,
+        machine: String = "mac",
+        state: String = "working",
+        updatedAt: String = "2026-12-01T10:00:00Z",
+        stateSince: String? = null,
+        spaceId: String? = "s1",
+        spaceName: String? = "space-1",
+        spaceIndex: Int? = null,
+        slotId: String? = null,
+        slotIndex: Int? = null,
+        paneIndex: Int? = null,
+        paneId: String? = null,
+        view: AgentView? = null,
+    ) = AgentSession(
+        session = Session(
+            machineId = machine,
+            sessionId = id,
+            title = id,
+            state = state,
+            updatedAt = updatedAt,
+            spaceId = spaceId,
+            spaceName = spaceName,
+            spaceIndex = spaceIndex,
+            slotId = slotId,
+            slotIndex = slotIndex,
+            paneIndex = paneIndex,
+            paneId = paneId,
+            view = view,
+        ),
+        stateSince = stateSince,
+    )
+
+    @Test fun wireWordRoundTripsAndUnknownValues() {
+        val groupingCases = listOf(
+            "repo" to AgentGrouping.Repo,
+            "space" to AgentGrouping.MachineSpace,
+            "todo" to AgentGrouping.Todo,
+            "state" to AgentGrouping.State,
+            "machine" to AgentGrouping.Machine,
+            "app" to AgentGrouping.App,
+            "recent" to AgentGrouping.Recent,
+            "direction" to AgentGrouping.Direction,
+        )
+        for ((wire, grouping) in groupingCases) {
+            assertEquals(grouping, AgentGrouping.fromHubWire(wire))
+            assertEquals(wire, grouping.hubWire)
+        }
+        assertEquals("space", AgentGrouping.Space.hubWire)
+        assertNull(AgentGrouping.fromHubWire(""))
+        assertNull(AgentGrouping.fromHubWire(null))
+        assertNull(AgentGrouping.fromHubWire("unknown_future_grouping"))
+
+        val sortCases = listOf(
+            "priority" to AgentSort.State,
+            "updated" to AgentSort.Updated,
+            "structural" to AgentSort.Structural,
+        )
+        for ((wire, sort) in sortCases) {
+            assertEquals(sort, AgentSort.fromHubWire(wire))
+            assertEquals(wire, sort.hubWire)
+        }
+        assertNull(AgentSort.fromHubWire(""))
+        assertNull(AgentSort.fromHubWire(null))
+        assertNull(AgentSort.fromHubWire("alphabetical"))
+
+        // sort_by_activity is true strictly when effective sort is updated.
+        assertFalse(AgentSort.State.sortByActivity)
+        assertTrue(AgentSort.Updated.sortByActivity)
+        assertFalse(AgentSort.Structural.sortByActivity)
+
+        val rowStyleCases = listOf(
+            "avatar" to AgentListDisplay.Avatar,
+            "compact" to AgentListDisplay.TwoLines,
+            "cards" to AgentListDisplay.Cards,
+            "list" to AgentListDisplay.CompactList,
+        )
+        for ((wire, display) in rowStyleCases) {
+            assertEquals(display, AgentListDisplay.fromHubWire(wire))
+            assertEquals(wire, display.hubWire)
+        }
+        assertNull(AgentListDisplay.fromHubWire(""))
+        assertNull(AgentListDisplay.fromHubWire(null))
+        assertNull(AgentListDisplay.fromHubWire("grid"))
+    }
+
+    @Test fun prioritySortStrictlyUsesHubViewRankThenUpdatedThenSessionId() {
+        // Deliberately assign lower hub view.rank to a session whose legacy `state` looks less urgent,
+        // proving the device consumes hub `view.rank` verbatim and never derives its own rank.
+        val hubTop = row(
+            id = "b-low-rank",
+            state = "idle",
+            updatedAt = "2026-12-01T08:00:00Z",
+            view = AgentView(phase = AgentPhase.Idle, reason = ReasonSeen(), rank = 1),
+        )
+        val tieNewer = row(
+            id = "z-tie",
+            state = "working",
+            updatedAt = "2026-12-01T11:00:00Z",
+            stateSince = "2026-12-01T11:00:00Z",
+            view = AgentView(phase = AgentPhase.Working, reason = ReasonTurn(), rank = 20),
+        )
+        val tieOlderIdA = row(
+            id = "a-tie",
+            state = "working",
+            updatedAt = "2026-12-01T09:00:00Z",
+            stateSince = "2026-12-01T09:00:00Z",
+            view = AgentView(phase = AgentPhase.Working, reason = ReasonTurn(), rank = 20),
+        )
+        val tieOlderIdB = row(
+            id = "c-tie",
+            state = "working",
+            updatedAt = "2026-12-01T09:00:00Z",
+            stateSince = "2026-12-01T09:00:00Z",
+            view = AgentView(phase = AgentPhase.Working, reason = ReasonTurn(), rank = 20),
+        )
+        val result = buildAgentList(
+            sessions = listOf(tieOlderIdB, tieOlderIdA, tieNewer, hubTop),
+            machines = listOf(Machine("mac", "Mac", online = true)),
+            settings = AgentListSettings(grouping = AgentGrouping.Machine, sort = AgentSort.State),
+        )
+        assertEquals(
+            listOf("mac/b-low-rank", "mac/z-tie", "mac/a-tie", "mac/c-tie"),
+            result.groups.single().rows.map { it.id },
+        )
+
+        // Updated sort ignores view.rank and orders by latest update only.
+        val byUpdated = buildAgentList(
+            sessions = listOf(tieOlderIdB, tieOlderIdA, tieNewer, hubTop),
+            machines = listOf(Machine("mac", "Mac", online = true)),
+            settings = AgentListSettings(grouping = AgentGrouping.Machine, sort = AgentSort.Updated),
+        )
+        assertEquals(
+            listOf("mac/z-tie", "mac/a-tie", "mac/c-tie", "mac/b-low-rank"),
+            byUpdated.groups.single().rows.map { it.id },
+        )
+    }
+
+    @Test fun structuralSortUsesStableSpaceTabAndPaneOrderIgnoringRankAndUpdatedTime() {
+        val pane2 = row(
+            id = "p2",
+            state = "needs_you",
+            updatedAt = "2026-12-01T12:00:00Z",
+            spaceId = "sp-a", spaceName = "Alpha", spaceIndex = 0,
+            slotId = "tab-1", slotIndex = 0, paneIndex = 1,
+            view = AgentView(phase = AgentPhase.NeedsYou, rank = 0),
+        )
+        val pane1 = row(
+            id = "p1",
+            state = "idle",
+            updatedAt = "2026-12-01T07:00:00Z",
+            spaceId = "sp-a", spaceName = "Alpha", spaceIndex = 0,
+            slotId = "tab-1", slotIndex = 0, paneIndex = 0,
+            view = AgentView(phase = AgentPhase.Idle, rank = 90),
+        )
+        val tab2 = row(
+            id = "t2",
+            state = "needs_you",
+            updatedAt = "2026-12-01T12:30:00Z",
+            spaceId = "sp-a", spaceName = "Alpha", spaceIndex = 0,
+            slotId = "tab-2", slotIndex = 1, paneIndex = 0,
+            view = AgentView(phase = AgentPhase.NeedsYou, rank = 0),
+        )
+        val spaceB = row(
+            id = "b1",
+            state = "needs_you",
+            updatedAt = "2026-12-01T13:00:00Z",
+            spaceId = "sp-b", spaceName = "Beta", spaceIndex = 1,
+            slotId = "tab-1", slotIndex = 0, paneIndex = 0,
+            view = AgentView(phase = AgentPhase.NeedsYou, rank = 0),
+        )
+        val loose = row(
+            id = "loose",
+            state = "needs_you",
+            updatedAt = "2026-12-01T14:00:00Z",
+            spaceId = null, spaceName = null,
+            view = AgentView(phase = AgentPhase.NeedsYou, rank = 0),
+        )
+        val result = buildAgentList(
+            sessions = listOf(loose, spaceB, tab2, pane2, pane1),
+            machines = listOf(Machine("mac", "Mac", online = true)),
+            settings = AgentListSettings(grouping = AgentGrouping.Machine, sort = AgentSort.Structural),
+        )
+        assertEquals(
+            listOf("mac/p1", "mac/p2", "mac/t2", "mac/b1", "mac/loose"),
+            result.groups.single().rows.map { it.id },
+        )
+
+        // Under By project (MachineSpace) with Structural sort, active spaces follow space_index rather than urgency/time.
+        val activePane1 = pane1.copy(
+            session = pane1.session.copy(
+                state = "working",
+                view = AgentView(phase = AgentPhase.Working, reason = ReasonTurn(), rank = 20),
+            ),
+        )
+        val bySpace = buildAgentList(
+            sessions = listOf(loose, spaceB, activePane1),
+            machines = listOf(Machine("mac", "Mac", online = true)),
+            settings = AgentListSettings(grouping = AgentGrouping.MachineSpace, sort = AgentSort.Structural),
+        )
+        assertEquals(listOf("mac/sp-a", "mac/sp-b", "mac/-"), bySpace.groups.map { it.id })
+    }
+
+    @Test fun hubSpaceOrderGovernsSpaceGroupingAndMachineProjectsWithOlderHubFallback() {
+        val urgent = row(
+            id = "u1",
+            state = "needs_you",
+            updatedAt = "2026-12-01T12:00:00Z",
+            spaceId = "s-urgent",
+            spaceName = "Urgent",
+        )
+        val working = row(
+            id = "w1",
+            state = "working",
+            updatedAt = "2026-12-01T11:00:00Z",
+            spaceId = "s-work",
+            spaceName = "Work",
+        )
+        val loose = row(
+            id = "l1",
+            state = "working",
+            updatedAt = "2026-12-01T10:00:00Z",
+            spaceId = null,
+            spaceName = null,
+        )
+        val unnamed = row(
+            id = "x1",
+            state = "working",
+            updatedAt = "2026-12-01T09:00:00Z",
+            spaceId = "s-extra",
+            spaceName = "Extra",
+        )
+        val machines = listOf(Machine("mac", "Mac", online = true))
+        val allRows = listOf(urgent, working, loose, unnamed)
+
+        // Older hub (spaceOrder == null): local priority/updated order puts s-urgent first.
+        val legacy = buildAgentList(
+            sessions = allRows,
+            machines = machines,
+            settings = AgentListSettings(grouping = AgentGrouping.MachineSpace, sort = AgentSort.State, spaceOrder = null),
+        )
+        assertEquals(listOf("mac/s-urgent", "mac/s-work", "mac/-", "mac/s-extra"), legacy.groups.map { it.id })
+
+        // Newer hub supplies explicit space_order (including "" for no-space and a duplicate entry):
+        // named spaces go in hub order (first occurrence wins), unnamed space follows in local order.
+        val hubOrder = listOf(
+            SpaceOrderRef("mac", ""),
+            SpaceOrderRef("mac", "s-work"),
+            SpaceOrderRef("mac", "s-urgent"),
+            SpaceOrderRef("mac", ""),
+        )
+        val synced = buildAgentList(
+            sessions = allRows,
+            machines = machines,
+            settings = AgentListSettings(grouping = AgentGrouping.MachineSpace, sort = AgentSort.State, spaceOrder = hubOrder),
+        )
+        assertEquals(listOf("mac/-", "mac/s-work", "mac/s-urgent", "mac/s-extra"), synced.groups.map { it.id })
+
+        // Pinned unmuted space still leads; muted busy space stays after unmuted busy spaces.
+        val withPinsAndMutes = buildAgentList(
+            sessions = allRows,
+            machines = machines,
+            pins = AgentPreferences(spaces = listOf("mac/Urgent")),
+            mutes = AgentPreferences(spaces = listOf("mac/Work")),
+            settings = AgentListSettings(grouping = AgentGrouping.MachineSpace, sort = AgentSort.State, spaceOrder = hubOrder),
+        )
+        assertEquals(listOf("mac/s-urgent", "mac/-", "mac/s-extra", "mac/s-work"), withPinsAndMutes.groups.map { it.id })
+
+        // MachineProjects also consumes hub space_order directly.
+        val projects = machineProjects(allRows, "mac", AgentPreferences(), AgentPreferences(), spaceOrder = hubOrder)
+        assertEquals(listOf("mac/-", "mac/s-work", "mac/s-urgent", "mac/s-extra"), projects.busy.map { it.space.id })
+    }
+
+    @Test fun multiHubSpaceOrderKeepsEachHubsOrderWhileUnorderedHubUsesLocalRule() {
+        val hub1A = row(id = "a", machine = "m1", state = "needs_you", updatedAt = "2026-12-01T12:00:00Z", spaceId = "a", spaceName = "A")
+        val hub1B = row(id = "b", machine = "m1", state = "working", updatedAt = "2026-12-01T10:00:00Z", spaceId = "b", spaceName = "B")
+        val hub2X = row(id = "x", machine = "m2~g2", state = "unread", updatedAt = "2026-12-01T11:00:00Z", spaceId = "x", spaceName = "X")
+        val hub2Y = row(id = "y", machine = "m2~g2", state = "working", updatedAt = "2026-12-01T09:00:00Z", spaceId = "y", spaceName = "Y")
+        val local = agentSpaces(listOf(hub1A, hub1B, hub2X, hub2Y), byProject = true)
+        assertEquals(listOf("m1/a", "m2~g2/x", "m1/b", "m2~g2/y"), local.map { it.id })
+
+        // Only hub1 (plain namespace) supplies space_order reversing b before a; hub2 (~g2) has none.
+        val ordered = orderSpacesByHub(local, listOf(SpaceOrderRef("m1", "b"), SpaceOrderRef("m1", "a")))
+        val hub1Order = ordered.filter { it.machineId == "m1" }.map { it.id }
+        val hub2Order = ordered.filter { it.machineId == "m2~g2" }.map { it.id }
+        assertEquals(listOf("m1/b", "m1/a"), hub1Order)
+        assertEquals(listOf("m2~g2/x", "m2~g2/y"), hub2Order)
+    }
+}

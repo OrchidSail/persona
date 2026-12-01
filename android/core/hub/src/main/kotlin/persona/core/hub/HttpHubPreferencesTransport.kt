@@ -8,6 +8,8 @@ import persona.core.contracts.api.AgentDisplayApi
 import persona.core.contracts.api.AgentsDisplaySettings
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -42,6 +44,14 @@ class HttpHubPreferencesTransport(
         request("PUT", displayPath, """{"show_botmux":false,"only_if_unset":true}"""))
     override suspend fun setUseHerdrTabName(enabled: Boolean) = JsonCodec.decodeFromString<AgentsDisplaySettings>(
         request("PUT", displayPath, """{"use_herdr_tab_name":$enabled}"""))
+    override suspend fun setGrouping(grouping: String) = putDisplayField("grouping", grouping)
+    override suspend fun setSort(sort: String) = putDisplayField("sort", sort)
+    override suspend fun setRowStyle(rowStyle: String) = putDisplayField("row_style", rowStyle)
+
+    private suspend fun putDisplayField(key: String, value: String): AgentsDisplaySettings {
+        val payload = buildJsonObject { put(key, value) }.toString()
+        return JsonCodec.decodeFromString<AgentsDisplaySettings>(request("PUT", displayPath, payload))
+    }
 
     private companion object { val displayPath = listOf("agents", "display-settings") }
 }
