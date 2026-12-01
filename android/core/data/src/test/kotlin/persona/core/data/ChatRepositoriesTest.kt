@@ -915,6 +915,8 @@ class ChatRepositoriesTest {
         runCurrent()
         assertEquals(listOf(3, 4, 5, 6), snapshot.items.map { it.seq })
         assertFalse(snapshot.hasOlder)
+    }
+
     @Test fun tailBranchesPropagateAcrossHttpAndSocketEventsAndBranchDelegatesToTransport() = runTest {
         val tail1 = TailBranch(branchId = "br_1", groupId = "bg_1", anchorItemId = "a1#0", kind = "rewind", itemCount = 2)
         val tail2 = TailBranch(branchId = "br_2", groupId = "bg_2", anchorItemId = "a2#0", kind = "rewind", itemCount = 3)

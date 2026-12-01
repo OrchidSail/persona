@@ -1267,6 +1267,16 @@ fun AssistantScreen(
         demo = demo,
         onInfoDismiss = { info = null },
     )
+    ConversationDeleteDialogHost(
+        history = history,
+        conversations = snapshot.conversations,
+        scope = scope,
+        mainSession = snapshot.mainSession,
+        builtInSupervisor = snapshot.backgroundSupervisor,
+        deleteSupported = deleteSupported,
+        onDeleted = { key -> if (active == key) openMain() },
+        notice = { message -> assistantHistoryNotice(message, feedback, toast) },
+    )
     // Domain spaces (#13500): New space, a space's SPACE.md editor, and archiving one.
     if (newSpaceOpen && spacesApi != null) NewSpaceSheet(spacesApi, taken = spaces?.tracks.orEmpty().map { it.slug },
         onDismiss = { newSpaceOpen = false }) { created ->
@@ -1405,16 +1415,6 @@ private fun AssistantPageDialogs(
                 AssistantInfo.Launcher -> stringResource(R.string.assistant_info_launcher_text)
             }, confirm = stringResource(R.string.assistant_got_it) to onInfoDismiss, dismiss = null)
     }
-    ConversationDeleteDialogHost(
-        history = history,
-        conversations = snapshot.conversations,
-        scope = scope,
-        mainSession = snapshot.mainSession,
-        builtInSupervisor = snapshot.backgroundSupervisor,
-        deleteSupported = deleteSupported,
-        onDeleted = { key -> if (active == key) openMain() },
-        notice = { message -> assistantHistoryNotice(message, feedback, toast) },
-    )
 }
 
 /** What the drawer's "More" rows and the title menu explain when there is nothing to open (the demo, a missing hub). */

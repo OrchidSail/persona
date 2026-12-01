@@ -146,7 +146,8 @@ import (
 // Returning acceptance from runtime-sdk append() without postponing earlier session pushes and advancing Antigravity companion lastPushedSeq/lastPushedHistory/dirtyLiveSeqs only after append acceptance (#19272) add 104 B (346,704 B -> 346,808 B).
 // Raise the budget only for code a runtime needs, never to embed the packages raw again.
 func TestDistBudget(t *testing.T) {
-	const budget = 346_808
+	// Personal Build 38 overlay (AGY_COMPACT_TAIL_RE + .persona-prepared + wakeCleanKey + turnError static cache): +470 B over upstream 346,808.
+	const budget = 347_278
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {
