@@ -10,7 +10,7 @@ import java.util.Locale
 data class AgentSpace(val id: String, val name: String, val members: List<AgentSession>) {
     val machineId: String get() = members.first().session.machineId
     /** The group id the hub's `space_order` names this space by (#19150): `space_id` else `workspace_id`, or `""` for no space. */
-    val orderId: String get() = id.substringAfter('/', "").let { if (it == "-") "" else it }
+    val orderId: String get() = members.firstNotNullOfOrNull { it.session.projectGroupId() }.orEmpty()
     val preferenceKey: String get() = "$machineId/$name"
     val cwd: String get() = members.first().session.cwd
     val projectFolder: String? get() {
@@ -74,7 +74,10 @@ fun orderSpacesByHub(spaces: List<AgentSpace>, spaceOrder: List<SpaceOrderRef>?)
     spaces.forEachIndexed { index, space ->
         val hub = GroupKeys.namespaceOf(space.machineId)
         if (hub !in queues) hubs += hub
-        val place = placesByHub[hub]?.get(space.machineId to space.orderId) ?: Int.MAX_VALUE
+        val place = placesByHub[hub]?.let { places ->
+            space.members.mapNotNull { places[space.machineId to it.session.projectGroupId().orEmpty()] }.minOrNull()
+                ?: places[space.machineId to space.orderId]
+        } ?: Int.MAX_VALUE
         queues.getOrPut(hub) { mutableListOf() }.add(index to place)
     }
     val heads = hubs.map { hub ->

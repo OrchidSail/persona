@@ -80,16 +80,26 @@ class AgentsPreferences @Inject constructor(
             ?.let(AgentsDisplayRowStyle::fromWire)?.let(AgentListDisplay::fromDisplayWire)
         return hubValue ?: AgentListDisplay.of(AgentRowStyle.fromPreference(p[rowStyleKey]), p[compactKey] ?: false)
     }
+    private fun effectiveRowStyle(p: Preferences, selectedScope: String?): AgentRowStyle {
+        val hubValue = selectedScope?.let { p[hubRowStyleKey(it)] }
+            ?.let(AgentsDisplayRowStyle::fromWire)?.let(AgentListDisplay::fromDisplayWire)
+        hubValue?.style?.let { return it }
+        if (hubValue == AgentListDisplay.CompactList && selectedScope != null) {
+            p[hubDetailedRowStyleKey(selectedScope)]
+                ?.let(AgentsDisplayRowStyle::fromWire)?.let(AgentListDisplay::fromDisplayWire)?.style
+                ?.let { return it }
+        }
+        return AgentRowStyle.fromPreference(p[rowStyleKey])
+    }
     val snapshots: Flow<AgentsPreferencesSnapshot> get() = snapshots("")
     fun snapshots(scope: String): Flow<AgentsPreferencesSnapshot> = combine(store.data, hub.preferences, displayHubs.paired()) { p, remote, hubs ->
         val selectedScope = selectedHub(hubs)?.scope
         val display = effectiveDisplay(p, selectedScope)
-        val localRowStyle = AgentRowStyle.fromPreference(p[rowStyleKey])
         AgentsPreferencesSnapshot(
             range = AgentRange.entries.firstOrNull { it.name == p[agentRangeKey(scope)] } ?: AgentRange.Running,
             grouping = effectiveGrouping(p, selectedScope),
             compact = display == AgentListDisplay.CompactList,
-            rowStyle = display.style ?: localRowStyle,
+            rowStyle = effectiveRowStyle(p, selectedScope),
             sort = effectiveSort(p, selectedScope),
             hiddenBotmuxHubs = hubs.filter { pair ->
                 p[showBotmuxKey(pair.scope)]?.let { !it } ?: (p[legacyHideBotmux] == true && p.ownsLegacy(pair))
@@ -237,8 +247,17 @@ class AgentsPreferences @Inject constructor(
         else remove(hubSortKey(scope))
         acknowledged.sortByActivity?.let { enabled -> this[hubSortByActivityKey(scope)] = enabled }
             ?: remove(hubSortByActivityKey(scope))
-        if (acknowledged.rowStyleSupported) this[hubRowStyleKey(scope)] = acknowledged.rowStyle?.wire.orEmpty()
-        else remove(hubRowStyleKey(scope))
+        if (acknowledged.rowStyleSupported) {
+            this[hubRowStyleKey(scope)] = acknowledged.rowStyle?.wire.orEmpty()
+            when (val style = acknowledged.rowStyle) {
+                null -> remove(hubDetailedRowStyleKey(scope))
+                AgentsDisplayRowStyle.List -> Unit // keep the hub's last known non-list style while in Compact List
+                else -> this[hubDetailedRowStyleKey(scope)] = style.wire
+            }
+        } else {
+            remove(hubRowStyleKey(scope))
+            remove(hubDetailedRowStyleKey(scope))
+        }
     }
 
     private suspend fun refreshDisplay(pair: AgentsDisplayHub) = displayLocks.getOrPut(pair.scope) { Mutex() }.withLock {
@@ -264,6 +283,7 @@ class AgentsPreferences @Inject constructor(
                         it.remove(hubSortKey(pair.scope))
                         it.remove(hubSortByActivityKey(pair.scope))
                         it.remove(hubRowStyleKey(pair.scope))
+                        it.remove(hubDetailedRowStyleKey(pair.scope))
                     }
                 }
                 return@withLock
@@ -293,6 +313,9 @@ class AgentsPreferences @Inject constructor(
         hubKey: (String) -> Preferences.Key<String>,
         writeLocal: (MutablePreferences) -> Unit,
         restoreLocal: (MutablePreferences, Preferences) -> Unit,
+        writeHubExtra: (MutablePreferences, Preferences, String) -> Unit = { _, _, _ -> },
+        restoreHubExtra: (MutablePreferences, Preferences, String) -> Unit = { _, _, _ -> },
+        clearHubExtra: (MutablePreferences, String) -> Unit = { _, _ -> },
         send: suspend (AgentsDisplayHub, T) -> AgentsDisplaySettings,
     ): Boolean {
         val selected = selectedHub(displayHubs.paired().first())
@@ -304,7 +327,10 @@ class AgentsPreferences @Inject constructor(
         val knownSupported = previousHub != null || (scope != null && field in supportedFields[scope].orEmpty())
         store.edit { p ->
             writeLocal(p)
-            if (key != null && knownSupported) p[key] = encode(wire)
+            if (scope != null && key != null && knownSupported) {
+                p[key] = encode(wire)
+                writeHubExtra(p, before, scope)
+            }
         }
         if (selected == null || scope == null || key == null || mine == null) return true
         return displayLocks.getOrPut(scope) { Mutex() }.withLock {
@@ -326,7 +352,10 @@ class AgentsPreferences @Inject constructor(
                 when {
                     status in UNSUPPORTED_STATUSES || error is UnsupportedOperationException -> {
                         supportedFields[scope] = supportedFields[scope].orEmpty() - field
-                        store.edit { it.remove(key) }
+                        store.edit {
+                            it.remove(key)
+                            clearHubExtra(it, scope)
+                        }
                         true
                     }
                     else -> {
@@ -334,6 +363,7 @@ class AgentsPreferences @Inject constructor(
                         val rollbackLocal = status == 403 || status == 400
                         store.edit { p ->
                             if (previousHub != null) p[key] = previousHub else p.remove(key)
+                            restoreHubExtra(p, before, scope)
                             if (rollbackLocal) restoreLocal(p, before)
                         }
                         false
@@ -371,7 +401,8 @@ class AgentsPreferences @Inject constructor(
     suspend fun range(scope: String, value: AgentRange) { store.edit { it[agentRangeKey(scope)] = value.name } }
     suspend fun compact(value: Boolean) {
         val target = if (value) AgentListDisplay.CompactList else {
-            AgentListDisplay.of(AgentRowStyle.fromPreference(store.data.first()[rowStyleKey]), false)
+            val selectedScope = selectedHub(displayHubs.paired().first())?.scope
+            AgentListDisplay.of(effectiveRowStyle(store.data.first(), selectedScope), false)
         }
         setDisplay(target)
     }
@@ -415,6 +446,22 @@ class AgentsPreferences @Inject constructor(
                 before[rowStyleKey]?.let { p[rowStyleKey] = it } ?: p.remove(rowStyleKey)
                 before[compactKey]?.let { p[compactKey] = it } ?: p.remove(compactKey)
             },
+            writeHubExtra = { p, before, scope ->
+                val detailKey = hubDetailedRowStyleKey(scope)
+                if (value.style != null) {
+                    p[detailKey] = value.displayWire.wire
+                } else {
+                    before[hubRowStyleKey(scope)]
+                        ?.let(AgentsDisplayRowStyle::fromWire)
+                        ?.takeIf { it != AgentsDisplayRowStyle.List }
+                        ?.let { p[detailKey] = it.wire }
+                }
+            },
+            restoreHubExtra = { p, before, scope ->
+                val detailKey = hubDetailedRowStyleKey(scope)
+                before[detailKey]?.let { p[detailKey] = it } ?: p.remove(detailKey)
+            },
+            clearHubExtra = { p, scope -> p.remove(hubDetailedRowStyleKey(scope)) },
             send = { hub, wire -> hub.api.setRowStyle(wire) },
         )
     }
@@ -454,6 +501,7 @@ private fun hubGroupingKey(scope: String) = stringPreferencesKey("agents-hub-gro
 private fun hubSortKey(scope: String) = stringPreferencesKey("agents-hub-sort:$scope")
 private fun hubSortByActivityKey(scope: String) = booleanPreferencesKey("agents-hub-sort-by-activity:$scope")
 private fun hubRowStyleKey(scope: String) = stringPreferencesKey("agents-hub-row-style:$scope")
+private fun hubDetailedRowStyleKey(scope: String) = stringPreferencesKey("agents-hub-detailed-row-style:$scope")
 private fun Preferences.ownsLegacy(pair: AgentsDisplayHub) = this[migrationScope]?.let { it == pair.scope } ?: pair.selected
 private fun foldsKey(grouping: AgentGrouping) = stringSetPreferencesKey("folds-${grouping.name}")
 

@@ -368,4 +368,109 @@ class AgentsDisplaySettingsSyncTest {
         runCurrent()
         assertEquals(AgentSort.State, prefs.snapshots.first().sort)
     }
+
+    @Test fun detailedAfterCompactRestoresHubRowStyleWithoutLocalKeyOrStaleLocalOverride() = runTest {
+        // Case 1: Another device set hub row_style = "cards"; this device never set local row-style.
+        val store = MemoryStore()
+        val api = FakeDisplayApi(
+            AgentsDisplaySettings(
+                showBotmux = true,
+                configured = true,
+                rowStyle = AgentsDisplayRowStyle.Cards,
+            ),
+        )
+        val hubs = MutableStateFlow(listOf(AgentsDisplayHub("hub-cards", null, selected = true, onlineHello, api)))
+        val refresh = MutableStateFlow(0)
+        val prefs = AgentsPreferences(store, FakeHubPreferences(), AgentsDisplayHubs { hubs })
+        backgroundScope.launch { prefs.watchDisplaySettings(refresh) }
+        runCurrent()
+
+        var snap = prefs.snapshots.first()
+        assertEquals(AgentListDisplay.Cards, snap.display)
+        assertEquals(AgentRowStyle.Cards, snap.rowStyle)
+        assertFalse(snap.compact)
+
+        // Switching to Compact List remembers hub's Cards; toggling Detailed restores Cards instead of Avatar.
+        prefs.compact(true)
+        assertEquals(listOf("row_style" to "list"), api.writes)
+        snap = prefs.snapshots.first()
+        assertEquals(AgentListDisplay.CompactList, snap.display)
+        assertTrue(snap.compact)
+        assertEquals(AgentRowStyle.Cards, snap.rowStyle)
+
+        prefs.compact(false)
+        assertEquals(listOf("row_style" to "list", "row_style" to "cards"), api.writes)
+        assertEquals(AgentsDisplayRowStyle.Cards, api.setting.rowStyle)
+        snap = prefs.snapshots.first()
+        assertEquals(AgentListDisplay.Cards, snap.display)
+        assertEquals(AgentRowStyle.Cards, snap.rowStyle)
+        assertFalse(snap.compact)
+
+        // Case 2: Device had stale local TwoLines before pairing; hub has Cards -> Compact List via setDisplay ->
+        // restart -> Detailed restores hub's Cards (not stale local TwoLines or default Avatar).
+        val staleStore = MemoryStore()
+        val olderApi = FakeDisplayApi(AgentsDisplaySettings(showBotmux = true, configured = true))
+        val hubB = FakeDisplayApi(AgentsDisplaySettings(showBotmux = true, configured = true, rowStyle = AgentsDisplayRowStyle.Cards))
+        val multiHubs = MutableStateFlow(listOf(AgentsDisplayHub("older-hub", null, selected = true, onlineHello, olderApi)))
+        val multiRefresh = MutableStateFlow(0)
+        val multiPrefs = AgentsPreferences(staleStore, FakeHubPreferences(), AgentsDisplayHubs { multiHubs })
+        backgroundScope.launch { multiPrefs.watchDisplaySettings(multiRefresh) }
+        runCurrent()
+        multiPrefs.setDisplay(AgentListDisplay.TwoLines)
+        assertEquals(AgentListDisplay.TwoLines, multiPrefs.snapshots.first().display)
+
+        // Switch to newer hub whose shared row_style is Cards.
+        multiHubs.value = listOf(
+            AgentsDisplayHub("older-hub", null, selected = false, onlineHello, olderApi),
+            AgentsDisplayHub("hub-b", "g22222222", selected = true, onlineHello, hubB),
+        )
+        runCurrent()
+        assertEquals(AgentListDisplay.Cards, multiPrefs.snapshots.first().display)
+
+        multiPrefs.setDisplay(AgentListDisplay.CompactList)
+        assertEquals(listOf("row_style" to "list"), hubB.writes)
+        assertEquals(AgentRowStyle.Cards, multiPrefs.snapshots.first().rowStyle)
+
+        // Cold restart before any new GET still remembers hub-b's Cards and restores it on compact(false).
+        val coldHubs = MutableStateFlow(
+            listOf(AgentsDisplayHub("hub-b", "g22222222", selected = true, MutableStateFlow(null), hubB)),
+        )
+        val restarted = AgentsPreferences(staleStore, FakeHubPreferences(), AgentsDisplayHubs { coldHubs })
+        assertEquals(AgentListDisplay.CompactList, restarted.snapshots.first().display)
+        assertEquals(AgentRowStyle.Cards, restarted.snapshots.first().rowStyle)
+
+        // Read-only (403) refusal on Detailed keeps CompactList + remembered Cards intact.
+        hubB.writeFailure = HubFailure(HubError.Server, status = 403, message = "read-only")
+        restarted.compact(false)
+        assertEquals(listOf("row_style" to "list", "row_style" to "cards"), hubB.writes)
+        assertEquals(AgentListDisplay.CompactList, restarted.snapshots.first().display)
+        assertEquals(AgentRowStyle.Cards, restarted.snapshots.first().rowStyle)
+
+        // Switching back to the older hub keeps its own local TwoLines choice unpolluted by hub-b's Cards.
+        hubB.writeFailure = null
+        multiHubs.value = listOf(
+            AgentsDisplayHub("older-hub", null, selected = true, onlineHello, olderApi),
+            AgentsDisplayHub("hub-b", "g22222222", selected = false, onlineHello, hubB),
+        )
+        runCurrent()
+        assertEquals(AgentRowStyle.TwoLines, multiPrefs.snapshots.first().rowStyle)
+
+        // Switching back to hub-b and tapping Detailed succeeds and PUTs "cards".
+        restarted.compact(false)
+        assertEquals("row_style" to "cards", hubB.writes.last())
+        assertEquals(AgentsDisplayRowStyle.Cards, hubB.setting.rowStyle)
+        assertEquals(AgentListDisplay.Cards, restarted.snapshots.first().display)
+
+        // Case 3: Another device switches hub-b remotely from Cards to List, then this phone toggles Detailed -> restores Cards.
+        hubB.setting = hubB.setting.copy(rowStyle = AgentsDisplayRowStyle.List)
+        multiHubs.value = listOf(AgentsDisplayHub("hub-b", "g22222222", selected = true, onlineHello, hubB))
+        multiRefresh.value++
+        runCurrent()
+        assertEquals(AgentListDisplay.CompactList, multiPrefs.snapshots.first().display)
+        assertEquals(AgentRowStyle.Cards, multiPrefs.snapshots.first().rowStyle)
+
+        multiPrefs.compact(false)
+        assertEquals("row_style" to "cards", hubB.writes.last())
+        assertEquals(AgentListDisplay.Cards, multiPrefs.snapshots.first().display)
+    }
 }

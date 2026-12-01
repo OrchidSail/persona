@@ -22,6 +22,7 @@ class AgentsDisplaySortAndSpaceOrderTest {
         stateSince: String? = null,
         spaceId: String? = "s1",
         spaceName: String? = "space-1",
+        workspaceId: String? = null,
         spaceIndex: Int? = null,
         slotId: String? = null,
         slotIndex: Int? = null,
@@ -37,6 +38,7 @@ class AgentsDisplaySortAndSpaceOrderTest {
             updatedAt = updatedAt,
             spaceId = spaceId,
             spaceName = spaceName,
+            workspaceId = workspaceId,
             spaceIndex = spaceIndex,
             slotId = slotId,
             slotIndex = slotIndex,
@@ -295,5 +297,76 @@ class AgentsDisplaySortAndSpaceOrderTest {
         val hub2Order = ordered.filter { it.machineId == "m2~g2" }.map { it.id }
         assertEquals(listOf("m1/b", "m1/a"), hub1Order)
         assertEquals(listOf("m2~g2/x", "m2~g2/y"), hub2Order)
+    }
+
+    @Test fun machineProjectsAndAgentSpacesHonorHubSpaceOrderForWorkspaceKeyedSpaces() {
+        // Paseo/other host session carries workspace_id without herdr space_id; locally less urgent than herdr space.
+        val herdr = row(
+            id = "h1",
+            state = "needs_you",
+            updatedAt = "2026-12-01T12:00:00Z",
+            spaceId = "s-herdr",
+            spaceName = "Herdr",
+        )
+        val paseo = row(
+            id = "p1",
+            state = "working",
+            updatedAt = "2026-12-01T10:00:00Z",
+            spaceId = null,
+            spaceName = null,
+            workspaceId = "ws-paseo",
+        )
+        val hubOrder = listOf(
+            SpaceOrderRef("mac", "ws-paseo"),
+            SpaceOrderRef("mac", "s-herdr"),
+        )
+
+        // byProject = false (used by machineProjects and AgentsViewModel.spaces): id is "mac/-" yet orderId must be "ws-paseo".
+        val defaultSpaces = agentSpaces(listOf(herdr, paseo), byProject = false)
+        assertEquals("s-herdr", defaultSpaces.first { it.id == "mac/s-herdr" }.orderId)
+        assertEquals("ws-paseo", defaultSpaces.first { it.id == "mac/-" }.orderId)
+        assertEquals(listOf("mac/-", "mac/s-herdr"), orderSpacesByHub(defaultSpaces, hubOrder).map { it.id })
+
+        // machineProjects puts herdr first locally, and puts the workspace-keyed group first when hub space_order requests it.
+        val localProjects = machineProjects(listOf(herdr, paseo), "mac", AgentPreferences(), AgentPreferences(), spaceOrder = null)
+        assertEquals(listOf("mac/s-herdr", "mac/-"), localProjects.busy.map { it.space.id })
+        val syncedProjects = machineProjects(listOf(herdr, paseo), "mac", AgentPreferences(), AgentPreferences(), spaceOrder = hubOrder)
+        assertEquals(listOf("mac/-", "mac/s-herdr"), syncedProjects.busy.map { it.space.id })
+        assertEquals("ws-paseo", syncedProjects.busy.first().space.orderId)
+
+        // By-space list projection (byProject = true) also follows hub space_order for workspace-keyed spaces.
+        val listSynced = buildAgentList(
+            sessions = listOf(herdr, paseo),
+            machines = listOf(Machine("mac", "Mac", online = true)),
+            settings = AgentListSettings(grouping = AgentGrouping.MachineSpace, sort = AgentSort.State, spaceOrder = hubOrder),
+        )
+        assertEquals(listOf("mac/ws-paseo", "mac/s-herdr"), listSynced.groups.map { it.id })
+
+        // Mixed outside-space bucket (a loose session without workspace_id sorted ahead of a workspace-keyed session)
+        // still honors the workspace-keyed member's earliest hub rank in machineProjects.
+        val loose = row(
+            id = "l1",
+            state = "working",
+            updatedAt = "2026-12-01T09:00:00Z",
+            spaceId = null,
+            spaceName = null,
+            workspaceId = null,
+            slotIndex = 0,
+        )
+        val paseoLaterSlot = row(
+            id = "p2",
+            state = "working",
+            updatedAt = "2026-12-01T10:00:00Z",
+            spaceId = null,
+            spaceName = null,
+            workspaceId = "ws-paseo",
+            slotIndex = 1,
+        )
+        val mixedProjects = machineProjects(listOf(herdr, loose, paseoLaterSlot), "mac", AgentPreferences(), AgentPreferences(), spaceOrder = hubOrder)
+        assertEquals(listOf("mac/-", "mac/s-herdr"), mixedProjects.busy.map { it.space.id })
+
+        // Purely loose session (no space_id and no workspace_id) has empty orderId and matches SpaceOrderRef(machine, "").
+        val looseOnly = agentSpaces(listOf(loose), byProject = false).single()
+        assertEquals("", looseOnly.orderId)
     }
 }
