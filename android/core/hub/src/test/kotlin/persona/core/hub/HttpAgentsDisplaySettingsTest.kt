@@ -56,7 +56,7 @@ class HttpAgentsDisplaySettingsTest {
                             val grouping = obj["grouping"]?.jsonPrimitive?.content ?: "repo"
                             val sort = obj["sort"]?.jsonPrimitive?.content ?: "priority"
                             val rowStyle = obj["row_style"]?.jsonPrimitive?.content ?: "avatar"
-                            val activity = sort == "updated"
+                            val activity = obj["sort_by_activity"]?.jsonPrimitive?.content?.toBooleanStrictOrNull() ?: (sort == "updated")
                             return MockResponse().setBody(
                                 """{"show_botmux":true,"configured":true,"use_herdr_tab_name":false,"sort_by_activity":$activity,"grouping":"$grouping","sort":"$sort","row_style":"$rowStyle"}""",
                             )
@@ -85,15 +85,19 @@ class HttpAgentsDisplaySettingsTest {
                 assertEquals(true, s.sortByActivity)
                 val r = api.setRowStyle("compact")
                 assertEquals("compact", r.rowStyle)
+                val a = api.setSortByActivity(true)
+                assertEquals(true, a.sortByActivity)
 
                 // Every PUT body must carry strictly one JSON field.
-                assertEquals(3, bodies.size)
+                assertEquals(4, bodies.size)
                 assertEquals(setOf("grouping"), JsonCodec.parseToJsonElement(bodies[0]).jsonObject.keys)
                 assertEquals(setOf("sort"), JsonCodec.parseToJsonElement(bodies[1]).jsonObject.keys)
                 assertEquals(setOf("row_style"), JsonCodec.parseToJsonElement(bodies[2]).jsonObject.keys)
+                assertEquals(setOf("sort_by_activity"), JsonCodec.parseToJsonElement(bodies[3]).jsonObject.keys)
                 assertEquals("space", JsonCodec.parseToJsonElement(bodies[0]).jsonObject["grouping"]?.jsonPrimitive?.content)
                 assertEquals("updated", JsonCodec.parseToJsonElement(bodies[1]).jsonObject["sort"]?.jsonPrimitive?.content)
                 assertEquals("compact", JsonCodec.parseToJsonElement(bodies[2]).jsonObject["row_style"]?.jsonPrimitive?.content)
+                assertEquals("true", JsonCodec.parseToJsonElement(bodies[3]).jsonObject["sort_by_activity"]?.jsonPrimitive?.content)
 
                 // 403 read-only device refusal maps to HubFailure(status = 403).
                 putStatus = 403

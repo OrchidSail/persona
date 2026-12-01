@@ -29,6 +29,9 @@ interface AgentDisplayApi {
     /** Persists the hub-wide Agents list sort (`PUT {"sort": ...}`, #18750/#18770). */
     suspend fun setSort(sort: String): AgentsDisplaySettings =
         throw UnsupportedOperationException("Updating sort is unsupported")
+    /** Persists the older hub activity-sort toggle (`PUT {"sort_by_activity": ...}`) when `sort` is omitted (#18750). */
+    suspend fun setSortByActivity(enabled: Boolean): AgentsDisplaySettings =
+        throw UnsupportedOperationException("Updating sort_by_activity is unsupported")
     /** Persists the hub-wide Agents list row style (`PUT {"row_style": ...}`, #18851/#18770). */
     suspend fun setRowStyle(rowStyle: String): AgentsDisplaySettings =
         throw UnsupportedOperationException("Updating row_style is unsupported")

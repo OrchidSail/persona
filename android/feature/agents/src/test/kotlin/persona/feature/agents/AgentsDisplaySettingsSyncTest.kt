@@ -66,6 +66,13 @@ class AgentsDisplaySettingsSyncTest {
             return setting
         }
 
+        override suspend fun setSortByActivity(enabled: Boolean): AgentsDisplaySettings {
+            writes += "sort_by_activity" to enabled.toString()
+            writeFailure?.let { throw it }
+            setting = setting.copy(sortByActivity = enabled)
+            return setting
+        }
+
         override suspend fun setRowStyle(rowStyle: String): AgentsDisplaySettings {
             writes += "row_style" to rowStyle
             writeFailure?.let { throw it }
@@ -271,5 +278,95 @@ class AgentsDisplaySettingsSyncTest {
 
         assertEquals(AgentGrouping.Todo, prefs.snapshots.first().grouping)
         assertEquals("todo", api.setting.grouping)
+    }
+
+    @Test fun omittedOrEmptySortHonorsHubSortByActivityTrueAndPersistsAcrossRestart() = runTest {
+        val store = MemoryStore()
+        // Hub omits `sort` completely (older hub) while reporting `sort_by_activity: true`.
+        val api = FakeDisplayApi(
+            AgentsDisplaySettings(showBotmux = true, configured = true, sortByActivity = true),
+        )
+        val hubs = MutableStateFlow(listOf(AgentsDisplayHub("activity-hub", null, selected = true, onlineHello, api)))
+        val refresh = MutableStateFlow(0)
+        val prefs = AgentsPreferences(store, FakeHubPreferences(), AgentsDisplayHubs { hubs })
+        // Local device had Priority before connecting; hub activity order must win.
+        prefs.sort(AgentSort.State)
+        assertTrue(api.writes.isEmpty())
+
+        backgroundScope.launch { prefs.watchDisplaySettings(refresh) }
+        runCurrent()
+
+        var snap = prefs.snapshots.first()
+        assertEquals(AgentSort.Updated, snap.sort)
+        assertTrue(snap.sortByActivity)
+
+        // Fresh AgentsPreferences reading persisted DataStore before any new GET retains Updated.
+        val coldHubs = MutableStateFlow(
+            listOf(AgentsDisplayHub("activity-hub", null, selected = true, MutableStateFlow(null), api)),
+        )
+        val restarted = AgentsPreferences(store, FakeHubPreferences(), AgentsDisplayHubs { coldHubs })
+        assertEquals(AgentSort.Updated, restarted.snapshots.first().sort)
+        assertTrue(restarted.snapshots.first().sortByActivity)
+
+        // Switching away on a read-only (403) older hub rolls back to authoritative Updated.
+        api.writeFailure = HubFailure(HubError.Server, status = 403, message = "read-only")
+        prefs.sort(AgentSort.State)
+        assertEquals(listOf("sort_by_activity" to "false"), api.writes)
+        assertEquals(AgentSort.Updated, prefs.snapshots.first().sort)
+        assertTrue(prefs.snapshots.first().sortByActivity)
+
+        // Writable older hub accepts PUT {"sort_by_activity": false} and switches to the chosen local sort.
+        api.writeFailure = null
+        prefs.sort(AgentSort.Structural)
+        assertEquals("sort_by_activity" to "false", api.writes.last())
+        snap = prefs.snapshots.first()
+        assertEquals(AgentSort.Structural, snap.sort)
+        assertFalse(snap.sortByActivity)
+
+        // With sort_by_activity: false and sort omitted, switching between State and Structural stays local (no PUT).
+        val writesBeforeLocal = api.writes.size
+        prefs.sort(AgentSort.State)
+        assertEquals(writesBeforeLocal, api.writes.size)
+        assertEquals(AgentSort.State, prefs.snapshots.first().sort)
+
+        // Empty "" or unknown sort with sort_by_activity: true also opens in Updated; valid sort overrides it.
+        api.setting = AgentsDisplaySettings(showBotmux = true, configured = true, sort = "", sortByActivity = true)
+        refresh.value++
+        runCurrent()
+        assertEquals(AgentSort.Updated, prefs.snapshots.first().sort)
+
+        // Read-only 403 when hub has sort="" and sort_by_activity=true keeps authoritative Updated.
+        api.writeFailure = HubFailure(HubError.Server, status = 403, message = "read-only")
+        prefs.sort(AgentSort.State)
+        assertEquals("sort" to "priority", api.writes.last())
+        assertEquals(AgentSort.Updated, prefs.snapshots.first().sort)
+        api.writeFailure = null
+
+        api.setting = AgentsDisplaySettings(showBotmux = true, configured = true, sort = "future_word", sortByActivity = true)
+        refresh.value++
+        runCurrent()
+        assertEquals(AgentSort.Updated, prefs.snapshots.first().sort)
+
+        // Valid hub `sort` wins over `sort_by_activity`; `sort: ""` + `sort_by_activity: false` keeps local choice.
+        api.setting = AgentsDisplaySettings(showBotmux = true, configured = true, sort = "structural", sortByActivity = true)
+        refresh.value++
+        runCurrent()
+        assertEquals(AgentSort.Structural, prefs.snapshots.first().sort)
+
+        api.setting = AgentsDisplaySettings(showBotmux = true, configured = true, sort = "", sortByActivity = false)
+        refresh.value++
+        runCurrent()
+        assertEquals(AgentSort.State, prefs.snapshots.first().sort)
+
+        // 404 clears cached hub sort_by_activity so local choice takes over.
+        api.setting = AgentsDisplaySettings(showBotmux = true, configured = true, sortByActivity = true)
+        refresh.value++
+        runCurrent()
+        assertEquals(AgentSort.Updated, prefs.snapshots.first().sort)
+
+        api.readFailure = HubFailure(HubError.Server, status = 404)
+        refresh.value++
+        runCurrent()
+        assertEquals(AgentSort.State, prefs.snapshots.first().sort)
     }
 }

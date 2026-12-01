@@ -46,6 +46,8 @@ class HttpHubPreferencesTransport(
         request("PUT", displayPath, """{"use_herdr_tab_name":$enabled}"""))
     override suspend fun setGrouping(grouping: String) = putDisplayField("grouping", grouping)
     override suspend fun setSort(sort: String) = putDisplayField("sort", sort)
+    override suspend fun setSortByActivity(enabled: Boolean) = JsonCodec.decodeFromString<AgentsDisplaySettings>(
+        request("PUT", displayPath, """{"sort_by_activity":$enabled}"""))
     override suspend fun setRowStyle(rowStyle: String) = putDisplayField("row_style", rowStyle)
 
     private suspend fun putDisplayField(key: String, value: String): AgentsDisplaySettings {

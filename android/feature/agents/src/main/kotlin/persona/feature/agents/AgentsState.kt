@@ -64,7 +64,11 @@ class AgentsPreferences @Inject constructor(
     }
     private fun effectiveSort(p: Preferences, selectedScope: String?): AgentSort {
         val hubValue = selectedScope?.let { p[hubSortKey(it)] }?.let(AgentSort::fromHubWire)
-        return hubValue ?: AgentSort.fromPreference(p[sortKey])
+        if (hubValue != null) return hubValue
+        // Match web `agentSort` / docs/protocol/protocol.md: when `sort` is omitted, empty, or unknown,
+        // a hub reporting `sort_by_activity: true` stands for "Recently updated".
+        if (selectedScope != null && p[hubSortByActivityKey(selectedScope)] == true) return AgentSort.Updated
+        return AgentSort.fromPreference(p[sortKey])
     }
     private fun effectiveDisplay(p: Preferences, selectedScope: String?): AgentListDisplay {
         val hubValue = selectedScope?.let { p[hubRowStyleKey(it)] }?.let(AgentListDisplay::fromHubWire)
@@ -125,14 +129,74 @@ class AgentsPreferences @Inject constructor(
     )
 
     suspend fun sort(value: AgentSort) {
-        updateHubDisplayField(
-            field = FIELD_SORT,
-            wireValue = value.hubWire,
-            hubKey = ::hubSortKey,
-            writeLocal = { p -> p[sortKey] = value.name },
-            restoreLocal = { p, before -> before[sortKey]?.let { p[sortKey] = it } ?: p.remove(sortKey) },
-            send = { hub, wire -> hub.api.setSort(wire) },
-        )
+        val selected = selectedHub(displayHubs.paired().first())
+        val scope = selected?.scope
+        val mine = scope?.let(::nextRevision)
+        val before = store.data.first()
+        val sortHubKey = scope?.let(::hubSortKey)
+        val activityHubKey = scope?.let(::hubSortByActivityKey)
+        val previousHubSort = sortHubKey?.let { before[it] }
+        val previousActivity = activityHubKey?.let { before[it] }
+        val knownSortSupported = previousHubSort != null || (scope != null && FIELD_SORT in supportedFields[scope].orEmpty())
+        val knownActivitySupported = previousActivity != null || (scope != null && FIELD_SORT_BY_ACTIVITY in supportedFields[scope].orEmpty())
+        val shouldSyncActivity = !knownSortSupported && knownActivitySupported && (value == AgentSort.Updated || previousActivity == true)
+        store.edit { p ->
+            p[sortKey] = value.name
+            if (sortHubKey != null && knownSortSupported) {
+                p[sortHubKey] = value.hubWire
+                if (activityHubKey != null && knownActivitySupported) p[activityHubKey] = value.sortByActivity
+            } else if (activityHubKey != null && shouldSyncActivity) {
+                p[activityHubKey] = value.sortByActivity
+            }
+        }
+        if (selected == null || scope == null || sortHubKey == null || activityHubKey == null || mine == null) return
+        displayLocks.getOrPut(scope) { Mutex() }.withLock {
+            if (revisionOf(scope) != mine) return@withLock
+            val latest = store.data.first()
+            val supportsSort = knownSortSupported || latest[sortHubKey] != null || FIELD_SORT in supportedFields[scope].orEmpty()
+            val supportsActivity = knownActivitySupported || latest[activityHubKey] != null || FIELD_SORT_BY_ACTIVITY in supportedFields[scope].orEmpty()
+            val sendSort = supportsSort
+            val sendActivity = !supportsSort && supportsActivity && (value == AgentSort.Updated || (previousActivity ?: latest[activityHubKey]) == true)
+            if (!sendSort && !sendActivity) return@withLock
+            try {
+                val acknowledged = if (sendSort) selected.api.setSort(value.hubWire)
+                    else selected.api.setSortByActivity(value.sortByActivity)
+                recordSupport(scope, acknowledged)
+                if (revisionOf(scope) == mine) {
+                    store.edit { it.applyAcknowledged(scope, acknowledged) }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (revisionOf(scope) != mine) return@withLock
+                val status = hubCodedFailure(error)?.status
+                when {
+                    status in UNSUPPORTED_STATUSES || error is UnsupportedOperationException -> {
+                        val dropped = if (status in UNSUPPORTED_STATUSES) setOf(FIELD_SORT, FIELD_SORT_BY_ACTIVITY)
+                            else setOf(if (sendSort) FIELD_SORT else FIELD_SORT_BY_ACTIVITY)
+                        supportedFields[scope] = supportedFields[scope].orEmpty() - dropped
+                        store.edit { p ->
+                            if (sendSort) {
+                                p.remove(sortHubKey)
+                                if (status in UNSUPPORTED_STATUSES) p.remove(activityHubKey)
+                                else previousActivity?.let { p[activityHubKey] = it } ?: p.remove(activityHubKey)
+                            } else {
+                                p.remove(activityHubKey)
+                            }
+                        }
+                    }
+                    else -> {
+                        // Read-only (403), invalid (400) or offline failure: never overwrite authoritative hub state.
+                        val rollbackLocal = status == 403 || status == 400
+                        store.edit { p ->
+                            if (previousHubSort != null) p[sortHubKey] = previousHubSort else p.remove(sortHubKey)
+                            if (previousActivity != null) p[activityHubKey] = previousActivity else p.remove(activityHubKey)
+                            if (rollbackLocal) before[sortKey]?.let { p[sortKey] = it } ?: p.remove(sortKey)
+                        }
+                    }
+                }
+            }
+        }
     }
 
     suspend fun watchDisplaySettings(refresh: Flow<Int>) = displayHubs.paired().collectLatest { hubs ->
@@ -151,6 +215,7 @@ class AgentsPreferences @Inject constructor(
         supportedFields[scope] = buildSet {
             if (acknowledged.grouping != null) add(FIELD_GROUPING)
             if (acknowledged.sort != null) add(FIELD_SORT)
+            if (acknowledged.sortByActivity != null) add(FIELD_SORT_BY_ACTIVITY)
             if (acknowledged.rowStyle != null) add(FIELD_ROW_STYLE)
         }
     }
@@ -163,6 +228,8 @@ class AgentsPreferences @Inject constructor(
             ?: remove(hubGroupingKey(scope))
         acknowledged.sort?.let { value -> this[hubSortKey(scope)] = value }
             ?: remove(hubSortKey(scope))
+        acknowledged.sortByActivity?.let { enabled -> this[hubSortByActivityKey(scope)] = enabled }
+            ?: remove(hubSortByActivityKey(scope))
         acknowledged.rowStyle?.let { value -> this[hubRowStyleKey(scope)] = value }
             ?: remove(hubRowStyleKey(scope))
     }
@@ -188,6 +255,7 @@ class AgentsPreferences @Inject constructor(
                         it.remove(useHerdrTabNameKey(pair.scope))
                         it.remove(hubGroupingKey(pair.scope))
                         it.remove(hubSortKey(pair.scope))
+                        it.remove(hubSortByActivityKey(pair.scope))
                         it.remove(hubRowStyleKey(pair.scope))
                     }
                 }
@@ -358,6 +426,7 @@ class AgentsPreferences @Inject constructor(
 
 private const val FIELD_GROUPING = "grouping"
 private const val FIELD_SORT = "sort"
+private const val FIELD_SORT_BY_ACTIVITY = "sort_by_activity"
 private const val FIELD_ROW_STYLE = "row_style"
 private val UNSUPPORTED_STATUSES = setOf(404, 405, 501)
 
@@ -374,6 +443,7 @@ private fun showBotmuxKey(scope: String) = booleanPreferencesKey("agents-show-bo
 private fun useHerdrTabNameKey(scope: String) = booleanPreferencesKey("agents-use-herdr-tab-name:$scope")
 private fun hubGroupingKey(scope: String) = stringPreferencesKey("agents-hub-grouping:$scope")
 private fun hubSortKey(scope: String) = stringPreferencesKey("agents-hub-sort:$scope")
+private fun hubSortByActivityKey(scope: String) = booleanPreferencesKey("agents-hub-sort-by-activity:$scope")
 private fun hubRowStyleKey(scope: String) = stringPreferencesKey("agents-hub-row-style:$scope")
 private fun Preferences.ownsLegacy(pair: AgentsDisplayHub) = this[migrationScope]?.let { it == pair.scope } ?: pair.selected
 private fun foldsKey(grouping: AgentGrouping) = stringSetPreferencesKey("folds-${grouping.name}")
