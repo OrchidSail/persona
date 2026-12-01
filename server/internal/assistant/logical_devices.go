@@ -737,12 +737,20 @@ func (s *Service) isZeroTurnPreparedSegment(ctx context.Context, c *db.LogicalCo
 // transcript yet. Its first message may already be dispatched (so it is no longer the zero-turn placeholder of
 // isZeroTurnPreparedSegment), but no generation of its source was ever observed: the runtime is still starting that
 // first turn (Claude Code writes its transcript a few seconds after the input arrives). Until then the segment holds
-// nothing readable, and the earlier segments are intact.
+// nothing readable, and the earlier segments are intact. Only while its physical session is listed live: a dispatched
+// segment whose session is gone (or not known to be there) lost real history and stays refused.
 func (s *Service) isFirstTranscriptPendingSegment(ctx context.Context, c *db.LogicalConversation, seg conversationlog.Segment) bool {
 	if c == nil || seg.Ordinal <= 1 || seg.State != "active" || seg.FrozenEnd != nil || seg.SourceHistory != "" || seg.SourceRevision != 0 {
 		return false
 	}
 	if a, ok := c.Active(); !ok || a.ID != seg.ID {
+		return false
+	}
+	physical := s.physicalDevices()
+	if physical == nil {
+		return false
+	}
+	if _, live := physical.Session(seg.MachineID, seg.SessionID); !live {
 		return false
 	}
 	hs, ok := s.store().(conversationHistoryStore)

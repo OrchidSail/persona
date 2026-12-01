@@ -2,6 +2,7 @@ package assistant
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -19,6 +20,7 @@ func TestFirstTranscriptPendingSegmentReadsEarlierHistory(t *testing.T) {
 			if err := rig.d.MarkConversationSegmentDispatched(ctx, "server", "side-chat", "seg-two"); err != nil {
 				t.Fatal(err)
 			}
+			rig.liveFirstTurnSegment()
 			c, err := rig.d.LogicalConversation(ctx, "server", "side-chat")
 			if err != nil || c == nil {
 				t.Fatalf("load logical conversation: %+v %v", c, err)
@@ -62,6 +64,7 @@ func TestFirstTranscriptPendingNeedsNoObservedGeneration(t *testing.T) {
 	if err := rig.d.MarkConversationSegmentDispatched(ctx, "server", "side-chat", "seg-two"); err != nil {
 		t.Fatal(err)
 	}
+	rig.liveFirstTurnSegment()
 	if err := rig.d.ObserveConversationSource(ctx, "server", "prepared-zero-turn", "observed-generation"); err != nil {
 		t.Fatal(err)
 	}
@@ -76,4 +79,37 @@ func TestFirstTranscriptPendingNeedsNoObservedGeneration(t *testing.T) {
 	if _, err := rig.s.logicalHistoryPage(ctx, rig.d, c, historyParams{Turns: 10, LazyImages: true}); err == nil {
 		t.Fatal("a vanished transcript of an observed segment must still be refused")
 	}
+}
+
+// The dispatched segment's session is gone before it wrote a transcript: real history may be lost, still refused
+// (TestMissingTranscriptWithRealHistoryRemainsProtected covers the other ways in).
+func TestFirstTranscriptPendingNeedsALiveSession(t *testing.T) {
+	rig := setupZeroTurnPlaceholderRig(t, 6, "not_found", false)
+	ctx := t.Context()
+	if err := rig.d.MarkConversationSegmentDispatched(ctx, "server", "side-chat", "seg-two"); err != nil {
+		t.Fatal(err)
+	}
+	c, err := rig.d.LogicalConversation(ctx, "server", "side-chat")
+	if err != nil || c == nil {
+		t.Fatalf("load logical conversation: %+v %v", c, err)
+	}
+	active, _ := c.Active()
+	if rig.s.isFirstTranscriptPendingSegment(ctx, c, active) {
+		t.Fatalf("a segment whose session is not listed is no pending first transcript: %+v", active)
+	}
+	if _, err := rig.s.logicalHistoryPage(ctx, rig.d, c, historyParams{Turns: 10, LazyImages: true}); err == nil {
+		t.Fatal("a dispatched segment whose session is gone must still be refused")
+	}
+}
+
+// liveFirstTurnSegment lists the prepared segment's session on its computer: its runtime is up, writing no transcript yet.
+func (r *zeroTurnPlaceholderRig) liveFirstTurnSegment() {
+	r.mu.Lock()
+	r.preparedZeroTurnAlive = true
+	r.liveSessions = append(r.liveSessions, proto.Session{SessionID: "prepared-zero-turn", MachineID: "server",
+		Cwd: "/home/u/.persona/assistant", Assistant: true, Agent: "codex", Launcher: "codex", Status: proto.StatusWorking})
+	live := slices.Clone(r.liveSessions)
+	r.mu.Unlock()
+	r.physical.setSessions("server", live)
+	r.s.logicalChanged()
 }
