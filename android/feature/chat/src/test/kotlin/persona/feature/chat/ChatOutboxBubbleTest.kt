@@ -64,7 +64,8 @@ class ChatOutboxBubbleTest {
         assertEquals(listOf(DeliveryAction.Edit, DeliveryAction.RetryNow, DeliveryAction.Cancel), outboxMarkActions(OutboxMark.Waiting))
         assertEquals(listOf(DeliveryAction.Retry, DeliveryAction.Delete), outboxMarkActions(OutboxMark.Failed))
         assertTrue(outboxMarkActions(OutboxMark.Sending).isEmpty())
-        assertEquals(listOf(DeliveryAction.Edit, DeliveryAction.RetryNow, DeliveryAction.Cancel), outboxMarkActions(DeliveryState.Queued))
+        // Queued shows the quiet Sending mark (no mark menu); its Edit stays in the long-press menu (messageActions, editPending).
+        assertTrue(outboxMarkActions(DeliveryState.Queued).isEmpty())
         assertEquals(listOf(DeliveryAction.Edit, DeliveryAction.RetryNow, DeliveryAction.Cancel), outboxMarkActions(DeliveryState.WaitingForNetwork))
         assertEquals(listOf(DeliveryAction.Edit, DeliveryAction.Retry, DeliveryAction.Delete), outboxMarkActions(DeliveryState.Refused))
         assertEquals(listOf(DeliveryAction.Retry, DeliveryAction.Delete), outboxMarkActions(DeliveryState.Rejected))
