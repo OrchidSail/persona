@@ -320,6 +320,7 @@ fun AssistantScreen(
         copyAssistantDiagnostics(session, resources, copy)
     }
     val active = activeSession?.let { SessionKey(activeMachine.orEmpty(), it) }
+    val topicsController = assistantTopicsController(active, demo, pageManagement)
     // The health space (docs/assistant/health.md, #4329): its chats as last read, and every chat known to be one, so New
     // on a health chat opens the health space's new-chat page.
     val healthChatsState = remember(managerChoice.hubId) { mutableStateOf<List<Session>?>(null) }
@@ -911,6 +912,7 @@ fun AssistantScreen(
                             val inSpace = frontSpace.takeUnless { health }
                             val chatSpace = onSpaceChat
                             if (chatSpace != null && active != null && spacesApi != null && !demo) ConversationCategoriesChip(active, spacesApi)
+                            AssistantTopicsTopBarAction(topicsController) { info = AssistantInfo.Session }
                             if (spacePage && spacesApi != null && spaces?.track(homeSpace.orEmpty())?.builtin == false) Box {
                                 JIconButton(PersonaIcons.more, stringResource(R.string.assistant_spaces_actions), { spaceMenu = true })
                                 JMenu(spaceMenu, { spaceMenu = false }, listOf(
@@ -1263,9 +1265,8 @@ fun AssistantScreen(
         readinessMachine = readiness?.machine?.name,
         onReadinessDismiss = { readinessHelp = null },
         onReadinessAction = ::runReadinessAction,
-        info = info,
-        demo = demo,
-        onInfoDismiss = { info = null },
+        info = info, demo = demo, topicsController = topicsController,
+        onOpenTodo = { id -> navigator.navigate(TodoDetailRoute(id)) }, onInfoDismiss = { info = null },
     )
     ConversationDeleteDialogHost(
         history = history,
@@ -1342,6 +1343,8 @@ private fun AssistantPageDialogs(
     onReadinessAction: (ReadinessActionId) -> Unit,
     info: AssistantInfo?,
     demo: Boolean,
+    topicsController: persona.feature.chat.ConversationTopicsController? = null,
+    onOpenTodo: ((String) -> Unit)? = null,
     onInfoDismiss: () -> Unit,
 ) {
     if (mainConversation.newMainOpen) {
@@ -1403,7 +1406,7 @@ private fun AssistantPageDialogs(
     }
     // An open conversation's "Session info" also lists what it was always allowed (#890); the rest explain in a dialog.
     val infoSession = active?.takeIf { info == AssistantInfo.Session && !demo }
-    if (infoSession != null && pageManagement != null) AssistantSessionInfoSheet(infoSession, pageManagement, onDismiss = onInfoDismiss)
+    if (infoSession != null && pageManagement != null) AssistantSessionInfoSheet(infoSession, pageManagement, topicsController, onOpenTodo, onDismiss = onInfoDismiss)
     else info?.let { topic ->
         JDialog(onDismiss = onInfoDismiss, title = stringResource(topic.title),
             text = when (topic) {

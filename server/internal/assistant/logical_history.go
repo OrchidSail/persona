@@ -398,6 +398,7 @@ func (s *Service) logicalHistoryPage(ctx context.Context, st logicalConversation
 				end = max(end, segEnd)
 			}
 			page.Partial = page.Partial || source.Partial
+			page.Fallback = page.Fallback || source.Fallback
 			moreSource = moreSource || source.MoreAfter || source.More
 			if forward {
 				if (p.After != nil || p.Through != nil) && seg.FrozenEnd != nil && (source.MoreAfter || source.More) {

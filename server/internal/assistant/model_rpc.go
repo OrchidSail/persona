@@ -293,28 +293,84 @@ func (s *Service) runModelCall(ctx context.Context, purpose, who, what string, c
 	if chain := s.modelCandidates(ctx, purpose, c.p.Models); chain != nil {
 		return s.runCandidates(ctx, purpose, who, c, chain)
 	}
-	b, err := s.resolveModel(ctx, purpose)
+	client, config, err := s.resolveModelCallClient(ctx, purpose, who, what, c)
 	if err != nil {
-		return assistantwire.ModelCompleteResult{}, &rpc.Error{Code: assistantwire.CodeModelUnavailable, Message: i18n.Localize(err, s.lang(ctx))}
-	}
-	config, err := s.apiConfig(ctx, b)
-	if err != nil {
-		return assistantwire.ModelCompleteResult{}, &rpc.Error{Code: assistantwire.CodeModelUnavailable, Message: i18n.Localize(err, s.lang(ctx))}
-	}
-	if !config.Configured() {
-		return assistantwire.ModelCompleteResult{}, &rpc.Error{Code: assistantwire.CodeModelUnavailable, Message: "model.complete: nothing to call for " + what + "; pick a model for it in Settings › Model configuration"}
-	}
-	if imgErr := s.checkModelImageSupport(ctx, b.Provider, config, c.hasImages); imgErr != nil {
-		s.logf("assistant: %s model call%s on %s: image input unsupported", who, labelPart(c.p.Label), cmp.Or(config.Model, config.RunLauncher))
-		return assistantwire.ModelCompleteResult{}, imgErr
+		return assistantwire.ModelCompleteResult{}, err
 	}
 	var usage assistantwire.ModelUsage
 	started := time.Now()
-	out, outcome, err := s.attemptModel(ctx, s.countedClient(purpose, "", b.Provider, config), c, c.timeout, &usage)
+	out, outcome, err := s.attemptModel(ctx, client, c, c.timeout, &usage)
 	s.logf("assistant: %s model call%s on %s: %s in %s, %d request(s), %d input + %d output tokens (cache read %d, written %d)",
 		who, labelPart(c.p.Label), config.Model, outcome, time.Since(started).Round(time.Millisecond), usage.Requests,
 		usage.InputTokens, usage.OutputTokens, usage.CacheReadInputTokens, usage.CacheCreationInputTokens)
 	return out, err
+}
+
+// resolveModelCallClient resolves the AI client for a non-candidate model.complete call, applying circuit-breaker
+// routing while rejecting image-unsupported bindings before acquiring health probes or routing to image-unsupported
+// fallbacks.
+func (s *Service) resolveModelCallClient(ctx context.Context, purpose, who, what string, c checkedCall) (*ai.Client, ai.Config, error) {
+	if !c.hasImages {
+		client, config, err := s.resolvePurposeClient(ctx, purpose, "")
+		if err != nil {
+			return nil, ai.Config{}, &rpc.Error{Code: assistantwire.CodeModelUnavailable, Message: i18n.Localize(err, s.lang(ctx))}
+		}
+		if !config.Configured() {
+			return nil, ai.Config{}, &rpc.Error{Code: assistantwire.CodeModelUnavailable, Message: "model.complete: nothing to call for " + what + "; pick a model for it in Settings › Model configuration"}
+		}
+		return client, config, nil
+	}
+	b, err := s.resolveModel(ctx, purpose)
+	if err != nil {
+		return nil, ai.Config{}, &rpc.Error{Code: assistantwire.CodeModelUnavailable, Message: i18n.Localize(err, s.lang(ctx))}
+	}
+	config, err := s.apiConfig(ctx, b)
+	if err != nil {
+		return nil, ai.Config{}, &rpc.Error{Code: assistantwire.CodeModelUnavailable, Message: i18n.Localize(err, s.lang(ctx))}
+	}
+	if !config.Configured() {
+		return nil, ai.Config{}, &rpc.Error{Code: assistantwire.CodeModelUnavailable, Message: "model.complete: nothing to call for " + what + "; pick a model for it in Settings › Model configuration"}
+	}
+	if imgErr := s.checkModelImageSupport(ctx, b.Provider, config, true); imgErr != nil {
+		s.logf("assistant: %s model call%s on %s: image input unsupported", who, labelPart(c.p.Label), cmp.Or(config.Model, config.RunLauncher))
+		return nil, ai.Config{}, imgErr
+	}
+	primaryModel := cmp.Or(config.Model, b.Model)
+	primaryKey := purposeHealthKey{Purpose: purpose, Provider: b.Provider, Model: primaryModel}
+	decision, probeToken := s.purposeHealth.acquire(primaryKey)
+	if decision == purposeRouteProbe {
+		if pause := ai.Held(config); pause != nil {
+			s.purposeHealth.deferProbeUntil(primaryKey, probeToken, pause.Until)
+			decision, probeToken = purposeRouteFallback, 0
+		} else if s.viaMachineUnavailable(ctx, config.ViaMachine) {
+			s.purposeHealth.deferProbeUntil(primaryKey, probeToken, time.Time{})
+			decision, probeToken = purposeRouteFallback, 0
+		}
+	}
+	switch decision {
+	case purposeRouteProbe:
+		return s.countedClientWithHealth(purpose, "", b.Provider, config, primaryKey, true, probeToken, false), config, nil
+	case purposeRouteFallback:
+		if fbProvider, fbCfg, fbProbe, fbToken, ok := s.resolveHealthyPurposeFallback(ctx, purpose, b, config); ok {
+			fbModel := cmp.Or(fbCfg.Model, "")
+			fbKey := purposeHealthKey{Purpose: purpose, Provider: fbProvider, Model: fbModel}
+			if s.checkModelImageSupport(ctx, fbProvider, fbCfg, true) == nil {
+				fbLabel := fbProvider
+				if fbModel != "" {
+					fbLabel += "/" + fbModel
+				}
+				s.purposeHealth.noteFallbackRouted(primaryKey, fbLabel, s.logf)
+				return s.countedClientWithHealth(purpose, "", fbProvider, fbCfg, fbKey, fbProbe, fbToken, false), fbCfg, nil
+			}
+			if fbProbe {
+				s.purposeHealth.releaseProbe(fbKey, fbToken)
+			}
+		}
+		s.purposeHealth.clearActiveFallback(primaryKey)
+		return s.countedClientWithHealth(purpose, "", b.Provider, config, primaryKey, false, 0, true), config, nil
+	default:
+		return s.countedClientWithHealth(purpose, "", b.Provider, config, primaryKey, false, 0, false), config, nil
+	}
 }
 
 // attemptModel makes c once on client within timeout, adding what it spends to usage: the answer, or the coded
