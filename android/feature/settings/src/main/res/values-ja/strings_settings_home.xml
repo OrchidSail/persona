@@ -62,4 +62,25 @@
     <string name="settings_home_advanced">詳細</string>
     <string name="settings_home_advanced_detail">アシスタント、デバイス、受信箱の設定</string>
     <string name="settings_search_advanced_aliases">詳細 アシスタント 管理 デバイス ペアリング ネイティブチャット 受信箱</string>
+    <string name="settings_home_integrations">連携と拡張機能</string>
+    <string name="settings_home_integrations_detail">チャットチャネル、コネクタ、受信箱のソース、拡張機能</string>
+    <string name="settings_search_integrations_aliases">連携 拡張機能 チャネル チャットチャネル コネクタ 受信箱のソース 購読 マーケット プラグイン メール スマホ Feishu Lark WeChat GitHub 送信履歴</string>
+    <string name="settings_integrations_intro">組み込みサービス、チャットチャンネル、データソース、インストール済み拡張機能をまとめて管理します。</string>
+    <string name="settings_integrations_filter_all">すべて</string>
+    <string name="settings_integrations_filter_attention">対応が必要</string>
+    <string name="settings_integrations_filter_channels">チャットチャンネル</string>
+    <string name="settings_integrations_filter_data">データソース</string>
+    <string name="settings_integrations_filter_tools">ツールと外観</string>
+    <string name="settings_integrations_group_attention">対応が必要</string>
+    <string name="settings_integrations_group_in_use">使用中</string>
+    <string name="settings_integrations_group_available">オフとシステム組み込み</string>
+    <string name="settings_integrations_empty_filtered_title">一致する項目はありません</string>
+    <string name="settings_integrations_empty_filtered_detail">フィルターを切り替えるか、拡張機能マーケットから機能を追加してください。</string>
+    <string name="settings_integrations_empty_all_title">連携と拡張機能はまだありません</string>
+    <string name="settings_integrations_empty_all_detail">拡張機能マーケットからチャットチャンネル、データソース、ツール、テーマを追加できます。</string>
+    <string name="settings_integrations_show_all">すべて表示</string>
+    <string name="settings_integrations_partial_error">一部の連携を読み込めませんでした。</string>
+    <string name="settings_integrations_demo_notice">Hub に接続すると、チャットチャンネル、コネクタ、受信箱のソース、拡張機能を管理できます。</string>
+    <string name="settings_integrations_status_available">利用可能</string>
+    <string name="settings_integrations_status_needs_permission">承認が必要</string>
 </resources>

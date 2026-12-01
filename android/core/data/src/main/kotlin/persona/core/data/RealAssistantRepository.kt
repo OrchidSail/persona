@@ -88,6 +88,7 @@ class RealAssistantRepository(
             conversationTagFilters = data["conversation_tag_filters"]?.let {
                 JsonCodec.decodeFromJsonElement<ConversationTagFilters>(it)
             } ?: ConversationTagFilters.Unsupported,
+            integrationsV2 = (data["integrations_v2"] as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull,
         )
     }
 

@@ -55,6 +55,7 @@ class SettingsNavigationTest {
             SettingsPage.SidebarPages to "sidebar-pages",
             SettingsPage.General to "general",
             SettingsPage.Advanced to "advanced",
+            SettingsPage.Integrations to "integrations",
         )
         assertEquals(SettingsPage.entries.toSet(), pages.keys)
         assertEquals(pages.size, pages.values.toSet().size)
@@ -76,7 +77,7 @@ class SettingsNavigationTest {
 
     /** What a switch of assistant closes: the first group's pages and what they open, never this device's or the hub's. */
     @Test fun aSwitchClosesOnlyTheCurrentAssistantsPages() {
-        val assistants = listOf(SettingsPage.Providers, SettingsPage.ModelConfig, SettingsPage.Triage, SettingsPage.Connectors,
+        val assistants = listOf(SettingsPage.Providers, SettingsPage.ModelConfig, SettingsPage.Triage, SettingsPage.Integrations, SettingsPage.Connectors,
             SettingsPage.Mail, SettingsPage.Feishu, SettingsPage.FeishuBot, SettingsPage.Sent, SettingsPage.Extensions,
             SettingsPage.Channels, SettingsPage.ClaudeCode, SettingsPage.Codex, SettingsPage.Agy, SettingsPage.AgentSettings, SettingsPage.KnowledgeSelection,
             SettingsPage.StandingAuthorizations)
