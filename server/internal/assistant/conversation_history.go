@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/conversationlog"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
 
@@ -300,8 +301,9 @@ func (s *Service) historyCall(ctx context.Context, machine, method string, raw j
 	// Known current revision gives the latest end; an offline node may still have a
 	// durable end, but cannot prove it has not appended since then.
 	fresh := true
+	offline := false
 	if h != nil {
-		offline := s.historyMachineOffline(ctx, machine)
+		offline = s.historyMachineOffline(ctx, machine)
 		if c, ok := s.historySession(ctx, machine, p.SessionID); ok {
 			fresh = c.Rev > 0 && h.Revision == c.Rev && !s.historyDirty(searchKey{machine, p.SessionID})
 		}
@@ -322,11 +324,16 @@ func (s *Service) historyCall(ctx context.Context, machine, method string, raw j
 		if ctx.Err() != nil {
 			return nil, true, ctx.Err()
 		}
-		if h != nil {
+		if h != nil && (fresh || offline) {
 			if out, ok := s.historyPage(ctx, st, h, p, true, true); ok {
 				out = partialHistoryPage(out)
 				return out, true, nil
 			}
+		}
+		if h != nil && !fresh && !offline {
+			// The node is online and durable history is already known stale/dirty; refuse to
+			// serve an outdated Postgres snapshot as HTTP 200 over a transient RPC error.
+			s.historyWake()
 		}
 		return nil, true, err
 	}
@@ -1045,7 +1052,7 @@ func (s *Service) historySweep(ctx context.Context, st conversationHistoryStore)
 			// A concurrent switch can hold the logical row briefly. Observation keeps
 			// its NOWAIT fence; contention is not a durable-history failure and needs
 			// neither an error log nor a one-minute backoff before the normal sweep.
-			if errors.Is(err, db.ErrConversationSwitchBusy) {
+			if errors.Is(err, db.ErrConversationSwitchBusy) || isConversationDeletedErr(err) {
 				continue
 			}
 			if err != nil && !errors.Is(err, db.ErrConversationHistoryChanged) && ctx.Err() == nil {
@@ -1063,6 +1070,14 @@ func (s *Service) historySweep(ctx context.Context, st conversationHistoryStore)
 			}
 		}
 	}
+}
+
+func isConversationDeletedErr(err error) bool {
+	if errors.Is(err, db.ErrConversationDeleted) {
+		return true
+	}
+	var re *rpc.Error
+	return errors.As(err, &re) && re.Code == "conversation_deleted"
 }
 
 func (s *Service) historySync(ctx context.Context, st conversationHistoryStore, machine string, c proto.Session) error {

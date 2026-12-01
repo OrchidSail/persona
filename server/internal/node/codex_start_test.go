@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -212,6 +213,37 @@ func TestCodexStartUsesThePurposeModel(t *testing.T) {
 	want := []string{"codex", "-c", "model_reasoning_effort=low", "--model", "purpose-model"}
 	if strings.Join(ran, "\x00") != strings.Join(want, "\x00") {
 		t.Fatalf("runs %q, want %q", ran, want)
+	}
+}
+
+func TestCodexStartKeepsPinWhenLauncherDefaultChanges(t *testing.T) {
+	const pin = "gpt-6.2-sol"
+	for _, current := range []string{pin, "gpt-6.2-astra"} {
+		t.Run(current, func(t *testing.T) {
+			for _, tc := range []struct {
+				name  string
+				model any
+				want  []string
+			}{
+				{"pinned", pin, []string{"codex", "--model", pin}},
+				{"follow with null", nil, []string{"codex", "-m", current}},
+				{"follow with empty ID", "", []string{"codex", "-m", current}},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					withCodexLaunchers(t, map[string][]string{"cx": {"codex", "-m", current}})
+					n, _, _, _ := codexStartHerdr(t, 0)
+					_, err := request(t, n, "session.start", map[string]any{
+						"cwd": "~/proj", "launcher": "cx", "prompt": "hello", "model": tc.model,
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if !slices.Equal(ran, tc.want) {
+						t.Fatalf("runs %q, want %q", ran, tc.want)
+					}
+				})
+			}
+		})
 	}
 }
 
@@ -1227,6 +1259,42 @@ for arg do printf 'arg=%s\n' "$arg"; done
 			})
 		}
 	}
+}
+
+func TestStartCodexRejectsInvalidConfigModelWhenUnset(t *testing.T) {
+	t.Run("unset model fails fast before opening tab", func(t *testing.T) {
+		n, f, cwd, _ := codexStartHerdr(t, 0)
+		if err := os.MkdirAll(n.codexHome(), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(n.codexHome(), "config.toml"), []byte("model = \"GPT-6.2 Sol\"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := n.startCodex(t.Context(), n.defaultHost().(host.Launcher), cwd, "codex", []string{"codex"}, modelExecution{}, "hello", "w1", "", "")
+		if err == nil || refusalCode(err) != "codex_invalid_config_model" || !strings.Contains(err.Error(), "gpt-6.2-sol") {
+			t.Fatalf("got err=%v (code=%q), want codex_invalid_config_model suggesting gpt-6.2-sol", err, refusalCode(err))
+		}
+		if len(f.trace("tab.create")) != 0 {
+			t.Fatalf("expected fail-fast before tab.create, got %v", f.trace("tab.create"))
+		}
+	})
+
+	t.Run("explicit model bypasses invalid config.toml model", func(t *testing.T) {
+		n, _, cwd, _ := codexStartHerdr(t, 5*time.Millisecond)
+		if err := os.MkdirAll(n.codexHome(), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(n.codexHome(), "config.toml"), []byte("model = \"GPT-6.2 Sol\"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		s, err := n.startCodex(t.Context(), n.defaultHost().(host.Launcher), cwd, "codex", []string{"codex"}, modelExecution{Model: "gpt-6.2-sol"}, "hello", "w1", "", "")
+		if err != nil {
+			t.Fatalf("explicit model startCodex failed: %v", err)
+		}
+		if s == nil {
+			t.Fatal("expected session")
+		}
+	})
 }
 
 func TestCodexExecutionDefaultPlaceholder(t *testing.T) {

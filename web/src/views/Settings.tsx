@@ -22,6 +22,7 @@ import { setTheme, useTheme, type Theme } from "./theme";
 import { Group, Row, Pill, RowConfirm, SettingsHint, Switch } from "./settings/SettingsParts";
 import { SettingsChapter, SettingsTocLayout } from "./settings/SettingsToc";
 import { LanguageRow } from "./settings/LanguageRow";
+import { AccountLanguageRow } from "./settings/AccountLanguageRow";
 import { AgentIconStyleRows, FontRows, PhoneNavRow, RecentChatsRow, SidebarIconsRow, SidebarUsageRow, SurfaceStyleRow, TextSizeRow, ThemeColorPicker } from "./settings/LookSettings";
 import { UsageSettingsRow } from "./settings/UsageSettingsRow";
 import { setStarredEnabled, useStarredSetting } from "../lib/starred-summary";
@@ -568,7 +569,7 @@ export function Settings({ onToggleSidebar }: { onToggleSidebar: () => void }) {
               {advancedChild && !phone && (
                 <Button tone="quiet" icon="chevronLeft" aria-label={backLabel} onClick={goBack} className="-ml-2 mb-3">{TAB_INFO.advanced.label}</Button>
               )}
-              {tab === "persona" && <AssistantProfile manager={linkedManager} onTriageModel={() => pick("models", "agent.triage", "model-config")} />}
+              {tab === "persona" && <AssistantProfile manager={linkedManager} revealAnchor={scrollAnchor} onTriageModel={() => pick("models", "agent.triage", "model-config")} />}
               {tab === "avatar" && (
                 <Group title={t("settings.avatar")} footer={t("settings.avatar_footer")} anchor="avatar">
                   <PersonaPicker onExtensions={() => pick("extensions")} />
@@ -599,6 +600,14 @@ export function Settings({ onToggleSidebar }: { onToggleSidebar: () => void }) {
                   purpose={sub}
                   onPurpose={(id) => pick("models", id, undefined, id ? undefined : { view: "uses" })}
                   onProviders={() => pick("models", null, "providers")}
+                  onJump={(target) => {
+                    if (target === "providers") pick("models", null, "providers");
+                    else if (target.startsWith("purpose:")) pick("models", target.slice("purpose:".length), undefined);
+                    else if (target.startsWith("agent:")) {
+                      const agent = target.slice("agent:".length);
+                      if ((AGENT_KINDS as readonly string[]).includes(agent)) pick("agents", null, agent as AgentTab);
+                    }
+                  }}
                 />
               </>}
               {tab === "agents" && <>
@@ -1022,6 +1031,7 @@ function General({ onModel }: { onModel: () => void }) {
       <SettingsChapter id="general-basics" title={t("settings-toc.general_basics")}>
         <Group title={t("settings-nav.tab_general")} anchor="general-basics">
           <LanguageRow />
+          <AccountLanguageRow />
           <Row label={t("settings.reply_motion")} hint={t("settings.reply_motion_hint")} wrapHint anchor="reply-motion">
             <Switch on={replyMotion} onChange={setReplyMotionEnabled} label={t("settings.reply_motion")} />
           </Row>
@@ -1094,10 +1104,10 @@ function Advanced({ onPick }: { onPick: (k: Tab) => void }) {
 
 /** The assistant's profile (the current assistant's): About me, memory, skills, scheduled tasks and where it runs, then
  *  session triage. Its avatar is the hub's (the Avatar page), and what was about this browser is under General. */
-function AssistantProfile({ onTriageModel, manager }: { onTriageModel: () => void; manager?: string }) {
+function AssistantProfile({ onTriageModel, manager, revealAnchor }: { onTriageModel: () => void; manager?: string; revealAnchor?: string | null }) {
   return (
     <>
-      <AssistantSettings bare manager={manager} />
+      <AssistantSettings bare manager={manager} revealAnchor={revealAnchor} />
       <TriageSettings onModel={onTriageModel} />
     </>
   );

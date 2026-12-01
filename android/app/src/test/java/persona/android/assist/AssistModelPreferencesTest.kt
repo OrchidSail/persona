@@ -109,13 +109,13 @@ class AssistModelPreferencesTest {
 
         val existingSelection = AssistOverlaySelection(
             target = AssistTargetConversation.Existing(
-                key = SessionKey("machine-1", "conv-singscale"),
-                title = "SingScale",
+                key = SessionKey("machine-1", "conv-roadmap"),
+                title = "Roadmap",
             ),
             targetModelChoice = DigitalAssistantModelChoice(
-                pick = ModelPick(launcher = "antigravity-cli", model = "gemini-4-neon", effort = "xhigh"),
+                pick = ModelPick(launcher = "agy", model = "gemini-4-neon", effort = "xhigh"),
                 modelLabel = "Gemini 4 Neon (XHigh)",
-                launcherLabel = "Antigravity CLI",
+                launcherLabel = "Antigravity",
             ),
         )
         store.writeSelection("hub-a", existingSelection)
@@ -189,9 +189,9 @@ class AssistModelPreferencesTest {
             "Gemini 4 Neon Medium",
             formatCompactAssistModelLabel(
                 DigitalAssistantModelChoice(
-                    pick = ModelPick("antigravity-cli", "gemini-4-neon-medium"),
+                    pick = ModelPick("agy", "gemini-4-neon-medium"),
                     modelLabel = "gemini-4-neon-medium",
-                    launcherLabel = "Antigravity CLI",
+                    launcherLabel = "Antigravity",
                 ),
             ),
         )
@@ -209,9 +209,9 @@ class AssistModelPreferencesTest {
             "Gemini 4 Neon (XHigh)",
             formatCompactAssistModelLabel(
                 DigitalAssistantModelChoice(
-                    pick = ModelPick("antigravity-cli", "gemini-4-neon-xhigh"),
+                    pick = ModelPick("agy", "gemini-4-neon-xhigh"),
                     modelLabel = "Gemini 4 Neon (XHigh)",
-                    launcherLabel = "Antigravity CLI",
+                    launcherLabel = "Antigravity",
                 ),
             ),
         )

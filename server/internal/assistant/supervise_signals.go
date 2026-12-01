@@ -229,6 +229,8 @@ func (g superviseSignal) userLevel() bool {
 		sigUndecidable, sigDeliveryHold, sigOwnerCannot, sigNeedsUserExternalInfo,
 		sigParkDecided, sigParkedDue, sigFailed, sigInterrupted, sigOrphaned, sigTimedOut, sigAllStopped:
 		return true
+	case sigStalled:
+		return g.reportedBlock()
 	case sigReport:
 		return g.Report == upReportQuestion || g.Report == upReportBlocked || g.Report == upReportDone
 	case sigCheck:
@@ -385,6 +387,7 @@ type superviseBook struct {
 	noMainSince, noMainLogged               time.Time
 	holds                                   map[string]supervisionHold
 	holdsLoaded, holdsDirty                 bool
+	pendingHolds                            map[string]pendingSupervisionHold
 	stallsHandled                           map[string]handledStall
 	stallsHandledLoaded, stallsHandledDirty bool
 	sideLinks                               map[string][]string // side conversation → task/conversation links to attach to its user-level supervision push
@@ -1348,11 +1351,20 @@ func watchSignals(t Todo, agents []proto.Session, now time.Time, groups ...super
 			return nil
 		}
 		return []superviseSignal{{Todo: t.ID, Kind: sigReview, Key: reviewKey(v)}}
-	case reviewParked: // nothing until its time, then that it came (parked.go)
+	case reviewParked:
+		signals := parkFollowUpSignals(t, now)
 		if g, ok := parkedDueSignal(t, now); ok {
-			return []superviseSignal{g}
+			signals = append(signals, g)
 		}
-		return nil
+		return signals
+	}
+	if b := t.stoppedRuntimeBlock(agents); b != nil && !b.Due.IsZero() && v.state(t) != reviewNeedsUser {
+		if !now.Before(b.Due) {
+			return []superviseSignal{b.stalledSignal(t, now)}
+		}
+		if len(currentTaskAgents(agents, supersededAgents(t, agents))) == 1 {
+			return nil // this worker has a bounded recheck already
+		}
 	}
 	group := superviseGroup{tasks: []Todo{t}, sessions: agents}
 	if len(groups) > 0 {
@@ -1379,12 +1391,11 @@ func watchSignals(t Todo, agents []proto.Session, now time.Time, groups ...super
 		case c.Assistant && c.State != proto.StateWorking:
 			// An assistant conversation (a task leader) waits on its workers, each told of on its own; a message always reaches it.
 		default:
-			if aliveBackgroundWork(c, now) {
+			if cleanlyStoppedAgent(c) || aliveBackgroundWork(c, now) {
 				continue
 			}
 			moved := stalledSessionMoved(c)
-			// Working: stuck past stallAfter. Any other state (waiting on background work, a wake, stopped or gone)
-			// is told past silentAfter, so a state that should end by itself and never does is still heard of (#5124).
+			// Unresolved waits and unreachable agents still use the silentAfter fallback (#5124).
 			after := silentAfter(v.ExpectMinutes)
 			if c.State == proto.StateWorking {
 				after = stallAfter(v.ExpectMinutes)
@@ -1398,6 +1409,16 @@ func watchSignals(t Todo, agents []proto.Session, now time.Time, groups ...super
 		}
 	}
 	return out
+}
+
+func cleanlyStoppedAgent(c proto.Session) bool {
+	w := c.Work
+	return (c.State == proto.StateIdle || c.State == proto.StateUnread) &&
+		(c.Status == proto.StatusIdle || c.Status == proto.StatusDone) &&
+		!c.Starting && c.PendingInteractions == 0 && !c.AwaitsReply &&
+		len(c.Queued) == 0 && c.Loop == nil && !c.TurnErrorResumes &&
+		!c.BackgroundWorking && !c.BackgroundWaiting && !backgroundRunning(c) &&
+		(w == nil || w.Phase != proto.WorkBlocked && w.InteractionID == "" && w.WakeAt == nil)
 }
 
 func stalledSignalKey(session string, moved time.Time) string {
@@ -1426,8 +1447,7 @@ func stallAfter(expect int) time.Duration {
 	return max(superviseStallMin, time.Duration(expect)*time.Minute*3/2)
 }
 
-// silentAfter is how long a supervised task's agent may write nothing to its transcript, whatever its state, before
-// the supervisor hears of it: the fallback for a wait nothing ends (#5124).
+// silentAfter is the transcript silence threshold for unresolved waits and unreachable agents (#5124).
 func silentAfter(expect int) time.Duration {
 	return max(superviseSilentMin, time.Duration(expect)*time.Minute*3/2)
 }
@@ -1561,7 +1581,9 @@ func (s *Service) superviseWatch(ctx context.Context, now time.Time) {
 		allStopped := false
 		stalled := map[string]bool{}
 		for _, g := range watchSignals(t, agents, now, group) {
-			s.projectReviewStall(ctx, g, agents)
+			if !g.reportedBlock() {
+				s.projectReviewStall(ctx, g, agents)
+			}
 			allStopped = allStopped || g.Kind == sigAllStopped
 			stalled[g.Session] = stalled[g.Session] || g.Kind == sigStalled
 			if g.Kind == sigStalled {

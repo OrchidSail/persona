@@ -14,8 +14,8 @@ import androidx.compose.ui.platform.SoftwareKeyboardController
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
@@ -804,78 +804,6 @@ class AssistOverlaySheetUiTest {
     }
 
     @Test
-    @Config(application = Application::class, sdk = [35], qualifiers = "zh-w384dp-h832dp-450dpi")
-    fun narrow384dpOverlayShowsFullTargetAndLongModelWithoutCrushing() {
-        val target = AssistTargetConversation.Existing(
-            key = SessionKey("m1", "conv-singscale"),
-            title = "SingScale",
-        )
-        val longModel = DigitalAssistantModelChoice(
-            pick = ModelPick("antigravity-cli", "gemini-4-neon-xhigh"),
-            modelLabel = "Gemini 4 Neon (XHigh)",
-            launcherLabel = "Antigravity CLI",
-        )
-        var uiState by mutableStateOf(
-            AssistOverlayUiState(
-                invocationId = "inv-384dp-a16",
-                captureStatus = AssistCaptureStatus.NotSupported,
-                hubStatus = AssistHubStatus.Ready,
-                targetConversation = target,
-                modelChoice = longModel,
-            ),
-        )
-        rule.setContent {
-            PersonaTheme(darkTheme = true, reduceMotion = true, style = AppStyle.Glass) {
-                AssistOverlaySheet(
-                    ui = uiState,
-                    onDraftChange = {},
-                    onDictationHeard = {},
-                    onNotice = {},
-                    onAttachScreen = {},
-                    onRemoveScreen = {},
-                    onSend = {},
-                    onOpenInPersona = {},
-                    onDismiss = {},
-                )
-            }
-        }
-
-        val pillBounds = rule.onNodeWithTag("assist-model-pill").getUnclippedBoundsInRoot()
-        val targetBounds = rule.onNodeWithTag("assist-target-label", useUnmergedTree = true).getUnclippedBoundsInRoot()
-        val modelBounds = rule.onNodeWithTag("assist-model-label", useUnmergedTree = true).getUnclippedBoundsInRoot()
-        val sendBounds = rule.onNodeWithTag("assist-send-button").getUnclippedBoundsInRoot()
-
-        rule.onNodeWithTag("assist-target-label", useUnmergedTree = true).assertTextEquals("SingScale")
-        rule.onNodeWithTag("assist-model-label", useUnmergedTree = true).assertTextEquals("Gemini 4 Neon (XHigh)")
-        assertTrue("Model label must be visibly wider than short target label", modelBounds.width > targetBounds.width)
-        assertTrue("Pill must stay left-anchored with zero dead left gap", pillBounds.left < sendBounds.left / 2)
-        assertTrue("Pill must not overlap send button", pillBounds.right <= sendBounds.left)
-        assertTrue("Target and model must not overlap", targetBounds.right <= modelBounds.left)
-
-        // Now test with a very long conversation title + attached screen chip on 384dp:
-        // pill promotes to dedicated full-width meta row above screen chip & send button.
-        rule.runOnIdle {
-            uiState = uiState.copy(
-                captureStatus = AssistCaptureStatus.Attached,
-                targetConversation = AssistTargetConversation.Existing(
-                    key = SessionKey("m1", "conv-long"),
-                    title = "Persona Android 悬浮窗设计与真机验证超长对话标题",
-                ),
-            )
-        }
-        rule.waitForIdle()
-        val cardBounds = rule.onNodeWithTag("assist-composer-island").getUnclippedBoundsInRoot()
-        val attachedPillBounds = rule.onNodeWithTag("assist-model-pill").getUnclippedBoundsInRoot()
-        val attachedTargetBounds = rule.onNodeWithTag("assist-target-label", useUnmergedTree = true).getUnclippedBoundsInRoot()
-        val attachedModelBounds = rule.onNodeWithTag("assist-model-label", useUnmergedTree = true).getUnclippedBoundsInRoot()
-        val screenBounds = rule.onNodeWithTag("assist-screen-attached-row").getUnclippedBoundsInRoot()
-        assertTrue("With screen chip + custom model, pill sits above screen chip", attachedPillBounds.bottom <= screenBounds.top)
-        assertTrue("Pill stays inside card bounds", attachedPillBounds.right <= cardBounds.right)
-        assertTrue("Target and model do not overlap", attachedTargetBounds.right <= attachedModelBounds.left)
-        assertTrue("Model label remains visible and non-zero", attachedModelBounds.width > 0.dp)
-    }
-
-    @Test
     fun assistOverlaySheetRendersExtensionEventAsSingleLineStripWithExpandableDetail() {
         val uiState = AssistOverlayUiState(
             hubStatus = AssistHubStatus.Ready,
@@ -918,6 +846,78 @@ class AssistOverlaySheetUiTest {
         rule.waitForIdle()
         rule.onNodeWithTag("assist-event-detail-ext-1").assertExists()
         rule.onNodeWithText("User handed control back.").assertExists()
+    }
+
+    @Test
+    @Config(application = Application::class, sdk = [35], qualifiers = "zh-w384dp-h832dp-450dpi")
+    fun narrow384dpOverlayShowsFullTargetAndLongModelWithoutCrushing() {
+        val target = AssistTargetConversation.Existing(
+            key = SessionKey("m1", "conv-roadmap"),
+            title = "Roadmap",
+        )
+        val longModel = DigitalAssistantModelChoice(
+            pick = ModelPick("agy", "gemini-4-neon-xhigh"),
+            modelLabel = "Gemini 4 Neon (XHigh)",
+            launcherLabel = "Antigravity",
+        )
+        var uiState by mutableStateOf(
+            AssistOverlayUiState(
+                invocationId = "inv-384dp-narrow",
+                captureStatus = AssistCaptureStatus.NotSupported,
+                hubStatus = AssistHubStatus.Ready,
+                targetConversation = target,
+                modelChoice = longModel,
+            ),
+        )
+        rule.setContent {
+            PersonaTheme(darkTheme = true, reduceMotion = true, style = AppStyle.Glass) {
+                AssistOverlaySheet(
+                    ui = uiState,
+                    onDraftChange = {},
+                    onDictationHeard = {},
+                    onNotice = {},
+                    onAttachScreen = {},
+                    onRemoveScreen = {},
+                    onSend = {},
+                    onOpenInPersona = {},
+                    onDismiss = {},
+                )
+            }
+        }
+
+        val pillBounds = rule.onNodeWithTag("assist-model-pill").getUnclippedBoundsInRoot()
+        val targetBounds = rule.onNodeWithTag("assist-target-label", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val modelBounds = rule.onNodeWithTag("assist-model-label", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val sendBounds = rule.onNodeWithTag("assist-send-button").getUnclippedBoundsInRoot()
+
+        rule.onNodeWithTag("assist-target-label", useUnmergedTree = true).assertTextEquals("Roadmap")
+        rule.onNodeWithTag("assist-model-label", useUnmergedTree = true).assertTextEquals("Gemini 4 Neon (XHigh)")
+        assertTrue("Model label must be visibly wider than short target label", modelBounds.width > targetBounds.width)
+        assertTrue("Pill must stay left-anchored with zero dead left gap", pillBounds.left < sendBounds.left / 2)
+        assertTrue("Pill must not overlap send button", pillBounds.right <= sendBounds.left)
+        assertTrue("Target and model must not overlap", targetBounds.right <= modelBounds.left)
+
+        // Now test with a very long conversation title + attached screen chip on 384dp:
+        // pill promotes to dedicated full-width meta row above screen chip & send button.
+        rule.runOnIdle {
+            uiState = uiState.copy(
+                captureStatus = AssistCaptureStatus.Attached,
+                targetConversation = AssistTargetConversation.Existing(
+                    key = SessionKey("m1", "conv-long"),
+                    title = "季度架构评审与发布清单讨论超长对话标题",
+                ),
+            )
+        }
+        rule.waitForIdle()
+        val cardBounds = rule.onNodeWithTag("assist-composer-island").getUnclippedBoundsInRoot()
+        val attachedPillBounds = rule.onNodeWithTag("assist-model-pill").getUnclippedBoundsInRoot()
+        val attachedTargetBounds = rule.onNodeWithTag("assist-target-label", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val attachedModelBounds = rule.onNodeWithTag("assist-model-label", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val screenBounds = rule.onNodeWithTag("assist-screen-attached-row").getUnclippedBoundsInRoot()
+        assertTrue("With screen chip + custom model, pill sits above screen chip", attachedPillBounds.bottom <= screenBounds.top)
+        assertTrue("Pill stays inside card bounds", attachedPillBounds.right <= cardBounds.right)
+        assertTrue("Target and model do not overlap", attachedTargetBounds.right <= attachedModelBounds.left)
+        assertTrue("Model label retains priority width over long title", attachedModelBounds.width > attachedTargetBounds.width)
     }
 
     private class FakeDictationController : AssistDictationController {

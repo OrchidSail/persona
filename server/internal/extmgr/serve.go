@@ -798,10 +798,8 @@ func (h *Manager) CallTool(ctx context.Context, machine, session, name string, a
 	case h.connectors.Offers(name) && (assistant || h.connectors.ForAgents(name)):
 		if !assistant {
 			ctx = connector.WithoutOwnerCaller(ctx)
-		} else if session != "" {
-			cc, _ := connector.CallContextOf(ctx)
-			if cc.ConversationID == "" {
-				cc.ConversationID = session
+			if cc, ok := connector.CallContextOf(ctx); ok && cc.ConversationID != "" {
+				cc.ConversationID = ""
 				ctx = connector.WithCallContext(ctx, cc)
 			}
 		}

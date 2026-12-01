@@ -20,20 +20,8 @@ class ModelProfilesStateTest {
             "gateway" to ModelProfileLauncherModels(model = "glm-5", smallModel = ""),
         ),
         tiers = mapOf(
-            "core" to ModelProfileTier(
-                launcher = "claude",
-                model = "opus",
-                effort = "high",
-                speed = "fast",
-                permissionMode = "acceptEdits",
-                description = "Hard tasks",
-                aliases = listOf("strong"),
-                candidates = listOf(
-                    ModelProfileTierCandidate(launcher = "claude", model = "opus", effort = "high", speed = "fast", permissionMode = "acceptEdits"),
-                    ModelProfileTierCandidate(launcher = "codex", model = "gpt-5", effort = "medium"),
-                ),
-            ),
-            "dev" to ModelProfileTier(launcher = "claude", model = "sonnet", effort = "medium", description = "Everyday tasks", aliases = listOf("standard")),
+            "strong" to ModelProfileTier(launcher = "claude", model = "opus", effort = "high", speed = "fast", permissionMode = "acceptEdits", description = "Hard tasks"),
+            "standard" to ModelProfileTier(launcher = "claude", model = "sonnet", effort = "medium", description = "Everyday tasks"),
         ),
         active = true,
         changes = emptyList(),
@@ -45,19 +33,12 @@ class ModelProfilesStateTest {
         rollback = ModelProfileUndo(to = "economy", changes = listOf("assistant")),
         profiles = listOf(
             sampleProfile,
-            ModelProfile(
-                id = "economy",
-                name = "Economy",
-                active = false,
-                changes = listOf("assistant"),
-                trial = ModelProfileTrial(days = 7, dispatches = 12, wouldSwitch = 4),
-            ),
+            ModelProfile(id = "economy", name = "Economy", active = false, changes = listOf("assistant")),
         ),
     )
 
     private fun fakeApi(
         onProfiles: suspend () -> ModelProfilesView? = { sampleView },
-        onCandidates: suspend (String) -> ModelProfileCandidatesView? = { null },
         onApply: suspend (String) -> ModelProfilesView = { sampleView.copy(active = it) },
         onRollback: suspend () -> ModelProfilesView = { sampleView.copy(active = "economy", rollback = null) },
         onSave: suspend (String, ModelProfileSaveInput) -> ModelProfileSave = { _, input ->
@@ -69,43 +50,48 @@ class ModelProfilesStateTest {
         override suspend fun save(purpose: ModelPurpose, draft: ModelConfigurationDraft) = ModelPurposeSave.Conflict
         override suspend fun providerModels(provider: String, refresh: Boolean, machine: String?): ProviderModels? = null
         override suspend fun profiles() = onProfiles()
-        override suspend fun profileCandidates(id: String) = onCandidates(id)
         override suspend fun applyProfile(id: String) = onApply(id)
         override suspend fun rollbackProfile() = onRollback()
         override suspend fun saveProfile(id: String, input: ModelProfileSaveInput) = onSave(id, input)
     }
 
     @Test fun modelProfilesLoadApplyRollbackSaveAndHandleErrors() = runBlocking {
+        // Load success
         val model = ModelProfilesModel(fakeApi())
         assertNotNull(model.load())
         assertEquals(3L, model.state.value.view?.revision)
         assertFalse(model.state.value.unsupported)
         assertNull(model.state.value.error)
 
+        // Apply profile
         assertTrue(model.apply("economy"))
         assertEquals("economy", model.state.value.view?.active)
         assertNull(model.state.value.actionError)
 
+        // Rollback
         assertTrue(model.rollback())
         assertNull(model.state.value.view?.rollback)
 
+        // Save success
         val input = ModelProfileSaveInput(revision = 3, name = "Performance")
         assertTrue(model.save("performance", input))
         assertEquals(4L, model.state.value.view?.revision)
         assertFalse(model.state.value.conflict)
 
+        // Older hub (404 -> null) marks unsupported cleanly without error
         val oldHub = ModelProfilesModel(fakeApi(onProfiles = { null }))
         assertNull(oldHub.load())
         assertTrue(oldHub.state.value.unsupported)
         assertNull(oldHub.state.value.error)
 
+        // 409 Conflict sets conflict flag and message
         val conflictModel = ModelProfilesModel(fakeApi(onSave = { _, _ -> ModelProfileSave.Conflict }))
         conflictModel.load()
         assertFalse(conflictModel.save("performance", input))
         assertTrue(conflictModel.state.value.conflict)
-        assertFalse(conflictModel.state.value.conflictIsCapture)
         assertNotNull(conflictModel.state.value.actionError)
 
+        // Network/server errors surface cleanly
         val broken = ModelProfilesModel(
             fakeApi(
                 onProfiles = { throw HubFailure(HubError.NoNetwork, "offline") },
@@ -127,118 +113,55 @@ class ModelProfilesStateTest {
         assertNotNull(broken.state.value.actionError)
     }
 
-    @Test fun multiCandidateRoundTripPreservesOrderAliasesAndListedTierTrimming() {
+    @Test fun draftRoundTripAndDirtyDetection() {
         val draft = profileToDraft(sampleProfile, listOf("assistant", "agent.new", "kb", "inbox.triage"))
         assertEquals("Performance", draft.name)
-        assertEquals(setOf("core"), draft.listedTierNames)
-        assertEquals(listOf("core", "dev"), draft.tiers.map { it.name })
-        assertEquals(2, draft.tiers.first().candidates.size)
-        assertEquals(listOf("strong"), draft.tiers.first().aliases)
-        assertEquals(listOf("standard"), draft.tiers.last().aliases)
+        assertTrue(draft.purposes.getValue("assistant").included)
+        assertFalse(draft.purposes.getValue("agent.new").included)
+        assertEquals(2, draft.tiers.size)
+        assertEquals(listOf("standard", "strong"), draft.tiers.map { it.name })
         assertFalse(isProfileDraftDirty(draft, draft))
 
-        // Reordering candidates marks draft dirty and mirrors new candidates[0] into flat fields
-        val core = draft.tiers.first()
-        val reordered = draft.copy(
-            tiers = listOf(core.copy(candidates = core.candidates.reversed())) + draft.tiers.drop(1)
-        )
-        assertTrue(isProfileDraftDirty(reordered, draft))
-        val reorderedInput = draftToProfileInput(reordered, revision = 3)
-        val reorderedCore = reorderedInput.tiers!!.getValue("core")
-        assertEquals("codex", reorderedCore.launcher)
-        assertEquals("gpt-5", reorderedCore.model)
-        assertEquals(2, reorderedCore.candidates?.size)
-        assertEquals("codex", reorderedCore.candidates?.get(0)?.launcher)
-        assertEquals("claude", reorderedCore.candidates?.get(1)?.launcher)
-        assertEquals(listOf("strong"), reorderedCore.aliases)
-
-        // Trimming a previously multi-candidate tier ("core") down to 1 candidate MUST still emit 1-element candidates list
-        val trimmed = draft.copy(
-            tiers = listOf(core.copy(candidates = listOf(core.candidates.first()))) + draft.tiers.drop(1)
-        )
-        val trimmedInput = draftToProfileInput(trimmed, revision = 3)
-        val trimmedCore = trimmedInput.tiers!!.getValue("core")
-        assertEquals(1, trimmedCore.candidates?.size)
-        assertTrue(trimmedCore.toJson().toString().contains("\"candidates\""))
-
-        // Single-candidate tier never listed before omits `candidates` on wire for older-hub compat
-        val devWire = trimmedInput.tiers!!.getValue("dev")
-        assertNull(devWire.candidates)
-        assertEquals(listOf("standard"), devWire.aliases)
+        val edited = draft.copy(description = "Updated description")
+        assertTrue(isProfileDraftDirty(edited, draft))
+        val payload = draftToProfileInput(edited, revision = 3)
+        assertEquals(3L, payload.revision)
+        assertEquals("Updated description", payload.description)
+        assertEquals(setOf("assistant", "kb"), payload.purposes?.keys)
+        assertEquals("", payload.launchers?.get("gateway")?.smallModel)
+        assertEquals(setOf("standard", "strong"), payload.tiers?.keys)
     }
 
-    @Test fun draftValidationChecksMultiCandidateBoundsAndLegacyModelBypass() {
+    @Test fun draftValidationCatchesInvalidFieldsAndAllowsLegacyTierModel() {
         val validDraft = profileToDraft(sampleProfile)
         assertTrue(profileDraftProblems(validDraft).isEmpty())
 
+        // Empty name & too-long description
         val badIdentity = validDraft.copy(name = "   ", description = "a".repeat(301))
         assertEquals(2, profileDraftProblems(badIdentity).size)
 
+        // Invalid tier name, duplicate tier name, missing launcher, bad speed, bad model ID
         val badTiers = validDraft.copy(
             tiers = listOf(
-                ModelProfileTierDraft(
-                    key = "1",
-                    name = "BadName",
-                    description = "line1\nline2",
-                    candidates = listOf(
-                        ModelProfileCandidateDraft(
-                            key = "c1",
-                            launcher = "",
-                            model = "bad model",
-                            effort = "ultra",
-                            speed = "warp",
-                            permissionMode = "invalid",
-                        ),
-                    ),
-                ),
-                ModelProfileTierDraft(key = "2", name = "ok_tier", candidates = emptyList()),
-                ModelProfileTierDraft(
-                    key = "3",
-                    name = "ok_tier",
-                    candidates = List(7) { ModelProfileCandidateDraft(key = "k$it", launcher = "claude") },
-                ),
+                ModelProfileTierDraft(key = "1", name = "BadName", launcher = "", model = "bad model", effort = "ultra", speed = "warp", permissionMode = "invalid", description = "line1\nline2"),
+                ModelProfileTierDraft(key = "2", name = "ok_tier", launcher = "claude"),
+                ModelProfileTierDraft(key = "3", name = "ok_tier", launcher = "claude"),
             )
         )
         val problems = profileDraftProblems(badTiers)
-        assertTrue("expected multiple validation problems, got $problems", problems.size >= 9)
+        assertTrue("expected multiple validation problems, got $problems", problems.size >= 7)
 
-        // Unchanged legacy model ID on existing tier candidate is preserved without blocking save
+        // Unchanged legacy model ID on existing tier is preserved without blocking save
         val legacyTier = ModelProfileTierDraft(
             key = "legacy",
             originalName = "legacy",
+            originalModel = "legacy model id with spaces?",
             name = "legacy",
-            candidates = listOf(
-                ModelProfileCandidateDraft(
-                    key = "c0",
-                    originalModel = "legacy/custom:1",
-                    launcher = "claude",
-                    model = "legacy/custom:1",
-                ),
-            ),
+            launcher = "claude",
+            model = "legacy/custom:1",
         )
-        assertTrue(profileDraftProblems(validDraft.copy(tiers = listOf(legacyTier))).isEmpty())
-    }
-
-    @Test fun parseProfileChangeDriftAndCandidateStatusMatchingWork() {
-        assertEquals(ParsedProfileChange.Purpose("assistant"), parseProfileChange("assistant"))
-        assertEquals(ParsedProfileChange.Launcher("gateway", "small_model"), parseProfileChange("gateway.small_model"))
-        assertEquals(ParsedProfileChange.Other("custom.unknown"), parseProfileChange("custom.unknown"))
-
-        val activeDrifted = sampleProfile.copy(changes = listOf("gateway.model"))
-        val targetClean = ModelProfile(id = "economy", name = "Economy", active = false, changes = emptyList())
-        val drift = profileApplyDrift(targetClean, activeDrifted)
-        assertTrue(drift.hasDrift)
-        assertTrue(drift.hasActiveDrift)
-        assertTrue(drift.canCaptureActiveFirst)
-
-        val statuses = listOf(
-            ModelProfileCandidateStatus(index = 0, launcher = "claude", model = "opus"),
-            ModelProfileCandidateStatus(index = 1, launcher = "codex", model = "gpt-5"),
-        )
-        assertEquals(1, matchCandidateStatus(statuses, "codex", "gpt-5", index = 0)?.index)
-        assertEquals(0, matchCandidateStatus(statuses, "other", "m", index = 0)?.index)
-        assertEquals("4", formatMinutesP50(4.0))
-        assertEquals("4.3", formatMinutesP50(4.26))
+        val legacyDraft = validDraft.copy(tiers = listOf(legacyTier.copy(originalModel = "legacy/custom:1")))
+        assertTrue(profileDraftProblems(legacyDraft).isEmpty())
     }
 
     @Test fun showsEffortSupportsChatEffortMarkedProviders() {
@@ -343,6 +266,7 @@ class ModelProfilesStateTest {
         assertNotNull(captureModel.state.value.actionError)
         assertEquals(1, capturedInputs.size)
         assertTrue(capturedInputs[0].second.capture)
+        assertTrue(capturedInputs[0].second.pinResolved)
         assertNull(capturedInputs[0].second.purposes)
         assertNull(capturedInputs[0].second.launchers)
         assertNull(capturedInputs[0].second.tiers)
@@ -431,5 +355,188 @@ class ModelProfilesStateTest {
         assertEquals(4L, partialModel.state.value.view?.revision)
         assertTrue(partialModel.state.value.view?.profiles?.first { it.id == "performance" }?.changes.orEmpty().isEmpty())
         assertNotNull(partialModel.state.value.actionError)
+    }
+
+    @Test fun parsesOriginTargetsFiltersEffortsAndResolvesDefaultEffortSafely() {
+        assertEquals(OriginJumpTarget.Purpose("agent.new"), parseOriginJumpTarget("purpose:agent.new"))
+        assertEquals(OriginJumpTarget.Agent("codex"), parseOriginJumpTarget("agent:codex"))
+        assertEquals(OriginJumpTarget.Providers, parseOriginJumpTarget("providers"))
+        assertNull(parseOriginJumpTarget(""))
+        assertNull(parseOriginJumpTarget("purpose:"))
+        assertNull(parseOriginJumpTarget("unknown:x"))
+
+        val models = listOf(
+            AgentModel(
+                id = "gpt-6.2-sol",
+                name = "GPT-6.2 Sol",
+                resolved = "gpt-6.2-sol-2026",
+                aliases = listOf("sol"),
+                isDefault = true,
+                efforts = listOf("medium", "high"),
+                defaultEffort = "high",
+            ),
+            AgentModel(id = "o3", name = "o3", efforts = listOf("low", "medium", "high")),
+        )
+        // Filters by matched id, alias, or resolved id, and retains an existing custom effort.
+        assertEquals(listOf("medium", "high"), filteredEffortLevels("SOL", models))
+        assertEquals(listOf("medium", "high"), filteredEffortLevels("gpt-6.2-sol-2026", models))
+        assertEquals(listOf("medium", "high"), filteredEffortLevels("", models))
+        assertEquals(listOf("low", "medium", "high"), filteredEffortLevels("o3", models))
+        assertEquals(listOf("medium", "high", "xhigh"), filteredEffortLevels("gpt-6.2-sol", models, currentEffort = "xhigh"))
+        assertEquals(
+            listOf("low", "high"),
+            filteredEffortLevels("unknown-id", emptyList(), resolvedEfforts = listOf("low", "high")),
+        )
+
+        // Never echoes a purpose's own saved effort override back as the "Follow default" value.
+        val resolvedFromParent = ResolvedBinding(
+            provider = "launcher.codex",
+            providerName = "Codex",
+            model = "gpt-6.2-sol",
+            modelName = "GPT-6.2 Sol",
+            effort = "high",
+            originLabel = "Follows New agent",
+            modelEfforts = listOf("medium", "high"),
+        )
+        val inheritedPurpose = ModelPurpose(
+            id = "assistant",
+            name = "Main chat",
+            group = "Everyday",
+            kind = "launcher",
+            override = ModelBinding(),
+            effective = ModelBinding(provider = "launcher.codex", model = "gpt-6.2-sol", effort = "high"),
+            effectiveResolved = resolvedFromParent,
+        )
+        val listWithLocal = ProviderModels(
+            agent = "codex",
+            models = models,
+            localDefault = LocalCLIDefault(model = "gpt-6.2-sol", modelName = "GPT-6.2 Sol", effort = "medium"),
+        )
+        assertEquals("high", purposeDefaultEffort(inheritedPurpose, "", "", listWithLocal))
+
+        val overriddenPurpose = inheritedPurpose.copy(
+            override = ModelBinding(effort = "low"),
+            effectiveResolved = resolvedFromParent.copy(effort = "low"),
+        )
+        assertEquals(
+            "medium",
+            purposeDefaultEffort(overriddenPurpose, "", "", ProviderModels(agent = "codex", models = emptyList(), localDefault = LocalCLIDefault(effort = "medium"))),
+        )
+        assertEquals("high", purposeDefaultEffort(overriddenPurpose, "", "", listWithLocal))
+    }
+
+    @Test fun createDeactivateDeleteSaveAndApplyAndChildOverrideReset() = runBlocking {
+        assertEquals("work-fast", suggestProfileId("Work Fast", emptyList()))
+        assertEquals("work-fast-2", suggestProfileId("Work Fast", listOf("work-fast")))
+        assertEquals("profile-2", suggestProfileId("极速", listOf("profile-1")))
+        assertEquals("rollback-2", suggestProfileId("rollback", emptyList()))
+        assertFalse(validateNewProfile("Rollback", "rollback", "", emptyList()).ok)
+
+        val valid = validateNewProfile("Daily", "daily", "Everyday", listOf("economy"))
+        assertTrue(valid.ok)
+        assertFalse(validateNewProfile("Daily", "economy", "", listOf("economy")).ok)
+        assertFalse(validateNewProfile("Daily", "Bad ID", "", emptyList()).ok)
+
+        var revision = 3L
+        var view = sampleView
+        var conflictDelete = true
+        var failApply = true
+        val model = ModelProfilesModel(
+            object : ModelConfiguration {
+                override suspend fun catalog() = ModelCatalog()
+                override suspend fun purpose(id: String) = throw ModelPurposeNotFound(id)
+                override suspend fun save(purpose: ModelPurpose, draft: ModelConfigurationDraft) = ModelPurposeSave.Conflict
+                override suspend fun providerModels(provider: String, refresh: Boolean, machine: String?): ProviderModels? = null
+                override suspend fun profiles() = view
+                override suspend fun applyProfile(id: String): ModelProfilesView {
+                    if (failApply) throw HubFailure(HubError.Server, "apply failed", 500)
+                    revision++
+                    view = view.copy(revision = revision, active = id)
+                    return view
+                }
+                override suspend fun rollbackProfile() = view
+                override suspend fun saveProfile(id: String, input: ModelProfileSaveInput): ModelProfileSave {
+                    revision++
+                    val added = ModelProfile(id = id, name = input.name, description = input.description, active = id == view.active)
+                    val updated = view.profiles.filterNot { it.id == id } + added
+                    view = view.copy(revision = revision, profiles = updated)
+                    return ModelProfileSave.Saved(view)
+                }
+                override suspend fun deactivateProfile(): ModelProfilesView {
+                    revision++
+                    view = view.copy(revision = revision, active = null, profiles = view.profiles.map { it.copy(active = false) })
+                    return view
+                }
+                override suspend fun deleteProfile(id: String, revision: Long?): ModelProfileSave {
+                    if (conflictDelete) return ModelProfileSave.Conflict
+                    view = view.copy(revision = (revision ?: 0L) + 1L, profiles = view.profiles.filterNot { it.id == id })
+                    return ModelProfileSave.Saved(view)
+                }
+            },
+        )
+        assertNotNull(model.load())
+        assertTrue(model.create("custom-one", "Custom One", "Desc"))
+        assertTrue(model.state.value.view?.profiles?.any { it.id == "custom-one" } == true)
+
+        assertTrue(model.deactivate())
+        assertNull(model.state.value.view?.active)
+
+        assertFalse(model.delete("custom-one"))
+        assertTrue(model.state.value.conflict)
+        conflictDelete = false
+        assertTrue(model.delete("custom-one"))
+        assertFalse(model.state.value.view?.profiles?.any { it.id == "custom-one" } == true)
+
+        val failResult = model.saveAndApply("performance", ModelProfileSaveInput(revision = 5, name = "Performance v2"))
+        assertEquals(SaveAndApplyResult.ApplyFailedAfterSave, failResult)
+        assertNotNull(model.state.value.actionError)
+
+        failApply = false
+        val okResult = model.saveAndApply("performance", ModelProfileSaveInput(revision = 6, name = "Performance v2"))
+        assertEquals(SaveAndApplyResult.Applied, okResult)
+        assertNull(model.state.value.actionError)
+
+        // Child override detection excludes runtime-only/non-scheme fields, and resetOverride preserves runtime.
+        val runtimeOnly = ModelPurpose(
+            id = "assistant.main",
+            name = "Main chat",
+            group = "Everyday",
+            parent = "assistant",
+            override = ModelBinding(),
+            fields = listOf("provider", "model", "effort", "runtime"),
+        )
+        val pinnedChild = ModelPurpose(
+            id = "lark.agent",
+            name = "Lark /agent",
+            group = "Agents",
+            parent = "agent.new",
+            override = ModelBinding(model = "sonnet"),
+            effective = ModelBinding(provider = "launcher.claude", model = "sonnet"),
+            revision = 7,
+            fields = listOf("provider", "model", "effort", "runtime"),
+        )
+        assertFalse(hasChildOverride(runtimeOnly))
+        assertTrue(hasChildOverride(pinnedChild))
+
+        var savedDraft: ModelConfigurationDraft? = null
+        var clearedCatalog = ModelCatalog(listOf(runtimeOnly, pinnedChild.copy(override = ModelBinding(), revision = 8)))
+        val catalogModel = ModelCatalogModel(
+            object : ModelConfiguration {
+                override suspend fun catalog() = clearedCatalog
+                override suspend fun purpose(id: String) = throw ModelPurposeNotFound(id)
+                override suspend fun save(purpose: ModelPurpose, draft: ModelConfigurationDraft): ModelPurposeSave {
+                    savedDraft = draft
+                    val patch = draft.patch(purpose)
+                    assertFalse("resetOverride must preserve runtime", patch.containsKey("runtime"))
+                    clearedCatalog = ModelCatalog(listOf(runtimeOnly, pinnedChild.copy(override = ModelBinding(), revision = 8)))
+                    return ModelPurposeSave.Saved(ModelPurposeDetail(clearedCatalog.purposes.last()))
+                }
+                override suspend fun providerModels(provider: String, refresh: Boolean, machine: String?): ProviderModels? = null
+            },
+        )
+        catalogModel.load()
+        assertTrue(catalogModel.resetOverride(pinnedChild))
+        assertEquals(false, savedDraft?.clearsRuntime)
+        assertTrue(pinnedChildOverrides(catalogModel.state.value.catalog?.purposes.orEmpty()).isEmpty())
     }
 }

@@ -1,27 +1,26 @@
 package persona.feature.settings
 
 import android.content.res.Resources
-import java.util.Locale
-import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import persona.core.contracts.api.ModelBinding
 import persona.core.contracts.api.ModelConfiguration
+import persona.core.contracts.api.ModelConfigurationUnsupported
 import persona.core.contracts.api.ModelProfile
-import persona.core.contracts.api.ModelProfileCandidateStatus
-import persona.core.contracts.api.ModelProfileCandidatesView
 import persona.core.contracts.api.ModelProfileLauncherModels
 import persona.core.contracts.api.ModelProfileSave
 import persona.core.contracts.api.ModelProfileSaveInput
 import persona.core.contracts.api.ModelProfileTier
-import persona.core.contracts.api.ModelProfileTierCandidate
 import persona.core.contracts.api.ModelProfilesView
 import persona.core.contracts.api.ModelProvider
 import persona.core.contracts.api.ModelPurpose
+import persona.core.contracts.api.OrchestratorConfig
 import persona.core.designsystem.failureReasonText
 import persona.core.domain.models.ModelPanel
+import persona.core.domain.models.OrchestratorModelLogic
+import persona.core.hub.HubFailure
 
 internal object ModelProfileRules {
     val CATEGORY_IDS = listOf("assistant", "agent.new", "kb", "inbox.triage", "agent.delegate", "translate")
@@ -34,14 +33,17 @@ internal object ModelProfileRules {
     val PERMISSION_MODES = listOf("default", "acceptEdits", "plan", "auto", "bypassPermissions")
     val VALID_PERMISSION_MODES = PERMISSION_MODES.toSet()
 
+    const val MAX_PROFILES = 20
+    const val MAX_PROFILE_ID = 32
     const val MAX_MODEL_TIERS = 12
-    const val MAX_TIER_CANDIDATES = 6
-    const val MAX_TIER_ALIASES = 8
     const val MAX_PROFILE_NAME = 40
     const val MAX_PROFILE_DESCRIPTION = 300
     const val MAX_TIER_DESCRIPTION = 100
     const val MAX_PROFILE_VALUE_BYTES = 200
     val TIER_NAME_REGEX = Regex("^[a-z][a-z0-9_-]{0,23}$")
+    val PROFILE_ID_REGEX = Regex("^[a-z0-9][a-z0-9_-]{0,31}$")
+    val RESERVED_PROFILE_IDS = setOf("rollback")
+    val AUTO_AVOID_PROFILE_IDS = setOf("rollback", "deactivate")
 }
 
 internal data class ModelProfilePurposeDraft(
@@ -50,25 +52,21 @@ internal data class ModelProfilePurposeDraft(
     val model: String = "",
     val effort: String = "",
     val permissionMode: String = "",
-)
-
-internal data class ModelProfileCandidateDraft(
-    val key: String,
-    val originalModel: String? = null,
-    val launcher: String = "",
-    val model: String = "",
-    val effort: String = "",
-    val permissionMode: String = "",
-    val speed: String = "",
+    val orchestrator: OrchestratorConfig? = null,
 )
 
 internal data class ModelProfileTierDraft(
     val key: String,
     val originalName: String? = null,
+    val originalModel: String? = null,
     val name: String = "",
+    val launcher: String = "",
+    val model: String = "",
+    val effort: String = "",
+    val permissionMode: String = "",
+    val speed: String = "",
     val description: String = "",
-    val candidates: List<ModelProfileCandidateDraft> = emptyList(),
-    val aliases: List<String> = emptyList(),
+    val orchestrator: OrchestratorConfig? = null,
 )
 
 internal data class ModelProfileDraft(
@@ -77,8 +75,6 @@ internal data class ModelProfileDraft(
     val purposes: Map<String, ModelProfilePurposeDraft> = emptyMap(),
     val launchers: Map<String, ModelProfileLauncherModels> = emptyMap(),
     val tiers: List<ModelProfileTierDraft> = emptyList(),
-    /** Tier names that carried an explicit `candidates` list when loaded (required for server `mergeTierInput`). */
-    val listedTierNames: Set<String> = emptySet(),
 )
 
 internal fun categoryIdsForProfile(profile: ModelProfile, catalogPurposeIds: List<String> = emptyList()): List<String> {
@@ -103,31 +99,24 @@ internal fun profileToDraft(profile: ModelProfile, catalogPurposeIds: List<Strin
             model = b?.model.orEmpty(),
             effort = b?.effort.orEmpty(),
             permissionMode = b?.permissionMode.orEmpty(),
+            orchestrator = b?.orchestrator?.normalized(),
         )
     }
-    val listedTierNames = linkedSetOf<String>()
     val tiers = profile.tiers.entries
         .sortedBy { it.key }
         .mapIndexed { index, (name, tier) ->
-            if (!tier.candidates.isNullOrEmpty()) listedTierNames += name
-            val candidates = tier.effectiveCandidates().mapIndexed { candIndex, cand ->
-                ModelProfileCandidateDraft(
-                    key = "cand-$index-$candIndex",
-                    originalModel = cand.model.orEmpty(),
-                    launcher = cand.launcher,
-                    model = cand.model.orEmpty(),
-                    effort = cand.effort.orEmpty(),
-                    permissionMode = cand.permissionMode.orEmpty(),
-                    speed = cand.speed.orEmpty(),
-                )
-            }
             ModelProfileTierDraft(
                 key = "tier-$index-$name",
                 originalName = name,
+                originalModel = tier.model.orEmpty(),
                 name = name,
+                launcher = tier.launcher,
+                model = tier.model.orEmpty(),
+                effort = tier.effort.orEmpty(),
+                permissionMode = tier.permissionMode.orEmpty(),
+                speed = tier.speed.orEmpty(),
                 description = tier.description.orEmpty(),
-                candidates = candidates,
-                aliases = tier.aliases.orEmpty(),
+                orchestrator = tier.orchestrator?.normalized(),
             )
         }
     return ModelProfileDraft(
@@ -136,7 +125,6 @@ internal fun profileToDraft(profile: ModelProfile, catalogPurposeIds: List<Strin
         purposes = purposes,
         launchers = profile.launchers,
         tiers = tiers,
-        listedTierNames = listedTierNames,
     )
 }
 
@@ -147,7 +135,10 @@ private fun isValidProfileValue(value: String): Boolean =
         value.none { it == '\r' || it == '\n' || it == '\t' || it == '\u0000' } &&
         value.toByteArray(Charsets.UTF_8).size <= ModelProfileRules.MAX_PROFILE_VALUE_BYTES
 
-internal fun profileDraftProblems(draft: ModelProfileDraft): List<ResText> {
+internal fun profileDraftProblems(
+    draft: ModelProfileDraft,
+    providers: List<ModelProvider> = emptyList(),
+): List<ResText> {
     val problems = mutableListOf<ResText>()
     val name = draft.name.trim()
     if (name.isEmpty() || codePointCount(name) > ModelProfileRules.MAX_PROFILE_NAME ||
@@ -166,13 +157,31 @@ internal fun profileDraftProblems(draft: ModelProfileDraft): List<ResText> {
                 problems += ResText.of(R.string.settings_model_profiles_err_value, id, field)
             }
         }
+        val provider = entry.provider.trim()
+        val model = entry.model.trim()
+        val isOrchModel = OrchestratorModelLogic.isOrchestratorModelId(model)
+        val isAgy = provider.isEmpty() || isAgyProviderId(provider, providers)
         val effort = entry.effort.trim()
-        if (effort.isNotEmpty() && effort !in ModelProfileRules.EFFORT_LEVELS) {
-            problems += ResText.of(R.string.settings_model_profiles_err_effort, id, effort)
+        if (effort.isNotEmpty()) {
+            if ((isOrchModel && isAgy) || effort !in ModelProfileRules.EFFORT_LEVELS) {
+                problems += ResText.of(R.string.settings_model_profiles_err_effort, id, effort)
+            }
         }
         val mode = entry.permissionMode.trim()
         if (mode.isNotEmpty() && (!isValidProfileValue(mode) || mode !in ModelProfileRules.VALID_PERMISSION_MODES)) {
             problems += ResText.of(R.string.settings_model_profiles_err_value, id, "permission_mode")
+        }
+        val orch = entry.orchestrator?.normalized()
+        if (orch != null) {
+            if ((provider.isNotEmpty() && !isAgy) || (model.isNotEmpty() && !isOrchModel)) {
+                problems += ResText.of(R.string.settings_model_profiles_err_orchestrator_model, id)
+            } else {
+                listOfNotNull(orch.planner, orch.executor).forEach { roleId ->
+                    if (!isValidProfileValue(roleId) || OrchestratorModelLogic.validateRole(roleId).problem != null) {
+                        problems += ResText.of(R.string.settings_model_profiles_err_orchestrator_role, id, roleId)
+                    }
+                }
+            }
         }
     }
     if (draft.tiers.size > ModelProfileRules.MAX_MODEL_TIERS) {
@@ -187,63 +196,68 @@ internal fun profileDraftProblems(draft: ModelProfileDraft): List<ResText> {
         } else if (!seenTiers.add(tierName)) {
             problems += ResText.of(R.string.settings_model_profiles_err_tier_duplicate, tierName)
         }
+        val launcher = tier.launcher.trim()
+        if (launcher.isEmpty()) {
+            problems += ResText.of(R.string.settings_model_profiles_err_tier_launcher, label)
+        } else if (!isValidProfileValue(launcher) || launcher.contains(' ')) {
+            problems += ResText.of(R.string.settings_model_profiles_err_value, label, "launcher")
+        }
+        val model = tier.model.trim()
+        if (model.isNotEmpty()) {
+            val unchangedLegacy = tier.originalName == tierName && tier.originalModel == model
+            if (!isValidProfileValue(model) || model.contains(' ') || (!unchangedLegacy && ModelPanel.typedModelId(model) == null)) {
+                problems += ResText.of(R.string.settings_model_profiles_err_tier_model, label, model)
+            }
+        }
+        val launcherIsAgy = launcher.isNotEmpty() && isAgyProviderId("launcher.$launcher", providers)
+        val tierIsOrchModel = OrchestratorModelLogic.isOrchestratorModelId(model)
+        val effort = tier.effort.trim()
+        if (effort.isNotEmpty()) {
+            if ((tierIsOrchModel && (launcher.isEmpty() || launcherIsAgy)) || effort !in ModelProfileRules.EFFORT_LEVELS) {
+                problems += ResText.of(R.string.settings_model_profiles_err_effort, label, effort)
+            }
+        }
+        val mode = tier.permissionMode.trim()
+        if (mode.isNotEmpty() && (!isValidProfileValue(mode) || mode !in ModelProfileRules.VALID_PERMISSION_MODES)) {
+            problems += ResText.of(R.string.settings_model_profiles_err_value, label, "permission_mode")
+        }
+        val orch = tier.orchestrator?.normalized()
+        if (orch != null) {
+            if ((launcher.isNotEmpty() && !launcherIsAgy) || (model.isNotEmpty() && !tierIsOrchModel)) {
+                problems += ResText.of(R.string.settings_model_profiles_err_orchestrator_model, label)
+            } else {
+                listOfNotNull(orch.planner, orch.executor).forEach { roleId ->
+                    if (!isValidProfileValue(roleId) || OrchestratorModelLogic.validateRole(roleId).problem != null) {
+                        problems += ResText.of(R.string.settings_model_profiles_err_orchestrator_role, label, roleId)
+                    }
+                }
+            }
+        }
+        val speed = tier.speed.trim()
+        if (speed !in ModelProfileRules.VALID_SPEEDS) {
+            problems += ResText.of(R.string.settings_model_profiles_err_tier_speed, label, speed)
+        }
         val tierDesc = tier.description.trim()
         if (codePointCount(tierDesc) > ModelProfileRules.MAX_TIER_DESCRIPTION ||
             tierDesc.any { it == '\r' || it == '\n' || it == '\u0000' }) {
             problems += ResText.of(R.string.settings_model_profiles_err_tier_description, label, ModelProfileRules.MAX_TIER_DESCRIPTION)
         }
-        if (tier.candidates.isEmpty()) {
-            problems += ResText.of(R.string.settings_model_profiles_err_tier_candidates_empty, label)
-            continue
-        }
-        if (tier.candidates.size > ModelProfileRules.MAX_TIER_CANDIDATES) {
-            problems += ResText.of(R.string.settings_model_profiles_err_tier_candidates_limit, label, ModelProfileRules.MAX_TIER_CANDIDATES)
-        }
-        tier.candidates.forEachIndexed { idx, candidate ->
-            val candNum = idx + 1
-            val where = ResText.of(R.string.settings_model_profiles_tier_candidate_where, label, candNum)
-            val launcher = candidate.launcher.trim()
-            if (launcher.isEmpty()) {
-                problems += ResText.of(R.string.settings_model_profiles_err_tier_candidate_launcher, label, candNum)
-            } else if (!isValidProfileValue(launcher) || launcher.contains(' ')) {
-                problems += ResText.of(R.string.settings_model_profiles_err_value, where, "launcher")
-            }
-            val model = candidate.model.trim()
-            if (model.isNotEmpty()) {
-                val unchangedLegacy = tier.originalName == tierName && candidate.originalModel == model
-                if (!isValidProfileValue(model) || model.contains(' ') || (!unchangedLegacy && ModelPanel.typedModelId(model) == null)) {
-                    problems += ResText.of(R.string.settings_model_profiles_err_tier_candidate_model, label, candNum, model)
-                }
-            }
-            val effort = candidate.effort.trim()
-            if (effort.isNotEmpty() && effort !in ModelProfileRules.EFFORT_LEVELS) {
-                problems += ResText.of(R.string.settings_model_profiles_err_effort, where, effort)
-            }
-            val mode = candidate.permissionMode.trim()
-            if (mode.isNotEmpty() && (!isValidProfileValue(mode) || mode !in ModelProfileRules.VALID_PERMISSION_MODES)) {
-                problems += ResText.of(R.string.settings_model_profiles_err_value, where, "permission_mode")
-            }
-            val speed = candidate.speed.trim()
-            if (speed !in ModelProfileRules.VALID_SPEEDS) {
-                problems += ResText.of(R.string.settings_model_profiles_err_tier_candidate_speed, label, candNum, speed)
-            }
-        }
     }
     return problems
 }
-
-private fun normalizeTierSpeed(raw: String): String? =
-    raw.trim().takeIf { it.isNotEmpty() && it != "standard" }
 
 internal fun draftToProfileInput(draft: ModelProfileDraft, revision: Long): ModelProfileSaveInput {
     val purposes = LinkedHashMap<String, ModelBinding>()
     for ((id, entry) in draft.purposes) {
         if (!entry.included) continue
+        val modelId = entry.model.trim()
+        val isOrchModel = OrchestratorModelLogic.isOrchestratorModelId(modelId)
         purposes[id] = ModelBinding(
             provider = entry.provider.trim().takeIf(String::isNotEmpty),
-            model = entry.model.trim().takeIf(String::isNotEmpty),
-            effort = entry.effort.trim().takeIf(String::isNotEmpty),
+            model = modelId.takeIf(String::isNotEmpty),
+            effort = if (isOrchModel) null else entry.effort.trim().takeIf(String::isNotEmpty),
             permissionMode = entry.permissionMode.trim().takeIf(String::isNotEmpty),
+            orchestrator = if (modelId.isEmpty() || isOrchModel) entry.orchestrator?.normalized() else null,
         )
     }
     val launchers = draft.launchers.filterValues { !it.isEmpty() }
@@ -251,33 +265,17 @@ internal fun draftToProfileInput(draft: ModelProfileDraft, revision: Long): Mode
     for (entry in draft.tiers) {
         val tierName = entry.name.trim()
         if (tierName.isEmpty()) continue
-        val mapped = entry.candidates.map { cand ->
-            ModelProfileTierCandidate(
-                launcher = cand.launcher.trim(),
-                model = cand.model.trim().takeIf(String::isNotEmpty),
-                effort = cand.effort.trim().takeIf(String::isNotEmpty),
-                speed = normalizeTierSpeed(cand.speed),
-                permissionMode = cand.permissionMode.trim().takeIf(String::isNotEmpty),
-            )
-        }
-        val primary = mapped.firstOrNull() ?: ModelProfileTierCandidate()
-        // Per server mergeTierInput: send explicit candidates list when >1 candidate OR when trimming a tier
-        // that had a candidates list on load down to 1, so existing fallbacks are not silently preserved.
-        val wireCandidates = when {
-            mapped.size > 1 -> mapped
-            mapped.size == 1 && tierName in draft.listedTierNames -> mapped
-            else -> null
-        }
-        val wireAliases = entry.aliases.map(String::trim).filter(String::isNotEmpty).takeIf { it.isNotEmpty() }
+        val modelId = entry.model.trim()
+        val isOrchModel = OrchestratorModelLogic.isOrchestratorModelId(modelId)
         tiers[tierName] = ModelProfileTier(
-            launcher = primary.launcher,
-            model = primary.model,
-            effort = primary.effort,
-            speed = primary.speed,
-            permissionMode = primary.permissionMode,
+            launcher = entry.launcher.trim(),
+            model = modelId.takeIf(String::isNotEmpty),
+            effort = if (isOrchModel) null else entry.effort.trim().takeIf(String::isNotEmpty),
+            // Omit default/standard speed so older hubs using strict JSON decoding accept saves cleanly.
+            speed = entry.speed.trim().takeIf { it.isNotEmpty() && it != "standard" },
+            permissionMode = entry.permissionMode.trim().takeIf(String::isNotEmpty),
             description = entry.description.trim().takeIf(String::isNotEmpty),
-            candidates = wireCandidates,
-            aliases = wireAliases,
+            orchestrator = if (modelId.isEmpty() || isOrchModel) entry.orchestrator?.normalized() else null,
         )
     }
     return ModelProfileSaveInput(
@@ -292,52 +290,6 @@ internal fun draftToProfileInput(draft: ModelProfileDraft, revision: Long): Mode
 
 internal fun isProfileDraftDirty(draft: ModelProfileDraft, original: ModelProfileDraft): Boolean =
     draftToProfileInput(draft, 0).toJson() != draftToProfileInput(original, 0).toJson()
-
-internal fun matchCandidateStatus(
-    statuses: List<ModelProfileCandidateStatus>?,
-    launcher: String,
-    model: String,
-    index: Int,
-): ModelProfileCandidateStatus? {
-    if (statuses.isNullOrEmpty()) return null
-    val l = launcher.trim()
-    val m = model.trim()
-    return statuses.firstOrNull { it.launcher == l && it.model.orEmpty() == m }
-        ?: statuses.firstOrNull { it.index == index }
-}
-
-internal fun formatMinutesP50(minutes: Double): String {
-    val tenths = (minutes * 10.0).roundToInt()
-    return if (tenths % 10 == 0) (tenths / 10).toString()
-    else String.format(Locale.US, "%.1f", tenths / 10.0)
-}
-
-internal fun formatCandidateStatusLine(
-    res: Resources,
-    days: Int,
-    status: ModelProfileCandidateStatus,
-): String {
-    val headroomPart = if (status.headroom.known) {
-        val base = res.getString(R.string.settings_model_profiles_candidate_headroom, status.headroom.percent.roundToInt())
-        if (status.headroom.stale) "$base · ${res.getString(R.string.settings_model_profiles_candidate_stale)}" else base
-    } else {
-        res.getString(R.string.settings_model_profiles_candidate_headroom_unknown)
-    }
-    val p50 = status.stats.minutesP50
-    val firstPass = status.stats.firstPass
-    val statsPart = if (status.stats.n > 0 && p50 != null && firstPass != null) {
-        res.getString(
-            R.string.settings_model_profiles_candidate_stats,
-            days,
-            formatMinutesP50(p50),
-            (firstPass * 100.0).roundToInt(),
-            status.stats.n,
-        )
-    } else {
-        res.getString(R.string.settings_model_profiles_candidate_no_data)
-    }
-    return "$headroomPart · $statsPart"
-}
 
 internal fun profilePurposeLabel(res: Resources, id: String, purposes: List<ModelPurpose> = emptyList()): String {
     purposes.firstOrNull { it.id == id }?.name?.takeIf(String::isNotBlank)?.let { return it }
@@ -479,10 +431,20 @@ internal fun describeProfileChange(
                 val providerLabel = binding.provider?.takeIf(String::isNotBlank)?.let { pid ->
                     providers.firstOrNull { it.id == pid }?.displayName ?: pid
                 } ?: res.getString(R.string.settings_model_profiles_purpose_follow_default)
+                val isOrch = isOrchestratorModelForProvider(binding.model, binding.provider, providers)
+                val orchSummary = if (isOrch) {
+                    OrchestratorModelLogic.formatSummary(
+                        config = binding.orchestrator,
+                        models = emptyList(),
+                        plannerLabel = res.getString(R.string.settings_src_orch_planner_short),
+                        executorLabel = res.getString(R.string.settings_src_orch_executor_short),
+                    ).takeIf(String::isNotEmpty)
+                } else null
                 listOfNotNull(
                     providerLabel,
                     binding.model?.takeIf(String::isNotBlank),
-                    binding.effort?.takeIf(String::isNotBlank)?.let { effortDisplayLabel(res, it) },
+                    orchSummary,
+                    if (isOrch) null else binding.effort?.takeIf(String::isNotBlank)?.let { effortDisplayLabel(res, it) },
                     binding.permissionMode?.takeIf(String::isNotBlank)?.let { permissionModeDisplayLabel(res, it) },
                 ).joinToString(" · ")
             } else {
@@ -506,12 +468,86 @@ internal fun describeProfileChange(
     }
 }
 
-internal enum class ModelProfileBusyAction { Apply, Rollback, Save, Capture, CaptureAndApply }
+internal enum class ModelProfileBusyAction { Apply, Rollback, Save, SaveAndApply, Capture, CaptureAndApply, Create, Deactivate, Delete }
+
+internal data class NewProfileValidation(
+    val ok: Boolean,
+    val id: String = "",
+    val name: String = "",
+    val description: String = "",
+    val nameError: ResText? = null,
+    val idError: ResText? = null,
+    val descriptionError: ResText? = null,
+)
+
+internal fun suggestProfileId(name: String, existingIds: List<String>): String {
+    val taken = existingIds.toSet() + ModelProfileRules.AUTO_AVOID_PROFILE_IDS
+    val ascii = name.trim()
+        .lowercase()
+        .replace(Regex("[^a-z0-9_-]+"), "-")
+        .replace(Regex("^[^a-z0-9]+"), "")
+        .replace(Regex("-+"), "-")
+        .replace(Regex("[-_]+$"), "")
+    val base = ascii.take(ModelProfileRules.MAX_PROFILE_ID)
+    if (base.isNotEmpty() && ModelProfileRules.PROFILE_ID_REGEX.matches(base) && base !in taken) {
+        return base
+    }
+    val stem = base.ifEmpty { "profile" }
+    val start = if (base.isEmpty()) 1 else 2
+    for (i in start until 1000) {
+        val suffix = "-$i"
+        val candidate = "${stem.take((ModelProfileRules.MAX_PROFILE_ID - suffix.length).coerceAtLeast(1))}$suffix"
+        if (ModelProfileRules.PROFILE_ID_REGEX.matches(candidate) && candidate !in taken) {
+            return candidate
+        }
+    }
+    return "profile-new"
+}
+
+internal fun validateNewProfile(
+    rawName: String,
+    rawId: String,
+    rawDescription: String,
+    existingIds: List<String>,
+): NewProfileValidation {
+    val name = rawName.trim()
+    val id = rawId.trim()
+    val description = rawDescription.trim()
+    val nameError = if (name.isEmpty() || codePointCount(name) > ModelProfileRules.MAX_PROFILE_NAME ||
+        name.any { it == '\r' || it == '\n' || it == '\u0000' }) {
+        ResText.of(R.string.settings_model_profiles_err_name, ModelProfileRules.MAX_PROFILE_NAME)
+    } else null
+    val idError = when {
+        !ModelProfileRules.PROFILE_ID_REGEX.matches(id) || id in ModelProfileRules.RESERVED_PROFILE_IDS ->
+            ResText.of(R.string.settings_model_profiles_err_id)
+        id in existingIds -> ResText.of(R.string.settings_model_profiles_err_id_duplicate, id)
+        else -> null
+    }
+    val descriptionError = if (codePointCount(description) > ModelProfileRules.MAX_PROFILE_DESCRIPTION || description.contains('\u0000')) {
+        ResText.of(R.string.settings_model_profiles_err_description, ModelProfileRules.MAX_PROFILE_DESCRIPTION)
+    } else null
+    val ok = nameError == null && idError == null && descriptionError == null
+    return NewProfileValidation(
+        ok = ok,
+        id = id,
+        name = name,
+        description = description,
+        nameError = nameError,
+        idError = idError,
+        descriptionError = descriptionError,
+    )
+}
 
 internal sealed interface CaptureAndApplyResult {
     data object Applied : CaptureAndApplyResult
     data object CaptureFailed : CaptureAndApplyResult
     data object ApplyFailedAfterCapture : CaptureAndApplyResult
+}
+
+internal sealed interface SaveAndApplyResult {
+    data object Applied : SaveAndApplyResult
+    data object SaveFailed : SaveAndApplyResult
+    data object ApplyFailedAfterSave : SaveAndApplyResult
 }
 
 internal data class ModelProfilesState(
@@ -522,7 +558,6 @@ internal data class ModelProfilesState(
     val error: ResText? = null,
     val actionError: ResText? = null,
     val conflict: Boolean = false,
-    val conflictIsCapture: Boolean = false,
 ) {
     val busy: Boolean get() = busyAction != null
 }
@@ -537,9 +572,9 @@ internal class ModelProfilesModel(private val api: ModelConfiguration) {
         return try {
             val view = api.profiles()
             if (view == null) {
-                mutable.update { it.copy(view = null, unsupported = true, error = null, conflict = false, conflictIsCapture = false) }
+                mutable.update { it.copy(view = null, unsupported = true, error = null, conflict = false) }
             } else {
-                mutable.update { it.copy(view = view, unsupported = false, error = null, conflict = false, conflictIsCapture = false) }
+                mutable.update { it.copy(view = view, unsupported = false, error = null, conflict = false) }
             }
             view
         } catch (cancelled: CancellationException) {
@@ -552,20 +587,12 @@ internal class ModelProfilesModel(private val api: ModelConfiguration) {
         }
     }
 
-    suspend fun loadCandidates(id: String): ModelProfileCandidatesView? = try {
-        api.profileCandidates(id)
-    } catch (cancelled: CancellationException) {
-        throw cancelled
-    } catch (_: Exception) {
-        null
-    }
-
     suspend fun apply(id: String): Boolean {
         if (state.value.busy) return false
-        mutable.update { it.copy(busyAction = ModelProfileBusyAction.Apply, actionError = null, conflict = false, conflictIsCapture = false) }
+        mutable.update { it.copy(busyAction = ModelProfileBusyAction.Apply, actionError = null, conflict = false) }
         return try {
             val view = api.applyProfile(id)
-            mutable.update { it.copy(view = view, unsupported = false, error = null, actionError = null, conflict = false, conflictIsCapture = false) }
+            mutable.update { it.copy(view = view, unsupported = false, error = null, actionError = null, conflict = false) }
             true
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -579,10 +606,10 @@ internal class ModelProfilesModel(private val api: ModelConfiguration) {
 
     suspend fun rollback(): Boolean {
         if (state.value.busy) return false
-        mutable.update { it.copy(busyAction = ModelProfileBusyAction.Rollback, actionError = null, conflict = false, conflictIsCapture = false) }
+        mutable.update { it.copy(busyAction = ModelProfileBusyAction.Rollback, actionError = null, conflict = false) }
         return try {
             val view = api.rollbackProfile()
-            mutable.update { it.copy(view = view, unsupported = false, error = null, actionError = null, conflict = false, conflictIsCapture = false) }
+            mutable.update { it.copy(view = view, unsupported = false, error = null, actionError = null, conflict = false) }
             true
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -596,18 +623,15 @@ internal class ModelProfilesModel(private val api: ModelConfiguration) {
 
     suspend fun save(id: String, input: ModelProfileSaveInput): Boolean {
         if (state.value.busy) return false
-        mutable.update { it.copy(busyAction = ModelProfileBusyAction.Save, actionError = null, conflict = false, conflictIsCapture = false) }
+        mutable.update { it.copy(busyAction = ModelProfileBusyAction.Save, actionError = null, conflict = false) }
         return try {
             when (val result = api.saveProfile(id, input)) {
                 is ModelProfileSave.Saved -> {
-                    mutable.update {
-                        it.copy(view = result.view, unsupported = false, error = null, actionError = null, conflict = false, conflictIsCapture = false)
-                    }
+                    mutable.update { it.copy(view = result.view, unsupported = false, error = null, actionError = null, conflict = false) }
                     true
                 }
                 ModelProfileSave.Conflict -> {
-                    val msgId = if (input.capture) R.string.settings_model_profiles_conflict_capture else R.string.settings_model_profiles_conflict
-                    mutable.update { it.copy(conflict = true, conflictIsCapture = input.capture, actionError = ResText.of(msgId)) }
+                    mutable.update { it.copy(conflict = true, actionError = ResText.of(R.string.settings_model_profiles_conflict)) }
                     false
                 }
             }
@@ -623,7 +647,7 @@ internal class ModelProfilesModel(private val api: ModelConfiguration) {
 
     suspend fun capture(profile: ModelProfile, revision: Long? = null): Boolean {
         if (state.value.busy) return false
-        mutable.update { it.copy(busyAction = ModelProfileBusyAction.Capture, actionError = null, conflict = false, conflictIsCapture = false) }
+        mutable.update { it.copy(busyAction = ModelProfileBusyAction.Capture, actionError = null, conflict = false) }
         val rev = revision ?: state.value.view?.revision ?: 0L
         return try {
             val input = ModelProfileSaveInput.capture(
@@ -633,12 +657,12 @@ internal class ModelProfilesModel(private val api: ModelConfiguration) {
             )
             when (val result = api.saveProfile(profile.id, input)) {
                 is ModelProfileSave.Saved -> {
-                    mutable.update { it.copy(view = result.view, unsupported = false, error = null, actionError = null, conflict = false, conflictIsCapture = false) }
+                    mutable.update { it.copy(view = result.view, unsupported = false, error = null, actionError = null, conflict = false) }
                     true
                 }
                 ModelProfileSave.Conflict -> {
                     mutable.update {
-                        it.copy(conflict = true, conflictIsCapture = true, actionError = ResText.of(R.string.settings_model_profiles_conflict_capture))
+                        it.copy(conflict = true, actionError = ResText.of(R.string.settings_model_profiles_conflict_capture))
                     }
                     false
                 }
@@ -674,7 +698,7 @@ internal class ModelProfilesModel(private val api: ModelConfiguration) {
             when (captured) {
                 ModelProfileSave.Conflict -> {
                     mutable.update {
-                        it.copy(conflict = true, conflictIsCapture = true, actionError = ResText.of(R.string.settings_model_profiles_conflict_capture))
+                        it.copy(conflict = true, actionError = ResText.of(R.string.settings_model_profiles_conflict_capture))
                     }
                     return CaptureAndApplyResult.CaptureFailed
                 }
@@ -709,7 +733,138 @@ internal class ModelProfilesModel(private val api: ModelConfiguration) {
         }
     }
 
+    suspend fun saveAndApply(id: String, input: ModelProfileSaveInput): SaveAndApplyResult {
+        if (state.value.busy) return SaveAndApplyResult.SaveFailed
+        mutable.update { it.copy(busyAction = ModelProfileBusyAction.SaveAndApply, actionError = null, conflict = false) }
+        return try {
+            val saved = try {
+                api.saveProfile(id, input)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                mutable.update { it.copy(actionError = ResText.of(R.string.settings_src_not_saved, failureReasonText(error))) }
+                return SaveAndApplyResult.SaveFailed
+            }
+            when (saved) {
+                ModelProfileSave.Conflict -> {
+                    mutable.update { it.copy(conflict = true, actionError = ResText.of(R.string.settings_model_profiles_conflict)) }
+                    return SaveAndApplyResult.SaveFailed
+                }
+                is ModelProfileSave.Saved -> {
+                    mutable.update { it.copy(view = saved.view, unsupported = false, error = null, actionError = null, conflict = false) }
+                }
+            }
+            try {
+                val applied = api.applyProfile(id)
+                mutable.update { it.copy(view = applied, unsupported = false, error = null, actionError = null, conflict = false) }
+                SaveAndApplyResult.Applied
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                mutable.update {
+                    it.copy(
+                        actionError = ResText.of(
+                            R.string.settings_model_profiles_apply_failed_after_save,
+                            failureReasonText(error),
+                        ),
+                    )
+                }
+                SaveAndApplyResult.ApplyFailedAfterSave
+            }
+        } finally {
+            mutable.update { it.copy(busyAction = null) }
+        }
+    }
+
+    suspend fun create(id: String, name: String, description: String): Boolean {
+        if (state.value.busy) return false
+        mutable.update { it.copy(busyAction = ModelProfileBusyAction.Create, actionError = null, conflict = false) }
+        val rev = state.value.view?.revision ?: 0L
+        return try {
+            val input = ModelProfileSaveInput.capture(
+                revision = rev,
+                name = name.trim(),
+                description = description.trim(),
+            )
+            when (val result = api.saveProfile(id, input)) {
+                is ModelProfileSave.Saved -> {
+                    mutable.update { it.copy(view = result.view, unsupported = false, error = null, actionError = null, conflict = false) }
+                    true
+                }
+                ModelProfileSave.Conflict -> {
+                    mutable.update { it.copy(conflict = true, actionError = ResText.of(R.string.settings_model_profiles_conflict)) }
+                    false
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            mutable.update { it.copy(actionError = ResText.of(R.string.settings_src_not_saved, failureReasonText(error))) }
+            false
+        } finally {
+            mutable.update { it.copy(busyAction = null) }
+        }
+    }
+
+    suspend fun deactivate(): Boolean {
+        if (state.value.busy) return false
+        mutable.update { it.copy(busyAction = ModelProfileBusyAction.Deactivate, actionError = null, conflict = false) }
+        return try {
+            val view = api.deactivateProfile()
+            mutable.update { it.copy(view = view, unsupported = false, error = null, actionError = null, conflict = false) }
+            true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            val status = (error as? HubFailure)?.status
+            val unsupported = error is ModelConfigurationUnsupported || status == 404 || status == 405
+            val err = if (unsupported) {
+                ResText.of(R.string.settings_model_profiles_unsupported_deactivate)
+            } else {
+                ResText.of(R.string.settings_src_not_saved, failureReasonText(error))
+            }
+            mutable.update { it.copy(actionError = err) }
+            false
+        } finally {
+            mutable.update { it.copy(busyAction = null) }
+        }
+    }
+
+    suspend fun delete(id: String, revision: Long? = null): Boolean {
+        if (state.value.busy) return false
+        mutable.update { it.copy(busyAction = ModelProfileBusyAction.Delete, actionError = null, conflict = false) }
+        val rev = revision ?: state.value.view?.revision
+        return try {
+            when (val result = api.deleteProfile(id, rev)) {
+                is ModelProfileSave.Saved -> {
+                    mutable.update { it.copy(view = result.view, unsupported = false, error = null, actionError = null, conflict = false) }
+                    true
+                }
+                ModelProfileSave.Conflict -> {
+                    mutable.update {
+                        it.copy(conflict = true, actionError = ResText.of(R.string.settings_model_profiles_conflict_delete))
+                    }
+                    false
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            val status = (error as? HubFailure)?.status
+            val unsupported = error is ModelConfigurationUnsupported || status == 404 || status == 405
+            val err = if (unsupported) {
+                ResText.of(R.string.settings_model_profiles_unsupported_delete)
+            } else {
+                ResText.of(R.string.settings_src_not_saved, failureReasonText(error))
+            }
+            mutable.update { it.copy(actionError = err) }
+            false
+        } finally {
+            mutable.update { it.copy(busyAction = null) }
+        }
+    }
+
     fun clearErrors() {
-        mutable.update { it.copy(error = null, actionError = null, conflict = false, conflictIsCapture = false) }
+        mutable.update { it.copy(error = null, actionError = null, conflict = false) }
     }
 }

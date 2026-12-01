@@ -7,6 +7,7 @@ import { checkOutbox, discardOutbox, entryReason, heldOnComputer, outboxMessage,
 import { navigate } from "../../lib/router";
 import { toast } from "../../ui/atoms";
 import { UserBubble } from "./SegmentView";
+import { useChatActions } from "./chat-actions";
 import { matchesQueuedEntry } from "./queue-entries";
 import { t } from "../../i18n";
 
@@ -31,7 +32,8 @@ export function deleteFailed(mid: string, sid: string, id: string) {
   if (undo) toast(t("chat-outboxbubbles.deleted"), "ok", { label: t("chat-outboxbubbles.undo"), run: undo });
 }
 
-export function OutboxBubbles({ mid, sid, entries, queued, canRetry = true, hasCurrentTerminal }: { mid: string; sid: string; entries: OutboxEntry[]; queued?: string[]; canRetry?: boolean; hasCurrentTerminal?: boolean }) {
+export function OutboxBubbles({ mid, sid, entries, queued, canRetry = true, hasCurrentTerminal, online = true }: { mid: string; sid: string; entries: OutboxEntry[]; queued?: string[]; canRetry?: boolean; hasCurrentTerminal?: boolean; online?: boolean }) {
+  const retrySendLabel = useChatActions()?.retrySendLabel;
   const [checking, setChecking] = useState<string>();
   const checkLock = useRef(false);
   const check = async (e: OutboxEntry) => {
@@ -57,9 +59,16 @@ export function OutboxBubbles({ mid, sid, entries, queued, canRetry = true, hasC
         const target = e.dialogMachine && e.dialogSession
           ? { mid: e.dialogMachine, sid: e.dialogSession }
           : canUseCurrent ? { mid, sid } : undefined;
+        const dimmed = e.state === "failed" || (e.state === "sending" && !online);
+        const gutterState = e.state === "failed"
+          ? (e.inDoubt ? "inDoubt" : "failed")
+          : e.state === "sending"
+            ? (online ? "sending" : "waiting")
+            : undefined;
         return (
           <div key={e.id} data-outbox={e.id} className="flex flex-col gap-1.5">
             <UserBubble msg={outboxMessage(e)} mid={mid} sid={sid} pending={e.state === "sending"} sendState={e.state}
+              dimmed={dimmed} gutterState={gutterState}
               onDelete={e.state === "failed" ? () => deleteFailed(mid, sid, e.id) : undefined} />
             {e.state === "failed" && (
               // An uncertain one is no failure: its reason alone, in the caution color ("not sent: not sure it arrived"
@@ -83,7 +92,7 @@ export function OutboxBubbles({ mid, sid, entries, queued, canRetry = true, hasC
                 )}
                 {!e.inDoubt && canRetry && (
                   <button type="button" onClick={() => void retryOutbox(mid, sid, e.id)} className="whitespace-nowrap font-medium text-accent-ink hover:underline">
-                    {t("chat-outboxbubbles.retry")}
+                    {e.afterRewind && retrySendLabel ? retrySendLabel : t("chat-outboxbubbles.retry")}
                   </button>
                 )}
                 <button type="button" onClick={() => deleteFailed(mid, sid, e.id)} className="whitespace-nowrap text-ink-3 hover:text-ink-2">

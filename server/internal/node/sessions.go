@@ -469,7 +469,8 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 			continue
 		}
 		n.decorateState(s, false)
-		if n.runtimeAssistant(s.SessionID) { // the assistant keeps its mode (assistant_runtime.go)
+		isAssistant := n.runtimeAssistant(s.SessionID)
+		if isAssistant { // the assistant keeps its mode (assistant_runtime.go)
 			if m := n.assistantModeOf(s.SessionID); m != "" {
 				s.PermissionMode = m
 			}
@@ -503,6 +504,9 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 				s.SetAliases(aliases)
 			}
 		} else if s.Agent == agyAgent {
+			if !s.IsSubagent {
+				n.refreshAgyCompactions(s.SessionID, isAssistant)
+			}
 			n.resolveAgyContextWindow(s)
 			if s.SourceInstanceID == agyRuntimeID {
 				agyBackgroundTasks{running: s.Background, ended: s.BackgroundEnded()}.apply(s)
@@ -620,11 +624,12 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 		}
 	}
 	parents, origins := n.offlineDesktop()
-	linkSideSessions(out, parents)           // the desktop app's side sessions under the sessions that started them (#5935)
-	linkHerdrChildren(out, agents)           // herdr's sub-agent terminals under the session of the terminal that started them
-	linkOrcaBotRuns(out, n.orcaBotHomes())   // an Orca bot's own runs under its Home Chat (orcabots.go, #16891)
-	placeClaudeDesktop(out, origins, n.home) // and in their projects (#8521)
-	n.joinFolderSpaces(out)                  // one folder, one space, whichever app placed a session there (folderspace.go)
+	linkSideSessions(out, parents)             // the desktop app's side sessions under the sessions that started them (#5935)
+	linkPersonaSides(out, n.state.sideLinks()) // and the side chats opened here under theirs (fork_side.go, #19005)
+	linkHerdrChildren(out, agents)             // herdr's sub-agent terminals under the session of the terminal that started them
+	linkOrcaBotRuns(out, n.orcaBotHomes())     // an Orca bot's own runs under its Home Chat (orcabots.go, #16891)
+	placeClaudeDesktop(out, origins, n.home)   // and in their projects (#8521)
+	n.joinFolderSpaces(out)                    // one folder, one space, whichever app placed a session there (folderspace.go)
 	if n.peer != nil {
 		n.noteCheckpointEnds(out)
 	}
@@ -696,10 +701,11 @@ func (n *Node) decorateIn(s *proto.Session, pass *codexListPass) {
 	if s.Title == "" && s.HerdrTabName() == "" {
 		s.Title = filepath.Base(s.Cwd)
 	}
-	s.BypassAvailable = n.hooks.canBypass(s.SessionID) // modes.go claudeCanBypass
-	n.modeRestartRow(s)                                // mode_restart.go
+	s.BypassAvailable, _ = n.canBypassKnown(nil, s.SessionID) // modes.go claudeCanBypass
+	n.modeRestartRow(s)                                       // mode_restart.go
 	n.ultracodeRow(s, pass)
 	n.wakeEffortChange(s)
+	n.assistantRewindCaps(s, st, pass)
 }
 
 // decorateState restores metadata recorded when Persona started the session.

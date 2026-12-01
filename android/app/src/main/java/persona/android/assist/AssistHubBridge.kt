@@ -444,7 +444,7 @@ private data class EligibleOverlayConversation(
 /**
  * Returns the full set of active, non-archived, sendable non-main assistant conversation keys
  * (not capped at [MAX_OVERLAY_CONVERSATIONS]) so restored persisted targets outside the top 5
- * remain valid while truly archived or deleted conversations are safely detected.
+ * remain valid while truly archived, deleted, read-only, or task conversations are safely detected.
  */
 internal fun collectEligibleOverlayConversationKeys(
     assistant: AssistantSnapshot,
@@ -462,6 +462,9 @@ internal fun collectEligibleOverlayConversationKeys(
         if (archived || isSpace || readOnly != null) continue
         if (row.key == mainKey || row.sessionId.isBlank() || row.machineId.isBlank()) continue
         if (backgroundId != null && row.sessionId == backgroundId) continue
+        val liveOrigin = live?.origin?.trim().orEmpty().lowercase()
+        val rowOrigin = row.origin?.trim().orEmpty().lowercase()
+        if (liveOrigin == OVERLAY_TASK_ORIGIN || rowOrigin == OVERLAY_TASK_ORIGIN) continue
         keys += row.key
     }
     return keys

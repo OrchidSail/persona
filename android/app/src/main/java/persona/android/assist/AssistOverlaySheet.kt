@@ -80,9 +80,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -103,6 +102,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -719,43 +719,9 @@ private fun AssistUnifiedComposerCard(
     val tonalFill = assistTonalFill(style)
     val inputEnabled = !ui.sending && ui.hubStatus != AssistHubStatus.Unpaired
     val voiceAvailable = onStartVoiceInput != null && onFinishDictation != null
-    val defaultShortLabel = stringResource(R.string.app_assist_model_default_short)
-    val newChatLabel = stringResource(R.string.app_assist_conversation_new)
-    val newChatShortLabel = stringResource(R.string.app_assist_conversation_new_short)
-    val untitledChatLabel = stringResource(R.string.app_assist_conversation_untitled)
     val openInPersonaLabel = stringResource(R.string.app_assist_open_in_persona)
     val dictateLabel = stringResource(R.string.app_assist_dictate)
     val stopDictateLabel = stringResource(R.string.app_assist_dictate_stop)
-    val modelCompactLabel = remember(ui.modelChoice) {
-        formatCompactAssistModelLabel(ui.modelChoice)
-    }
-    val hasCustomModel = !ui.modelChoice.isDefault && modelCompactLabel.isNotBlank()
-    val targetIcon = when (ui.targetConversation) {
-        AssistTargetConversation.Main -> PersonaIcons.home
-        AssistTargetConversation.NewChat -> PersonaIcons.newConversation
-        is AssistTargetConversation.Existing -> PersonaIcons.conversation
-    }
-    val targetDisplayLabel = when (val target = ui.targetConversation) {
-        AssistTargetConversation.Main -> defaultShortLabel
-        AssistTargetConversation.NewChat -> if (hasCustomModel) newChatShortLabel else newChatLabel
-        is AssistTargetConversation.Existing -> target.title.ifBlank { untitledChatLabel }
-    }
-    val modelDisplayLabel = if (hasCustomModel) modelCompactLabel else null
-    val modelPillAccessibleLabel = if (modelDisplayLabel != null) {
-        stringResource(R.string.app_assist_target_model_format, targetDisplayLabel, modelDisplayLabel)
-    } else {
-        targetDisplayLabel
-    }
-    val modelPillHighlighted = hasCustomModel || ui.targetConversation !is AssistTargetConversation.Main
-    val hasScreenControl = when (ui.captureStatus) {
-        AssistCaptureStatus.Available,
-        AssistCaptureStatus.Attached,
-        AssistCaptureStatus.DisabledBySettings,
-        AssistCaptureStatus.Waiting,
-        AssistCaptureStatus.Unavailable,
-        AssistCaptureStatus.TimedOut -> true
-        AssistCaptureStatus.NotSupported -> ui.hubStatus == AssistHubStatus.Connecting
-    }
     val placeholder = stringResource(
         if (voiceAvailable) {
             R.string.app_assist_input_placeholder_voice
@@ -1059,138 +1025,201 @@ private fun AssistUnifiedComposerCard(
                 }
             }
 
-            // Layered target/model bar + bottom action row:
-            // - When screen capture / connecting status is present, give Target + Model its own
-            //   dedicated full-width meta row above the bottom action bar so neither chip ever
-            //   gets crushed to a few letters on 320dp–384dp narrow screens.
-            // - When no screen control is present (e.g. ACTION_ASSIST), place Target + Model
-            //   directly on the bottom row with full remaining width next to the 44dp Send button
-            //   so the floating card stays compact with zero wasted whitespace.
-            val useDedicatedMetaRow = hasScreenControl && hasCustomModel
-            if (useDedicatedMetaRow) {
-                Box(
-                    Modifier.fillMaxWidth(),
-                    contentAlignment = Alignment.CenterStart,
-                ) {
-                    AssistModelSwitcherButton(
-                        targetLabel = targetDisplayLabel,
-                        modelLabel = modelDisplayLabel,
-                        accessibleLabel = modelPillAccessibleLabel,
-                        targetIcon = targetIcon,
-                        open = ui.modelPickerOpen,
-                        enabled = !ui.sending,
-                        isCustom = modelPillHighlighted,
-                        style = style,
-                        chipShape = chipShape,
-                        onClick = onToggleModelPicker,
-                    )
-                }
-            }
+            AssistComposerActionBar(
+                ui = ui,
+                style = style,
+                chipShape = chipShape,
+                buttonShape = buttonShape,
+                tonalFill = tonalFill,
+                onAttachScreen = onAttachScreen,
+                onRemoveScreen = onRemoveScreen,
+                onOpenAssistantSettings = onOpenAssistantSettings,
+                onToggleModelPicker = onToggleModelPicker,
+                onSend = onSend,
+            )
+        }
+    }
+}
 
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = Tokens.MinTouch.android),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
+@Composable
+private fun AssistComposerActionBar(
+    ui: AssistOverlayUiState,
+    style: AppStyle,
+    chipShape: Shape,
+    buttonShape: Shape,
+    tonalFill: Color,
+    onAttachScreen: () -> Unit,
+    onRemoveScreen: () -> Unit,
+    onOpenAssistantSettings: () -> Unit,
+    onToggleModelPicker: () -> Unit,
+    onSend: () -> Unit,
+) {
+    val palette = PersonaTheme.palette
+    val defaultShortLabel = stringResource(R.string.app_assist_model_default_short)
+    val newChatLabel = stringResource(R.string.app_assist_conversation_new)
+    val newChatShortLabel = stringResource(R.string.app_assist_conversation_new_short)
+    val untitledChatLabel = stringResource(R.string.app_assist_conversation_untitled)
+    val modelCompactLabel = remember(ui.modelChoice) {
+        formatCompactAssistModelLabel(ui.modelChoice)
+    }
+    val hasCustomModel = !ui.modelChoice.isDefault && modelCompactLabel.isNotBlank()
+    val targetIcon = when (ui.targetConversation) {
+        AssistTargetConversation.Main -> PersonaIcons.home
+        AssistTargetConversation.NewChat -> PersonaIcons.newConversation
+        is AssistTargetConversation.Existing -> PersonaIcons.conversation
+    }
+    val targetDisplayLabel = when (val target = ui.targetConversation) {
+        AssistTargetConversation.Main -> defaultShortLabel
+        AssistTargetConversation.NewChat -> if (hasCustomModel) newChatShortLabel else newChatLabel
+        is AssistTargetConversation.Existing -> target.title.ifBlank { untitledChatLabel }
+    }
+    val modelDisplayLabel = if (hasCustomModel) modelCompactLabel else null
+    val modelPillAccessibleLabel = if (modelDisplayLabel != null) {
+        stringResource(R.string.app_assist_target_model_format, targetDisplayLabel, modelDisplayLabel)
+    } else {
+        targetDisplayLabel
+    }
+    val modelPillHighlighted = hasCustomModel || ui.targetConversation !is AssistTargetConversation.Main
+    val hasScreenControl = when (ui.captureStatus) {
+        AssistCaptureStatus.Available,
+        AssistCaptureStatus.Attached,
+        AssistCaptureStatus.DisabledBySettings,
+        AssistCaptureStatus.Waiting,
+        AssistCaptureStatus.Unavailable,
+        AssistCaptureStatus.TimedOut -> true
+        AssistCaptureStatus.NotSupported -> ui.hubStatus == AssistHubStatus.Connecting
+    }
+
+    // Layered target/model bar + bottom action row:
+    // - When screen capture / connecting status is present alongside a custom model, give
+    //   Target + Model its own dedicated full-width meta row above the bottom action bar so
+    //   neither chip ever gets crushed to a few letters on 320dp–384dp narrow screens.
+    // - When no screen control is present (e.g. ACTION_ASSIST), place Target + Model
+    //   directly on the bottom row with full remaining width next to the 44dp Send button
+    //   so the floating card stays compact with zero wasted whitespace.
+    val useDedicatedMetaRow = hasScreenControl && hasCustomModel
+    if (useDedicatedMetaRow) {
+        Box(
+            Modifier.fillMaxWidth(),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            AssistModelSwitcherButton(
+                targetLabel = targetDisplayLabel,
+                modelLabel = modelDisplayLabel,
+                accessibleLabel = modelPillAccessibleLabel,
+                targetIcon = targetIcon,
+                open = ui.modelPickerOpen,
+                enabled = !ui.sending,
+                isCustom = modelPillHighlighted,
+                style = style,
+                chipShape = chipShape,
+                onClick = onToggleModelPicker,
+            )
+        }
+    }
+
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = Tokens.MinTouch.android),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
+    ) {
+        if (useDedicatedMetaRow) {
+            Box(
+                Modifier.weight(1f),
+                contentAlignment = Alignment.CenterStart,
             ) {
-                if (useDedicatedMetaRow) {
-                    Box(
-                        Modifier.weight(1f),
-                        contentAlignment = Alignment.CenterStart,
-                    ) {
-                        AssistScreenContextControl(
-                            ui = ui,
-                            style = style,
-                            chipShape = chipShape,
-                            tonalFill = tonalFill,
-                            onAttachScreen = onAttachScreen,
-                            onRemoveScreen = onRemoveScreen,
-                            onOpenAssistantSettings = onOpenAssistantSettings,
-                        )
-                    }
-                } else if (hasScreenControl) {
-                    Box(
-                        Modifier.weight(1.1f),
-                        contentAlignment = Alignment.CenterStart,
-                    ) {
-                        AssistScreenContextControl(
-                            ui = ui,
-                            style = style,
-                            chipShape = chipShape,
-                            tonalFill = tonalFill,
-                            onAttachScreen = onAttachScreen,
-                            onRemoveScreen = onRemoveScreen,
-                            onOpenAssistantSettings = onOpenAssistantSettings,
-                        )
-                    }
-                    Box(
-                        Modifier.weight(1f),
-                        contentAlignment = Alignment.CenterEnd,
-                    ) {
-                        AssistModelSwitcherButton(
-                            targetLabel = targetDisplayLabel,
-                            modelLabel = modelDisplayLabel,
-                            accessibleLabel = modelPillAccessibleLabel,
-                            targetIcon = targetIcon,
-                            open = ui.modelPickerOpen,
-                            enabled = !ui.sending,
-                            isCustom = modelPillHighlighted,
-                            style = style,
-                            chipShape = chipShape,
-                            onClick = onToggleModelPicker,
-                        )
-                    }
-                } else {
-                    Box(
-                        Modifier.weight(1f),
-                        contentAlignment = Alignment.CenterStart,
-                    ) {
-                        AssistModelSwitcherButton(
-                            targetLabel = targetDisplayLabel,
-                            modelLabel = modelDisplayLabel,
-                            accessibleLabel = modelPillAccessibleLabel,
-                            targetIcon = targetIcon,
-                            open = ui.modelPickerOpen,
-                            enabled = !ui.sending,
-                            isCustom = modelPillHighlighted,
-                            style = style,
-                            chipShape = chipShape,
-                            onClick = onToggleModelPicker,
-                        )
-                    }
-                }
+                AssistScreenContextControl(
+                    ui = ui,
+                    style = style,
+                    chipShape = chipShape,
+                    tonalFill = tonalFill,
+                    onAttachScreen = onAttachScreen,
+                    onRemoveScreen = onRemoveScreen,
+                    onOpenAssistantSettings = onOpenAssistantSettings,
+                )
+            }
+        } else if (hasScreenControl) {
+            Box(
+                Modifier.weight(1.1f),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                AssistScreenContextControl(
+                    ui = ui,
+                    style = style,
+                    chipShape = chipShape,
+                    tonalFill = tonalFill,
+                    onAttachScreen = onAttachScreen,
+                    onRemoveScreen = onRemoveScreen,
+                    onOpenAssistantSettings = onOpenAssistantSettings,
+                )
+            }
+            Box(
+                Modifier.weight(1f),
+                contentAlignment = Alignment.CenterEnd,
+            ) {
+                AssistModelSwitcherButton(
+                    targetLabel = targetDisplayLabel,
+                    modelLabel = modelDisplayLabel,
+                    accessibleLabel = modelPillAccessibleLabel,
+                    targetIcon = targetIcon,
+                    open = ui.modelPickerOpen,
+                    enabled = !ui.sending,
+                    isCustom = modelPillHighlighted,
+                    style = style,
+                    chipShape = chipShape,
+                    onClick = onToggleModelPicker,
+                )
+            }
+        } else {
+            Box(
+                Modifier.weight(1f),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                AssistModelSwitcherButton(
+                    targetLabel = targetDisplayLabel,
+                    modelLabel = modelDisplayLabel,
+                    accessibleLabel = modelPillAccessibleLabel,
+                    targetIcon = targetIcon,
+                    open = ui.modelPickerOpen,
+                    enabled = !ui.sending,
+                    isCustom = modelPillHighlighted,
+                    style = style,
+                    chipShape = chipShape,
+                    onClick = onToggleModelPicker,
+                )
+            }
+        }
 
-                val sendLabel = stringResource(R.string.app_send)
-                Box(
-                    Modifier
-                        .size(Tokens.MinTouch.ios) // 44dp high-contrast Send button
-                        .clip(buttonShape)
-                        .background(if (ui.canSend) palette.action else tonalFill)
-                        .clickable(
-                            enabled = ui.canSend && !ui.sending,
-                            role = Role.Button,
-                            onClickLabel = sendLabel,
-                            onClick = onSend,
-                        )
-                        .semantics { contentDescription = sendLabel }
-                        .testTag("assist-send-button"),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (ui.sending) {
-                        JSpinner(
-                            Modifier.size(Tokens.Size.iconXS),
-                            color = if (ui.canSend) palette.onAction else palette.ink2,
-                        )
-                    } else {
-                        JIcon(
-                            icon = PersonaIcons.send,
-                            contentDescription = null,
-                            size = Tokens.Size.iconS,
-                            tint = if (ui.canSend) palette.onAction else palette.ink3,
-                        )
-                    }
-                }
+        val sendLabel = stringResource(R.string.app_send)
+        Box(
+            Modifier
+                .size(Tokens.MinTouch.ios) // 44dp high-contrast Send button
+                .clip(buttonShape)
+                .background(if (ui.canSend) palette.action else tonalFill)
+                .clickable(
+                    enabled = ui.canSend && !ui.sending,
+                    role = Role.Button,
+                    onClickLabel = sendLabel,
+                    onClick = onSend,
+                )
+                .semantics { contentDescription = sendLabel }
+                .testTag("assist-send-button"),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (ui.sending) {
+                JSpinner(
+                    Modifier.size(Tokens.Size.iconXS),
+                    color = if (ui.canSend) palette.onAction else palette.ink2,
+                )
+            } else {
+                JIcon(
+                    icon = PersonaIcons.send,
+                    contentDescription = null,
+                    size = Tokens.Size.iconS,
+                    tint = if (ui.canSend) palette.onAction else palette.ink3,
+                )
             }
         }
     }

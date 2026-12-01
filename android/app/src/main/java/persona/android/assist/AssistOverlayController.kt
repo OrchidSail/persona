@@ -602,6 +602,9 @@ internal class AssistOverlayController(
         val current = mutableState.value
         if (!invocationOpen || current.deviceLocked || current.sending) return
         if (current.targetConversation is AssistTargetConversation.Main) {
+            if (persistedSelection.target !is AssistTargetConversation.Main) {
+                persistSelection(AssistOverlaySelection(target = AssistTargetConversation.Main))
+            }
             mutableState.update { it.copy(errorMessage = null, modelFallbackAvailable = false) }
             return
         }
@@ -951,6 +954,19 @@ internal class AssistOverlayController(
                             clearTargetModelOnNextSend = false
                             effectiveTarget = targetAtSend.copy(modelPick = selectedPick)
                         }
+                        if (forceDefaultModel) {
+                            userModifiedTargetModel = false
+                            clearTargetModelOnNextSend = false
+                            effectiveTarget = targetAtSend.copy(modelPick = null)
+                            persistSelection(
+                                AssistOverlaySelection(
+                                    target = persistedTargetFor(effectiveTarget),
+                                    targetModelChoice = null,
+                                    explicitDefaultModel = true,
+                                ),
+                            )
+                            mutableState.update { it.copy(modelChoice = DigitalAssistantModelChoice()) }
+                        }
                         targetAtSend.key
                     }
 
@@ -1082,6 +1098,7 @@ internal class AssistOverlayController(
         baselineItemIds = emptySet()
         baselineCaptured = false
         sentTurns.clear()
+        justCreatedTargetKey = null
         confirmedClientIds.clear()
         userModifiedTargetModel = false
         clearTargetModelOnNextSend = false
