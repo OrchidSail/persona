@@ -467,6 +467,8 @@ export interface Session {
   parent_machine_id?: string;
   root_session_id?: string;
   is_subagent?: boolean;
+  /** Introduced by an agent or Persona manager rather than opened directly by the user. */
+  agent_introduced?: boolean;
   /** The listed session this child folds under (an Agent another Agent started: a Codex subagent, an Agent a Paseo Agent
    *  created, or an A2A subagent), set by the hub's manager (docs/protocol/protocol.md "Session hierarchy", #5120): the
    *  web never lists or counts it on its own, and draws it under that session. */
@@ -607,6 +609,15 @@ export interface GoalInfo {
   updated_at?: string;
 }
 
+/** Closed set of checklist step statuses carried by PlanInfo.items (proto.PlanStepStatus). */
+export type PlanStepStatus = "pending" | "in_progress" | "done" | "skipped" | "failed";
+
+/** One lightweight step in an agent's live PlanInfo checklist (proto.PlanStep). */
+export interface PlanStep {
+  text: string;
+  status: PlanStepStatus;
+}
+
 /** An agent's own task list, counted (proto.PlanInfo): done of total items, and the one in progress. */
 export interface PlanInfo {
   done: number;
@@ -614,6 +625,8 @@ export interface PlanInfo {
   /** The item in progress (its activeForm), one line; absent when none is. */
   current?: string;
   at?: string;
+  /** Optional bounded snapshot of lightweight checklist steps (at most 12 entries); absent on older nodes. */
+  items?: PlanStep[];
 }
 
 /** A /loop: Claude re-runs a prompt on its own, scheduling each wakeup ("wakeup") or by cron ("cron"). */

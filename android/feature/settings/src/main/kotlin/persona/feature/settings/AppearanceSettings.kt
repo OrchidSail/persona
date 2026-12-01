@@ -89,6 +89,7 @@ fun AppearanceSettings(modifier: Modifier = Modifier, agentsDisplay: AgentListDi
         // Glass draws the Agents list in the chosen row style (#4338 A9); Brief and Board keep Compact and Detailed (decision 8).
         if (current == AppStyle.Glass && agentsDisplay != null) AgentsListLayout(agentsDisplay)
         SidebarOptions(store)
+        SidebarIconOptions(store)
         Spacer(Modifier.height(Tokens.Space.m))
         NeedsYouAutoOpenOption(store)
         Spacer(Modifier.height(Tokens.Space.m))
@@ -174,6 +175,23 @@ private fun SidebarOptions(store: AppStyleStore) {
 }
 
 @Composable
+private fun SidebarIconOptions(store: AppStyleStore) {
+    val mode by store.sidebarIconMode.collectAsState()
+    JSectionHeader(stringResource(R.string.settings_sidebar_icons))
+    JSegmented(
+        listOf(
+            JSegment(stringResource(R.string.settings_sidebar_icons_monochrome)),
+            JSegment(stringResource(R.string.settings_sidebar_icons_colored)),
+        ),
+        SidebarIconMode.entries.indexOf(mode),
+        { store.setSidebarIconMode(SidebarIconMode.entries[it]) },
+        modifier = Modifier.testTag("settings-sidebar-icons"),
+    )
+    Spacer(Modifier.height(Tokens.Space.s))
+    SettingsCaption(stringResource(R.string.settings_sidebar_icons_hint))
+}
+
+@Composable
 private fun NeedsYouAutoOpenOption(store: AppStyleStore) {
     val autoOpen by store.needsYouAutoOpen.collectAsState()
     JGroupItem(GroupPosition.Single) {
@@ -213,6 +231,7 @@ private fun ReturnKeySendsOption(store: AppStyleStore) {
 private fun AgentsListLayout(settings: AgentListDisplaySettings) {
     val chosen by settings.display.collectAsState(AgentListDisplay.Default)
     val scope = rememberCoroutineScope()
+    androidx.compose.runtime.LaunchedEffect(settings) { settings.refreshHerdrTabName() }
     JSectionHeader(stringResource(R.string.settings_agents_layout))
     AgentListDisplay.entries.forEach { display ->
         LayoutOption(display, selected = display == chosen) {

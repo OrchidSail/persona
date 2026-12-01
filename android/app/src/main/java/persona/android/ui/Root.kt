@@ -1587,7 +1587,7 @@ internal fun PersonaShell(session: ShellSession, openNavigation: MutableState<((
  * (debug launches only): "tabletop" is a horizontal half-open hinge, "book" a vertical one.
  */
 @Composable
-private fun ShellTopNavigationPages(
+internal fun ShellTopNavigationPages(
     starredState: persona.feature.chat.StarredMessagesState?,
     showLarkMessages: Boolean,
     merged: Boolean,
@@ -1618,7 +1618,8 @@ private fun ShellTopNavigationPages(
             badge = page.badge?.text?.trim()?.toIntOrNull()?.coerceAtLeast(0) ?: 0,
             dot = page.badge?.text?.trim()?.let { it.isNotEmpty() && it.toIntOrNull() == null } == true,
             groupId = page.group?.id?.takeIf(String::isNotBlank),
-            groupTitle = page.group?.title?.takeIf(String::isNotBlank))
+            groupTitle = page.group?.title?.takeIf(String::isNotBlank),
+            iconHue = persona.core.designsystem.JHue.of(page.iconColor))
     }
 }
 

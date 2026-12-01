@@ -22,7 +22,7 @@
     <string name="settings_search_extensions_aliases">拡張機能 プラグイン マーケット</string>
     <string name="settings_search_about_aliases">アプリ バージョン 更新 APK インストール</string>
     <string name="settings_search_connection_aliases">ハブ サーバー 状態 診断 ネットワーク ペアリング アドレス</string>
-    <string name="settings_search_appearance_aliases">スタイル テーマ 色 ダーク ライト 外観 密度 コンパクト 余白 サイドバー 分ける まとめる 要対応 自動展開 メインチャット Return Enter キーボード 送信</string>
+    <string name="settings_search_appearance_aliases">スタイル テーマ 色 ダーク ライト 外観 密度 コンパクト 余白 サイドバー 分ける まとめる サイドバーのアイコン モノクロ カラー 要対応 自動展開 メインチャット Return Enter キーボード 送信</string>
     <string name="settings_search_assistant_aliases">アシスタント 自動の進捗確認メッセージ フォロー 常駐メモリ メモリ容量 4 KB 8 KB 16 KB タイムゾーン</string>
     <string name="settings_model_add_provider">プロバイダーを追加</string>
     <string name="settings_model_how_runs">モデルの実行方法</string>
@@ -62,6 +62,9 @@
     <string name="settings_home_advanced">詳細</string>
     <string name="settings_home_advanced_detail">アシスタント、デバイス、受信箱の設定</string>
     <string name="settings_search_advanced_aliases">詳細 アシスタント 管理 デバイス ペアリング ネイティブチャット 受信箱</string>
+    <string name="settings_hide_agent_introduced_unread">エージェント開始セッションの未読通知を抑える</string>
+    <string name="settings_hide_agent_introduced_unread_hint">エージェント（Codex、Antigravity、Claude、Persona）が開始したセッションの完了通知を省略し、既定で「未読」から非表示にします。承認や質問、エラーはそのまま通知されます。デバイス間で同期されます。</string>
+    <string name="settings_hide_agent_introduced_unread_saving">未読フィルター設定を保存中…</string>
     <string name="settings_home_integrations">連携と拡張機能</string>
     <string name="settings_home_integrations_detail">チャットチャネル、コネクタ、受信箱のソース、拡張機能</string>
     <string name="settings_search_integrations_aliases">連携 拡張機能 チャネル チャットチャネル コネクタ 受信箱のソース 購読 マーケット プラグイン メール スマホ Feishu Lark WeChat GitHub 送信履歴</string>

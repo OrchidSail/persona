@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -14,11 +15,16 @@ import persona.core.contracts.api.canonicalSidebarPageKey
 import persona.core.designsystem.GroupPosition
 import persona.core.designsystem.JBadge
 import persona.core.designsystem.JGroupItem
+import persona.core.designsystem.JHue
 import persona.core.designsystem.JIcon
 import persona.core.designsystem.JRow
 import persona.core.designsystem.JSectionHeader
 import persona.core.designsystem.JStatusDot
+import persona.core.designsystem.LocalAppStyleStore
 import persona.core.designsystem.NavItem
+import persona.core.designsystem.PersonaTheme
+import persona.core.designsystem.SidebarIconColors
+import persona.core.designsystem.SidebarIconMode
 import persona.core.designsystem.Status
 import persona.core.designsystem.Tokens
 import persona.core.designsystem.icons.PersonaIcons
@@ -30,6 +36,7 @@ internal data class SidebarPageEntry(
     val navKey: String,
     val label: String,
     val icon: PhIcon,
+    val iconHue: JHue? = SidebarIconColors.builtinHue(navKey),
     val badge: Int = 0,
     val dot: Boolean = false,
     val selected: Boolean = false,
@@ -102,13 +109,15 @@ internal fun buildSidebarPageEntries(
         ))
     }
     pages.forEach { page ->
+        val navKey = canonicalSidebarPageKey(page.key)
         val group = page.groupId?.takeIf(String::isNotEmpty)?.let { id ->
             SidebarPageGroup(id = id, title = page.groupTitle?.takeIf(String::isNotEmpty))
         }
         add(SidebarPageEntry(
-            navKey = canonicalSidebarPageKey(page.key),
+            navKey = navKey,
             label = page.label,
             icon = page.icon,
+            iconHue = SidebarIconColors.resolveHue(navKey, page.iconHue),
             badge = page.badge,
             dot = page.dot,
             selected = shadedPlace == page.key,
@@ -137,6 +146,7 @@ internal fun LazyListScope.sidebarPageSections(
     drawer: Boolean,
     merged: Boolean,
     moreExpanded: Boolean,
+    iconMode: SidebarIconMode? = null,
     onToggleMore: () -> Unit,
 ) {
     val arranged = arrangeSidebarSections(
@@ -168,7 +178,7 @@ internal fun LazyListScope.sidebarPageSections(
         groupPages.forEach { entry ->
             val position = GroupPosition.of(rowIndex++, totalRows)
             item(key = "sidebar-page-${section.id}-${entry.navKey}") {
-                JGroupItem(position) { SidebarPageRow(entry) }
+                JGroupItem(position) { SidebarPageRow(entry, iconMode = iconMode) }
             }
         }
         if (hasMore) {
@@ -188,7 +198,7 @@ internal fun LazyListScope.sidebarPageSections(
                     val position = GroupPosition.of(rowIndex++, totalRows)
                     item(key = "sidebar-more-page-${entry.navKey}") {
                         JGroupItem(position) {
-                            SidebarPageRow(entry, Modifier.testTag("sidebar-more-item-${entry.navKey}"))
+                            SidebarPageRow(entry, iconMode = iconMode, modifier = Modifier.testTag("sidebar-more-item-${entry.navKey}"))
                         }
                     }
                 }
@@ -198,13 +208,23 @@ internal fun LazyListScope.sidebarPageSections(
 }
 
 @Composable
-private fun SidebarPageRow(entry: SidebarPageEntry, modifier: Modifier = Modifier) {
+private fun SidebarPageRow(
+    entry: SidebarPageEntry,
+    modifier: Modifier = Modifier,
+    iconMode: SidebarIconMode? = null,
+) {
+    val store = LocalAppStyleStore.current
+    val resolvedMode = iconMode ?: if (store != null) store.sidebarIconMode.collectAsState().value else SidebarIconMode.Default
+    val iconTint = SidebarIconColors.iconTint(PersonaTheme.palette, resolvedMode, entry.iconHue, entry.selected)
     if (entry.usesNavItemStyle) {
         JRow(
             title = entry.label,
             modifier = modifier,
             onClick = entry.onClick,
-            leading = { JIcon(entry.icon, null) },
+            leading = {
+                if (iconTint != null) JIcon(entry.icon, null, tint = iconTint)
+                else JIcon(entry.icon, null)
+            },
             chevron = true,
             selected = entry.selected,
             trailing = {
@@ -217,6 +237,7 @@ private fun SidebarPageRow(entry: SidebarPageEntry, modifier: Modifier = Modifie
             title = entry.label,
             modifier = modifier,
             leadingIcon = entry.icon,
+            leadingIconTint = iconTint,
             onClick = entry.onClick,
             selected = entry.selected,
             trailing = if (entry.badge > 0) ({ JBadge(entry.badge) }) else null,
