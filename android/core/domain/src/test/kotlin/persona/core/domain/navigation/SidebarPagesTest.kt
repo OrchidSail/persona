@@ -159,4 +159,43 @@ class SidebarPagesTest {
         assertEquals("p:example/usage", canonicalSidebarPageKey("p:example/usage"))
         assertEquals("inbox", canonicalSidebarPageKey("inbox"))
     }
+
+    @Test fun invalidAssignmentFallsBackToDeclaredExtensionGroupMatchingWeb() {
+        val ownGroup = SidebarPageGroup("finance", "Finance")
+        val removedGroup = SidebarPageGroup("tools", "Tools")
+        val pages = listOf(
+            Page("inbox"),
+            Page("p:fin/budget", ownGroup),
+            Page("p:fin/ledger", ownGroup),
+            Page("p:tool/calc", removedGroup),
+            Page("settings"),
+        )
+        val prefs = SidebarPrefs(
+            assign = mapOf(
+                // Assigned to a group whose extension is no longer installed -> falls back to `finance`.
+                "p:fin/budget" to "gone-ext",
+                // Explicitly moved to default Pages ("") -> stays in "" even though it declares `finance`.
+                "p:fin/ledger" to "",
+                // Both assigned group (`gone-ext`) and declared group (`tools`, removed) invalid -> falls back to "".
+                "p:tool/calc" to "gone-ext",
+            ),
+            removed = listOf("tools"),
+        )
+        val validIds = setOf("", "finance")
+        assertEquals("finance", sidebarGroupForPage("p:fin/budget", "finance", prefs, validIds))
+        assertEquals("", sidebarGroupForPage("p:fin/ledger", "finance", prefs, validIds))
+        assertEquals("", sidebarGroupForPage("p:tool/calc", "tools", prefs, validIds))
+
+        val arranged = arrangeSidebarSections(pages, prefs, { it.key }, { it.group })
+        assertEquals(listOf("", "finance"), arranged.sections.map { it.id })
+        assertEquals(listOf("inbox", "p:fin/ledger", "p:tool/calc", "settings"), arranged.sections[0].pages.map { it.key })
+        assertEquals(listOf("p:fin/budget"), arranged.sections[1].pages.map { it.key })
+
+        // When prefs.groups omits "", Pages still leads before saved groups (Web pageGroups parity).
+        val noPagesListed = SidebarPrefs(groups = listOf(SidebarPageGroup("u:life", "Life")))
+        assertEquals(
+            listOf("", "u:life", "finance", "tools"),
+            sidebarPageGroups(pages, noPagesListed) { it.group }.map { it.id },
+        )
+    }
 }

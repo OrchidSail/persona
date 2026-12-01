@@ -123,10 +123,10 @@ fun <T> sidebarPageGroups(
         out.add(SidebarPageGroup(id, title?.takeIf { it.isNotEmpty() }))
     }
 
+    if (prefs.groups.none { it.id == "" }) addGroup("", null)
     for (g in prefs.groups) {
         addGroup(g.id, g.title ?: declared[g.id])
     }
-    addGroup("", null)
     for ((id, title) in declared) {
         addGroup(id, title)
     }
@@ -142,7 +142,7 @@ fun sidebarGroupForPage(
 ): String {
     if (key == SIDEBAR_LOCKED_PAGE) return ""
     val assigned = prefs.assign[key]
-    if (assigned != null) return if (assigned in validGroupIds) assigned else ""
+    if (assigned != null && assigned in validGroupIds) return assigned
     return if (!declaredGroupId.isNullOrEmpty() && declaredGroupId in validGroupIds) declaredGroupId else ""
 }
 
