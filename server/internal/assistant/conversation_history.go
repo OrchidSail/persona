@@ -370,7 +370,8 @@ func (s *Service) historyCall(ctx context.Context, machine, method string, raw j
 			end := hint.frozenEnd
 			frozenCopy.TailSeq = &end
 		}
-		if out, ok := s.historyPage(ctx, st, &frozenCopy, p, true, false); ok {
+		if out, coveragePartial, payloadIncomplete, ok := s.historyPage(ctx, st, &frozenCopy, p, true, false); ok {
+			recordHistoryPageMeta(ctx, coveragePartial, payloadIncomplete)
 			return out, true, nil
 		}
 	}
