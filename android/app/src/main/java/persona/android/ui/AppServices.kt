@@ -71,6 +71,8 @@ class ShellSession(
         MutableStateFlow(persona.core.domain.engines.HostAbilitiesSnapshot.EMPTY),
     /** Hub-synced sidebar page arrangement (`/api/v1/navigation`), cached per hub group. */
     val sidebarNavigation: SidebarNavigationStore? = null,
+    /** Hub-relayed canonical counts views (`counts_view`), scoped to the selected hub group. */
+    val countsViews: CountsViewStore? = null,
     /** Selected hub group assistant management API (`GET`/`PUT /api/v1/assistant`); null in demo mode. */
     val assistantManagement: AssistantManagement? = null,
 ) {
@@ -191,7 +193,7 @@ class AppServices @Inject constructor(
                     hubAddresses = { listOf(data.credentials.hubAddress) + data.credentials.candidateAddresses + socket.knownAddresses() },
                     computers = computers, listAdapter = app.agentListAdapter, knowledgeNamespace = stack.namespace,
                     savedPromptsConnection = socket, hostAbilities = shell.hostAbilities, sidebarNavigation = stack.sidebarNavigation,
-                    assistantManagement = stack.bindings.assistantManagement)
+                    countsViews = stack.countsViews, assistantManagement = stack.bindings.assistantManagement)
                 try {
                     coroutineScope {
                         launch {
