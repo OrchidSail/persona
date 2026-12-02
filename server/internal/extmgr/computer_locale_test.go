@@ -316,13 +316,13 @@ func TestComputerLocaleLCUEndToEnd(t *testing.T) {
 }
 
 func TestComputerLocaleEnumValuesStayOriginal(t *testing.T) {
-	// #20192 rejects enums containing the canonical decline value ("拒绝") fail-closed.
-	colliding := json.RawMessage(`{"mode":"form","message":"Pick one","requestedSchema":{"type":"object","properties":{"choice":{"type":"string","enum":["Deny","拒绝"]}},"required":["choice"]}}`)
-	if got := lcuconfirm.Card(colliding); len(got.Questions) != 0 {
-		t.Fatalf("expected colliding canonical decline enum to fail closed, got %+v", got.Questions)
-	}
+	// Runtime values equal to the English and Japanese decline labels (and the English fallback) stay original;
+	// the bridge's own decline is relabelled around them.
 	raw := json.RawMessage(`{"mode":"form","message":"Pick one","requestedSchema":{"type":"object","properties":{"choice":{"type":"string","enum":["Deny","Deny (cancel)","拒否"]}},"required":["choice"]}}`)
 	original := lcuconfirm.Card(raw)
+	if len(original.Questions) != 1 || len(original.Questions[0].Options) != 4 {
+		t.Fatalf("enum card: %+v", original)
+	}
 	for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
 		ix, choices := computerElicitPresentation(lang, raw, original)
 		for n, option := range original.Questions[0].Options[:3] {
@@ -335,6 +335,20 @@ func TestComputerLocaleEnumValuesStayOriginal(t *testing.T) {
 		}
 		if choices[ix.Questions[0].Options[3].Label] != "拒绝" {
 			t.Fatal("decline not restored")
+		}
+	}
+
+	// A runtime value equal to the canonical decline 拒绝 could never be submitted (the parser reads it as decline),
+	// so lcuconfirm fails closed on it (#20192): the generic card, with no runtime option to present or restore.
+	collides := json.RawMessage(`{"mode":"form","message":"Pick one","requestedSchema":{"type":"object","properties":{"choice":{"type":"string","enum":["Deny","拒绝"]}},"required":["choice"]}}`)
+	if kind := lcuconfirm.Kind(collides); kind != lcuconfirm.KindOther {
+		t.Fatalf("enum with 拒绝 classified as %q, want %q", kind, lcuconfirm.KindOther)
+	}
+	other := lcuconfirm.Card(collides)
+	for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
+		ix, choices := computerElicitPresentation(lang, collides, other)
+		if len(ix.Questions) != 0 || len(choices) != 0 {
+			t.Fatalf("enum with 拒绝 presented as a choice: %+v %v", ix.Questions, choices)
 		}
 	}
 }

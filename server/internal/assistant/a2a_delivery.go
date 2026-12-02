@@ -19,7 +19,27 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-const a2aConfirmFor = 10 * time.Minute
+const (
+	a2aConfirmFor           = 10 * time.Minute
+	a2aOfflineWaitingReason = "The receiving session is offline. A2A requests do not wake offline sessions; this request will fail if it does not come online within 10 minutes."
+)
+
+func (s *Service) a2aTargetOffline(ctx context.Context, to a2aRef, sess proto.Session) bool {
+	machine := s.logicalExecutionMachine(ctx, to.Machine, to.Session)
+	if s.computerState(machine).state == standingComputerOffline {
+		return true
+	}
+	return sess.Status == proto.StatusOffline
+}
+
+func (s *Service) a2aTargetOfflineNow(ctx context.Context, to a2aRef) bool {
+	machine := s.logicalExecutionMachine(ctx, to.Machine, to.Session)
+	if s.computerState(machine).state == standingComputerOffline {
+		return true
+	}
+	sess, ok, err := s.sessionNow(ctx, to.Machine, to.Session)
+	return err == nil && ok && sess.Status == proto.StatusOffline
+}
 
 func a2aDeliveryMethod(method string) bool {
 	return method == "session.a2a.send" || method == "session.a2a.wake"
@@ -208,6 +228,12 @@ func (s *Service) a2aProcess(ctx context.Context, st a2aStore, cfg assistantwire
 		}
 		to, from := t.target(), t.source()
 		if offline && e.Kind == "message" {
+			if e.Delivery == a2aQueued && e.DeliveryReason == "" {
+				t.Events[i].DeliveryReason = a2aOfflineWaitingReason
+				if err := s.a2aSave(ctx, st, t); err != nil {
+					return err
+				}
+			}
 			if changed, err := s.a2aExpireDelivery(ctx, st, t, i); changed || err != nil {
 				return err
 			}
@@ -265,7 +291,11 @@ func (s *Service) a2aExpireDelivery(ctx context.Context, st a2aStore, t *a2aTask
 	if e.Kind == "message" && !a2aTerminal(t.State) {
 		reason := "Persona could not confirm delivery of the request."
 		if e.Delivery == a2aQueued {
-			reason = "The request could not be delivered within ten minutes of becoming active. " + a2aWaitingReason(*e)
+			if e.DeliveryReason == a2aOfflineWaitingReason {
+				reason = "The request could not be delivered within ten minutes of becoming active. The receiving session remained offline (A2A requests do not wake offline sessions)."
+			} else {
+				reason = "The request could not be delivered within ten minutes of becoming active. " + a2aWaitingReason(*e)
+			}
 		}
 		t.fail(reason, true)
 	} else {
@@ -307,6 +337,11 @@ func (s *Service) a2aObserveAnswer(ctx context.Context, st a2aStore, t *a2aTask)
 	}
 	sess, ok, err := s.sessionNow(ctx, t.SourceMachine, t.SourceSession)
 	if err != nil || !ok || !a2aIdle(sess) {
+		return nil
+	}
+	if sp := runSpace(sess); sp != "" && s.trackPolicy(ctx, sp).ConfirmOutbound {
+		// A space whose hand-offs are confirmed answers with a2a_send and its task_id (a2aConfirm), never by this
+		// unconfirmed pick-up of its reply.
 		return nil
 	}
 	question := t.Events[idx]
@@ -354,9 +389,23 @@ func (s *Service) a2aDeliver(ctx context.Context, st a2aStore, t *a2aTask, i int
 	if err != nil || !ok {
 		return s.a2aExpireDelivery(ctx, st, t, i)
 	}
+	sess = s.a2aDecorated(sess) // the node's row: the hub's Assistant flag, which a2aTaskSendable and a2aResumeAllowed read
 	allowSubagent := t.Launch != nil && t.target() == to
-	resume := e.Kind != "message" && a2aResumeAllowed(sess, allowSubagent)
+	resume := e.Kind != "message" && a2aResumeAllowed(sess, allowSubagent, a2aOwnSource(t, to))
 	if !resume && (!a2aTaskSendable(sess, t, to) || !a2aIdle(sess)) {
+		if e.Kind == "message" {
+			if sess.Status == proto.StatusOffline && e.DeliveryReason == "" {
+				e.DeliveryReason = a2aOfflineWaitingReason
+				if err := s.a2aSave(ctx, st, t); err != nil {
+					return false, err
+				}
+			} else if sess.Status != proto.StatusOffline && e.DeliveryReason == a2aOfflineWaitingReason {
+				e.DeliveryReason = ""
+				if err := s.a2aSave(ctx, st, t); err != nil {
+					return false, err
+				}
+			}
+		}
 		return s.a2aExpireDelivery(ctx, st, t, i)
 	}
 	if device, remote := strings.CutPrefix(t.Owner, "device:"); remote && e.Kind == "message" {
@@ -398,10 +447,15 @@ func (s *Service) a2aDeliver(ctx context.Context, st a2aStore, t *a2aTask, i int
 	return true, s.a2aSendNode(ctx, st, t.ID, e.Seq, to, "session.a2a.send", params)
 }
 
-func a2aResumeAllowed(sess proto.Session, allowSubagent bool) bool {
+// a2aResumeAllowed: a reply or status may wake stopped session sess. ownSource: sess started the task itself, so a
+// conversation in a space may be woken for it (a2aSpaceSourceVisible).
+func a2aResumeAllowed(sess proto.Session, allowSubagent, ownSource bool) bool {
 	visible := a2aDiscoverable(sess)
 	if allowSubagent {
 		visible = a2aEndpointVisible(sess)
+	}
+	if ownSource && a2aSpaceSourceVisible(sess) {
+		visible = true
 	}
 	if sess.Status != proto.StatusOffline || !visible || sess.Capabilities == nil {
 		return false

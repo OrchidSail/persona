@@ -182,7 +182,7 @@ export const encodeState = (v: unknown) => JSON.stringify(v);
 export const image = (mime: string, bytes: Uint8Array, maxAge = 60): wire.UIImage => ({
   mime: mime || imageType(bytes),
   data: imageBase64(bytes),
-  max_age: Math.min(Math.max(maxAge, 0), 86400),
+  max_age: Number.isFinite(maxAge) ? Math.min(Math.max(Math.trunc(maxAge), 0), 86400) : 0,
 });
 
 function imageBase64(bytes: Uint8Array): string {
@@ -297,9 +297,20 @@ export class Hub {
   call<T = unknown>(method: string, params: unknown = {}): Promise<T> {
     if (this.closed) return Promise.reject(new ExtError("the hub has gone"));
     const id = `p${++this.next}`;
+    let line: string;
+    try {
+      line = JSON.stringify({ id, method, params });
+    } catch (err) {
+      return Promise.reject(err);
+    }
     return new Promise<T>((resolve, reject) => {
       this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject });
-      this.write(JSON.stringify({ id, method, params }));
+      try {
+        this.write(line);
+      } catch (err) {
+        this.pending.delete(id);
+        reject(err);
+      }
     });
   }
 
@@ -423,15 +434,15 @@ export function connect(prog: Program, write: Write) {
       }
       if (!initialized) {
         const init: Init = { ...params, info: params.extension ?? params.plugin ?? { id: "", version: "" } };
-        initializing ??= Promise.resolve(initializeProgram(prog, init, hub, rawFrame)).then((c) => {
+        const attempt = initializing ??= Promise.resolve(initializeProgram(prog, init, hub, rawFrame)).then((c) => {
           // An empty map says nothing, as in the Go SDK: the answer leaves contributes out (all of it).
           contributes = c && Object.keys(c).length > 0 ? c : undefined;
           initialized = true;
         });
         try {
-          await initializing;
+          await attempt;
         } catch (e) {
-          initializing = undefined;
+          if (initializing === attempt) initializing = undefined;
           throw e;
         }
       }
@@ -448,7 +459,10 @@ export function connect(prog: Program, write: Write) {
     if (!initialized) throw new ExtError("not initialized", "not_initialized");
     if (method === "ping") return {};
     if (method === "ui.page.supported") return { contributions: ownEntries(prog.ui).filter(([, page]) => isComponentPage(page)).map(([id]) => id) };
-    if (method.startsWith("ui.page.")) return pageBridge.call(method.slice(8), params ?? {}, signal);
+    if (method.startsWith("ui.page.")) {
+      if (signal?.aborted) throw new Error("page operation canceled");
+      return pageBridge.call(method.slice(8), params ?? {}, signal);
+    }
     const dot = method.indexOf(".");
     if (dot < 0) throw unknownMethod(method);
     const ns = method.slice(0, dot);
@@ -472,8 +486,9 @@ export function connect(prog: Program, write: Write) {
     if (ns === "routine_facts" && prog.routineFacts) {
       if (rest !== "collect") throw unknownMethod(method);
       const id = params?.contribution;
-      if (typeof id !== "string" || !Object.hasOwn(prog.routineFacts, id)) throw noContribution(id);
-      return prog.routineFacts[id](params);
+      const collect = own(prog.routineFacts, id);
+      if (!collect) throw noContribution(String(id ?? ""));
+      return collect(params);
     }
     throw unknownMethod(method);
   }
@@ -584,7 +599,8 @@ export function connect(prog: Program, write: Write) {
           (err) => write(answer(id, { error: wireError(err) })),
         );
       inflight.add(done);
-      done.finally(() => { inflight.delete(done); if (id && pageCalls.get(id) === controller) pageCalls.delete(id); });
+      const cleanup = () => { inflight.delete(done); if (id && pageCalls.get(id) === controller) pageCalls.delete(id); };
+      done.then(cleanup, cleanup);
     } else if (f.event === "rpc.cancel") {
       const id = (f.params as { id?: unknown } | undefined)?.id;
       if (typeof id === "string") pageCalls.get(id)?.abort();
@@ -597,19 +613,25 @@ export function connect(prog: Program, write: Write) {
     }
   }
 
+  const abortPageCalls = () => {
+    for (const controller of pageCalls.values()) controller.abort();
+    pageCalls.clear();
+  };
+
   return {
     hub,
     line,
     /** Waits for the answers to the requests already read, without closing the hub or stopping input. */
     drain: () => Promise.all([...inflight]),
     /** Closes outbound hub calls/events and UI work; accepted service requests can still answer. */
-    close: () => { pageBridge.close(); hub.close(); },
+    close: () => { abortPageCalls(); pageBridge.close(); hub.close(); },
     /** After the final input frame, stops input and UI work, closes outbound calls, then drains accepted answers.
      * Repeated calls return the same promise. Keep the writer open until it settles, then flush/close it yourself.
      * Arbitrary service handlers and event work still require an external deadline. */
     shutdown: () => {
       if (!shuttingDown) {
         accepting = false;
+        abortPageCalls();
         pageBridge.close();
         hub.close();
         shuttingDown = Promise.all([...inflight]);

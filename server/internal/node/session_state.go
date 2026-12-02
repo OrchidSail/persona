@@ -81,6 +81,8 @@ type sessionState struct {
 
 	// OrcaTerminal records the original terminal receipt for a Persona-opened Agent tab.
 	OrcaTerminal *orcaTerminalOwner `json:"orca_terminal,omitempty"`
+	// OrcaBackendWorkspace is restored from the node's durable backend session index.
+	OrcaBackendWorkspace bool `json:"-"`
 	// RanAt: when a node last saw the Agent run (unix seconds, written at most every ranAtEvery). A session whose agent
 	// ran until shortly before this node started and is gone now was stopped by the restart (interrupted.go, #11441).
 	RanAt int64 `json:"ran_at,omitempty"`
@@ -233,11 +235,15 @@ func (s *stateFile) merge(m map[string]sessionState) {
 			s.Sessions[id] = v
 		} else {
 			cur.keepLaunchMetadata(v)
+			cur.SegmentOperation = cmp.Or(cur.SegmentOperation, v.SegmentOperation)
 			if len(v.SegmentInputs) > 0 {
 				cur.SegmentInputs = mergeSegmentInputs(v.SegmentInputs, cur.SegmentInputs)
 			}
 			if cur.LaunchTranscript == "" {
 				cur.LaunchTranscript = v.LaunchTranscript
+			}
+			if v.RuntimeAssistant && cur.Pane == "" {
+				cur.RuntimeAssistant = true
 			}
 			s.Sessions[id] = cur
 		}
@@ -675,6 +681,9 @@ func (s *stateFile) put(id string, v sessionState) bool {
 		if v.OrcaTerminal == nil && v.Pane == old.Pane {
 			v.OrcaTerminal = old.OrcaTerminal
 		}
+		if v.Pane == old.Pane {
+			v.OrcaBackendWorkspace = v.OrcaBackendWorkspace || old.OrcaBackendWorkspace
+		}
 		if old.CreationID != "" {
 			v.CreationID, v.Incarnation = old.CreationID, old.Incarnation
 		}
@@ -690,6 +699,9 @@ func (s *stateFile) put(id string, v sessionState) bool {
 		}
 		if old.RemoteAgent {
 			v.RemoteAgent = true // latch-only security posture: never cleared by later writes
+		}
+		if old.RuntimeAssistant && v.Pane == "" {
+			v.RuntimeAssistant = true // latch-only runtime assistant identity unless replaced by a terminal pane
 		}
 		if len(old.Guest) > 0 {
 			v.Guest = slices.Clone(old.Guest) // latch-only security posture: never cleared by later writes

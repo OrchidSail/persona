@@ -59,6 +59,10 @@ interface AssistantState extends AgentAutoNamingState {
   cache_keepalive?: boolean;
   cache_keepalive_minutes?: number;
   cache_keepalive_max?: number;
+  idle_auto_rotate?: boolean;
+  idle_auto_rotate_minutes?: number;
+  idle_auto_rotate_turns?: number;
+  idle_auto_rotate_days?: number;
   work_guide?: boolean;
   /** Only once saved here (or in the app); `notes_effective` is what Persona is told (hub.json's otherwise). */
   notes?: string;
@@ -98,6 +102,9 @@ interface AssistantState extends AgentAutoNamingState {
    *  unset from a hub before it. */
   task_lessons?: boolean;
   close_ended_terminals?: boolean;
+  /** "Agents' cards come straight to me" (#20354, docs/assistant/unified-entry.md "Agents' cards to the owner"): off by
+   *  default; unset from a hub before it. */
+  agent_cards_to_owner?: boolean;
   /** "Tell supervisors about new messages" (#4293, docs/assistant/unified-entry.md "Supervision (#3124)"): off
    *  by default; unset from a hub before it. */
   inbox_signals?: boolean;
@@ -170,6 +177,12 @@ const ADVANCED_AUTOMATION_ANCHORS = new Set([
   "delivery-gate", "orchestration-policy", "claude-interactive", "cache-keepalive", "work-guide",
 ]);
 const CACHE_KEEPALIVE_DEFAULTS = { cache_keepalive: true, cache_keepalive_minutes: 55, cache_keepalive_max: 24 } as const;
+const ROTATION_LIMITS = [
+  { field: "idle_auto_rotate_minutes", max: 10080 },
+  { field: "idle_auto_rotate_turns", max: 10000 },
+  { field: "idle_auto_rotate_days", max: 365 },
+] as const;
+type RotationField = "idle_auto_rotate" | (typeof ROTATION_LIMITS)[number]["field"];
 
 /** The automatic supervision mode a hub answered: its mode, else its older switch read as all / off, else none. */
 function supervisionModeOf(info: Pick<AssistantState, "auto_supervision_mode" | "auto_supervision_messages"> | null | undefined): string | undefined {
@@ -594,18 +607,35 @@ function AssistantSettingsForManager({ manager, owner, bare, revealAnchor }: { m
     }
   };
 
+  const [rotationBusy, setRotationBusy] = useState(false);
+  const setRotation = async (field: RotationField, value: boolean | number) => {
+    const before = info?.[field];
+    if (rotationBusy || info?.manager !== manager || before === undefined || before === value) return;
+    setRotationBusy(true);
+    setInfo((i) => (i ? { ...i, [field]: value } : i));
+    try {
+      const saved = await scopedApi<AssistantState>("/assistant", { method: "PUT", json: { [field]: value } });
+      if (saved.manager !== manager || saved[field] !== value) throw new Error(t("settings-assistantsettings.idle_auto_rotate_unconfirmed"));
+    } catch (e) {
+      setInfo((i) => (i ? { ...i, [field]: before } : i));
+      toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
+    } finally {
+      setRotationBusy(false);
+    }
+  };
+
   const [agentsBusy, setAgentsBusy] = useState(false);
   // One field of the Agents group (#3617, #3618, #4293, #5082, #12492): shown as chosen at once, taken back with the reason when the hub refuses.
-  const setAgents = async (patch: { agent_tasks: boolean } | { close_ended_terminals: boolean } | { inbox_signals: boolean } | { inbox_todo_forward: boolean } | { main_supervises_own_tasks: boolean } | { archive_closed_days: number } | { idle_close_hours: number }) => {
+  const setAgents = async (patch: { agent_tasks: boolean } | { close_ended_terminals: boolean } | { agent_cards_to_owner: boolean } | { inbox_signals: boolean } | { inbox_todo_forward: boolean } | { main_supervises_own_tasks: boolean } | { archive_closed_days: number } | { idle_close_hours: number }) => {
     const before = info;
     setAgentsBusy(true);
     setInfo((i) => (i ? { ...i, ...patch } : i));
     try {
       const r = await scopedApi<AssistantState>("/assistant", { method: "PUT", json: patch });
       // what the hub saved, when it says
-      setInfo((i) => (i ? { ...i, agent_tasks: r.agent_tasks ?? i.agent_tasks, close_ended_terminals: r.close_ended_terminals ?? i.close_ended_terminals, inbox_signals: r.inbox_signals ?? i.inbox_signals, inbox_todo_forward: r.inbox_todo_forward ?? i.inbox_todo_forward, main_supervises_own_tasks: r.main_supervises_own_tasks ?? i.main_supervises_own_tasks, archive_closed_days: r.archive_closed_days ?? i.archive_closed_days, idle_close_hours: r.idle_close_hours ?? i.idle_close_hours } : i));
+      setInfo((i) => (i ? { ...i, agent_tasks: r.agent_tasks ?? i.agent_tasks, close_ended_terminals: r.close_ended_terminals ?? i.close_ended_terminals, agent_cards_to_owner: r.agent_cards_to_owner ?? i.agent_cards_to_owner, inbox_signals: r.inbox_signals ?? i.inbox_signals, inbox_todo_forward: r.inbox_todo_forward ?? i.inbox_todo_forward, main_supervises_own_tasks: r.main_supervises_own_tasks ?? i.main_supervises_own_tasks, archive_closed_days: r.archive_closed_days ?? i.archive_closed_days, idle_close_hours: r.idle_close_hours ?? i.idle_close_hours } : i));
     } catch (e) {
-      setInfo((i) => (i && before ? { ...i, agent_tasks: before.agent_tasks, close_ended_terminals: before.close_ended_terminals, inbox_signals: before.inbox_signals, inbox_todo_forward: before.inbox_todo_forward, main_supervises_own_tasks: before.main_supervises_own_tasks, archive_closed_days: before.archive_closed_days, idle_close_hours: before.idle_close_hours } : i));
+      setInfo((i) => (i && before ? { ...i, agent_tasks: before.agent_tasks, close_ended_terminals: before.close_ended_terminals, agent_cards_to_owner: before.agent_cards_to_owner, inbox_signals: before.inbox_signals, inbox_todo_forward: before.inbox_todo_forward, main_supervises_own_tasks: before.main_supervises_own_tasks, archive_closed_days: before.archive_closed_days, idle_close_hours: before.idle_close_hours } : i));
       toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
     } finally {
       setAgentsBusy(false);
@@ -723,6 +753,26 @@ function AssistantSettingsForManager({ manager, owner, bare, revealAnchor }: { m
         </Row>
       </Group>
 
+      {typeof info?.idle_auto_rotate === "boolean" && (
+        <Group anchor="main-auto-rotate" footer={t("settings-assistantsettings.idle_auto_rotate_clear")}>
+          <Row label={t("settings-assistantsettings.idle_auto_rotate")} hint={t("settings-assistantsettings.idle_auto_rotate_hint")} wrapHint>
+            <Switch on={info.idle_auto_rotate} onChange={(on) => void setRotation("idle_auto_rotate", on)}
+              disabled={rotationBusy || info.manager !== manager} label={t("settings-assistantsettings.idle_auto_rotate")} />
+          </Row>
+          {info.idle_auto_rotate && ROTATION_LIMITS.map(({ field, max }) => {
+            const value = info[field];
+            if (typeof value !== "number") return null;
+            const label = t(`settings-assistantsettings.${field}`);
+            return (
+              <Row key={field} label={label} hint={t(`settings-assistantsettings.${field}_hint`)} wrapHint>
+                <IntegerSettingField value={value} min={1} max={max} label={label} largeTarget disabled={rotationBusy || info.manager !== manager}
+                  onCommit={(limit) => void setRotation(field, limit)} />
+              </Row>
+            );
+          })}
+        </Group>
+      )}
+
       {typeof info?.fold_routine_relay_replies === "boolean" && (
         <Group footer={t("settings-assistantsettings.relay_replies_footer")} anchor="relay-replies">
           <Row label={t("settings-assistantsettings.relay_replies")}>
@@ -787,7 +837,7 @@ function AssistantSettingsForManager({ manager, owner, bare, revealAnchor }: { m
       )}
 
       {/* Everyday Agent follow-up and retention. Internal supervision and orchestration controls live below in Advanced automation. */}
-      {(supportsAgentAutoNaming(info) || typeof info?.agent_tasks === "boolean" || typeof info?.close_ended_terminals === "boolean" || typeof info?.inbox_signals === "boolean" || typeof info?.inbox_todo_forward === "boolean" || typeof info?.idle_close_hours === "number" || typeof info?.archive_closed_days === "number") && info && (
+      {(supportsAgentAutoNaming(info) || typeof info?.agent_tasks === "boolean" || typeof info?.close_ended_terminals === "boolean" || typeof info?.agent_cards_to_owner === "boolean" || typeof info?.inbox_signals === "boolean" || typeof info?.inbox_todo_forward === "boolean" || typeof info?.idle_close_hours === "number" || typeof info?.archive_closed_days === "number") && info && (
         <Group anchor="agents" title={t("settings-assistantsettings.agents_title")}>
           {supportsAgentAutoNaming(info) && <AgentAutoNaming info={info} manager={manager} owner={owner}
             onSaved={(patch) => setInfo((current) => current ? { ...current, ...patch } : current)} />}
@@ -800,6 +850,12 @@ function AssistantSettingsForManager({ manager, owner, bare, revealAnchor }: { m
           {typeof info.close_ended_terminals === "boolean" && (
             <Row label={t("settings-assistantsettings.close_ended_terminals")} hint={t("settings-assistantsettings.close_ended_terminals_hint")} wrapHint>
               <Switch on={info.close_ended_terminals} onChange={(on) => void setAgents({ close_ended_terminals: on })} disabled={agentsBusy} label={t("settings-assistantsettings.close_ended_terminals")} />
+            </Row>
+          )}
+          {/* Agents' cards straight to the owner instead of a supervisor first (#20354): off by default, only from a hub that has it */}
+          {typeof info.agent_cards_to_owner === "boolean" && (
+            <Row anchor="agent-cards-to-owner" label={t("settings-assistantsettings.agent_cards_to_owner")} hint={t("settings-assistantsettings.agent_cards_to_owner_hint")} wrapHint>
+              <Switch on={info.agent_cards_to_owner} onChange={(on) => void setAgents({ agent_cards_to_owner: on })} disabled={agentsBusy} label={t("settings-assistantsettings.agent_cards_to_owner")} />
             </Row>
           )}
           {typeof info.inbox_signals === "boolean" && (
@@ -836,13 +892,13 @@ function AssistantSettingsForManager({ manager, owner, bare, revealAnchor }: { m
           )}
           {typeof info.idle_close_hours === "number" && (
             <Row label={t("settings-assistantsettings.idle_close")} hint={t("settings-assistantsettings.idle_close_hint")} wrapHint>
-              <DaysField value={info.idle_close_hours} max={MAX_IDLE_HOURS} disabled={agentsBusy} label={t("settings-assistantsettings.idle_close")} onCommit={(hours) => void setAgents({ idle_close_hours: hours })} />
+              <IntegerSettingField value={info.idle_close_hours} max={MAX_IDLE_HOURS} disabled={agentsBusy} label={t("settings-assistantsettings.idle_close")} onCommit={(hours) => void setAgents({ idle_close_hours: hours })} />
               <span className="whitespace-nowrap">{t("settings-assistantsettings.idle_close_unit")}</span>
             </Row>
           )}
           {typeof info.archive_closed_days === "number" && (
             <Row label={t("settings-assistantsettings.archive_closed")} hint={t("settings-assistantsettings.archive_closed_hint")} wrapHint>
-              <DaysField value={info.archive_closed_days} disabled={agentsBusy} label={t("settings-assistantsettings.archive_closed")} onCommit={(days) => void setAgents({ archive_closed_days: days })} />
+              <IntegerSettingField value={info.archive_closed_days} disabled={agentsBusy} label={t("settings-assistantsettings.archive_closed")} onCommit={(days) => void setAgents({ archive_closed_days: days })} />
               <span className="whitespace-nowrap">{t("settings-assistantsettings.archive_closed_unit")}</span>
             </Row>
           )}
@@ -1194,7 +1250,7 @@ function OwnerApprovalPhrasesField({ value, disabled, onSave }: { value: string[
   </div>;
 }
 
-function DaysField({ value, max = MAX_ARCHIVE_DAYS, disabled, label, onCommit }: { value: number; max?: number; disabled?: boolean; label: string; onCommit: (days: number) => void }) {
+function IntegerSettingField({ value, min = 0, max = MAX_ARCHIVE_DAYS, disabled, label, largeTarget, onCommit }: { value: number; min?: number; max?: number; disabled?: boolean; label: string; largeTarget?: boolean; onCommit: (value: number) => void }) {
   const [draft, setDraft] = useState(String(value));
   const [was, setWas] = useState(value);
   if (was !== value) {
@@ -1203,15 +1259,16 @@ function DaysField({ value, max = MAX_ARCHIVE_DAYS, disabled, label, onCommit }:
     setDraft(String(value));
   }
   const commit = () => {
-    const days = Number(draft);
-    if (draft.trim() === "" || !Number.isInteger(days) || days < 0 || days > max) return setDraft(String(value));
-    if (days !== value) onCommit(days);
+    const next = Number(draft);
+    setDraft(String(value));
+    if (draft.trim() === "" || !Number.isInteger(next) || next < min || next > max) return;
+    if (next !== value) onCommit(next);
   };
   return (
     <input
       type="number"
       inputMode="numeric"
-      min={0}
+      min={min}
       max={max}
       step={1}
       aria-label={label}
@@ -1222,7 +1279,7 @@ function DaysField({ value, max = MAX_ARCHIVE_DAYS, disabled, label, onCommit }:
       onKeyDown={(e) => {
         if (e.key === "Enter") e.currentTarget.blur();
       }}
-      className={`${settingsInputClass} max-w-20 shrink-0 text-right tabular-nums`}
+      className={cx(settingsInputClass, "max-w-20 shrink-0 text-right tabular-nums", largeTarget && "min-h-11")}
     />
   );
 }
