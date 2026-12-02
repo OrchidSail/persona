@@ -457,6 +457,7 @@ type Service struct {
 	pages                     pagesRuntime                // pages_actions.go, pages_events.go: the pages' events, taps and turns (Dashboards)
 	viewMemo                  viewMemo                    // views.go: encoded cards for the feed snapshot, checked against the database
 	inlineFull                inlineFullBook              // views_inline.go: truncated replies whose full text was already scanned
+	inlineReconcile           inlineReconcileState        // views_inline.go: coalesced working-session inline-view reconciles and bounded retries
 
 	devs                 Devices // the computers (devices.go); nil: no fleet
 	mcpWaitMu            sync.Mutex
