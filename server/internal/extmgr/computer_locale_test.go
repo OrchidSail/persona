@@ -316,11 +316,16 @@ func TestComputerLocaleLCUEndToEnd(t *testing.T) {
 }
 
 func TestComputerLocaleEnumValuesStayOriginal(t *testing.T) {
-	raw := json.RawMessage(`{"mode":"form","message":"Pick one","requestedSchema":{"type":"object","properties":{"choice":{"type":"string","enum":["Deny","Deny (cancel)","拒绝","拒否"]}},"required":["choice"]}}`)
+	// #20192 rejects enums containing the canonical decline value ("拒绝") fail-closed.
+	colliding := json.RawMessage(`{"mode":"form","message":"Pick one","requestedSchema":{"type":"object","properties":{"choice":{"type":"string","enum":["Deny","拒绝"]}},"required":["choice"]}}`)
+	if got := lcuconfirm.Card(colliding); len(got.Questions) != 0 {
+		t.Fatalf("expected colliding canonical decline enum to fail closed, got %+v", got.Questions)
+	}
+	raw := json.RawMessage(`{"mode":"form","message":"Pick one","requestedSchema":{"type":"object","properties":{"choice":{"type":"string","enum":["Deny","Deny (cancel)","拒否"]}},"required":["choice"]}}`)
 	original := lcuconfirm.Card(raw)
 	for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
 		ix, choices := computerElicitPresentation(lang, raw, original)
-		for n, option := range original.Questions[0].Options[:4] {
+		for n, option := range original.Questions[0].Options[:3] {
 			if ix.Questions[0].Options[n].Label != option.Label {
 				t.Fatal("runtime enum translated")
 			}
@@ -328,7 +333,7 @@ func TestComputerLocaleEnumValuesStayOriginal(t *testing.T) {
 				t.Fatal("runtime enum reinterpreted as decline")
 			}
 		}
-		if choices[ix.Questions[0].Options[4].Label] != "拒绝" {
+		if choices[ix.Questions[0].Options[3].Label] != "拒绝" {
 			t.Fatal("decline not restored")
 		}
 	}
