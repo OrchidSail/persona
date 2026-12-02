@@ -1161,6 +1161,7 @@ func (s *Service) sendRelay(ctx context.Context, machine, to string, msg relayMs
 		if !pending || s.canonical(cfg.MachineID) != s.canonical(machine) || s.directoryHiddenSession(ix.MachineID, ix.SessionID) {
 			return superviseRoundReply{}, false, errStandalonePermissionStale
 		}
+		ctx = context.WithValue(ctx, routedWakeKey{}, routedWake{To: to, Card: msg.Card, At: msg.At, Routed: msg.CardRouted})
 	}
 	s.availInput(machine, to, relayKind(msg), time.Now())
 	var res superviseRoundReply
@@ -1581,7 +1582,7 @@ func (s *Service) drainRelays(machine string, list []proto.Session) {
 			refused, stays := false, false
 			var then func(context.Context)
 			if confirmExhausted {
-				s.logf("relay to %s: supervision send unconfirmed after %d confirmation cycle(s); retiring stuck queue head and alerting owner", short(id), msg.ConfirmFails)
+				s.logf("relay to %s: supervision send unconfirmed after %d confirmation cycle(s); retiring stuck queue head", short(id), msg.ConfirmFails)
 				then = func(ctx context.Context) {
 					s.markRelayTaskResultOutcome(ctx, msg, taskResultUnconfirmed)
 					s.reportSupervisionUnconfirmed(ctx, machine, id)

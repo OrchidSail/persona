@@ -99,7 +99,25 @@ func readModuleSwitchFor(ctx context.Context, st Store, mods []modapi.Module, lo
 		}
 		return ModuleSwitch{}.Off(mods)
 	}
-	return keepSavedPoolsOn(ctx, st, sw, logf).Off(mods)
+	off := keepSavedPoolsOn(ctx, st, sw, logf).Off(mods)
+	var experiment []string
+	for _, id := range modapi.TasksExperimentModules() {
+		if !slices.Contains(off, id) {
+			experiment = append(experiment, id)
+		}
+	}
+	if len(experiment) == 0 {
+		return off
+	}
+	var settings Settings
+	_, err := st.Setting(ctx, settingsKey, &settings)
+	if err != nil && logf != nil {
+		logf("modules: reading the Tasks Kernel setting: %v", err)
+	}
+	if err != nil || !settings.tasksKernelOn() {
+		off = append(off, experiment...)
+	}
+	return off
 }
 
 // keepSavedPoolsOn turns the execution-pools module on, once and for good, on a hub that saved pools before the module
@@ -283,7 +301,7 @@ func (s *Service) loadModules(mods []modapi.Module, off []string) {
 // reservedCoreToolNames are names a module may not take, whether a conditional core tool is enabled now or later.
 func reservedCoreToolNames() map[string]bool {
 	out := map[string]bool{}
-	for _, name := range agentKnowledgeToolNames {
+	for _, name := range slices.Concat(agentKnowledgeToolNames, taskKernelToolNames) {
 		out[name] = true
 	}
 	for _, name := range append(slices.Clone(toolNames), ownerActionPrepareTool, "todo_split", "todo_merge", "todo_external_run", "health_intake", "health_strength", "urgent_call", knowledgeSearchTool, knowledgeReadTool, spaceStateTool, externalSourcesReadTool, externalSourcesWriteTool,
@@ -378,15 +396,19 @@ func (s *Service) runModuleTool(ctx context.Context, machine, self, name string,
 	return res.Text, err, true
 }
 
-// runModuleJobs starts every loaded module's loop under the Service Run context. Cancellation is normal shutdown.
+// runModuleJobs starts the loaded modules' loops. The shared reminder loop starts after recovery, as it does
+// when no module provides the job.
 func (s *Service) runModuleJobs(ctx context.Context) {
 	for _, job := range s.modules.BackgroundJobs() {
-		job := job
-		go func() {
-			if err := job.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
-				s.logf("module background job %s: %v", job.Name, err)
-			}
-		}()
+		if job.Name != modapi.TodoRemindersJob {
+			go s.runModuleJob(ctx, job)
+		}
+	}
+}
+
+func (s *Service) runModuleJob(ctx context.Context, job modapi.BackgroundJob) {
+	if err := job.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
+		s.logf("module background job %s: %v", job.Name, err)
 	}
 }
 

@@ -80,7 +80,7 @@ import java.io.File
  * Persona's conversation with a queue (#4339 C6, iOS QueueStrip in a Persona chat), on the real page: the user's two
  * messages, then one relayed from another conversation (`queued_relayed`), under the In progress entry and right above
  * the composer, folded, opened and with Send Now at one press on Glass; Brief and Board draw it as
- * their Agent chat's strip (always open, no Send now). Then the same page with nothing queued, which every style draws
+ * their Agent chat's strip (always open, with Send Now on the title line, #20048). Then the same page with nothing queued, which every style draws
  * as before. Every style, light and dark (`build/assistant-queue-shots/`, or `-Dpersona.shots=<dir>`).
  */
 @RunWith(AndroidJUnit4::class)
@@ -223,7 +223,7 @@ class AssistantQueueShotsTest {
                 rule.onAllNodesWithContentDescription("queued · Persona", substring = true)[0].performClick(); settle()
             }
             shot("queue-open-$suffix")
-            // Every style sends at one press and draws no dialog.
+            // Every style sends at one press and draws no dialog (#20048).
             rule.onAllNodesWithText("Send now").assertCountEquals(1)
             rule.onAllNodesWithText("Send now")[0].performClick(); settle()
             rule.onAllNodes(isDialog()).assertCountEquals(0)
@@ -272,8 +272,8 @@ class AssistantQueueShotsTest {
                 rule.onAllNodesWithContentDescription("queued · Persona", substring = true)[0].performClick(); settle()
             }
             shot("queue-photos-${s.name.lowercase()}-${if (d) "dark" else "light"}")
-            rule.onAllNodesWithText("2 images").assertCountEquals(1)
-            rule.onAllNodesWithText("1 image").assertCountEquals(1)
+            rule.onAllNodesWithText("2 images").assertCountEquals(if (s == AppStyle.Glass) 1 else 0)
+            rule.onAllNodesWithText("1 image").assertCountEquals(if (s == AppStyle.Glass) 1 else 0)
             rule.onAllNodesWithContentDescription("queued · Persona", substring = true).fetchSemanticsNodes().firstOrNull()?.let {
                 rule.onAllNodesWithContentDescription("queued · Persona", substring = true)[0].performClick(); settle()
             }

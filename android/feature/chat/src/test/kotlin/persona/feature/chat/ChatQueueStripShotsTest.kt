@@ -37,8 +37,8 @@ import java.io.File
 
 /**
  * The queue strip above the composer (#4339 C6, iOS QueueStrip), light and dark: on Glass folded to its line with Send
- * Now, opened (three rows, then it scrolls) and Send Now at one press; Brief and Board always open, as before. PNGs in
- * `build/queue-shots/` (or `-Dpersona.shots=<dir>`).
+ * Now, opened (three rows, then it scrolls) and Send Now at one press; Brief and Board always open, with Send Now on
+ * the title line (#20048). PNGs in `build/queue-shots/` (or `-Dpersona.shots=<dir>`).
  */
 @RunWith(AndroidJUnit4::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -92,7 +92,7 @@ class ChatQueueStripShotsTest {
                 rule.waitForIdle()
             }
             save("open", s, d)
-            // Every style sends at one press and draws no dialog.
+            // Every style sends at one press and draws no dialog (#20048).
             rule.onAllNodesWithText("Send now").assertCountEquals(1)
             rule.onAllNodesWithText("Send now")[0].performClick()
             rule.waitForIdle()
