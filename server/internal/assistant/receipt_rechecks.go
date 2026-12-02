@@ -96,6 +96,7 @@ func (s *Service) stopReceiptRechecks() {
 	}
 	s.tasks.mu.Unlock()
 	s.tasks.recheckWG.Wait()
+	s.stopTaskSettleTimers()
 }
 
 func (s *Service) runReceiptRecheck(ctx context.Context, w delayedWait, persisted bool) {

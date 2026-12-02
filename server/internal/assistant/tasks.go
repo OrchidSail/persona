@@ -392,10 +392,23 @@ const routedFromAssistant = "assistant"
 
 const trustSetting = "tasks.trust"
 
+// fastDoneSettleDelay caps the task turn settlement wait after a supervised task Agent explicitly
+// reports kind="done" and ends its turn cleanly. Keeping a brief debounce lets native transcript
+// flushes or immediate turn bounces land before settleTurn reads the transcript, while avoiding
+// the full 60s DoneDelayMS hold for completed tasks.
+const fastDoneSettleDelay = 2 * time.Second
+
 // settleDelay is how long a task's agents stay still before it counts as done: as long as the hub waits before its
 // own finished push.
 func (s *Service) settleDelay(ctx context.Context) time.Duration {
 	return time.Duration(s.hello(ctx).DoneDelayMS) * time.Millisecond
+}
+
+type taskSettleTimer struct {
+	timer   *time.Timer
+	endedAt time.Time
+	fireAt  time.Time
+	seq     uint64
 }
 
 type tasksState struct {
@@ -425,6 +438,13 @@ type tasksState struct {
 	recheckStopped bool
 	recheckTimers  map[*time.Timer]struct{}
 	recheckWG      sync.WaitGroup
+	// settleTimers tracks each session's pending task-turn settlement timer (scheduleTaskTurnSettle)
+	// so an explicit report_to_supervisor(done) within DoneDelayMS can shorten it without duplicate runs,
+	// a resumed turn can cancel it, and test teardown can stop and drain it cleanly.
+	settleStopped bool
+	settleSeq     uint64
+	settleTimers  map[SessionRef]*taskSettleTimer
+	settleWG      sync.WaitGroup
 	reachAttempts  int
 	reachBackoff   time.Duration
 	reachMax       time.Duration
