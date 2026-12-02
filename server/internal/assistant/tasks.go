@@ -437,17 +437,21 @@ type tasksState struct {
 	limitLooks     map[SessionRef]time.Time
 	recheckStopped bool
 	recheckTimers  map[*time.Timer]struct{}
+	recheckCtx     context.Context
+	recheckCancel  context.CancelFunc
 	recheckWG      sync.WaitGroup
 	// settleTimers tracks each session's pending task-turn settlement timer (scheduleTaskTurnSettle)
 	// so an explicit report_to_supervisor(done) within DoneDelayMS can shorten it without duplicate runs,
-	// a resumed turn can cancel it, and test teardown can stop and drain it cleanly.
+	// a resumed turn can cancel it, and test teardown can stop, cancel, and drain it cleanly.
 	settleStopped bool
 	settleSeq     uint64
 	settleTimers  map[SessionRef]*taskSettleTimer
+	settleCtx     context.Context
+	settleCancel  context.CancelFunc
 	settleWG      sync.WaitGroup
-	reachAttempts  int
-	reachBackoff   time.Duration
-	reachMax       time.Duration
+	reachAttempts int
+	reachBackoff  time.Duration
+	reachMax      time.Duration
 	// sendsOut: by agent (machine, session), the sends of more for its accepted task from a conversation that may ask
 	// for it (noteAgentSend: agent_send, agent_interrupt with then, the owner's message on a task's card), while each
 	// still counts, and a turn of the agent held for them (closedTurnHeld). A task its supervisor accepted opens again

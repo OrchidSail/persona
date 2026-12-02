@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -861,6 +863,90 @@ func TestFastDoneReportDuplicateTurnEndedIdempotent(t *testing.T) {
 		elapse(delay + time.Second)
 		if n := fx.receipts(); n != 1 {
 			t.Fatalf("receipts after full DoneDelayMS = %d, want 1", n)
+		}
+	})
+}
+
+type blockingSessionsHub struct {
+	*fakeHub
+	armed   atomic.Bool
+	once    sync.Once
+	entered chan struct{}
+	ctxErr  chan error
+}
+
+func (b *blockingSessionsHub) DeviceCall(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
+	if b.armed.Load() && p.Method == DeviceSessionsList && p.Device == "box" {
+		b.once.Do(func() { close(b.entered) })
+		<-ctx.Done()
+		select {
+		case b.ctxErr <- ctx.Err():
+		default:
+		}
+		return nil, ctx.Err()
+	}
+	return b.fakeHub.DeviceCall(ctx, p)
+}
+
+// stopTaskSettleTimers must cancel the context passed to an in-flight taskTurnSettled callback
+// before waiting on settleWG so teardown never hangs on a blocked device read (matching #21349).
+func TestStopTaskSettleTimersCancelsBlockedCallback(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := newFakeHub()
+		f.sessions["box"] = nil
+		f.ownModels = true
+		f.settings = &Settings{Timezone: "Asia/Shanghai"}
+		f.mu.Lock()
+		f.hello.DoneDelayMS = 0
+		f.mu.Unlock()
+
+		bh := &blockingSessionsHub{
+			fakeHub: f,
+			entered: make(chan struct{}),
+			ctxErr:  make(chan error, 1),
+		}
+		s := newServiceOnOpts(t, f, nil, Options{Hub: bh})
+		t.Cleanup(func() {
+			if q := s.fleet.q.ch; q != nil {
+				close(q)
+			}
+		})
+		ctx := context.Background()
+		todo, err := s.newTodo(ctx, "Blocked settle", "test cancel", "conv1", "", false)
+		if err != nil {
+			t.Fatalf("newTodo: %v", err)
+		}
+		s.superviseTodo(ctx, todo.ID, "conv1", []string{"done"}, 30)
+		if err := s.linkTodoAgent(ctx, todo.ID, "box", "s1", "Blocked settle", "/code/app", "claude"); err != nil {
+			t.Fatalf("linkTodoAgent: %v", err)
+		}
+
+		// Drain linkTodoAgent's async token sync before arming the blocking mock.
+		synctest.Wait()
+		bh.armed.Store(true)
+		s.scheduleTaskTurnSettle(context.Background(), "box", "s1")
+		<-bh.entered
+		bh.armed.Store(false)
+
+		stopped := make(chan struct{})
+		go func() {
+			s.stopTaskSettleTimers()
+			close(stopped)
+		}()
+		synctest.Wait()
+
+		select {
+		case <-stopped:
+		default:
+			t.Fatal("stopTaskSettleTimers hung waiting on blocked settle callback")
+		}
+		select {
+		case err := <-bh.ctxErr:
+			if err != context.Canceled {
+				t.Fatalf("blocked callback ctx err = %v, want context.Canceled", err)
+			}
+		default:
+			t.Fatal("blocked settle callback did not observe context cancellation")
 		}
 	})
 }

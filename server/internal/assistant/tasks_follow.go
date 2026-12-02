@@ -688,13 +688,17 @@ func (s *Service) armTaskSettleTimer(ctx context.Context, ref SessionRef, endedA
 			s.tasks.settleWG.Done()
 		}
 	}
+	if s.tasks.settleCtx == nil {
+		s.tasks.settleCtx, s.tasks.settleCancel = context.WithCancel(context.Background())
+	}
+	settleCtx := s.tasks.settleCtx
 	s.tasks.settleSeq++
 	seq := s.tasks.settleSeq
 	s.tasks.settleWG.Add(1)
 	entry := &taskSettleTimer{endedAt: endedAt, fireAt: fireAt, seq: seq}
 	entry.timer = time.AfterFunc(max(delay, 0), func() {
 		defer s.tasks.settleWG.Done()
-		s.runTaskSettleTimer(ctx, ref, seq)
+		s.runTaskSettleTimer(ctx, settleCtx, ref, seq)
 	})
 	s.tasks.settleTimers[ref] = entry
 }
@@ -744,18 +748,22 @@ func (s *Service) replaceTaskSettleTimer(ctx context.Context, ref SessionRef, ex
 	if cur.timer.Stop() {
 		s.tasks.settleWG.Done()
 	}
+	if s.tasks.settleCtx == nil {
+		s.tasks.settleCtx, s.tasks.settleCancel = context.WithCancel(context.Background())
+	}
+	settleCtx := s.tasks.settleCtx
 	s.tasks.settleSeq++
 	seq := s.tasks.settleSeq
 	s.tasks.settleWG.Add(1)
 	entry := &taskSettleTimer{endedAt: endedAt, fireAt: fireAt, seq: seq}
 	entry.timer = time.AfterFunc(max(delay, 0), func() {
 		defer s.tasks.settleWG.Done()
-		s.runTaskSettleTimer(ctx, ref, seq)
+		s.runTaskSettleTimer(ctx, settleCtx, ref, seq)
 	})
 	s.tasks.settleTimers[ref] = entry
 }
 
-func (s *Service) runTaskSettleTimer(ctx context.Context, ref SessionRef, seq uint64) {
+func (s *Service) runTaskSettleTimer(ctx, settleCtx context.Context, ref SessionRef, seq uint64) {
 	s.tasks.mu.Lock()
 	cur := s.tasks.settleTimers[ref]
 	if s.tasks.settleStopped || cur == nil || cur.seq != seq {
@@ -764,7 +772,19 @@ func (s *Service) runTaskSettleTimer(ctx context.Context, ref SessionRef, seq ui
 	}
 	delete(s.tasks.settleTimers, ref)
 	s.tasks.mu.Unlock()
-	s.taskTurnSettled(ctx, ref.MachineID, ref.SessionID)
+	if ctx == nil {
+		ctx = s.runCtx()
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	if settleCtx != nil {
+		stop := context.AfterFunc(settleCtx, cancel)
+		defer stop()
+	}
+	if runCtx.Err() != nil {
+		return
+	}
+	s.taskTurnSettled(runCtx, ref.MachineID, ref.SessionID)
 }
 
 func (s *Service) cancelTaskSettleTimer(machine, sid string) {
@@ -785,6 +805,7 @@ func (s *Service) cancelTaskSettleTimer(machine, sid string) {
 func (s *Service) stopTaskSettleTimers() {
 	s.tasks.mu.Lock()
 	s.tasks.settleStopped = true
+	cancel := s.tasks.settleCancel
 	for ref, entry := range s.tasks.settleTimers {
 		delete(s.tasks.settleTimers, ref)
 		if entry.timer.Stop() {
@@ -792,6 +813,9 @@ func (s *Service) stopTaskSettleTimers() {
 		}
 	}
 	s.tasks.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 	s.tasks.settleWG.Wait()
 }
 
