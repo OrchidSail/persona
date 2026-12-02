@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -196,7 +197,22 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 	if h == nil {
 		return "", errRuntimeAway(launcher)
 	}
-	if origin == originInbox {
+	guestTools := guestFrom(ctx)
+	guestKind := guestKindFrom(ctx)
+	if len(guestTools) == 0 && id != "" {
+		guestTools = st.Guest
+		guestKind = st.GuestKind
+	}
+	isGuest := len(guestTools) > 0
+	if isGuest {
+		if !n.runtimeSupportsGuest(h) {
+			return "", errGuestAgent
+		}
+		mode = proto.ModeDefault
+		public = true
+		policy = ""
+	}
+	if origin == originInbox && !isGuest {
 		if !n.runtimeSupportsInbox(h) {
 			return "", refusal(
 				proto.CodeLauncherIncompatible,
@@ -255,10 +271,16 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 	if isAgy && proto.IsOrchestratorModelID(pickedModel) {
 		pickedEffort = ""
 	}
-	n.assistantRuntimeSkillsForSend(cwd)
-	memDir := n.memoryForUse(cwd)
+	var memDir string
+	if !isGuest {
+		n.assistantRuntimeSkillsForSend(cwd)
+		memDir = n.memoryForUse(cwd)
+	}
 	environment, releaseEnv, bindEnv := n.assistantEnvForRuntimeLease(h, cwd, id)
-	turn := map[string]any{"assistant": true, "memory_dir": memDir}
+	turn := map[string]any{"assistant": true}
+	if memDir != "" {
+		turn["memory_dir"] = memDir
+	}
 	if environment != nil {
 		turn["env"] = environment
 	}
@@ -275,9 +297,19 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 		turn["orchestrator"] = orch
 	}
 	var inboxPolicy *inboxRuntimePolicy
-	if origin == originInbox {
+	if origin == originInbox && !isGuest {
 		p := n.inboxRuntimePolicy()
 		inboxPolicy = &p
+	}
+	var guestPolicy *guestRuntimePolicy
+	if isGuest {
+		guestPolicy = &guestRuntimePolicy{
+			Kind:              guestKind,
+			Tools:             slices.Clone(guestTools),
+			Cwd:               cwd,
+			StripBuiltinTools: true,
+			IsolateOwnerSetup: true,
+		}
 	}
 	if startedNew {
 		startParams := map[string]any{"cwd": cwd, "assistant": true}
@@ -299,11 +331,11 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 		if mode != "" {
 			startParams["permission_mode"] = mode
 		}
-		if supportsPolicy && policy != "" {
+		if supportsPolicy && policy != "" && !isGuest {
 			startParams["supervision_instructions"] = policy
 		}
 		var pendingOrigin *pendingOriginStart
-		if origin == originInbox {
+		if origin == originInbox && !isGuest {
 			originToken := randHex(16)
 			pendingOrigin = n.runtimes.beginOriginStart(h, originToken, originInbox, launcher, cwd, "")
 			defer n.runtimes.endOriginStart(originToken)
@@ -311,10 +343,18 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 			startParams["origin_token"] = originToken
 			startParams["inbox_policy"] = *inboxPolicy
 		}
+		var pendingGuest *pendingGuestStart
+		if isGuest {
+			guestToken := randHex(16)
+			pendingGuest = n.runtimes.beginGuestStart(h, guestToken, guestKind, guestTools, launcher, cwd, newIDFrom(ctx), "")
+			defer n.runtimes.endGuestStart(guestToken)
+			startParams["guest_token"] = guestToken
+			startParams["guest_policy"] = *guestPolicy
+		}
 		requestedStartMode := mode
 		startAutoDegraded := false
 		s, err := n.runtimeStartWith(ctx, h, startParams)
-		if err != nil && origin != originInbox && h.agent() == agyAgent && mode == "auto" && isAgyAutoModeUnavailableErr(err) {
+		if err != nil && origin != originInbox && !isGuest && h.agent() == agyAgent && mode == "auto" && isAgyAutoModeUnavailableErr(err) {
 			mode = proto.ModeBypass
 			startAutoDegraded = true
 			startParams["permission_mode"] = mode
@@ -327,9 +367,17 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 					n.closeUnattestedRuntimeSession(ctx, h, attestedID)
 				}
 			}
+			if pendingGuest != nil {
+				if attestedID, ok := n.runtimes.attestedGuestSessionOf(pendingGuest); ok && attestedID != "" {
+					n.closeUnattestedRuntimeSession(ctx, h, attestedID)
+					if n.state != nil {
+						n.state.delete(attestedID)
+					}
+				}
+			}
 			return "", n.localizeSupervisionRefusal(ctx, err)
 		}
-		if origin == originInbox {
+		if origin == originInbox && !isGuest {
 			attestedID, attested := n.runtimes.attestedSessionOf(pendingOrigin)
 			if !attested || attestedID == "" || s.SessionID == "" || s.SessionID != attestedID {
 				releaseEnv()
@@ -346,6 +394,33 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 				releaseEnv()
 				n.closeUnattestedRuntimeSession(ctx, h, s.SessionID)
 				return "", errors.New("antigravity inbox session escalated permission mode")
+			}
+		}
+		if isGuest {
+			attestedID, attested := n.runtimes.attestedGuestSessionOf(pendingGuest)
+			if !attested || attestedID == "" || s.SessionID == "" || s.SessionID != attestedID {
+				releaseEnv()
+				if s.SessionID != "" {
+					n.closeUnattestedRuntimeSession(ctx, h, s.SessionID)
+					if n.state != nil {
+						n.state.delete(s.SessionID)
+					}
+				}
+				if attestedID != "" && attestedID != s.SessionID {
+					n.closeUnattestedRuntimeSession(ctx, h, attestedID)
+					if n.state != nil {
+						n.state.delete(attestedID)
+					}
+				}
+				return "", errors.New("guest session failed isolation attestation")
+			}
+			if s.PermissionMode == "auto" || s.PermissionMode == proto.ModeBypass || s.PermissionMode == proto.ModePlan {
+				releaseEnv()
+				n.closeUnattestedRuntimeSession(ctx, h, s.SessionID)
+				if n.state != nil {
+					n.state.delete(s.SessionID)
+				}
+				return "", errors.New("guest session escalated permission mode")
 			}
 		}
 		if s.PermissionMode != "" {
@@ -368,6 +443,13 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 			if persisted, ok := n.state.get(id); ok {
 				st = persisted
 				known = true
+			}
+			if isGuest && n.state != nil {
+				if roomID := newIDFrom(ctx); roomID != "" {
+					st.GuestRoomID = roomID
+					n.state.put(id, st)
+					n.state.setProvisionalGuestRoom(id, "")
+				}
 			}
 		}
 		st.AwaitingFirstMessage = true
@@ -477,12 +559,12 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 			}
 			live = joinInstructionRemainderAndPolicy(remainder, live)
 		}
-		if st.AwaitingFirstMessage {
+		if !isGuest && st.AwaitingFirstMessage {
 			memoryTools := h.remoteAgent() && n.guestOf(id) == nil && cwd != "" && identity.IsAssistantDir(filepath.Clean(cwd))
 			live = strings.TrimSpace(n.runtimeInstructionsWithTools(cwd, memDir, memoryTools) + "\n" + live)
 		}
 	}
-	if len(selected) > 0 {
+	if len(selected) > 0 && !isGuest {
 		skillBlock := selectedSkillInstructions(selected)
 		if live != "" {
 			live = strings.TrimSpace(live + "\n" + skillBlock)
@@ -500,14 +582,14 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 	for k, v := range turn {
 		params[k] = v
 	}
-	if live != "" {
+	if live != "" && !isGuest {
 		params["context"] = live
 	}
-	if supportsPolicy {
+	if supportsPolicy && !isGuest {
 		params["supervision_instructions"] = policy
 	}
 	var resumePendingOrigin *pendingOriginStart
-	if origin == originInbox {
+	if origin == originInbox && !isGuest {
 		params["origin"] = originInbox
 		if inboxPolicy != nil {
 			params["inbox_policy"] = *inboxPolicy
@@ -522,9 +604,18 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 		if !startedNew && originChanged {
 			params["restart_worker"] = true
 		}
-	} else if originChanged {
+	} else if originChanged && !isGuest {
 		params["origin"] = ""
 		params["restart_worker"] = true
+	}
+	if isGuest && guestPolicy != nil {
+		params["guest_policy"] = *guestPolicy
+		// Always issue a fresh one-time guest_token on guest session.send so a respawned worker must
+		// synchronously re-attest its PID before loading or running a turn.
+		resumeGuestToken := randHex(16)
+		n.runtimes.beginGuestStart(h, resumeGuestToken, guestKind, guestTools, launcher, cwd, st.GuestRoomID, id)
+		defer n.runtimes.endGuestStart(resumeGuestToken)
+		params["guest_token"] = resumeGuestToken
 	}
 	compactCommand := command && runtimeCommandWord(text) == "/compact"
 	var beforeSend *proto.Session
@@ -703,6 +794,9 @@ func (n *Node) assistantSendResult(id string, queued bool) map[string]any {
 	if id != "" {
 		if m := n.assistantModeOf(id); m != "" {
 			res["permission_mode"] = m
+		}
+		if runtimeSessionID(id) && n.guestOf(id) != nil {
+			res["guest_runtime"] = true
 		}
 	}
 	return res

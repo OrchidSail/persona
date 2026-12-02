@@ -32,6 +32,7 @@ extensions.call:{id} /api/v1/extensions/{id}/
 -                    /api/v1/machines/{mid}/cloud/
 -                    /api/v1/machines/{mid}/computer
 -                    /api/v1/machines/{mid}/computer/
+-                    /api/v1/machines/{mid}/desktop
 -                    /api/v1/machines/{mid}/iphone
 -                    /api/v1/machines/{mid}/iphone/
 -                    /api/v1/mail/
@@ -87,6 +88,7 @@ agents.control       DELETE /api/v1/entities/resources/{id}
 -                    DELETE /api/v1/extensions/{id}/-/auth/loopback/{token}
 -                    DELETE /api/v1/extensions/{id}/-/dev
 -                    DELETE /api/v1/extensions/{id}/-/handoff-rules/{rule}
+-                    DELETE /api/v1/extensions/{id}/-/implied-events
 -                    DELETE /api/v1/extensions/{id}/-/offload/{cid}/jobs/{job}
 -                    DELETE /api/v1/extensions/{id}/-/secrets/{name}
 -                    DELETE /api/v1/extensions/{id}/-/{$}
@@ -217,6 +219,7 @@ leaders.read         GET /api/v1/assistant/leaders
 machines.read        GET /api/v1/assistant/machine-resources
 -                    GET /api/v1/assistant/memory
 -                    GET /api/v1/assistant/north-star
+-                    GET /api/v1/assistant/notifications
 -                    GET /api/v1/assistant/organization/snapshot
 -                    GET /api/v1/assistant/outbound-messages
 tasks.schedule       GET /api/v1/assistant/placement/audit
@@ -247,6 +250,7 @@ spaces               GET /api/v1/assistant/track-kinds
 spaces               GET /api/v1/assistant/tracks
 spaces               GET /api/v1/assistant/tracks/launchers
 spaces               GET /api/v1/assistant/tracks/{slug}/conversations
+spaces               GET /api/v1/assistant/tracks/{slug}/conversations/{id}/messages
 spaces               GET /api/v1/assistant/tracks/{slug}/space-md
 -                    GET /api/v1/assistant/urgent-call
 assistant.start_defaults GET /api/v1/assistant/worker-presets
@@ -275,6 +279,7 @@ agents.read          GET /api/v1/entities/links
 agents.read          GET /api/v1/entities/resources
 -                    GET /api/v1/execution/catalog
 -                    GET /api/v1/execution/channels
+-                    GET /api/v1/execution/discovered
 -                    GET /api/v1/execution/extension-channels
 -                    GET /api/v1/execution/health
 assistant.start_defaults GET /api/v1/execution/pools
@@ -373,6 +378,7 @@ machines.read        GET /api/v1/machines/{id}/usage
 -                    GET /api/v1/machines/{mid}/computer
 -                    GET /api/v1/machines/{mid}/computer/apps
 -                    GET /api/v1/machines/{mid}/computer/clipboard
+-                    GET /api/v1/machines/{mid}/desktop
 -                    GET /api/v1/machines/{mid}/diagnosis
 -                    GET /api/v1/machines/{mid}/dirs
 -                    GET /api/v1/machines/{mid}/doctor
@@ -620,6 +626,7 @@ leaders.write        POST /api/v1/assistant/directions/{id}/progress
 -                    POST /api/v1/assistant/machine-handoffs
 -                    POST /api/v1/assistant/main/clear
 -                    POST /api/v1/assistant/main/new
+-                    POST /api/v1/assistant/notifications/{id}/ack
 -                    POST /api/v1/assistant/origins/backfill
 -                    POST /api/v1/assistant/outbound-messages
 tasks.schedule       POST /api/v1/assistant/placement/{todo_id}/assign
@@ -646,6 +653,7 @@ assistant.start_defaults POST /api/v1/assistant/start-defaults/preview
 -                    POST /api/v1/assistant/tasks/{id}/skip-next
 -                    POST /api/v1/assistant/track-kinds
 spaces               POST /api/v1/assistant/tracks
+spaces               POST /api/v1/assistant/tracks/{slug}/conversations/{id}/messages
 -                    POST /api/v1/assistant/urgent-call/test
 -                    POST /api/v1/assistant/warm
 todos.write          POST /api/v1/assistant/workspace-naming/preview
@@ -898,6 +906,7 @@ todos.write          POST /api/v1/todos/{id}/decisions
 -                    POST /api/v1/todos/{id}/handoff
 -                    POST /api/v1/todos/{id}/merge
 -                    POST /api/v1/todos/{id}/retry
+-                    POST /api/v1/todos/{id}/send-result
 -                    POST /api/v1/todos/{id}/split
 -                    POST /api/v1/todos/{id}/start/answer
 todos.write          POST /api/v1/todos/{id}/workspace-naming/plans
@@ -979,6 +988,7 @@ spaces               PUT /api/v1/assistant/tracks/{slug}/space-md
 agents.control       PUT /api/v1/entities/links/{id}
 agents.control       PUT /api/v1/entities/resources/{id}
 -                    PUT /api/v1/execution/channels/{name}
+-                    PUT /api/v1/execution/discovered
 -                    PUT /api/v1/execution/pools/{id}
 -                    PUT /api/v1/execution/topology
 -                    PUT /api/v1/extensions/-/upgrades

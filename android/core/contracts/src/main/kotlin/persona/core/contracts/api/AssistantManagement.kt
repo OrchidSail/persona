@@ -407,9 +407,9 @@ data class ScheduledTask(
     val pushesOnlyAsked: Boolean get() = push == PUSH_ASKED
 
     /**
-     * The fields `PUT /api/v1/assistant/tasks/{id}` saves; "" = the default. `cron` is always emitted (as "" for
-     * non-cron tasks) so the hub's `keepLegacyCronRule` does not preserve an old cron schedule when switching repeat
-     * modes. `push` and `inbox` go only when the task has one, so a hub without them is never sent them.
+     * The fields `PUT /api/v1/assistant/tasks/{id}` saves; "" = the default. `cron`, `push` and `inbox` go only when set,
+     * so a hub without them is never sent them, unchanged values stay as they are, and switching a cron task to another
+     * repeat can send `cron = ""` explicitly to clear the server's legacy cron rule.
      */
     fun editable(): JsonObject = buildJsonObject {
         if (id.isNotBlank()) put("id", id)
@@ -420,7 +420,7 @@ data class ScheduledTask(
         put("time", time.orEmpty())
         put("weekdays", JsonArray(weekdays.map(::JsonPrimitive)))
         put("every_minutes", everyMinutes)
-        put("cron", if (repeats == CRON) cron.orEmpty().trim() else "")
+        cron?.let { put("cron", it) }
         put("enabled", enabled)
         put("session_id", sessionId.orEmpty())
         put("permission_mode", permissionMode.orEmpty())
@@ -433,7 +433,7 @@ data class ScheduledTask(
         const val DAILY = "daily"
         const val INTERVAL = "interval"
         const val CRON = "cron"
-        /** The hello feature of a hub that supports cron schedules and `/assistant/tasks/cron`. */
+        /** The hello feature of a hub that runs cron tasks (`repeat = "cron"`, [cron]). */
         const val CRON_FEATURE = "task_cron"
         /** "Only when it asks to" (docs/assistant/assistant.md "Push after running"). */
         const val PUSH_ASKED = "asked"

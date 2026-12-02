@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -48,8 +49,8 @@ import java.io.File
 
 /**
  * Videos and pasted pictures in the composer, a sent video's bubble, and Share's picture of a message (iOS
- * `VideoAttachmentsBar`, `PasteImageChip`, `AttachedFileCards`, `MessageShareCard`), light and dark. The composer and the
- * bubble in every style (Brief and Board look as on main); the Paste chip, the picture and its page are Glass's. PNGs in
+ * `VideoAttachmentsBar`, `PasteImageChip`, `AttachedFileCards`, `MessageShareCard`), light and dark. The composer, the
+ * Paste chip and the bubble in every style; the picture and its page are Glass's. PNGs in
  * `build/chat-media-shots/`.
  */
 @RunWith(AndroidJUnit4::class)
@@ -103,8 +104,8 @@ class ChatMediaShotsTest {
     @Composable
     private fun SceneContent(scene: Scene, cardDark: Boolean) {
         when (scene) {
-            Scene.Composer, Scene.Paste -> {
-                val state = remember(scene, PersonaTheme.style) {
+            Scene.Composer, Scene.Paste -> key(scene, PersonaTheme.style) {
+                val state = remember {
                     ChatComposerState().apply {
                         val text = "Where does it stall?"
                         value = TextFieldValue(text, TextRange(text.length))

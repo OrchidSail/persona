@@ -1240,16 +1240,26 @@ For an owner decision, add a child to-do with `part_of` set to the investigation
 that child with the exact `next` action as its reason. Record the child ID as `needs_user_todo_id`. Its card stays
 answerable when the investigation is accepted. An owner's explicit drop can be recorded in the to-do's decision history
 as question `Drop investigation finding <id>?`, choice `Drop`, and a reason, then referenced by
-`owner_drop_decision_id`. An authenticated owner app answering that card through `/accept`, the to-do ask route or the
-batch route mints the required owner provenance; `task_decided`, extensions, automatic defaults and unverified callers
-do not. Finding-drop answers are never forwarded to the worker Agent: the decision is recorded for the supervisor, the
-card says so, and an immediate handoff carries its ID and chosen option.
+`owner_drop_decision_id`. An authenticated owner app can answer through `/accept`, the to-do ask route or the explicit
+batch route. An individual Feishu or Lark button works when the active bot connection uses verified TLS from the
+official platform and the server verifies the paired owner and chat. Grouped bot confirmation excludes these cards.
+Unverified answers, chat replies, extensions, `task_decided` and automatic defaults leave the decision open for a
+direct answer. The decision is recorded for the supervisor, and an immediate handoff carries its ID and chosen option.
 
 Manual and automatic parking, acceptance (including `user_check`), owner Pass and other completion paths check the current report. A
 new working turn can mark a recorded report stale while keeping its disposition history. On an open task, the current
 supervisor can review that exact recorded version with the same disposition checks, or cancel the investigation with
 `task_review` and keep the report as history. A follow-up with an outstanding finding stays open until the exact
-action is confirmed complete or its handoff is moved. Ordinary tasks keep their existing workflow.
+action is confirmed complete, its handoff is moved, or its owner explicitly abandons that follow-up.
+
+For the last case, use `task_review` with `verdict: "cancelled"`, `owner_cancel_decision_id` naming the existing owner
+answer on the follow-up, and a `note` explaining why that choice means cancellation. The caller must supervise both
+the follow-up and each source investigation. Agent decisions, defaults, superseded answers and unverified manual
+entries do not authorize abandonment. Each source finding retains its original follow-up binding and records the
+owner decision snapshot in `owner_abandoned_follow_ups`; `todo_get` exposes these source records even when the receiver
+has no investigation report of its own. This is abandonment, never completion evidence or a met criterion. Source
+records are saved before cancellation: a later close failure leaves an auditable record and an open, retryable task.
+Ordinary tasks keep their existing workflow.
 
 ## Parked tasks
 
@@ -1733,12 +1743,16 @@ Turning off To-dos v2 keeps approved prerequisite and PR waits in force.
 A repeat that matches an existing to-do reports a conflict when that to-do lacks a requested binding. An active
 edge is satisfied by a current fact observed at or after the edge's creation. A PR wait requires an observed merge.
 A manual wait can be confirmed with `POST /api/v1/todos/{id}/blockers/{blockerId}/satisfy`. The v1 API still accepts
-and emits `external_pr` for PR bindings and `resolved` for the satisfied state. An explicit removal cancels an active edge. When a closed upstream to-do
-reopens, a satisfied edge for a downstream to-do that has yet to start returns to active with a new epoch. Removing or
+and emits `external_pr` for PR bindings and `resolved` for the satisfied state. An explicit removal cancels an active edge.
+Deleting a prerequisite leaves the waiting to-do's binding in place. A missing, cancelled or failed-to-start prerequisite
+holds the gate. Deletion, cancellation, launch failure and reopening return a previously satisfied edge for an unstarted
+dependent to active in the same transaction, with a new epoch and its earlier wake receipt cleared. Removing or
 demoting the delivery link that satisfied a still-open prerequisite applies the same rule: only an unfinished, unstarted
 dependent returns to active with a new epoch and has its old readiness wake marker cleared. A completed prerequisite,
 or a started or completed dependent, is unchanged. Open prerequisites are revalidated against current delivery roles at
 readiness and delivery boundaries, and reference or removed PRs never appear as upstream delivery evidence.
+Queued dispatch claims lock the affected to-dos and check the saved graph in the same transaction as the queue update.
+The manager checks the gate again before sending a launch to the node.
 Satisfaction commits its wake receipt with the edge. After commit or after restart, the manager rechecks the
 receipt and hands it to the supervision outbox. A stale observation or an old receipt cannot settle the new epoch.
 
@@ -1865,7 +1879,9 @@ earlier round's accepted or cancelled review stays in the ledger's history. The 
 and its rework count to 0, so no client shows the earlier acceptance on the new work (`docs/assistant/todo-status-sop.md`,
 "Accepted tasks").
 The waiting plan card leaves Agents and task completion unchanged. A refused stop fails the handoff without making
-a new to-do. Existing historical successor chains are still guarded against duplicate continuation.
+a new to-do. If the computer reports no terminal for a read-only session with no terminal or launcher control (for
+example, after its pane is lost), the session counts as stopped when idle and still blocks the handoff when busy.
+Existing historical successor chains are still guarded against duplicate continuation.
 
 ## Known limitations
 

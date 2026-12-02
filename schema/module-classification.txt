@@ -111,6 +111,8 @@ go server/internal/assistant/spaceorder core
 go server/internal/assistant/spaceorder/spaceorderadapt core
 go server/internal/assistant/supervisionrole core
 go server/internal/assistant/supervisionrole/supervisionroleadapt core
+go server/internal/assistant/task core
+go server/internal/assistant/task/events core
 go server/internal/assistant/todo/conflict core
 go server/internal/assistant/todo/mergetrain core
 go server/internal/assistant/todo/projection core
@@ -167,6 +169,7 @@ go server/internal/domainkit/outcome core
 go server/internal/domainkit/slot core
 go server/internal/errreport core
 go server/internal/exportfile core
+go server/internal/execpoolhost core
 go server/internal/extension core
 go server/internal/extension/conformance core
 go server/internal/extension/denohost core
@@ -308,6 +311,7 @@ go server/internal/tunnel core
 go server/internal/tzguard core
 go server/internal/update core
 go server/internal/update/updatetest core
+go server/internal/upgrade core
 go server/internal/usagesource core
 go server/internal/webasset core
 go server/internal/webasset/precompress core
@@ -464,6 +468,7 @@ web web/src/views/knowledge/fixtures knowledge-ui
 web web/src/views/link core
 web web/src/views/machines core
 web web/src/views/messages core
+web web/src/views/overview core
 web web/src/views/palette core
 web web/src/views/session core
 web web/src/views/session/files core
