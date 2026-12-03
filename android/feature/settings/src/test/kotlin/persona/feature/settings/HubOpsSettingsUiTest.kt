@@ -24,6 +24,8 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -462,5 +464,26 @@ class HubOpsSettingsUiTest {
             api.listBackupsCalls,
         )
         rule.onNodeWithTag("extension-download-mirrors").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun hubUpdateTextResolvesLocalizedLabelsForAllWorkingStates() {
+        val resources = ApplicationProvider.getApplicationContext<Context>().resources
+        val upToDate = resources.getString(R.string.settings_hub_update_state_current)
+        val expected = mapOf(
+            "resolving" to resources.getString(R.string.settings_hub_update_state_checking),
+            "building" to resources.getString(R.string.settings_hub_ops_state_building),
+            "backing_up" to resources.getString(R.string.settings_hub_ops_state_backing_up),
+            "applying_backup" to resources.getString(R.string.settings_hub_ops_state_applying_backup),
+            "installing" to resources.getString(R.string.settings_hub_update_state_restarting),
+        )
+        for ((state, expectedLabel) in expected) {
+            val status = HubUpdateStatus(version = "1.50.0", build = 50, state = state)
+            assertTrue("Expected working=true for state=$state", status.working)
+            val label = HubUpdateText.state(status, resources)
+            assertEquals("Unexpected state label for $state", expectedLabel, label)
+            assertTrue("State $state must not fall back to Up to date", label != upToDate)
+            assertEquals("Unexpected summary for $state", expectedLabel, HubUpdateText.summary(status, resources))
+        }
     }
 }

@@ -236,4 +236,7 @@
     <string name="settings_hub_ops_unknown">Unknown</string>
     <string name="settings_hub_ops_start_failed">Couldn\'t start the update: %1$s</string>
     <string name="settings_hub_ops_save_failed">Couldn\'t save: %1$s</string>
+    <string name="settings_hub_ops_state_building">Building…</string>
+    <string name="settings_hub_ops_state_backing_up">Backing up…</string>
+    <string name="settings_hub_ops_state_applying_backup">Preparing backup programs…</string>
 </resources>

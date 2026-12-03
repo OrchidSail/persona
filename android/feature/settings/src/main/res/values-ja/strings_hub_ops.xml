@@ -236,4 +236,7 @@
     <string name="settings_hub_ops_unknown">不明</string>
     <string name="settings_hub_ops_start_failed">アップデートを開始できませんでした：%1$s</string>
     <string name="settings_hub_ops_save_failed">保存できませんでした：%1$s</string>
+    <string name="settings_hub_ops_state_building">ビルド中…</string>
+    <string name="settings_hub_ops_state_backing_up">バックアップ中…</string>
+    <string name="settings_hub_ops_state_applying_backup">バックアップのプログラムを準備中…</string>
 </resources>
