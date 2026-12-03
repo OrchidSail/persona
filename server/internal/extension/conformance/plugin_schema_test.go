@@ -168,8 +168,8 @@ var goTypes = map[string]any{
 	"AssistantGateRulesParams":       wire.AssistantGateRulesParams{},
 	"AssistantGateRulesResult":       wire.AssistantGateRulesResult{},
 
-	"ModelCompleteParams": assistantwire.ModelCompleteParams{},
-	"ModelCompleteResult": assistantwire.ModelCompleteResult{},
+	"ModelCompleteParams":        assistantwire.ModelCompleteParams{},
+	"ModelCompleteResult":        assistantwire.ModelCompleteResult{},
 	"ModelPause":                 assistantwire.ModelPause{},
 	"ModelInvalidOutput":         assistantwire.ModelInvalidOutput{},
 	"ModelImageInputUnsupported": assistantwire.ModelImageInputUnsupported{},
