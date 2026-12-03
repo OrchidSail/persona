@@ -98,7 +98,7 @@ internal fun HubUpdateContent(
                     Note(stringResource(R.string.settings_hub_update_auto_footer))
                 }
             }
-            if (hubOps != null && (s.source == "web-dev" || s.development != null)) {
+            if (hubOps != null && s.source == "web-dev" && s.development != null) {
                 hubDevelopmentBackupSection(
                     status = s,
                     hubOps = hubOps,

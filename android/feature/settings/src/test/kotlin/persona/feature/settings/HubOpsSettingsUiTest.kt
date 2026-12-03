@@ -15,6 +15,7 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -158,11 +159,15 @@ class HubOpsSettingsUiTest {
         ),
         var failMirrorRead: Boolean = false,
     ) : HubOpsApi {
+        var listBackupsCalls = 0
         val appliedBackups = mutableListOf<String>()
         val savedBackupSettings = mutableListOf<Pair<String?, Int?>>()
         val savedMirrors = mutableListOf<Pair<String, ExtensionMarketSettings>>()
 
-        override suspend fun listBackups(): List<HubUpdateBackup> = backups
+        override suspend fun listBackups(): List<HubUpdateBackup> {
+            listBackupsCalls++
+            return backups
+        }
 
         override suspend fun backupScope(path: String?): HubBackupScopeResponse =
             scopeByPath[path.orEmpty()] ?: error("Unknown scope path: $path")
@@ -398,6 +403,64 @@ class HubOpsSettingsUiTest {
             }
         }
         rule.waitForIdle()
+        rule.onNodeWithTag("extension-download-mirrors").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun developmentBackupSectionHiddenAndBackupsNotFetchedForReleaseSource() {
+        assertDevelopmentBackupHiddenForSource("release")
+    }
+
+    @Test
+    fun developmentBackupSectionHiddenAndBackupsNotFetchedForBetaSource() {
+        assertDevelopmentBackupHiddenForSource("beta")
+    }
+
+    private fun assertDevelopmentBackupHiddenForSource(source: String) {
+        val dev = HubUpdateDevelopment(
+            configured = true,
+            branch = "main",
+            backupDirectory = "/var/lib/persona/backups",
+            backupDefaultDirectory = "/var/lib/persona/backups",
+            backupDirectoryIsDefault = true,
+            backupRetain = 3,
+            builtinQuiesce = true,
+        )
+        val api = FakeHubOpsApi()
+        val status = HubUpdateStatus(
+            version = "1.50.0",
+            build = 50,
+            channel = source,
+            source = source,
+            state = "idle",
+            canUpdate = true,
+            development = dev,
+        )
+        rule.setContent {
+            PersonaTheme(darkTheme = false, reduceMotion = true, style = AppStyle.Glass) {
+                Box(Modifier.width(400.dp).height(1500.dp)) {
+                    HubUpdateContent(
+                        state = HubUpdateState(status = status),
+                        machines = emptyList(),
+                        onBack = {},
+                        onMachine = null,
+                        model = null,
+                        hubOps = api,
+                    )
+                }
+            }
+        }
+        rule.waitForIdle()
+        assertEquals(
+            "Development backup section must be hidden for source=$source",
+            0,
+            rule.onAllNodesWithTag("hub-development-backup").fetchSemanticsNodes().size,
+        )
+        assertEquals(
+            "GET /hub/update/backups must not be called for source=$source",
+            0,
+            api.listBackupsCalls,
+        )
         rule.onNodeWithTag("extension-download-mirrors").performScrollTo().assertIsDisplayed()
     }
 }
