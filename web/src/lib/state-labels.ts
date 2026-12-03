@@ -110,7 +110,7 @@ export function waitSummary(wait: TodoWait, now = Date.now()): string {
     if ((kind === "external_event" || kind === "parked") && ALREADY_WAIT_TEXT.test(target)) return target;
     return t(waitSummaryTemplates[kind], { target });
   }
-  return reason || waitName(kind);
+  return reason || (wait.watch ? t("task-wait.kind_watch") : waitName(kind));
 }
 
 export function serverWaitReason(wait: TodoWait): TodoWaitKind {

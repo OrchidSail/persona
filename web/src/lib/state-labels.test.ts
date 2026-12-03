@@ -157,6 +157,19 @@ describe("waitSummary natural copy across locales", () => {
       const fromReason = waitSummary({ kind: "date", waiting_on: "  ", reason: "After quarterly planning" }, NOW);
       expect(fromReason).toBe("After quarterly planning");
 
+      const watchStub = {
+        park_at: "2026-11-17T10:00:00Z", machine: "computer", command: "check-build",
+        interval_s: 60, timeout_s: 10, trigger: "exit_code" as const, exit_code: 0, risk: "low" as const,
+      };
+      expect(waitSummary({ kind: "external_event", watch: watchStub }, NOW)).toBe("Watching for a change");
+      expect(waitSummary({ kind: "external_event", waiting_on: "Build", watch: watchStub }, NOW)).toBe("Waiting on Build");
+      await initI18n("zh-Hans");
+      expect(waitSummary({ kind: "external_event", watch: watchStub }, NOW)).toBe("等待检查条件");
+      expect(waitSummary({ kind: "external_event", waiting_on: "构建完成", watch: watchStub }, NOW)).toBe("等 构建完成");
+      await initI18n("ja");
+      expect(waitSummary({ kind: "external_event", watch: watchStub }, NOW)).toBe("変化を待っています");
+      await initI18n("en");
+
       const fromBlankExternal = waitSummary({ kind: "external_event", waiting_on: "  ", reason: "Upstream release window" }, NOW);
       expect(fromBlankExternal).toBe("Upstream release window");
     } finally {
