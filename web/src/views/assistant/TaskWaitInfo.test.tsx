@@ -826,6 +826,8 @@ describe("parked row touch-hit layout and wait summary hierarchy", () => {
       expect(el.className).toContain("touch-hit");
       expect(el.className).not.toContain("pointer-coarse:min-h-11");
     }
+    expect(titleBtn.className).not.toContain("truncate");
+    expect(titleBtn.querySelector("span")?.className).toContain("truncate");
 
     await act(async () => waitToggle.click());
     const collapsibleDetails = row.querySelector<HTMLElement>("[data-wait-details]")!;

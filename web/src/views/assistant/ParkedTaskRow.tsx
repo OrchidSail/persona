@@ -181,7 +181,9 @@ export function ParkedTaskRow({
       <div className="min-w-0 flex-1 space-y-0.5">
         <div className="flex min-w-0 items-center gap-2">
           <button type="button" data-pr-task-link={isPR ? todo.id : undefined} onClick={() => openTask(todo.id)}
-            className="touch-hit block min-w-0 max-w-full truncate text-left text-sm font-semibold text-ink hover:underline">{todo.title}</button>
+            className="touch-hit block min-w-0 max-w-full text-left text-sm font-semibold text-ink hover:underline">
+            <span className="block truncate">{todo.title}</span>
+          </button>
           {subtaskCount > 0 && onToggleSubtasks && (
             <button
               type="button"
