@@ -19,6 +19,7 @@ import persona.core.contracts.api.ExtensionViewItem
 import persona.core.contracts.generated.ExtensionComponent
 import persona.core.contracts.stream.*
 import persona.core.designsystem.*
+import persona.core.domain.views.AssistantOpenTarget
 
 private const val CloseTimeoutMillis = 5000L
 
@@ -86,7 +87,8 @@ internal fun NativeExtensionStreamPage(adapter: NativeExtensionStreamAdapter, ti
     onPush: (persona.core.contracts.api.ExtensionViewPush) -> Unit = {},
     onPhoneSettings: (() -> Unit)? = null,
     onModelPurpose: ((String) -> Unit)? = null,
-    presentations: kotlinx.coroutines.flow.Flow<NativeStreamPresentation>? = null) {
+    presentations: kotlinx.coroutines.flow.Flow<NativeStreamPresentation>? = null,
+    onOpenTarget: ((AssistantOpenTarget) -> Unit)? = null) {
     val session = adapter.session
     val native by session.state.collectAsState()
     val state = nativeExtensionDisplay(native)
@@ -107,6 +109,7 @@ internal fun NativeExtensionStreamPage(adapter: NativeExtensionStreamAdapter, ti
     val back by rememberUpdatedState(onBack)
     val phoneSettings by rememberUpdatedState(onPhoneSettings)
     val modelPurpose by rememberUpdatedState(onModelPurpose)
+    val openTarget by rememberUpdatedState(onOpenTarget)
     LaunchedEffect(session, presentations, adapter.shown) {
         if (!adapter.shown) return@LaunchedEffect
         presentations?.collect { presentation ->
@@ -179,7 +182,12 @@ internal fun NativeExtensionStreamPage(adapter: NativeExtensionStreamAdapter, ti
             commit()
             action.push?.let { push(it); return@launch }
             if (action.pop) { back(); return@launch }
-            action.open?.let { if (ExtensionViewText.isHttps(it)) { val _ = runCatching { uri.openUri(it) } }; return@launch }
+            action.open?.takeIf { it.isNotEmpty() }?.let { raw ->
+                val target = ExtensionViewText.openTarget(raw)
+                if (target != null) openTarget?.invoke(target)
+                else feedback?.notice(resources.getString(R.string.settings_card_bad_link))
+                return@launch
+            }
             if (!session.event(key, action.id, event, value, expectedTree = tree,
                 draftsAtPress = drafts.takeIf { action.submit },
                 onQueued = { queued -> if (done != null && adapter.targets.size < 64) adapter.targets[queued.eventId] = tree to done })) refused()

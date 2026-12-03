@@ -26,6 +26,7 @@ const (
 	ScopeSentRead                = extwire.ScopeSentRead
 	ScopeMachinesRead            = extwire.ScopeMachinesRead
 	ScopeMachinesPair            = extwire.ScopeMachinesPair
+	ScopeLaunchersRead           = extwire.ScopeLaunchersRead
 	ScopeBrowserRun              = extwire.ScopeBrowserRun
 	ScopeNotify                  = extwire.ScopeNotify
 	ScopePushGrading             = extwire.ScopePushGrading
@@ -55,7 +56,7 @@ const (
 
 // HubScopes are the scopes, in the order the install screen lists them.
 var HubScopes = []string{ScopeKBRead, ScopeKBWrite, ScopeKBImportStatus, ScopeSentRead, ScopeInboxRead, ScopeInboxWrite, ScopeAgentsRead, ScopeAgentsAttention, ScopeAgentsControl,
-	ScopeAgentsArchiveIdle, ScopeAgentsPermissionMode, ScopeMachinesRead, ScopeMachinesPair, ScopeBrowserRun, ScopeNotify, ScopePushGrading, ScopeAssistantAsk, ScopeSpaces, ScopeAssistantRead, ScopeAssistantMemoryRead, ScopeAssistantEntriesRead, ScopeAssistantEntriesWrite,
+	ScopeAgentsArchiveIdle, ScopeAgentsPermissionMode, ScopeMachinesRead, ScopeMachinesPair, ScopeLaunchersRead, ScopeBrowserRun, ScopeNotify, ScopePushGrading, ScopeAssistantAsk, ScopeSpaces, ScopeAssistantRead, ScopeAssistantMemoryRead, ScopeAssistantEntriesRead, ScopeAssistantEntriesWrite,
 	ScopeTodosRead, ScopeTodosWrite, ScopeTasksSchedule, ScopeDecisionsRaise, ScopeBotsFeishuIdentity, ScopeBotsFeishuHandoff, ScopeLeadersRead, ScopeLeadersWrite, ScopeAssistantDispatchPolicy, ScopeAssistantStartDefaults, ScopeDispatchGuard, ScopeModels,
 	ScopeTranscription, ScopeMarketRefreshOwn, ScopeAssistantEvents, ScopeLarkMessagesRead, ScopeHealthArchiveRead}
 
@@ -66,6 +67,7 @@ var HubScopes = []string{ScopeKBRead, ScopeKBWrite, ScopeKBImportStatus, ScopeSe
 // assistant.start_defaults (which can raise what task Agents spend), decisions.raise (which can
 // interrupt the owner with a new decision), dispatch.guard (which changes which conversations may hand work out),
 // machines.pair (which can issue one-time pairing links for new pending computers),
+// launchers.read (which names the hub's model providers, even through a redacted view),
 // browser.run (which runs scripts in a paired computer's browser),
 // tasks.schedule (which assigns target computers for pending tasks),
 // device.relay:<channel> (which communicates with paired devices on a named channel),
@@ -80,7 +82,7 @@ func InEveryScope(s string) bool {
 	if strings.HasPrefix(s, ScopeDeviceRelayPrefix) {
 		return false
 	}
-	return s != ScopeKBImportStatus && s != ScopeAgentsArchiveIdle && s != ScopeAgentsPermissionMode && s != ScopePushGrading && s != ScopeAssistantStartDefaults && s != ScopeDecisionsRaise && s != ScopeDispatchGuard && s != ScopeMachinesPair && s != ScopeBrowserRun && s != ScopeMarketRefreshOwn && s != ScopeSpaces && s != ScopeTasksSchedule && s != ScopeLarkMessagesRead && s != ScopeBotsFeishuHandoff && s != ScopeHealthArchiveRead && s != ScopeAssistantEntriesWrite
+	return s != ScopeKBImportStatus && s != ScopeAgentsArchiveIdle && s != ScopeAgentsPermissionMode && s != ScopePushGrading && s != ScopeAssistantStartDefaults && s != ScopeDecisionsRaise && s != ScopeDispatchGuard && s != ScopeMachinesPair && s != ScopeLaunchersRead && s != ScopeBrowserRun && s != ScopeMarketRefreshOwn && s != ScopeSpaces && s != ScopeTasksSchedule && s != ScopeLarkMessagesRead && s != ScopeBotsFeishuHandoff && s != ScopeHealthArchiveRead && s != ScopeAssistantEntriesWrite
 }
 
 // EveryScope is the scopes of a token of every scope (InEveryScope), in HubScopes' order.
@@ -102,6 +104,7 @@ var scopeTitles = map[string]string{
 	ScopeAgentsPermissionMode:    "scope_agents_permission_mode",
 	ScopeMachinesRead:            "scope_machines_read",
 	ScopeMachinesPair:            "scope_machines_pair",
+	ScopeLaunchersRead:           "scope_launchers_read",
 	ScopeBrowserRun:              "scope_browser_run",
 	ScopeNotify:                  "scope_notify",
 	ScopePushGrading:             "scope_push_grading",
