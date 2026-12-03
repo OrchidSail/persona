@@ -155,7 +155,13 @@ internal fun LazyListScope.policySummaryItems(
                 title = entry.label,
                 subtitle = summaryText,
                 leadingIcon = providerIcon(entry.externalRef.provider),
-                modifier = Modifier.testTag("ext-policy-row-${entry.externalRef.provider}"),
+                modifier = Modifier.testTag(
+                    if (entry.externalRef.channel.isNullOrBlank()) {
+                        "ext-policy-row-${entry.externalRef.provider}"
+                    } else {
+                        "ext-policy-row-${entry.externalRef.provider}-${entry.externalRef.channel}"
+                    },
+                ),
                 onClick = { state.editing = entry },
             )
         }

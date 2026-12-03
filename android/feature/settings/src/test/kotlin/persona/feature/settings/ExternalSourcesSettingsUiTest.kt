@@ -5,7 +5,9 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -38,7 +40,12 @@ import persona.core.contracts.api.ExternalSourcesApi
 import persona.core.contracts.api.ExternalSummaryPage
 import persona.core.contracts.api.ExternalSummaryRange
 import persona.core.contracts.api.ExternalSummaryWindow
+import java.time.Instant
 import persona.core.contracts.api.ExternalTodoInfo
+import persona.core.contracts.api.ExternalTodoView
+import persona.core.contracts.api.LarkAccount
+import persona.core.contracts.api.LarkAccounts
+import persona.core.contracts.api.LarkStatus
 import persona.core.designsystem.PersonaTheme
 import persona.core.domain.externalsources.ExternalSourcesDraft
 import persona.core.hub.HubError
@@ -70,6 +77,8 @@ class ExternalSourcesSettingsUiTest {
         val savedBindings = mutableListOf<Pair<String?, ExternalBindingInput>>()
         val deletedIds = mutableListOf<String>()
         val savedPolicies = mutableListOf<Pair<ExternalRef, ExternalPolicy>>()
+        val readPolicyRefs = mutableListOf<ExternalRef>()
+        val readBatchRefs = mutableListOf<List<ExternalRef>>()
         var summaryCalls = 0
 
         private fun checkUnsupported() {
@@ -146,12 +155,14 @@ class ExternalSourcesSettingsUiTest {
 
         override suspend fun readPolicy(externalRef: ExternalRef): ExternalScopedPolicy {
             checkUnsupported()
+            readPolicyRefs.add(externalRef)
             val policy = policies[ExternalSourcesDraft.refKey(externalRef)] ?: ExternalPolicy()
             return ExternalScopedPolicy(externalRef = externalRef, policy = policy)
         }
 
         override suspend fun readPoliciesBatch(externalRefs: List<ExternalRef>): ExternalPolicyBatchReadResponse {
             checkUnsupported()
+            readBatchRefs.add(externalRefs)
             return ExternalPolicyBatchReadResponse(
                 policies = externalRefs.map { ref ->
                     ExternalScopedPolicy(ref, policies[ExternalSourcesDraft.refKey(ref)] ?: ExternalPolicy())
@@ -436,5 +447,129 @@ class ExternalSourcesSettingsUiTest {
         )
         base.forAssistant(other)
         assertEquals(listOf("m-2"), requestedManagers)
+    }
+
+    @Test fun feishuConnectorMapsDefaultAccountToEmptyChannelAndReadsWritesDefaultPolicy() {
+        val api = FakeExternalSourcesApi(
+            policies = mutableMapOf(
+                ExternalSourcesDraft.refKey(ExternalRef("lark")) to ExternalPolicy(mode = "digest", digestIntervalMinutes = 45),
+            ),
+        )
+        val connectors = object : ConnectorsApiStub() {
+            override suspend fun larkStatus() = LarkStatus(configured = true, connected = true, name = "Work Lark")
+            override suspend fun larkAccounts() = LarkAccounts(
+                accounts = listOf(LarkAccount(id = "1", title = "Work Lark")),
+                default = "1",
+            )
+        }
+        rule.setContent {
+            PersonaTheme(reduceMotion = true) {
+                FeishuConnectorPage(
+                    connectors = connectors,
+                    onBack = {},
+                    onAgentModel = {},
+                    externalSources = api,
+                )
+            }
+        }
+        rule.waitForIdle()
+
+        // Default account (id="1") maps to channel "" (null on wire), never channel "1".
+        rule.onNodeWithTag("ext-policy-row-lark").assertExists()
+        assertEquals(0, rule.onAllNodesWithTag("ext-policy-row-lark-1").fetchSemanticsNodes().size)
+        assertTrue(api.readPolicyRefs.any { it == ExternalRef("lark", null) })
+        assertTrue(api.readPolicyRefs.none { it.channel == "1" })
+        rule.onNodeWithText("Send a digest (every 45 min)").assertExists()
+
+        // Editing and saving writes under ExternalRef("lark", null).
+        rule.onNodeWithTag("ext-policy-row-lark").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("channel-defaults-dialog").assertExists()
+        rule.onNodeWithText("Send immediately").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("channel-defaults-save").assertIsEnabled().performClick()
+        rule.waitForIdle()
+
+        assertEquals(1, api.savedPolicies.size)
+        assertEquals(ExternalRef("lark", null), api.savedPolicies[0].first)
+        assertEquals("realtime", api.savedPolicies[0].second.mode)
+    }
+
+    @Test fun feishuConnectorSupportsMultiAccountChannelDefaults() {
+        val api = FakeExternalSourcesApi(
+            policies = mutableMapOf(
+                ExternalSourcesDraft.refKey(ExternalRef("lark")) to ExternalPolicy(mode = "realtime"),
+                ExternalSourcesDraft.refKey(ExternalRef("lark", "2")) to ExternalPolicy(mode = "digest", digestIntervalMinutes = 15),
+            ),
+        )
+        val connectors = object : ConnectorsApiStub() {
+            override suspend fun larkStatus() = LarkStatus(configured = true, connected = true, name = "Work Lark")
+            override suspend fun larkAccounts() = LarkAccounts(
+                accounts = listOf(
+                    LarkAccount(id = "1", title = "Work Lark"),
+                    LarkAccount(id = "2", title = "Ops Lark"),
+                ),
+                default = "1",
+            )
+        }
+        rule.setContent {
+            PersonaTheme(reduceMotion = true) {
+                FeishuConnectorPage(
+                    connectors = connectors,
+                    onBack = {},
+                    onAgentModel = {},
+                    externalSources = api,
+                )
+            }
+        }
+        rule.waitForIdle()
+
+        rule.onNodeWithTag("ext-policy-row-lark").assertExists()
+        rule.onNodeWithTag("ext-policy-row-lark-2").assertExists()
+        assertEquals(0, rule.onAllNodesWithTag("ext-policy-row-lark-1").fetchSemanticsNodes().size)
+        assertTrue(api.readBatchRefs.any { it == listOf(ExternalRef("lark", null), ExternalRef("lark", "2")) })
+
+        // Editing account 2 persists under channel="2".
+        rule.onNodeWithTag("ext-policy-row-lark-2").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("channel-defaults-dialog").assertExists()
+        rule.onNode(hasAnyAncestor(hasTestTag("channel-defaults-dialog")) and hasText("Send immediately")).performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("channel-defaults-save").assertIsEnabled().performClick()
+        rule.waitForIdle()
+
+        assertEquals(1, api.savedPolicies.size)
+        assertEquals(ExternalRef("lark", "2"), api.savedPolicies[0].first)
+        assertEquals("realtime", api.savedPolicies[0].second.mode)
+    }
+
+    @Test fun directionDetailExcludesSomedaySectionAndFutureSomedayUntilTodos() {
+        val now = Instant.parse("2026-12-03T12:00:00Z").toEpochMilli()
+        val api = FakeExternalSourcesApi(
+            todosList = listOf(
+                ExternalTodoInfo(id = "td-active", title = "Active task", directionId = "dir-1"),
+                ExternalTodoInfo(id = "td-past", title = "Past someday task", directionId = "dir-1", somedayUntil = "2026-12-02T00:00:00Z"),
+                ExternalTodoInfo(id = "td-future", title = "Future someday task", directionId = "dir-1", somedayUntil = "2026-12-10T00:00:00Z"),
+                ExternalTodoInfo(id = "td-section", title = "Section someday task", directionId = "dir-1", view = ExternalTodoView(section = "someday")),
+                ExternalTodoInfo(id = "td-done", title = "Done task", directionId = "dir-1", doneAt = "2026-12-01T00:00:00Z"),
+            ),
+        )
+        rule.setContent {
+            PersonaTheme(reduceMotion = true) {
+                DirectionDetailPage(
+                    api = api,
+                    directionId = "dir-1",
+                    onBack = {},
+                    nowMillis = { now },
+                )
+            }
+        }
+        rule.waitForIdle()
+
+        rule.onNodeWithText("Active task").assertExists()
+        rule.onNodeWithText("Past someday task").assertExists()
+        assertEquals(0, rule.onAllNodesWithText("Future someday task").fetchSemanticsNodes().size)
+        assertEquals(0, rule.onAllNodesWithText("Section someday task").fetchSemanticsNodes().size)
+        assertEquals(0, rule.onAllNodesWithText("Done task").fetchSemanticsNodes().size)
     }
 }

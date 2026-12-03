@@ -478,7 +478,13 @@ internal fun FeishuConnectorPage(
     val homePreference = LocalAppStyleStore.current
     val homeMessages = homePreference?.larkHomeMessages?.collectAsState()?.value ?: false
     val larkAccountPairs = remember(accounts) {
-        accounts?.accounts.orEmpty().map { it.id to (it.title.ifBlank { it.id }) }
+        persona.core.domain.externalsources.ExternalSourcesDraft.larkAccountChannels(
+            accounts?.accounts.orEmpty().map { account ->
+                val channel = persona.core.domain.externalsources.ExternalSourcesDraft.larkAccountChannel(account.id)
+                val label = account.title.trim().ifBlank { channel }
+                account.id to label
+            },
+        )
     }
     val externalHost = rememberEmbeddedExternalSourcesHost(api = externalSources, connectorId = "lark", accounts = larkAccountPairs)
     if (displayPage) { LarkMessageDisplayPage(connectors, onBack = { displayPage = false }); return }

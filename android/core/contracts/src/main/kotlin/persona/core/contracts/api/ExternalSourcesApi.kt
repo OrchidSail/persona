@@ -280,6 +280,12 @@ data class ExternalDirectionInfo(
             ?: ""
 }
 
+/** Lightweight `view` projection on `GET /api/v1/todos` rows (e.g. `section = "someday"`). */
+@Serializable
+data class ExternalTodoView(
+    val section: String? = null,
+)
+
 /** Lightweight to-do summary from `GET /api/v1/todos` for binding destination pickers and direction previews. */
 @Serializable
 data class ExternalTodoInfo(
@@ -291,6 +297,7 @@ data class ExternalTodoInfo(
     @SerialName("direction_id") val directionId: String? = null,
     @SerialName("effective_direction_id") val effectiveDirectionId: String? = null,
     @SerialName("someday_until") val somedayUntil: String? = null,
+    val view: ExternalTodoView? = null,
 ) {
     val isCancelled: Boolean get() = status == "cancelled"
     val isDone: Boolean get() = !doneAt.isNullOrBlank() || isCancelled

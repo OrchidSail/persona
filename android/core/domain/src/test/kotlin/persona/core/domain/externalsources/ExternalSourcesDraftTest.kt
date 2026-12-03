@@ -23,7 +23,10 @@ import persona.core.contracts.api.ExternalSourcesApi
 import persona.core.contracts.api.ExternalSummaryPage
 import persona.core.contracts.api.ExternalSummaryRange
 import persona.core.contracts.api.ExternalSummaryWindow
+import java.time.Instant
 import persona.core.contracts.api.ExternalTargetStatus
+import persona.core.contracts.api.ExternalTodoInfo
+import persona.core.contracts.api.ExternalTodoView
 
 class ExternalSourcesDraftTest {
     @Test fun usesExactInboxReferenceAtEachSelectedLevel() {
@@ -264,5 +267,61 @@ class ExternalSourcesDraftTest {
         assertTrue(defaultChoices.any { it.ref.provider == "subscription" })
         assertTrue(defaultChoices.any { it.ref.provider == "lark" && it.ref.channel == "2" })
         assertFalse(defaultChoices.any { it.ref.provider == "mail" && it.ref.channel == null })
+    }
+
+    @Test fun larkAccountChannelMapsDefaultToEmptyAndDeduplicatesChoices() {
+        assertEquals("", ExternalSourcesDraft.larkAccountChannel("1"))
+        assertEquals("", ExternalSourcesDraft.larkAccountChannel("0"))
+        assertEquals("", ExternalSourcesDraft.larkAccountChannel("-1"))
+        assertEquals("", ExternalSourcesDraft.larkAccountChannel(""))
+        assertEquals("", ExternalSourcesDraft.larkAccountChannel(null))
+        assertEquals("", ExternalSourcesDraft.larkAccountChannel("not-a-number"))
+        assertEquals("2", ExternalSourcesDraft.larkAccountChannel("2"))
+        assertEquals("12", ExternalSourcesDraft.larkAccountChannel(" 12 "))
+
+        val deduped = ExternalSourcesDraft.larkAccountChannels(
+            listOf("1" to "Primary", "0" to "Zero", "" to "Blank", "2" to "Secondary", "2" to "Dup Secondary"),
+        )
+        assertEquals(listOf("" to "Primary", "2" to "Secondary"), deduped)
+
+        val singleDefaultChoices = ExternalSourcesDraft.channelChoices(
+            provider = "lark",
+            accounts = ExternalSourcesDraft.larkAccountChannels(listOf("1" to "Work Lark")),
+            refs = emptyList(),
+            labelFor = { if (it.channel.isNullOrBlank()) "Lark" else "Lark · ${it.channel}" },
+        )
+        assertEquals(1, singleDefaultChoices.size)
+        assertEquals(ExternalRef("lark", null), singleDefaultChoices[0].ref)
+        assertEquals("Work Lark", singleDefaultChoices[0].label)
+
+        val multiChoices = ExternalSourcesDraft.channelChoices(
+            provider = "lark",
+            accounts = ExternalSourcesDraft.larkAccountChannels(listOf("1" to "Work Lark", "2" to "Ops Lark")),
+            refs = emptyList(),
+            labelFor = { if (it.channel.isNullOrBlank()) "Lark" else "Lark · ${it.channel}" },
+        )
+        assertEquals(listOf(ExternalRef("lark", null), ExternalRef("lark", "2")), multiChoices.map { it.ref })
+        assertEquals(listOf("Work Lark", "Ops Lark"), multiChoices.map { it.label })
+    }
+
+    @Test fun activeTodosForDirectionExcludesSomedaySectionAndFutureSomedayUntil() {
+        val now = Instant.parse("2026-12-03T12:00:00Z").toEpochMilli()
+        val todos = listOf(
+            ExternalTodoInfo(id = "open", title = "Open", directionId = "dir-1"),
+            ExternalTodoInfo(id = "past-until", title = "Past", directionId = "dir-1", somedayUntil = "2026-12-03T11:59:59Z"),
+            ExternalTodoInfo(id = "equal-until", title = "Now", directionId = "dir-1", somedayUntil = "2026-12-03T12:00:00Z"),
+            ExternalTodoInfo(id = "bad-date", title = "Invalid", directionId = "dir-1", somedayUntil = "not-a-date"),
+            ExternalTodoInfo(id = "needs-you", title = "Needs you", directionId = "dir-1", view = ExternalTodoView(section = "needs_you")),
+            ExternalTodoInfo(id = "future-z", title = "Future UTC", directionId = "dir-1", somedayUntil = "2026-12-03T12:00:01Z"),
+            ExternalTodoInfo(id = "future-offset", title = "Future +08", directionId = "dir-1", somedayUntil = "2026-12-03T21:00:00+08:00"),
+            ExternalTodoInfo(id = "future-date", title = "Future date", directionId = "dir-1", somedayUntil = "2026-12-04"),
+            ExternalTodoInfo(id = "section-someday", title = "Section Someday", directionId = "dir-1", view = ExternalTodoView(section = "someday")),
+            ExternalTodoInfo(id = "section-someday-past", title = "Section Someday past", directionId = "dir-1", somedayUntil = "2026-12-01T00:00:00Z", view = ExternalTodoView(section = "someday")),
+            ExternalTodoInfo(id = "done", title = "Done", directionId = "dir-1", doneAt = "2026-12-02T00:00:00Z"),
+            ExternalTodoInfo(id = "cancelled", title = "Cancelled", directionId = "dir-1", status = "cancelled"),
+            ExternalTodoInfo(id = "other-dir", title = "Other", directionId = "dir-2"),
+        )
+        val active = ExternalSourcesDraft.activeTodosForDirection(todos, "dir-1", nowMillis = now)
+        assertEquals(listOf("open", "past-until", "equal-until", "bad-date", "needs-you"), active.map { it.id })
     }
 }

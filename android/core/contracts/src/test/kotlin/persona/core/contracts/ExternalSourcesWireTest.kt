@@ -19,6 +19,7 @@ import persona.core.contracts.api.ExternalPreFilter
 import persona.core.contracts.api.ExternalRef
 import persona.core.contracts.api.ExternalSourcesErrorCodes
 import persona.core.contracts.api.ExternalTargetStatus
+import persona.core.contracts.api.ExternalTodoInfo
 import persona.core.contracts.api.HubCodedFailure
 import persona.core.contracts.api.isExternalBatchPolicyUnsupported
 import persona.core.contracts.api.isExternalSourcesUnsupported
@@ -135,5 +136,21 @@ class ExternalSourcesWireTest {
         assertTrue(isExternalBatchPolicyUnsupported(codedFailure(405, "method_not_allowed")))
         assertTrue(isExternalBatchPolicyUnsupported(codedFailure(501, "not_implemented")))
         assertFalse(isExternalBatchPolicyUnsupported(codedFailure(400, ExternalSourcesErrorCodes.INVALID_REF)))
+    }
+
+    @Test fun externalTodoInfoParsesOptionalViewSectionAndSomedayUntil() {
+        val withView = JsonCodec.decodeFromString<ExternalTodoInfo>(
+            """{"id":"td-1","title":"Deferred","direction_id":"dir-1","someday_until":"2026-12-31T00:00:00Z","view":{"section":"someday","phase":"waiting"}}""",
+        )
+        assertEquals("someday", withView.view?.section)
+        assertEquals("2026-12-31T00:00:00Z", withView.somedayUntil)
+        assertEquals("dir-1", withView.resolvedDirectionId)
+
+        val legacy = JsonCodec.decodeFromString<ExternalTodoInfo>(
+            """{"id":"td-2","title":"Open","effective_direction_id":"dir-2"}""",
+        )
+        assertNull(legacy.view)
+        assertNull(legacy.somedayUntil)
+        assertEquals("dir-2", legacy.resolvedDirectionId)
     }
 }

@@ -44,6 +44,7 @@ internal fun DirectionDetailPage(
     onBack: () -> Unit,
     onOpenTodo: ((String) -> Unit)? = null,
     onBindingsChanged: (() -> Unit)? = null,
+    nowMillis: () -> Long = System::currentTimeMillis,
 ) {
     val res = LocalResources.current
     var attempt by remember { mutableIntStateOf(0) }
@@ -84,7 +85,7 @@ internal fun DirectionDetailPage(
     val pageTitle = direction?.displayTitle?.ifBlank { untitled }
         ?: stringResource(R.string.settings_ext_src_direction_details)
     val activeTodos = remember(todos, directionId) {
-        todos.filter { !it.isDone && it.resolvedDirectionId == directionId }
+        persona.core.domain.externalsources.ExternalSourcesDraft.activeTodosForDirection(todos, directionId, nowMillis())
     }
     val connectionsState = if (direction != null) {
         rememberExternalSourceConnectionsState(api, "direction", directionId)

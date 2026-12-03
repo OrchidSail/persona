@@ -15,7 +15,12 @@ import persona.core.contracts.api.ExternalRef
 import persona.core.contracts.api.ExternalSourcesApi
 import persona.core.contracts.api.ExternalSummaryPage
 import persona.core.contracts.api.ExternalSummaryRange
+import java.time.Instant
+import java.time.LocalDate
+import java.time.OffsetDateTime
+import java.time.ZoneOffset
 import persona.core.contracts.api.ExternalSummaryWindow
+import persona.core.contracts.api.ExternalTodoInfo
 import persona.core.contracts.api.ExternalTargetStatus
 
 /** Reference scope level in the binding editor (aligned with `web/src/features/external-sources/draft.ts`). */
@@ -376,6 +381,62 @@ object ExternalSourcesDraft {
             rawCount = rawBindings.size,
             nextOffset = if (page != null) page.offset + rawBindings.size else bindings.size,
         )
+    }
+
+    /**
+     * Maps a Lark connector account id to the hub's external-ref channel id
+     * (`server/internal/assistant/inbox_external_ref.go`, `web/src/views/settings/Connectors.tsx`).
+     * Only numeric account ids > 1 carry an explicit channel; the default account (`"1"`, `"0"`, `""`, etc.)
+     * maps to `""`.
+     */
+    fun larkAccountChannel(accountId: String?): String {
+        val numeric = accountId?.trim()?.toIntOrNull()
+        return if (numeric != null && numeric > 1) numeric.toString() else ""
+    }
+
+    /** Maps `(accountId, displayName)` Lark accounts to deduplicated `(channel, name)` pairs. */
+    fun larkAccountChannels(accounts: List<Pair<String, String>>): List<Pair<String, String>> {
+        val seen = LinkedHashSet<String>()
+        val mapped = ArrayList<Pair<String, String>>(accounts.size)
+        for ((accountId, name) in accounts) {
+            val channel = larkAccountChannel(accountId)
+            if (seen.add(channel)) {
+                mapped.add(channel to name)
+            }
+        }
+        return mapped
+    }
+
+    /** Parses an RFC3339 / ISO-8601 instant (or UTC date-only `YYYY-MM-DD`) into epoch milliseconds. */
+    fun parseIsoInstantMillis(raw: String?): Long? {
+        val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return runCatching { Instant.parse(trimmed).toEpochMilli() }.getOrNull()
+            ?: runCatching { OffsetDateTime.parse(trimmed).toInstant().toEpochMilli() }.getOrNull()
+            ?: runCatching { LocalDate.parse(trimmed).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli() }.getOrNull()
+    }
+
+    /**
+     * True when [todo] is deferred to Someday (`view.section == "someday"` or `someday_until` parses after [nowMillis]),
+     * matching `web/src/features/external-sources/DirectionDetail.tsx`.
+     */
+    fun isTodoDeferredToSomeday(
+        todo: ExternalTodoInfo,
+        nowMillis: Long = System.currentTimeMillis(),
+    ): Boolean {
+        if (todo.view?.section?.trim()?.lowercase() == "someday") return true
+        val untilMillis = parseIsoInstantMillis(todo.somedayUntil) ?: return false
+        return untilMillis > nowMillis
+    }
+
+    /** Active (non-done, non-cancelled, non-Someday) to-dos belonging to [directionId]. */
+    fun activeTodosForDirection(
+        todos: List<ExternalTodoInfo>,
+        directionId: String,
+        nowMillis: Long = System.currentTimeMillis(),
+    ): List<ExternalTodoInfo> = todos.filter { todo ->
+        !todo.isDone &&
+            todo.resolvedDirectionId == directionId &&
+            !isTodoDeferredToSomeday(todo, nowMillis)
     }
 
     /** Builds ordered, deduplicated channel choices for `ChannelDefaultsDialog` (matching `ExternalSourceSettings.tsx`). */
