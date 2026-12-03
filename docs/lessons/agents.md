@@ -1600,6 +1600,12 @@ keeps the conversation working. An idle summary must cover the latest meaningful
 done. Missing or unavailable summaries leave unfinished history unknown. Test the gap after narration and before the next tool
 step, plus stale idle summaries, actual completion and unavailable stores, through the normal runtime inventory protocol.
 
+## Antigravity Desktop discovery must carry its data directory
+
+Use the selected hub's directory for transcripts, settings and summaries unless a directory was explicit; close the old summary store.
+Forward the runtime wire's `mime` on starts and sends. Retry interaction delivery through hub discovery, releasing failed
+deliveries so waiting steps can be asked again; successful replies stay claimed until Desktop advances.
+
 ## Runtime close is independent of terminal access (#3507)
 
 A runtime can implement `session.close` while exposing no terminal controls. Carry its declared close capability to the
@@ -2100,6 +2106,11 @@ otherwise a row arriving between those reads can leave an incomplete list cached
 `Service.Start`, returning the requested prepare directory and delaying only the node reply and session publication.
 
 ## Isolating a real agy, and when its language server starts (#16311)
+
+Native hook plugins belong under the runtime's config directory; resolve a global hooks-file symlink only when cleaning
+up legacy groups. Resolving it before deriving the plugin path installs plugins into a dotfiles checkout (#22019).
+Tool observations use native matcher groups and preserve turn lifecycle evidence. Prefer a stable hook binary only
+when it is the same file as the current binary; uninstall the owned plugin even when legacy JSON is malformed (#22019).
 
 `ANTIGRAVITY_CLI_CONFIG_DIR` does not isolate agy 1.5.18: an agy started with it set to an empty directory still
 wrote `log/cli-*.log` into `~/.gemini/antigravity-cli` and answered `session/list` with the real conversations. To

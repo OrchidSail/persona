@@ -330,6 +330,29 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		if s.exitPolicy(ctx, a.Title+"\n"+a.Body, self, space).Redact {
 			a.Title, a.Body = s.redactedNotice(ctx, s.lang(ctx), space)
 		}
+		if s.autopullQuietTurnActive(machine, self) {
+			// Code-level quiet-hours suppression for internal autopull wakes: notify_user is never a
+			// native P0 owner-approval card, so suppress both phone pushes and chat channel copies
+			// without promoting the supervision turn.
+			notifID := "ntf_" + randomHex(8)
+			s.logf("assistant: notify_user suppressed during quiet-hours autopull turn (%s/%s)", machine, short(self))
+			s.recordNotification(ctx, notificationEntry{
+				id:                   notifID,
+				pushLevel:            a.PushLevel,
+				kind:                 assistantwire.NotificationKindNotifyUser,
+				source:               cardNotifyUser,
+				title:                a.Title,
+				body:                 a.Body,
+				machineID:            machine,
+				sessionID:            self,
+				space:                space,
+				spaceKnown:           spaceKnown,
+				held:                 true,
+				heldReason:           autopullQuietHeldReason,
+				deliverySuppressWake: true,
+			})
+			return "Quiet hours are active for this internal autopull turn: non-P0 notifications are suppressed and nothing was sent to the user or chat channels. Finish silently with supervision_finish(visibility=\"silent\", ...) or use a native approval card only if an owner decision is required.", nil
+		}
 		if err := s.promoteSupervision(self); err != nil {
 			return "", err
 		}
@@ -385,6 +408,11 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		return s.toolConversationsSwitch(ctx, machine, self, args)
 	case "conversation_read":
 		return s.toolConversationRead(ctx, self, args)
+	case expandEventTool:
+		if verified, _ := ctx.Value(verifiedEventCallerKey{}).(bool); !verified {
+			return "", errors.New("expand_event requires a verified conversation")
+		}
+		return s.toolExpandEvent(ctx, machine, self, args)
 	case "conversation_rename":
 		return s.toolConversationRename(ctx, self, args)
 	case "conversation_archive", "conversation_unarchive":
