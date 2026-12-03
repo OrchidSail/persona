@@ -842,4 +842,29 @@ describe("parked row touch-hit layout and wait summary hierarchy", () => {
     expect(expandedDetails.className).not.toContain("border-l-2");
     expect(expandedDetails.className).not.toContain("bg-field/45");
   });
+
+  it("keeps collapsed todo_handoff target link touch-hit unclipped by truncating only inside its inner span", async () => {
+    const todo = makeTodo(undefined, {
+      id: "handoff-touch",
+      title: "Release gate",
+      wait: {
+        kind: "todo_handoff",
+        waiting_on: "Release verification",
+        handoff_todo_id: "todo-downstream",
+        handoff_title: "Very long downstream release verification checklist title",
+        since: new Date(NOW - 3600_000).toISOString(),
+        wake_condition: "Verification finishes",
+      },
+    });
+    await act(async () => root.render(<TaskWaitInfo todo={todo} />));
+    const link = host.querySelector<HTMLAnchorElement>("[data-wait-target]")!;
+    expect(link.tagName).toBe("A");
+    expect(link.className).toContain("touch-hit");
+    expect(link.className).not.toContain("truncate");
+    expect(link.querySelector("span")?.className).toContain("truncate");
+    for (let ancestor = link.parentElement; ancestor && ancestor !== host; ancestor = ancestor.parentElement) {
+      expect(ancestor.className).not.toContain("truncate");
+      expect(ancestor.className).not.toContain("overflow-hidden");
+    }
+  });
 });

@@ -95,8 +95,10 @@ export function TaskWaitInfo({ todo, merges: legacyMerges = [], expanded = false
         until: info.until !== undefined ? new Date(info.until).toISOString() : undefined,
       }, now);
   const targetLine = route ? tRich("task-wait.summary_todo_handoff", {
-    target: <a data-wait-target href={href(route)} className="touch-hit text-accent-ink hover:underline" 
-      onClick={(event) => { event.stopPropagation(); onLinkClick(event, route); }}>{handoff?.title || target}</a>,
+    target: <a data-wait-target href={href(route)} className={cx("touch-hit text-accent-ink hover:underline", !isExpanded && "inline-flex min-w-0 max-w-full")}
+      onClick={(event) => { event.stopPropagation(); onLinkClick(event, route); }}>
+      {isExpanded ? (handoff?.title || target) : <span className="block truncate">{handoff?.title || target}</span>}
+    </a>,
   }) : <span data-wait-target>{summaryText}</span>;
   return <div data-task-wait-info={todo.id} data-wait-kind={info.kind} data-wait-overdue={info.overdue ? "true" : "false"}
     data-wait-collapsed={isExpanded ? "false" : "true"}
@@ -110,7 +112,7 @@ export function TaskWaitInfo({ todo, merges: legacyMerges = [], expanded = false
         </>
       ) : (
         <div className="flex min-w-0 flex-1 items-center gap-x-1.5">
-          <span className={cx("min-w-0 truncate", info.overdue ? "text-red" : "text-ink-2")}>{targetLine}</span>
+          <span className={cx(route ? "inline-flex min-w-0 items-center whitespace-pre" : "min-w-0 truncate", info.overdue ? "text-red" : "text-ink-2")}>{targetLine}</span>
           <span aria-hidden="true" className={cx("shrink-0", info.overdue ? "text-red/60" : "text-ink-3/70")}>·</span>
           <span data-wait-age className={cx("shrink-0 whitespace-nowrap tabular-nums", info.overdue ? "text-red/85" : "text-ink-3")} title={info.since ? new Date(info.since).toISOString() : undefined}>{age}</span>
           {info.overdue && <>
