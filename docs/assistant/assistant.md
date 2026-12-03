@@ -2843,8 +2843,11 @@ Assistant MCP tools (`assistant/conversations.go`, descriptions `prompts/mcp/ass
     three blocks: a bare snapshot, the mid-turn interjection, and the `message-source` block that carries the relay id.
     A matching relay id on that item completes delivery. It does not spend a confirmation retry, retire the head, or
     notify the owner. The attachment's `delivery_id` is the runtime's own id and is not the relay id. An `assistant.send`
-    result of `queued: true` is a different signal: nothing is in the transcript yet, so the relay waits without spending
-    retries until an item with its relay id appears (#19292). When those checks are exhausted, the head is retired and
+    result of `queued: true` is a different signal: nothing is in the transcript yet, so the relay waits with backed-off
+    transcript checks and without spending retries until an item with its relay id appears (#19292), bounded by
+    `relayDeliveryQueuedMaxWait` (10 minutes). Once that wait limit elapses without a transcript match, `DeliveryQueued`
+    clears so stale supervision digests retire quietly via `recheckQueuedDigestDetailed` on the first recovery drain and
+    still-live relays resume bounded confirmation and retirement. When those checks are exhausted, the head is retired and
     the notice is kept for another conversation — the open task's supervisor, otherwise the main conversation, or the
     background supervisor when the recipient is the main conversation — through `keepRelayLater`
     (`server/internal/assistant/relay_refusal.go`, `nonOwnerCardTarget`). That notice is not pushed to the owner.
