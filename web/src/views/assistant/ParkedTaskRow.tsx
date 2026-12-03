@@ -191,7 +191,7 @@ export function ParkedTaskRow({
               aria-expanded={subtasksExpanded}
               aria-controls={subtasksId}
               onClick={onToggleSubtasks}
-              className="touch-hit ml-auto inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-line/70 bg-field/80 px-2 py-0.5 text-[11px] font-medium leading-4 text-ink-2 transition-colors hover:bg-hover hover:text-ink"
+              className="touch-hit ml-auto inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-line/70 bg-field/80 px-2 py-0.5 text-xs font-medium leading-4 text-ink-2 transition-colors hover:bg-hover hover:text-ink"
             >
               <span>{t("task-wait.parked_subtasks", { count: subtaskCount })}</span>
               <Icon name="chevron" size={11} className={cx("transition-transform", subtasksExpanded && "rotate-180")} />

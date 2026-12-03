@@ -67,7 +67,7 @@ export function TaskWaitInfo({ todo, merges: legacyMerges = [], expanded = false
       aria-expanded={open}
       aria-controls={detailsId}
       onClick={() => setOpen((was) => !was)}
-      className="touch-hit ml-auto inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap text-[11px] font-normal text-ink-3 transition-colors hover:text-ink-2"
+      className="touch-hit ml-auto inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap text-xs font-normal text-ink-3 transition-colors hover:text-ink-2"
     >
       <span>{t(open ? "task-wait.hide_details" : "task-wait.details")}</span>
       <Icon name="chevron" size={11} className={cx("transition-transform", open && "rotate-180")} />
