@@ -51,14 +51,87 @@ class TodoBoardStateTest {
     }
 
     @Test
-    fun resolveTodoBoardProjectionPrefersScopedManagerBoard() {
+    fun resolveTodoBoardProjectionSelectsDefaultAndNamedManagerWithoutFallingBackToMerged() {
         val merged = TodoBoardProjection(counts = TodoBoardCounts(openTotal = 5))
+        val defaultAssistant = TodoBoardProjection(counts = TodoBoardCounts(openTotal = 3))
         val mgrA = TodoBoardProjection(counts = TodoBoardCounts(openTotal = 2))
-        val read = TodoBoardRead(board = merged, boardsByManager = mapOf("mgr-a" to mgrA))
-        assertEquals(2, resolveTodoBoardProjection(read, "mgr-a")?.counts?.openTotal)
-        assertEquals(5, resolveTodoBoardProjection(read, "other")?.counts?.openTotal)
-        assertEquals(5, resolveTodoBoardProjection(read, null)?.counts?.openTotal)
-        assertNull(resolveTodoBoardProjection(null, "mgr-a"))
+        val multiManagerRead = TodoBoardRead(
+            board = merged,
+            boardsByManager = mapOf("assistant" to defaultAssistant, "mgr-a" to mgrA),
+        )
+        // Multi-manager hub: default assistant (choice.manager == null, assistant.id == "assistant")
+        // resolves its own scoped projection and never falls back to the merged multi-manager board.
+        assertEquals(3, resolveTodoBoardProjection(multiManagerRead, "assistant")?.counts?.openTotal)
+        assertEquals(2, resolveTodoBoardProjection(multiManagerRead, "mgr-a")?.counts?.openTotal)
+        assertNull(resolveTodoBoardProjection(multiManagerRead, "other"))
+        assertNull(resolveTodoBoardProjection(multiManagerRead, null))
+
+        // Single-manager hub (boardsByManager absent) uses read.board directly.
+        val singleManagerRead = TodoBoardRead(board = merged, boardsByManager = null)
+        assertEquals(5, resolveTodoBoardProjection(singleManagerRead, "assistant")?.counts?.openTotal)
+        assertNull(resolveTodoBoardProjection(null, "assistant"))
+    }
+
+    @Test
+    fun offsetRfc3339TimestampsParseForLatestProgressAndStaleness() {
+        val recentOffsetTodo = Todo(
+            id = "todo_offset_recent",
+            title = "Local zone progress",
+            createdAt = "2026-11-20T08:00:00+08:00",
+            supervision = Supervision(
+                supervisor = "main",
+                // 2026-12-03T19:30:00+08:00 == 2026-12-03T11:30:00Z (30 min before now)
+                progress = TaskProgress(at = "2026-12-03T19:30:00+08:00", line = "Fresh local report"),
+            ),
+        )
+        val staleOffsetTodo = Todo(
+            id = "todo_offset_stale",
+            title = "Negative offset stale session",
+            createdAt = "2026-11-20T08:00:00-05:00",
+            agents = listOf(TodoAgent(machineId = "m1", sessionId = "s-offset", title = "Worker")),
+        )
+        val staleSession = Session(
+            machineId = "m1",
+            sessionId = "s-offset",
+            title = "Worker",
+            status = "working",
+            // 2026-11-29T07:00:00-05:00 == 2026-11-29T12:00:00Z (96h before now -> stale under 72h)
+            updatedAt = "2026-11-29T07:00:00-05:00",
+            lastText = "Old checkpoint",
+        )
+        val all = listOf(recentOffsetTodo, staleOffsetTodo)
+        val projection = projectTodos(
+            all,
+            { if (it == staleSession.key) staleSession else null },
+            now.toEpochMilli(),
+            zone = ZoneOffset.UTC,
+        )
+
+        val snapshot = buildTodoBoardSnapshot(
+            allTodos = all,
+            visibleTodos = all,
+            serverBoard = null,
+            projection = projection,
+            directions = null,
+            sessionLookup = { if (it == staleSession.key) staleSession else null },
+            now = now,
+            staleHours = 72.0,
+            showClosed = false,
+            seenOn = false,
+            noProjectLabel = "No project",
+            uncategorizedLabel = "Uncategorized",
+            parentFallbackLabel = "Parent goal",
+        )
+        val cards = snapshot.statusColumns.flatMap { it.cards }.associateBy { it.todo.id }
+        val recentCard = cards.getValue("todo_offset_recent")
+        assertEquals("Fresh local report", recentCard.progress?.text)
+        assertEquals(Instant.parse("2026-12-03T11:30:00Z"), recentCard.progress?.at)
+        assertFalse(recentCard.stale)
+
+        val staleCard = cards.getValue("todo_offset_stale")
+        assertEquals("Old checkpoint", staleCard.progress?.text)
+        assertEquals(Instant.parse("2026-11-29T12:00:00Z"), staleCard.progress?.at)
+        assertTrue(staleCard.stale)
     }
 
     @Test

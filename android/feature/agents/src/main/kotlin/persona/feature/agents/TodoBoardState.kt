@@ -8,6 +8,7 @@ import persona.core.contracts.DirectionTree
 import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
 import persona.core.contracts.Todo
+import persona.core.contracts.parseTime
 import persona.core.contracts.generated.TodoBoardEntry
 import persona.core.contracts.generated.TodoBoardProjectGroup
 import persona.core.contracts.generated.TodoBoardProjection
@@ -68,13 +69,17 @@ internal fun formatBoardHours(hours: Double): String {
     return if (hours == asLong.toDouble()) asLong.toString() else String.format(Locale.US, "%.1f", hours)
 }
 
-/** Resolves the active manager's [TodoBoardProjection] from a [TodoBoardRead] envelope. */
-internal fun resolveTodoBoardProjection(read: TodoBoardRead?, manager: String?): TodoBoardProjection? {
+/**
+ * Resolves the shown assistant's [TodoBoardProjection] from a [TodoBoardRead] envelope.
+ * Mirrors Web `useTodoRead` (`web/src/lib/todo-owner-needs.ts`): when `boards_by_manager` is present,
+ * selects `boardsByManager[shownManagerId]` without falling back to the multi-manager merged `board`.
+ */
+internal fun resolveTodoBoardProjection(read: TodoBoardRead?, shownManagerId: String?): TodoBoardProjection? {
     if (read == null) return null
     val byManager = read.boardsByManager
     if (!byManager.isNullOrEmpty()) {
-        val key = manager.orEmpty()
-        byManager[key]?.let { return it }
+        val key = shownManagerId?.trim().orEmpty()
+        return if (key.isNotEmpty()) byManager[key] else null
     }
     return read.board
 }
@@ -176,7 +181,7 @@ private fun firstNoteLine(notes: String): String {
 
 internal fun boardLatestProgress(todo: Todo, sessionLookup: (SessionKey) -> Session?): TodoBoardProgress? {
     val candidates = mutableListOf<TodoBoardProgress>()
-    val reportAt = todo.supervision?.progress?.at?.let(::parseInstantOrNull)
+    val reportAt = parseTime(todo.supervision?.progress?.at)
     val reportText = oneLine(todo.supervision?.progress?.rowText)
     if (reportAt != null && reportText.isNotEmpty()) {
         candidates += TodoBoardProgress(reportAt, reportText)
@@ -185,7 +190,7 @@ internal fun boardLatestProgress(todo: Todo, sessionLookup: (SessionKey) -> Sess
     for (agent in todo.currentAgents) {
         val session = sessionLookup(agent.key) ?: continue
         val text = oneLine(session.lastText?.takeIf(String::isNotBlank)?.let(::plainMarkdown) ?: session.title.takeIf(String::isNotBlank))
-        val at = parseInstantOrNull(session.updatedAt) ?: parseInstantOrNull(session.stateSince)
+        val at = parseTime(session.updatedAt) ?: parseTime(session.stateSince)
         if (at != null && text.isNotEmpty()) {
             candidates += TodoBoardProgress(at, text)
             linkedProgress = true
@@ -556,8 +561,3 @@ internal fun buildTodoBoardSnapshot(
     )
 }
 
-private fun parseInstantOrNull(raw: String?): Instant? {
-    val trimmed = raw?.trim().orEmpty()
-    if (trimmed.isEmpty()) return null
-    return runCatching { Instant.parse(trimmed) }.getOrNull()
-}

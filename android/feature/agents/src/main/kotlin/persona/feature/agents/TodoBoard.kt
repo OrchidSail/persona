@@ -729,13 +729,14 @@ internal fun rememberTodoBoardController(
     view: TodosView,
     tasks: TasksStore?,
     todos: List<Todo>,
-    manager: String?,
+    requestManager: String?,
+    shownManagerId: String?,
 ): TodoBoardController {
     val controller = remember(context) { TodoBoardController(TodoBoardPrefs(context)) }
-    LaunchedEffect(view, tasks, todos, manager) {
+    LaunchedEffect(view, tasks, todos, requestManager, shownManagerId) {
         if (view != TodosView.Board || tasks == null) return@LaunchedEffect
-        val read = tasks.readTodoBoard(manager)
-        controller.serverBoard = resolveTodoBoardProjection(read, manager)
+        val read = tasks.readTodoBoard(requestManager)
+        controller.serverBoard = resolveTodoBoardProjection(read, shownManagerId)
     }
     return controller
 }

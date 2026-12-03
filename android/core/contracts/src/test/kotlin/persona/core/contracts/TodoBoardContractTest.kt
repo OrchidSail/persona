@@ -121,4 +121,35 @@ class TodoBoardContractTest {
         assertNull(legacy.childSummary)
         assertNull(page.board)
     }
+
+    @Test
+    fun todoResponsibleKindAcceptsSessionAndPersonAndConvergesUnknownValues() {
+        val raw = """
+            {
+              "todos": [
+                {
+                  "id": "t-session",
+                  "title": "Session owner",
+                  "responsible": { "kind": "session", "name": "Builder", "machine_id": "m1", "session_id": "s1" }
+                },
+                {
+                  "id": "t-person",
+                  "title": "Person owner",
+                  "responsible": { "kind": "person", "name": "Alex" }
+                },
+                {
+                  "id": "t-future",
+                  "title": "Future owner",
+                  "responsible": { "kind": "external_bot", "name": "Bot" }
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val page = JsonCodec.decodeFromString(TodosPageResponse.serializer(), raw)
+        assertEquals("session", page.todos[0].responsible?.kind)
+        assertEquals("person", page.todos[1].responsible?.kind)
+        assertEquals("unknown", page.todos[2].responsible?.kind)
+        assertEquals("Bot", page.todos[2].responsible?.name)
+    }
 }

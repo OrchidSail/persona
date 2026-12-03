@@ -204,9 +204,11 @@ data class TodoLineageStep(
 )
 
 /** An external responsible party recorded on a to-do (`responsible` on GET /api/v1/todos, #12712). */
-@Serializable
+@KeepGeneratedSerializer
+@Serializable(with = TodoResponsibleSerializer::class)
 data class TodoResponsible(
-    val kind: String = "",
+    @WireEnum("session", "person", "unknown")
+    val kind: String = "unknown",
     val name: String = "",
     @SerialName("machine_id") val machineId: String? = null,
     @SerialName("session_id") val sessionId: String? = null,
@@ -689,6 +691,7 @@ object TodoSpaceSerializer : WireSerializer<TodoSpace>(TodoSpace.generatedSerial
 object TodoAgentSerializer : WireSerializer<TodoAgent>(TodoAgent.generatedSerializer())
 object TodoLineageStepSerializer : WireSerializer<TodoLineageStep>(TodoLineageStep.generatedSerializer())
 object TodoPRStatusSerializer : WireSerializer<TodoPRStatus>(TodoPRStatus.generatedSerializer())
+object TodoResponsibleSerializer : WireSerializer<TodoResponsible>(TodoResponsible.generatedSerializer())
 object TodoSerializer : WireSerializer<Todo>(Todo.generatedSerializer())
 object ReviewCheckSerializer : WireSerializer<ReviewCheck>(ReviewCheck.generatedSerializer())
 object TaskReviewSerializer : WireSerializer<TaskReview>(TaskReview.generatedSerializer())
