@@ -539,6 +539,11 @@ class AssistantParkedTrayTest {
             "Wait details toggle should sit below subtasks toggle rather than crowding the title row",
             detailsBounds.top >= subtasksBounds.bottom - 1f,
         )
+        val detailsMinTouchPx = with(rule.density) { (Tokens.Size.wellXS + Tokens.Space.xs).toPx() }
+        assertTrue(
+            "Wait details toggle should keep a comfortable >= 32dp touch height",
+            detailsBounds.height >= detailsMinTouchPx - 1f,
+        )
 
         // Clicking subtasks toggle or wait details toggle must NOT open the task sheet
         rule.onNodeWithTag("assistant-parked-subtasks-toggle-narrow-parent").performClick()
@@ -548,6 +553,9 @@ class AssistantParkedTrayTest {
         rule.waitForIdle()
         assertEquals(null, host.sheet.value)
         rule.onNodeWithTag("assistant-parked-wait-details-narrow-parent").assertIsDisplayed()
+        // Expanded summary flows inline with wait age in a single text block (no separate side column)
+        rule.onAllNodesWithTag("assistant-parked-age-narrow-parent", useUnmergedTree = true).assertCountEquals(0)
+        rule.onNodeWithTag("assistant-parked-summary-narrow-parent", useUnmergedTree = true).assertIsDisplayed()
 
         // Clicking the title still opens the task sheet
         rule.onNodeWithText(parent.title, useUnmergedTree = true).performClick()

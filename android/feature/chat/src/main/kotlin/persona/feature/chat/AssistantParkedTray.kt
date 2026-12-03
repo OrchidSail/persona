@@ -1,7 +1,10 @@
 package persona.feature.chat
 
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,6 +25,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -35,8 +39,11 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import java.net.URI
 import java.time.Instant
 import java.time.ZoneId
@@ -340,32 +347,58 @@ private fun ParkedTaskSummaryRow(
         verticalAlignment = if (waitDetailsExpanded) Alignment.Top else Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s),
     ) {
-        Row(
-            modifier = Modifier
-                .weight(1f)
-                .clip(PersonaTheme.shapes.controlShape)
-                .clickable(role = Role.Button, onClick = onOpenTask)
-                .padding(vertical = Tokens.Space.xxs)
-                .testTag("assistant-parked-summary-$todoId"),
-            verticalAlignment = if (waitDetailsExpanded) Alignment.Top else Alignment.CenterVertically,
-        ) {
+        if (waitDetailsExpanded) {
+            val suffixColor = if (overdue) palette.cautionText else palette.ink3
+            val expandedText = buildAnnotatedString {
+                append(summaryText)
+                if (suffixParts.isNotEmpty()) {
+                    withStyle(SpanStyle(color = suffixColor)) {
+                        append(ParkedWaitSeparator)
+                        append(suffixParts.joinToString(ParkedWaitSeparator))
+                    }
+                }
+            }
             Text(
-                text = summaryText,
-                modifier = Modifier.weight(1f, fill = false),
+                text = expandedText,
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(PersonaTheme.shapes.controlShape)
+                    .clickable(role = Role.Button, onClick = onOpenTask)
+                    .padding(vertical = Tokens.Space.xxs)
+                    .testTag("assistant-parked-summary-$todoId"),
                 style = PersonaTheme.type.caption,
                 color = if (overdue) palette.cautionText else palette.ink2,
-                maxLines = if (waitDetailsExpanded) 3 else 1,
+                maxLines = 4,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (suffixParts.isNotEmpty()) {
+        } else {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(PersonaTheme.shapes.controlShape)
+                    .clickable(role = Role.Button, onClick = onOpenTask)
+                    .padding(vertical = Tokens.Space.xxs)
+                    .testTag("assistant-parked-summary-$todoId"),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Text(
-                    text = ParkedWaitSeparator + suffixParts.joinToString(ParkedWaitSeparator),
-                    modifier = Modifier.testTag("assistant-parked-age-$todoId"),
+                    text = summaryText,
+                    modifier = Modifier.weight(1f, fill = false),
                     style = PersonaTheme.type.caption,
-                    color = if (overdue) palette.cautionText else palette.ink3,
+                    color = if (overdue) palette.cautionText else palette.ink2,
                     maxLines = 1,
-                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
                 )
+                if (suffixParts.isNotEmpty()) {
+                    Text(
+                        text = ParkedWaitSeparator + suffixParts.joinToString(ParkedWaitSeparator),
+                        modifier = Modifier.testTag("assistant-parked-age-$todoId"),
+                        style = PersonaTheme.type.caption,
+                        color = if (overdue) palette.cautionText else palette.ink3,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
             }
         }
         if (hasDetails) {
@@ -388,11 +421,16 @@ private fun ParkedSubtasksToggleChip(
     val palette = PersonaTheme.palette
     val stateDesc = stringResource(if (expanded) R.string.chat_tray_expanded else R.string.chat_tray_collapsed)
     val shape = RoundedCornerShape(PersonaTheme.shapes.chip)
+    val interactionSource = remember { MutableInteractionSource() }
     Box(
         modifier = Modifier
             .heightIn(min = Tokens.MinTouch.android)
-            .clip(PersonaTheme.shapes.controlShape)
-            .clickable(role = Role.Button, onClick = onClick)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            )
             .semantics { stateDescription = stateDesc }
             .testTag("assistant-parked-subtasks-toggle-$todoId"),
         contentAlignment = Alignment.Center,
@@ -401,6 +439,7 @@ private fun ParkedSubtasksToggleChip(
             modifier = Modifier
                 .clip(shape)
                 .background(palette.sunken)
+                .indication(interactionSource, LocalIndication.current)
                 .padding(horizontal = Tokens.Space.s, vertical = Tokens.Space.xxs),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xxs),
@@ -430,29 +469,42 @@ private fun ParkedWaitDetailsToggle(
 ) {
     val palette = PersonaTheme.palette
     val stateDesc = stringResource(if (expanded) R.string.chat_tray_expanded else R.string.chat_tray_collapsed)
-    Row(
+    val interactionSource = remember { MutableInteractionSource() }
+    Box(
         modifier = Modifier
-            .clip(PersonaTheme.shapes.controlShape)
-            .clickable(role = Role.Button, onClick = onClick)
+            .heightIn(min = Tokens.Size.wellXS + Tokens.Space.xs)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            )
             .semantics { stateDescription = stateDesc }
-            .testTag("assistant-parked-wait-toggle-$todoId")
-            .padding(horizontal = Tokens.Space.xs, vertical = Tokens.Space.xxs),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xxs),
+            .testTag("assistant-parked-wait-toggle-$todoId"),
+        contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text = stringResource(if (expanded) R.string.chat_tray_parked_hide_details else R.string.chat_tray_parked_details),
-            style = PersonaTheme.type.micro,
-            color = palette.ink3,
-            maxLines = 1,
-            softWrap = false,
-        )
-        JIcon(
-            if (expanded) PersonaIcons.collapse else PersonaIcons.expand,
-            null,
-            size = Tokens.Size.markXS,
-            tint = palette.ink3,
-        )
+        Row(
+            modifier = Modifier
+                .clip(PersonaTheme.shapes.controlShape)
+                .indication(interactionSource, LocalIndication.current)
+                .padding(horizontal = Tokens.Space.xs, vertical = Tokens.Space.xxs),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xxs),
+        ) {
+            Text(
+                text = stringResource(if (expanded) R.string.chat_tray_parked_hide_details else R.string.chat_tray_parked_details),
+                style = PersonaTheme.type.micro,
+                color = palette.ink3,
+                maxLines = 1,
+                softWrap = false,
+            )
+            JIcon(
+                if (expanded) PersonaIcons.collapse else PersonaIcons.expand,
+                null,
+                size = Tokens.Size.markXS,
+                tint = palette.ink3,
+            )
+        }
     }
 }
 
