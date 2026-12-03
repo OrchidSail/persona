@@ -1299,6 +1299,7 @@ use it only on the intranet / VPN, and put an HTTPS reverse proxy in front befor
     Countdown reuses `connect-device.ts` from Connect new device; read the machine list every 3 seconds (use WebSocket pushes if faster). Once connected, the same screen asks "A computer wants to join: <name>. Is it yours?"; It's my computer / No, remove it calls `…/confirm` / `…/reject`.
     After expiry, Generate again (`{"machine": id}`). `tls_required`, `mesh_member`, `too_many_pending`, and so on have Chinese messages by code; `too_many_pending` lists the pending computers blocking it, each with Remove (#4480), every assistant's (the hub's limit counts them all), not only the current one's.
     With a roster, a new computer is the current assistant's ([managers.md](../assistant/managers.md) "Clients"): `add` names its real id, the default's too (`addBody(name, os, manager)`), and **Next** waits (busy) until the roster has said which that is, so a reload's placeholder default is never sent; a hub without a roster gets `add` as before, and a new code (`{"machine"}`) names none. The waiting screen (and the one asking whether it is yours) says "This computer was added under <name>." when the reply's `manager` is another assistant than the one asked for, or is missing (a hub from before `add.manager` puts a new computer under its own assistant; a reused one is where the machines list has it: `addedUnder`); a new code for the same computer keeps the note. With the current assistant offline (several assistants) the dialog adds nothing and says "<name> is offline, so a computer can't be added to it right now." The hub's `no_manager`, `installing`, `assistant_offline` and `owners_unknown` show its own words. E2E: `scripts/test/web_managers_e2e.py <web URL> --add-computer` against a mock with `MOCK_ADD_COMPUTER=1 MOCK_ADD_COMPUTER_JOIN=2`, and `--add-computer --old-hub` with `MOCK_ADD_COMPUTER_NO_MANAGER=1` too.
+  - With `machines_ssh`, the add dialog also offers **Advanced → Connect over SSH**. Persona Link pairing opens by default. SSH setup loads when Advanced opens, checks the alias from the hub, and displays failures in the form with its inputs intact. The new computer appears in the built-in assistant's Cards view, which uses the existing machine status. Hub Admin uses the same form. Native setup is tracked in #15803.
   - **No computers, no sources** (#4485, #4480, [onboarding.md](../assistant/onboarding.md) 4.5): pages requiring a computer use `src/views/machines/AddComputerEntry.tsx` (`useAddComputer` opens the same add flow, with an explanatory dialog for old hubs; `NoComputers` uses the machine page's empty state). The Agents page uses it full-page when there are no computers; New Agent's Computer field gives the reason and Add computer.
     With no connected Inbox sources (`src/lib/inbox-sources.ts`), say no message sources are connected yet and list mail, Lark, and connectors supporting sign-in here. Computers that have never connected (`neverConnected`) say Not connected yet rather than Offline.
   - Pending computers (`trust: pending`) have an orange notice on their card: online, "A computer wants to join…" + confirm / remove; never connected, "Waiting for this computer to connect with the pairing link" + Generate new link / Remove. Do not show Reconnect or the `error` the hub writes for old Apps.
@@ -1846,6 +1847,7 @@ previously the terminal was a side panel to the right of the chat, and ⌘J alte
 - **URL**: `?view=term|chat` (`/t/…/<session>?view=term`), bookmarkable and shareable. Switching uses replace, so Back leaves this page instead of undoing switches one by one. A URL without `?view=` shows this Agent's **last displayed view** (one per Agent, in localStorage `persona.sessionView`, at most 300), or Chat if none is stored.
   Opening an Agent pane from the `/terminal` tree, Jump To, or sidebar terminal list goes to its session page + `?view=term`; ordinary shells have no chat and still use `/terminal/<machine>/pane:…`. ⌘J on an Agent terminal in `/terminal` returns to its chat.
 - **Keep alive**: connect only on the first switch to terminal (no extra stream for people who never view it). Thereafter the terminal stays mounted beneath the chat at the same size, invisible and noninteractive (not `display:none`: xterm measures 100px in a hidden box and would shrink the pane, as on the `/terminal` page). The stream stays connected, so switching back immediately shows the screen without resubscribing.
+  Once opened, the terminal stays mounted across transient session metadata or pane-inventory gaps; its own connection status shows a disconnect. Background refreshes never switch the chosen view to Chat or rebuild xterm. The hub and node still authorize input. An explicit `view=term` address without an available terminal shows Terminal unavailable; the header still lets the user choose Chat.
   Leaving the session page (another Agent / page), or backgrounding the tab while Chat is active, releases the terminal and returns the pane to the computer. In Terminal, Esc belongs to the program running there, no longer Interrupt Agent.
 - **Animation**: the two layers crossfade with a short horizontal slide (200 ms, same easing as panels); `prefers-reduced-motion` leaves only the fade (duration reduced to 1 ms by the global rule).
 - **Files / Git panels** remain on the right and can sit beside Terminal (#2345's drag-files-into-terminal needs this); the Files button in the terminal header remains.
@@ -2592,6 +2594,7 @@ code. Its fields use the names of the module contract in #13430 section 4, in ca
 | `chat_card_kinds` | `cardRenderers` (pending-card kinds the core has no card for) | yes (#13846) |
 | `composer_actions`, `chat_accessories` | `chatSlots`: `composer.trailingAction`, `chat.tail`, `chat.bar`, `interaction.asked` | yes (#13846) |
 | `shell_places` (what stays live) | `shellSlots`: `shell.live` (what a module keeps going away from the page that started it) | yes (#20622) |
+| (a call's kind) | `callKinds`: the kinds of answered calls it takes on (a hub call's `kind`, e.g. `review`), its code's `calls` | yes (#19127) |
 
 `registerModule` refuses a descriptor that fills a field the shell does not serve yet (`wants`) rather than dropping it
 silently, and names what it refuses: a chat slot the shell does not have, a Settings category whose key is not the module's id or its id
@@ -2665,6 +2668,14 @@ session, who answers, whether it can send, the transcript and the cards on read,
 on the folded rail, and `top`, a strip over a narrow screen's page. A shell slot never loads a module: only code a page
 already loaded draws (`shellSlotFillers`), so a shell with nothing live draws nothing and fetches nothing; a part that
 throws is left out. The voice module's live strip is the one filler ("Voice chat", Lifecycle).
+
+**Call kinds** (#19127, `takeAnsweredCall` in `web/src/core/module-host.ts`): a call answered here (the incoming call card,
+"Incoming calls") goes to the enabled module whose `callKinds` names its `kind`, which loads its code then (nothing of it
+is fetched before) and hands it the call: its id and kind, its conversation and the hub's call as read
+(`AnsweredCall`); the module opens its own page for the call and answers true. None takes it, it declines, or its code
+cannot load: the call goes on as the shell's own (the conversation with a voice call). The core names no kind; a kind is
+one module's (a second is refused at registration). The weekly-review module takes `review` (its meeting walks the
+review), as the iPhone's core hands a review call to the module's `ReviewMeetingCall`.
 
 A module's Settings category is listed after its group's own (`views/settings/nav.ts` `navGroups`), opens by
 `?tab=<key>`, is found by the search box, and draws the module's page, loaded on its first render. A pending card whose
@@ -3640,6 +3651,9 @@ recognition when available. The microphone is hidden where dictation is unavaila
 - **Lifecycle**: one call per tab. As on the iPhone, nothing in the app ends it (#20622): leaving the conversation (another chat, another page) detaches the call, which goes on, and the shell's live strip shows it on every page ("Shell slots": the sidebar's foot with who, **On call 03:12**, Mute, **Back to Chat** and End; one call button on the folded rail; a strip under a narrow screen's top bar). The conversation's next page takes the call back (its bar and captions), and the strip goes; a second page of the same conversation (a side panel) never takes it from the page showing it. Calling another conversation while one call is live asks first, as the iPhone does: "End the call with <who> and call <this>?" (**End and Call**). Closing or reloading the tab ends it, and while a call is live the browser asks before the tab goes (its own words; the handler is there only while a call is live, so the back-forward cache is kept otherwise). A hidden tab keeps it (desktop multitasking) unless the browser suspends the audio, which ends it as "The browser paused the audio".
   A call that ended by itself leaves "Voice ended · <why>" over the composer with **Continue** or **Retry** (and **Open settings** / **Details** where they apply) until the page leaves the conversation; one that ended while its page was away says **Voice ended** in the live strip, with Back and ✕, until it is dismissed or opened. End leaves nothing. Ten idle minutes end it as on iOS.
 - **Outside the tab** (#20700, `modules/voice/outside.ts`): while a call is live the tab title is led by "● On call 03:12" (`setTitleLead` in `lib/attention-signals.ts`, before the waiting count: `tabTitle`), so the tab strip and the window list show it. Where the browser has Document Picture-in-Picture (Chrome and Edge 116+), the bar's ⋯ offers **Picture in Picture**: a small always-on-top window with who, what the voice does and for how long, Mute and End (`chat/PipCall.tsx`, its own chunk, drawn into the window's own document with the page's styles, theme and text size copied in); the Media Session `enterpictureinpicture` action opens it too where the browser offers that when the tab is left, and it closes when the call ends. The Media Session gets who and "On call" with the `hangup` and `togglemicrophone` actions and the microphone's state, where the browser uses them; each action a browser does not know is skipped. Other browsers keep the title.
+  In the desktop app the tray gets the call too: Mute or Unmute and Hang Up, and it keeps the computer awake while the call is live ([desktop.md](../desktop/desktop.md) "Calls and meetings", `lib/desktop-live.ts`).
+- **On another device** (#21320, `modules/voice/elsewhere.ts`; the manager's list, [voice.md](../assistant/voice.md) "Calls going on now"): once the voice module's code is in (a chat page reached its slots, so nothing on the first screen), the page reads `GET /api/v1/assistant/live-calls` and again on each `live_calls` message, on the socket's `hello` and when the tab comes back; an older hub (404) is not asked again. The calls not `here` show in the shell's live strip under this tab's own call: "On a call on iPhone · 03:12" (the device as the hub names it, else "your phone", "another browser"…), which opens that call's conversation; one being ended says "Ending the call on iPhone…".
+  The call button asks first while one is on ("End the call on iPhone and call here?", the dialog a call in this tab with another conversation gets): confirmed, this call starts inside the click and the other device is asked to hang up (`POST …/live-calls/{id}/end`). A call of this tab that another device ends stops with "This call was ended from another of your devices" and nothing to retry (the extension's fatal `ended_elsewhere`); a review meeting call on its page hangs up when the `live_calls` message names it (`modules/weekly-review/ReviewCall.tsx`). The mock's `MOCK_LIVE_CALLS=1` puts the iPhone on a call (`scripts/mock/live_calls_mock.py`).
 - **Not on the web yet**: the model sheet in ⋯ (Settings › Model configuration › `plugin.<id>` sets it), haptics.
 
 ## Incoming calls (#20818)
@@ -3648,7 +3662,10 @@ An urgent call rings this page too when the owner lets the computers ring ([urge
 "Who rings"; Settings › Notifications › **Urgent Calls** › **Ring Computers Too**, the manager's `ring_computers`,
 `views/settings/UrgentCallRingSettings.tsx`, shown only where the hub has it and the device may change it). The page
 declares `urgent_call_ring` (`CLIENT_FEATURES` in `lib/api.ts`: its `client_hello` and its Web Push subscription), so the
-hub counts it, and pushes a browser with no page open a `kind: "call"` notification.
+hub counts it, and pushes a browser with no page open a `kind: "call"` notification. In the desktop app the call rings
+the app instead of the page's notification when the page is not in front: its notification has Answer and Decline, the
+Dock bounces and the window comes to the front without taking the keyboard
+([desktop.md](../desktop/desktop.md) "Calls and meetings", #21403).
 
 - **The card** (`views/assistant/IncomingCall.tsx`, its own chunk; `IncomingCallHost.tsx` in `App` is all the first screen
   has): when the manager's `urgent_call` event says `ringing`, or a call notification's link opened the page
@@ -3660,7 +3677,8 @@ hub counts it, and pushes a browser with no page open a `kind: "call"` notificat
   turns the card into **Answered on another device** for two seconds, any other end takes it away, and an answer that
   came second (409) says the same. Answer opens the call's conversation, where its matter and its card are, and asks
   for a voice call there (`lib/voice-request.ts`: the voice module's composer entry takes the request when the page shows
-  that conversation and can call; the request waits 20 s).
+  that conversation and can call; the request waits 20 s), unless a module takes the call's kind first ("Call kinds":
+  a review call walks the review on the weekly review's call page, `docs/assistant/weekly-review.md` "On the web").
 - **With no page open** the service worker shows the push (`lib/sw-push.ts`): tag `call:<id>`, kept on screen until
   handled where the browser does (`requireInteraction`), its click opening the call's conversation with `?call=<id>`.
 - **A missed call** (its row in the conversation, `UrgentCallLine.tsx`) has **Call Back**: the reminders stop (`seen`)
@@ -3677,6 +3695,15 @@ transcribed on the hub only: the browser has no transcription of its own the own
 sound goes through the hub to its transcription service and is deleted once the minutes are written (decided before
 the work; the page says so, and the first meeting on a computer asks once, `persona.meetings.consented`).
 
+- **Finding it**: ⌘K's Go to finds the page by "meeting", "start a meeting", "record" or "minutes", and in Chinese and
+  Japanese by 会议 / 开始会议 / 纪要 and 会議 / 議事録, in any interface language (`views/palette/PlaceWords.ts`, the
+  `meetings` page's words).
+- **Settings** (Settings › Assistant › Meeting Transcription, `views/settings/MeetingTranscriptionRows.tsx`): the speech
+  service that transcribes meetings on the hub (`meeting_transcription_extension`: Built-In, or an installed `transcription`
+  contribution of this manager) and the glossary it prefers (`meeting_glossary`, edited in a dialog: added without
+  repeats, removed, saved as the hub answers it; at most 200 terms of 40 characters), the hub's settings shared with the
+  iPhone, each only where the hub's settings carry it. The sound a meeting records is remembered by the page on each
+  computer (the quick start's Sound).
 - **The quick start**: the meeting's name (empty: the hub names it), **Sound** (a menu: this computer's microphone; a
   browser tab with the microphone; the whole screen's sound with the microphone, remembered in `persona.meetings.source`;
   a tab's or the screen's sound only in Chrome and Edge, and not yet in the desktop app, each source this browser can't
