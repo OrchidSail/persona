@@ -84,6 +84,7 @@ internal fun TaskEditorPage(
     // The task as it was when the person started changing it: only their changes are written, so what Persona
     // changed meanwhile (it can edit tasks from a conversation) stays.
     var editedFrom by rememberSaveable(stateSaver = DraftSaver) { mutableStateOf<TaskDraft?>(null) }
+    var pushTouched by rememberSaveable { mutableStateOf(false) }
     val draft = edited ?: baseline
     val dirty = edited?.let { !it.sameAs(editedFrom ?: baseline) } ?: false
     var saving by remember { mutableStateOf(false) }
@@ -101,7 +102,7 @@ internal fun TaskEditorPage(
         if (edited == null) editedFrom = baseline
         edited = next
     }
-    fun forget() { edited = null; editedFrom = null }
+    fun forget() { edited = null; editedFrom = null; pushTouched = false }
     fun close() { closing = true; onClose() }
     fun back() { if (!saving) { if (dirty) askDiscard = true else close() } }
     BackHandler(enabled = dirty || saving) { back() }
@@ -210,7 +211,7 @@ internal fun TaskEditorPage(
                 JSegmented(
                     repeats.map { repeat -> JSegment(stringResource(repeatLabel(repeat))) },
                     repeats.indexOf(draft.repeat).coerceAtLeast(0),
-                    { if (!busy) edit(draft.repeating(repeats[it], now, zone)) },
+                    { if (!busy) edit(draft.repeating(repeats[it], now, zone, followPushDefault = isNew && !pushTouched)) },
                     Modifier.fillMaxWidth(),
                     compact = repeats.size > 3,
                 )
@@ -256,7 +257,9 @@ internal fun TaskEditorPage(
             }
         }
         // A hub without "Push when done" would not keep it; one already set on the task still shows, to be turned back.
-        if (ScheduledTask.PUSH_FEATURE in features || task?.pushesOnlyAsked == true) pushSection(draft, busy, onPush = { edit(draft.pushing(it)) })
+        if (ScheduledTask.PUSH_FEATURE in features || task?.pushesOnlyAsked == true) {
+            pushSection(draft, busy, onPush = { pushTouched = true; edit(draft.pushing(it)) })
+        }
         // The Inbox choice is independent of push; a task with an existing value can still turn it off on an older hub.
         if (ScheduledTask.INBOX_FEATURE in features || task?.inbox?.isNotEmpty() == true) {
             inboxSection(draft, busy, onInbox = { edit(draft.copy(inbox = it)) })

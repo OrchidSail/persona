@@ -20,6 +20,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  * [releaseAfterMillis] (still subscribed, so switching back is warm) and chats whose sent messages
  * [awaitingTranscript] still waits to see. Four other idle entries stay for warm navigation, the most recently closed
  * kept; at most 64 entries exist and a 65th simultaneous observer is rejected. These are policy limits, not measurements.
+ * An entry nobody observes keeps only its newest [unobservedItems] (#21189): a running agent's turn pushed thousands of
+ * items into chats closed minutes before, and paging back reads what was dropped again.
  */
 class HubChatRepository(
     private val transport: ChatTransport,
@@ -37,6 +39,8 @@ class HubChatRepository(
     private val releaseAfterMillis: Long = 0,
     /** Streamed text publishes its first chunk at once, then at most once per this window; the turn's end publishes at once. */
     private val deltaPublishWindowMillis: Long = 50,
+    /** How many of its newest items a chat nobody observes keeps; the hub's catch-up page holds as many. */
+    private val unobservedItems: Int = UNOBSERVED_ITEMS,
     private val continuityFactory: (String, (ContinuityAdapter.Applied) -> Unit) -> ContinuityAdapter = ContinuityAdapters::create,
     private val clockMillis: () -> Long = System::currentTimeMillis,
     private val syncBackoffInitialMillis: Long = 2_000L,
@@ -728,8 +732,17 @@ class HubChatRepository(
         entry.syncRetryJob = null
         entry.subscribed = false
         connection.send(envelope("unsubscribe", entry.key))
+        entry.scope.launch { entry.lock.withLock { if (trimUnobserved(entry)) publish(entry) } }
         trimIdleEntries()
     }
+
+    /**
+     * Called holding [Entry.lock]: drops all but the newest [unobservedItems] of a chat no page observes, whether it
+     * lingers, waits for a sent message's transcript or stays idle for warm navigation. True when it dropped some; the
+     * caller publishes, so the snapshot no longer holds them either.
+     */
+    private fun trimUnobserved(entry: Entry): Boolean =
+        synchronized(entries) { entry.references == 0 } && entry.continuity.trimOlder(unobservedItems)
 
     /** Metadata and unread counts come from the session list; closed chats need no message-body prefetch. */
     private fun trimIdleEntries() = synchronized(entries) {
@@ -1272,6 +1285,8 @@ class HubChatRepository(
         quietly {
             val snapshot = entry.lock.withLock {
                 if (entry.replacing != null) return@withLock null
+                // Every page, catch-up and push of a chat saves through here: one nobody observes stops growing.
+                if (trimUnobserved(entry)) publish(entry)
                 val state = entry.reducer
                 CachedChat(state.items, state.history, state.covered, state.hasMore)
             } ?: return@quietly
@@ -1414,5 +1429,7 @@ class HubChatRepository(
          * so the hub's error for the chat comes first.
          */
         internal const val NOT_LOADED_WAIT_MILLIS = 45_000L
+        /** The items an unobserved chat keeps: as many as the hub's catch-up page (`server/internal/node/node.go`, `f.After`). */
+        internal const val UNOBSERVED_ITEMS = 500
     }
 }

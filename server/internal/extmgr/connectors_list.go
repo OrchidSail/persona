@@ -28,6 +28,11 @@ func (h *Manager) listedConnectors(ctx context.Context, all bool) []connector.In
 				info.ExtensionID = h.extensions.extensionIDFor(c)
 			}
 		}
+		if info.ID == "mail" {
+			info.SyncHealth = h.projectMailSync(h.mailSync(ctx), info.Enabled, info.Inbox, info.Archive)
+		} else {
+			info.SyncHealth = h.projectConnectorSync(info.ID, info.SyncHealth, info.Inbox, info.Archive)
+		}
 		h.enrichConnectorInfo(&info)
 		if all || !legacyConnectors[info.ID] {
 			out = append(out, info)
