@@ -26,7 +26,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.navigation3.runtime.NavKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
-import persona.core.contracts.api.AssistantConfig
 import persona.core.contracts.api.AssistantManagement
 import persona.core.contracts.api.AssistantRepository
 import persona.core.contracts.api.AttentionMode
@@ -69,8 +68,6 @@ internal class PushGradingHost(
     val pushGradingApi: PushGradingApi?,
     val labsApi: LabsAssistantApi?,
     val todosV2Enabled: Boolean,
-    val initialConfig: AssistantConfig?,
-    val onConfigSaved: (AssistantConfig) -> Unit,
     val scope: CoroutineScope,
     val onOpenHeld: () -> Unit,
     val onOpenTaskPrefs: () -> Unit,
@@ -96,7 +93,7 @@ internal fun rememberPushGradingHost(
         )
     }
     val snapshot = assistantRepository?.assistant?.collectAsState()?.value
-    val seededConfig = remember(shownManagerId, snapshot) { snapshot?.toSeededLabsConfig(shownManagerId) }
+    val todosV2Enabled = snapshot != null && snapshot.managerId == shownManagerId && snapshot.todosV2 == true
     val labsApi = remember(assistantManagement, shownManagerId) {
         assistantManagement?.forManager(shownManagerId)?.labsApi()
     }
@@ -132,12 +129,14 @@ internal fun rememberPushGradingHost(
         )
     }
     if (taskPrefsOpen && available && labsApi != null) {
+        // Always pass config = null so the standalone sheet fetches the full GET /api/v1/assistant config
+        // (AssistantSnapshot only carries Labs booleans and omits the six todos_v2_* preference fields).
         TodosV2AttentionPrefsSheet(
             shownManagerId = shownManagerId,
             requestManager = requestManager,
             assistantApi = labsApi,
             pushGradingApi = pushGradingApi,
-            config = seededConfig,
+            config = null,
             onConfigSaved = { cfg ->
                 scope.launch { assistantRepository?.applyAssistantConfig(shownManagerId, cfg) }
             },
@@ -145,18 +144,14 @@ internal fun rememberPushGradingHost(
         )
     }
 
-    return remember(controller, shownManagerId, requestManager, pushGradingApi, labsApi, seededConfig, scope) {
+    return remember(controller, shownManagerId, requestManager, pushGradingApi, labsApi, todosV2Enabled, scope) {
         PushGradingHost(
             controller = controller,
             shownManagerId = shownManagerId,
             requestManager = requestManager,
             pushGradingApi = pushGradingApi,
             labsApi = labsApi,
-            todosV2Enabled = snapshot?.todosV2 == true,
-            initialConfig = seededConfig,
-            onConfigSaved = { cfg ->
-                scope.launch { assistantRepository?.applyAssistantConfig(shownManagerId, cfg) }
-            },
+            todosV2Enabled = todosV2Enabled,
             scope = scope,
             onOpenHeld = { heldOpen = true },
             onOpenTaskPrefs = { taskPrefsOpen = true },

@@ -53,6 +53,8 @@
     <string name="settings_push_grading_attention_load_failed">无法加载注意力模式</string>
     <string name="settings_push_grading_task_prefs_title">注意力与显示偏好</string>
     <string name="settings_push_grading_task_prefs_entry_hint">未看角标、任务免打扰时段、摘要合并窗口与升级静默时长</string>
+    <string name="settings_push_grading_task_prefs_loading">正在加载偏好设置…</string>
+    <string name="settings_push_grading_task_prefs_load_failed">无法加载偏好设置</string>
     <string name="settings_push_grading_task_prefs_saving">正在保存…</string>
     <string name="settings_push_grading_task_prefs_saved">已保存</string>
     <string name="settings_push_grading_task_prefs_save_failed">无法保存偏好设置</string>

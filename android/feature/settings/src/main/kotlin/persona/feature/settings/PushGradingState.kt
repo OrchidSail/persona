@@ -333,7 +333,9 @@ internal class PushGradingSettingsController(
 @Immutable
 data class TodosV2AttentionPrefsUiState(
     val prefs: ResolvedTodosV2AttentionPrefs = TodosV2AttentionPrefsPolicy.DEFAULT,
+    val loaded: Boolean = false,
     val loading: Boolean = false,
+    val loadError: SettingsUiText? = null,
     val saving: Boolean = false,
     val saved: Boolean = false,
     val error: SettingsUiText? = null,
@@ -354,32 +356,74 @@ internal class TodosV2AttentionPrefsController(
     initialConfig: AssistantConfig? = null,
 ) {
     private val mutable = MutableStateFlow(
-        TodosV2AttentionPrefsUiState(prefs = TodosV2AttentionPrefsPolicy.resolve(initialConfig)),
+        TodosV2AttentionPrefsUiState(
+            prefs = TodosV2AttentionPrefsPolicy.resolve(initialConfig),
+            loaded = initialConfig != null,
+            loading = initialConfig == null && assistantApi != null,
+        ),
     )
     val state: StateFlow<TodosV2AttentionPrefsUiState> = mutable.asStateFlow()
 
     private val loadSeq = AtomicLong(0L)
+    private val configVersion = AtomicLong(0L)
     private var latestConfig: AssistantConfig? = initialConfig
     private var workspaceDigestMinutes: Int? = null
 
     fun syncConfig(config: AssistantConfig?) {
         if (config == null) return
+        val _ = configVersion.incrementAndGet()
         latestConfig = config
         mutable.update {
-            it.copy(prefs = TodosV2AttentionPrefsPolicy.resolve(config, workspaceDigestMinutes))
+            it.copy(
+                prefs = TodosV2AttentionPrefsPolicy.resolve(config, workspaceDigestMinutes),
+                loaded = true,
+                loadError = null,
+            )
         }
     }
 
     suspend fun load(configHint: AssistantConfig? = null) {
         val seq = loadSeq.incrementAndGet()
-        mutable.update { it.copy(loading = true, error = null) }
+        val startVersion = configVersion.get()
+        mutable.update { it.copy(loading = true, loadError = null, error = null) }
         try {
-            val loadedConfig = configHint ?: try {
-                assistantApi?.config()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                latestConfig
+            val loadedConfig = if (configHint != null) {
+                configHint
+            } else {
+                val api = assistantApi
+                if (api == null) {
+                    if (latestConfig == null) {
+                        if (seq == loadSeq.get()) {
+                            mutable.update {
+                                it.copy(
+                                    loading = false,
+                                    loaded = false,
+                                    loadError = SettingsUiText.Res(R.string.settings_push_grading_task_prefs_load_failed),
+                                )
+                            }
+                        }
+                        return
+                    }
+                    latestConfig
+                } else {
+                    try {
+                        api.config()
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        if (seq != loadSeq.get()) return
+                        val message = error.message?.takeIf(String::isNotBlank)?.let(SettingsUiText::Raw)
+                            ?: SettingsUiText.Res(R.string.settings_push_grading_task_prefs_load_failed)
+                        mutable.update {
+                            if (latestConfig == null) {
+                                it.copy(loading = false, loaded = false, loadError = message)
+                            } else {
+                                it.copy(loading = false, error = message)
+                            }
+                        }
+                        return
+                    }
+                }
             }
             val workspace = try {
                 pushGradingApi?.workspaceAttentionPrefs(manager = requestManager)
@@ -389,20 +433,35 @@ internal class TodosV2AttentionPrefsController(
                 null
             }
             if (seq != loadSeq.get()) return
-            latestConfig = loadedConfig
+            val effectiveConfig = if (configVersion.get() != startVersion && latestConfig != null) {
+                latestConfig
+            } else {
+                latestConfig = loadedConfig
+                loadedConfig
+            }
             workspaceDigestMinutes = workspace?.digestWindowMinutes
                 ?.takeIf { it in TodosV2AttentionPrefsPolicy.DIGEST_WINDOW_OPTIONS }
             mutable.update {
                 it.copy(
-                    prefs = TodosV2AttentionPrefsPolicy.resolve(loadedConfig, workspaceDigestMinutes),
+                    prefs = TodosV2AttentionPrefsPolicy.resolve(effectiveConfig, workspaceDigestMinutes),
+                    loaded = effectiveConfig != null,
                     loading = false,
+                    loadError = null,
                 )
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (_: Exception) {
+        } catch (error: Exception) {
             if (seq != loadSeq.get()) return
-            mutable.update { it.copy(loading = false) }
+            val message = error.message?.takeIf(String::isNotBlank)?.let(SettingsUiText::Raw)
+                ?: SettingsUiText.Res(R.string.settings_push_grading_task_prefs_load_failed)
+            mutable.update {
+                if (latestConfig == null) {
+                    it.copy(loading = false, loaded = false, loadError = message)
+                } else {
+                    it.copy(loading = false, error = message)
+                }
+            }
         }
     }
 
@@ -466,6 +525,7 @@ internal class TodosV2AttentionPrefsController(
     }
 
     suspend fun saveDigestWindow(minutes: Int) {
+        if (!mutable.value.loaded) return
         if (minutes !in TodosV2AttentionPrefsPolicy.DIGEST_WINDOW_OPTIONS ||
             minutes == mutable.value.prefs.digestWindowMinutes
         ) return
@@ -489,6 +549,7 @@ internal class TodosV2AttentionPrefsController(
             }
             val api = assistantApi ?: throw UnsupportedOperationException("assistant")
             val updated = api.updateConfig(AssistantConfigUpdate(todosV2DigestWindowMinutes = minutes))
+            val _ = configVersion.incrementAndGet()
             latestConfig = updated
             workspaceDigestMinutes = null
             onConfigSaved(updated)
@@ -525,10 +586,11 @@ internal class TodosV2AttentionPrefsController(
         optimistic: (ResolvedTodosV2AttentionPrefs) -> ResolvedTodosV2AttentionPrefs,
     ) {
         val api = assistantApi ?: return
-        if (mutable.value.saving) return
+        if (!mutable.value.loaded || mutable.value.saving) return
         mutable.update { it.copy(saving = true, saved = false, error = null) }
         try {
             val updated = api.updateConfig(update)
+            val _ = configVersion.incrementAndGet()
             latestConfig = updated
             onConfigSaved(updated)
             val resolved = TodosV2AttentionPrefsPolicy.resolve(updated, workspaceDigestMinutes)

@@ -106,6 +106,7 @@ internal fun LabsPage(
                     pushGradingApi = pushGradingApi,
                     config = cfg,
                     onConfigSaved = { updated ->
+                        controller.syncAuthoritativeConfig(updated)
                         scope.launch { services.assistant?.applyAssistantConfig(owner, updated) }
                     },
                 )
@@ -250,7 +251,7 @@ private fun LazyListScope.labsAssistantSection(
                 enabledOf = { config.labValue(it) != null && !uiState.isSaving(it) },
                 onToggle = onToggle,
             )
-            if (config.todosV2 == true && todosV2Prefs != null) {
+            if (config.todosV2 == true && uiState.configAuthoritative && todosV2Prefs != null) {
                 item("labs-todos-v2-attention-prefs") {
                     Spacer(Modifier.height(Tokens.Space.s))
                     todosV2Prefs(config)

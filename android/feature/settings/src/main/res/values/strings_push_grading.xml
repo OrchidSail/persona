@@ -53,6 +53,8 @@
     <string name="settings_push_grading_attention_load_failed">Couldn\'t load attention mode</string>
     <string name="settings_push_grading_task_prefs_title">Attention &amp; display preferences</string>
     <string name="settings_push_grading_task_prefs_entry_hint">Auto-clear badge, quiet hours, digest batching, and escalation windows</string>
+    <string name="settings_push_grading_task_prefs_loading">Loading preferences…</string>
+    <string name="settings_push_grading_task_prefs_load_failed">Couldn\'t load preferences</string>
     <string name="settings_push_grading_task_prefs_saving">Saving…</string>
     <string name="settings_push_grading_task_prefs_saved">Saved</string>
     <string name="settings_push_grading_task_prefs_save_failed">Couldn\'t save preference</string>

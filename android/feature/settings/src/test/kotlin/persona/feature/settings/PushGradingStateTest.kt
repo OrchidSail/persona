@@ -3,6 +3,7 @@ package persona.feature.settings
 import java.time.Clock
 import java.time.Instant
 import java.time.ZoneId
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
@@ -46,6 +47,7 @@ class PushGradingStateTest {
         var urgentResult: UrgentCallRingStatus? = UrgentCallRingStatus(ringComputers = true, canWrite = true)
         var failUrgent = false
         var workspacePrefsResult: WorkspaceAttentionPrefsResponse? = null
+        var workspacePrefsGate: CompletableDeferred<WorkspaceAttentionPrefsResponse?>? = null
         var workspaceSaveResult: WorkspaceAttentionPrefsResponse? = null
         var lastWorkspaceManager: String? = "UNSET"
 
@@ -100,7 +102,7 @@ class PushGradingStateTest {
 
         override suspend fun workspaceAttentionPrefs(manager: String?): WorkspaceAttentionPrefsResponse? {
             lastWorkspaceManager = manager
-            return workspacePrefsResult
+            return workspacePrefsGate?.await() ?: workspacePrefsResult
         }
 
         override suspend fun saveWorkspaceDigestWindow(minutes: Int, manager: String?): WorkspaceAttentionPrefsResponse? {
@@ -274,5 +276,159 @@ class PushGradingStateTest {
         assertEquals(12, controller.state.value.prefs.pendingReviewSlaHours)
         assertEquals(72, controller.state.value.prefs.canWaitSlaHours)
         assertFalse(controller.state.value.prefs.foldChildren)
+    }
+
+    @Test fun todosV2AttentionPrefsLoadWithNullHintFetchesFullSavedConfig() = runTest {
+        var configCalls = 0
+        val saved = AssistantConfig(
+            manager = "assistant",
+            todosV2 = true,
+            todosV2AutoSeen = TodosV2AutoSeen.OFF,
+            todosV2PendingReviewSlaHours = 12,
+            todosV2CanWaitSlaHours = 72,
+            todosV2FoldChildren = false,
+            todosV2QuietHours = "23:00-07:00",
+            todosV2DigestWindowMinutes = 30,
+        )
+        val assistantApi = object : LabsAssistantApi {
+            override suspend fun config(): AssistantConfig {
+                configCalls++
+                return saved
+            }
+            override suspend fun updateConfig(update: AssistantConfigUpdate): AssistantConfig = saved
+        }
+        val controller = TodosV2AttentionPrefsController(
+            shownManagerId = "assistant",
+            requestManager = null,
+            assistantApi = assistantApi,
+            pushGradingApi = null,
+            initialConfig = null,
+        )
+
+        assertFalse(controller.state.value.loaded)
+        assertTrue(controller.state.value.loading)
+
+        controller.load(configHint = null)
+
+        assertEquals(1, configCalls)
+        val ui = controller.state.value
+        assertTrue(ui.loaded)
+        assertFalse(ui.loading)
+        assertNull(ui.loadError)
+        assertEquals(TodosV2AutoSeen.OFF, ui.prefs.autoSeen)
+        assertEquals(12, ui.prefs.pendingReviewSlaHours)
+        assertEquals(72, ui.prefs.canWaitSlaHours)
+        assertFalse(ui.prefs.foldChildren)
+        assertEquals("23:00-07:00", ui.prefs.quietHours)
+        assertEquals(30, ui.prefs.digestWindowMinutes)
+    }
+
+    @Test fun todosV2AttentionPrefsLoadFailureSurfacesErrorWithoutSilentDefaultFallback() = runTest {
+        var failWith: Throwable? = RuntimeException("hub timeout")
+        var writeCalls = 0
+        val saved = AssistantConfig(
+            manager = "assistant",
+            todosV2 = true,
+            todosV2AutoSeen = TodosV2AutoSeen.SUBTASKS,
+            todosV2PendingReviewSlaHours = 48,
+            todosV2CanWaitSlaHours = 0,
+            todosV2FoldChildren = false,
+            todosV2QuietHours = "22:30-06:30",
+            todosV2DigestWindowMinutes = 60,
+        )
+        val assistantApi = object : LabsAssistantApi {
+            override suspend fun config(): AssistantConfig {
+                failWith?.let { throw it }
+                return saved
+            }
+            override suspend fun updateConfig(update: AssistantConfigUpdate): AssistantConfig {
+                writeCalls++
+                return saved
+            }
+        }
+        val controller = TodosV2AttentionPrefsController(
+            shownManagerId = "assistant",
+            requestManager = null,
+            assistantApi = assistantApi,
+            pushGradingApi = null,
+            initialConfig = null,
+        )
+
+        controller.load(configHint = null)
+        val failed = controller.state.value
+        assertFalse(failed.loaded)
+        assertFalse(failed.loading)
+        assertEquals(SettingsUiText.Raw("hub timeout"), failed.loadError)
+
+        // Writes are blocked while authoritative config has not been loaded.
+        controller.saveAutoSeen(TodosV2AutoSeen.OFF)
+        controller.saveDigestWindow(30)
+        assertEquals(0, writeCalls)
+
+        // CancellationException is propagated rather than swallowed.
+        failWith = CancellationException("cancelled")
+        var cancelledCaught = false
+        try {
+            controller.load(configHint = null)
+        } catch (_: CancellationException) {
+            cancelledCaught = true
+        }
+        assertTrue(cancelledCaught)
+
+        // Retry after recovery loads the real saved configuration cleanly.
+        failWith = null
+        controller.load(configHint = null)
+        val recovered = controller.state.value
+        assertTrue(recovered.loaded)
+        assertFalse(recovered.loading)
+        assertNull(recovered.loadError)
+        assertEquals(TodosV2AutoSeen.SUBTASKS, recovered.prefs.autoSeen)
+        assertEquals(48, recovered.prefs.pendingReviewSlaHours)
+        assertEquals(0, recovered.prefs.canWaitSlaHours)
+        assertFalse(recovered.prefs.foldChildren)
+        assertEquals("22:30-06:30", recovered.prefs.quietHours)
+        assertEquals(60, recovered.prefs.digestWindowMinutes)
+    }
+
+    @Test fun todosV2AttentionPrefsInFlightLoadPreservesNewerSyncConfig() = runTest {
+        val gate = CompletableDeferred<WorkspaceAttentionPrefsResponse?>()
+        val pushApi = FakePushGradingApi().apply { workspacePrefsGate = gate }
+        val older = AssistantConfig(
+            manager = "assistant",
+            todosV2 = true,
+            todosV2AutoSeen = TodosV2AutoSeen.ALL_AUTONOMOUS,
+            todosV2PendingReviewSlaHours = 24,
+        )
+        val newer = AssistantConfig(
+            manager = "assistant",
+            todosV2 = true,
+            todosV2AutoSeen = TodosV2AutoSeen.OFF,
+            todosV2PendingReviewSlaHours = 12,
+            todosV2CanWaitSlaHours = 72,
+            todosV2FoldChildren = false,
+            todosV2QuietHours = "23:00-07:00",
+        )
+        val controller = TodosV2AttentionPrefsController(
+            shownManagerId = "assistant",
+            requestManager = null,
+            assistantApi = null,
+            pushGradingApi = pushApi,
+            initialConfig = older,
+        )
+
+        val loadJob = launch { controller.load(configHint = older) }
+        yield()
+        controller.syncConfig(newer)
+        gate.complete(WorkspaceAttentionPrefsResponse("assistant", digestWindowMinutes = 60))
+        loadJob.join()
+
+        val ui = controller.state.value
+        assertTrue(ui.loaded)
+        assertEquals(TodosV2AutoSeen.OFF, ui.prefs.autoSeen)
+        assertEquals(12, ui.prefs.pendingReviewSlaHours)
+        assertEquals(72, ui.prefs.canWaitSlaHours)
+        assertFalse(ui.prefs.foldChildren)
+        assertEquals("23:00-07:00", ui.prefs.quietHours)
+        assertEquals(60, ui.prefs.digestWindowMinutes)
     }
 }
