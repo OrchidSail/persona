@@ -17,6 +17,7 @@ import persona.core.contracts.WorkspaceBoardCardChange
 import persona.core.contracts.WorkspaceBoardColumn
 import persona.core.contracts.WorkspaceBoardMutation
 import persona.core.contracts.WorkspaceBoardState
+import persona.core.domain.sort.AgentPreferences
 
 class WorkspaceBoardModelTest {
     @Test fun canonicalDirectoryHandlesPosixWindowsUncAndRejectsDevicePaths() {
@@ -97,5 +98,39 @@ class WorkspaceBoardModelTest {
         assertEquals(listOf("workspace:c-rev"), lanes.getValue(WorkspaceWorkLane.Review).items.map { it.id })
         assertEquals(listOf("todo:t-plan"), lanes.getValue(WorkspaceWorkLane.Planned).items.map { it.id })
         assertEquals(setOf("workspace:c-idle", "todo:t-accepted"), lanes.getValue(WorkspaceWorkLane.Idle).items.map { it.id }.toSet())
+    }
+
+    @Test fun autoLaneOfRespectsSessionKeyPathSpaceNameAndAllowedWhitelistMutes() {
+        val justFinished = Session(
+            machineId = "m1",
+            sessionId = "s1",
+            title = "Billing worker",
+            cwd = "/repo/billing",
+            status = "idle",
+            spaceId = "space-id-raw",
+            spaceName = "billing",
+            work = WorkState(phase = "done", justFinished = true),
+            view = null,
+        )
+
+        // Baseline: unmuted just-finished session lands in Review.
+        assertEquals(WorkspaceWorkLane.Review, autoLaneOf(listOf(justFinished), AgentPreferences()))
+
+        // 1. Muting by full SessionKey.path ("m1/s1") folds the session from Review into Idle.
+        val mutedByPath = AgentPreferences(sessions = listOf(justFinished.key.path))
+        assertEquals(WorkspaceWorkLane.Idle, autoLaneOf(listOf(justFinished), mutedByPath))
+
+        // 2. Muting by "machineId/spaceName" folds into Idle (and spaceId alone does not match).
+        val mutedBySpaceName = AgentPreferences(spaces = listOf("m1/billing"))
+        assertEquals(WorkspaceWorkLane.Idle, autoLaneOf(listOf(justFinished), mutedBySpaceName))
+        val mutedByWrongSpaceId = AgentPreferences(spaces = listOf("m1/space-id-raw"))
+        assertEquals(WorkspaceWorkLane.Review, autoLaneOf(listOf(justFinished), mutedByWrongSpaceId))
+
+        // 3. Space muted, but session key path in allowed whitelist stays in Review.
+        val spaceMutedButAllowed = AgentPreferences(
+            spaces = listOf("m1/billing"),
+            allowed = setOf(justFinished.key.path),
+        )
+        assertEquals(WorkspaceWorkLane.Review, autoLaneOf(listOf(justFinished), spaceMutedButAllowed))
     }
 }

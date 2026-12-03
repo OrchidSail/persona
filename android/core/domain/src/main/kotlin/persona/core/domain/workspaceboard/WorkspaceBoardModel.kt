@@ -280,8 +280,8 @@ private fun isSessionReviewable(session: Session, mutes: AgentPreferences): Bool
     if (session.agentState == AgentState.Unread) return true
     if (session.work?.justFinished == true && session.agentState != AgentState.NeedsYou && session.agentState != AgentState.Working) {
         if (session.view != null) return true
-        val spaceKey = session.spaceId?.takeIf(String::isNotBlank)?.let { "\${session.machineId}/\$it" }
-        return !mutes.mutes(session.sessionId, spaceKey)
+        val spaceKey = session.spaceName?.takeIf { it.isNotBlank() }?.let { "${session.machineId}/$it" }
+        return !mutes.mutes(session.key.path, spaceKey)
     }
     return false
 }
