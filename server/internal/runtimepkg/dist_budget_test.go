@@ -180,7 +180,12 @@ func TestDistBudget(t *testing.T) {
 	// Assistant 48 KiB reply paging threshold, external output.txt detection without truncated_fields, and desktop :compact history suffix add 309 B (382,035 B -> 382,344 B).
 	// Acknowledging cancellations before native session creation adds 106 B.
 	// Antigravity bounded sign-in grace replacement, auth-generation worker cutover, stale-process token reversion guard, and darwin active-file Keychain bypass add 2,501 B (382,450 B -> 384,951 B).
-	const budget = 384_951
+	// Antigravity transcript admission, watched retention, and bounded single-flight reads add 1,644 B in map.js (384,948 B -> 386,592 B).
+	// The previous budget had 3 B of headroom, so increase it by 1,641 B.
+	// An explicit switch for the Antigravity Assistant Bash command gate in Full access adds 57 B in the merged
+	// build (388,364 B).
+	// Single-use origin_token consumption in Antigravity companion (openSession/runTurn/modes) and inbox-scoped in-flight client_msg_id origin_token refresh with settle-time params release in runtime-sdk add 144 B (388,364 B -> 388,508 B).
+	const budget = 388_508
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {

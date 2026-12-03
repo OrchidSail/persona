@@ -275,7 +275,8 @@ func (s *Service) notifyFinishedNow(machine, id string, gen int, t fleetTimings,
 	// An inbox agent's result is the draft in the inbox; a turn asked for through the bot is answered there; a quiet
 	// task's is told in the main conversation (taskTurnEnded, #1731).
 	// The turn is over all the same: its start and its report mark are not the next turn's (#4133).
-	if !ok || s.isInboxAgent(id) || s.channelAnsweredPush(id) || s.quietSession(machine, id) {
+	// A side chat's answer is read in the panel it was asked in, beside its conversation: never pushed (aside.go).
+	if !ok || s.isInboxAgent(id) || s.channelAnsweredPush(id) || s.quietSession(machine, id) || s.isAside(context.Background(), id) {
 		// Background work still running: the turn its reports start is this one's end (as settle holds it).
 		if !ok || sess.Status != proto.StatusWorking && !backgroundRunning(sess) {
 			if start, dropped := s.turnsBook().drop(machine+"/"+id, gen); dropped {
@@ -399,18 +400,19 @@ func (s *Service) notifyFinishedNow(machine, id string, gen int, t fleetTimings,
 		}
 	}
 	notifID := "ntf_" + randomHex(8)
-	s.deliver(Notification{ID: notifID, Kind: assistantwire.NotifyDone, DeviceID: machine, Subtitle: place, SessionID: id, Title: head,
-		Body: text, TookMS: took.Milliseconds(), LongMS: long.Milliseconds()})
+	var recorded func(ctx context.Context, res NotifyResult, err error) // set for a scheduled task's conversation
 	if s.taskSessionRep(machine, id) {
 		entry := notificationEntry{
-			id:        notifID,
-			kind:      assistantwire.NotificationKindRoutinePush,
-			source:    "routine_done",
-			title:     head,
-			body:      text,
-			machineID: machine,
-			sessionID: id,
-			space:     space,
+			id:         notifID,
+			kind:       assistantwire.NotificationKindRoutinePush,
+			source:     "routine_done",
+			title:      head,
+			body:       text,
+			machineID:  machine,
+			sessionID:  id,
+			space:      space,
+			spaceKnown: true, // the conversation is listed: its space is told
+			at:         time.Now(),
 		}
 		if run, ok := s.scheduleRunForSession(bg, machine, id, start, time.Now().UTC()); ok {
 			entry.runID = run.ID
@@ -420,8 +422,18 @@ func (s *Service) notifyFinishedNow(machine, id string, gen int, t fleetTimings,
 				entry.runStatus = st
 			}
 		}
-		s.recordNotification(bg, entry)
+		// Recorded when the hub has answered, with its answer: a push the hub refused or never got is no notification
+		// the owner was sent, and a quiet hold shows as held (what the recently notified line and the list say).
+		recorded = func(ctx context.Context, res NotifyResult, err error) {
+			entry.held, entry.heldReason = res.Held, res.Reason
+			if err != nil {
+				entry.deliveryFailed, entry.deliveryReason = true, err.Error()
+			}
+			s.recordNotification(ctx, entry)
+		}
 	}
+	s.deliverCardThen("", Notification{ID: notifID, Kind: assistantwire.NotifyDone, DeviceID: machine, Subtitle: place, SessionID: id, Title: head,
+		Body: text, TookMS: took.Milliseconds(), LongMS: long.Milliseconds()}, recorded)
 	// The same finished turn's one Feishu card (#4674); the sender re-checks the pushes switch and the conversations
 	// with their own Feishu path (main, scheduled task, health).
 	go s.feishuAgentDone(machine, sess, head, text, place, redact)
@@ -675,7 +687,11 @@ func (s *Service) deliver(n Notification) { s.deliverCard("", n) }
 
 // deliverCard is deliver of a push made at source (card_layers.go); "" counts a finished turn's push as agent_done
 // and any other as untagged.
-func (s *Service) deliverCard(source string, n Notification) {
+func (s *Service) deliverCard(source string, n Notification) { s.deliverCardThen(source, n, nil) }
+
+// deliverCardThen is deliverCard that calls after, off the caller's way too, with the hub's answer to the push request
+// (or the error that says there was none) once it is in: for a caller that records the push with what became of it.
+func (s *Service) deliverCardThen(source string, n Notification, after func(ctx context.Context, res NotifyResult, err error)) {
 	if n.ID == "" {
 		n.ID = "ntf_" + randomHex(8)
 	}
@@ -693,10 +709,13 @@ func (s *Service) deliverCard(source string, n Notification) {
 		}
 		if err != nil {
 			s.logf("assistant: push: %v", err)
-			return
+		} else {
+			// Off the caller's way, no lock of theirs is held: the owner may be read from the to-dos.
+			s.noteCardOwnerResult(ctx, source, s.supervisingOwner(ctx, n), res)
 		}
-		// Off the caller's way, no lock of theirs is held: the owner may be read from the to-dos.
-		s.noteCardOwnerResult(ctx, source, s.supervisingOwner(ctx, n), res)
+		if after != nil {
+			after(ctx, res, err)
+		}
 	}()
 }
 

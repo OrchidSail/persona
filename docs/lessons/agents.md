@@ -39,9 +39,14 @@ entry where the owner answered. Follow the persisted ask through the shared task
 answer's recorded provenance before attributing an incident. A later decision proves that an answer was recorded;
 it does not identify the entry point without that provenance.
 
-When inferring a missing question from prose, a tool call alone is not successful card delivery. Test rejected
-calls, quotes, code and rhetorical questions. Treat background input separately from an owner reply, and never
-turn inferred wording into generated choices, a default decision or authority delegated to another agent.
+Prose recognition is suitable for optional assistant guidance, not inferred user obligations (#21623).
+Skip headings as well as quotes, code and rhetorical questions. A tool call alone does not prove successful
+structured delivery; test failed results separately. When removing a persisted fallback, retire it before both
+hub-card and database restoration, and verify that neither interactions nor pending-work projections retain it.
+
+Cancelling durable history alone does not remove a card already restored into the fleet's pending set (#21622).
+Retire that live occurrence too, then verify the decorated session state and `sessionBusy` before running the next
+`fresh_each_run` repetition. Preserve genuine approvals: fresh sessions must not bypass their busy guard.
 
 ## A socket blip must not drop a Claude pane the process still names (#20471)
 
@@ -99,6 +104,16 @@ placeholders after joining wrapped rows, and preserve text that only starts with
 ## A missing queue receipt leaves delivery unknown (#17444)
 
 Fall back to steering after an explicit queue rejection. A lost or incomplete receipt may follow a persisted submission, so steering then can deliver a duplicate.
+
+## Native queue acceptance is not transcript delivery (#21040)
+
+A successful send can carry `queued: true`; move that input into the existing queue presentation rather than a sent
+bubble. Rebuild external Codex queues from their persistent home on each inventory pass, retaining duplicates and
+order. A failed read is not consumption. Explicitly disable queue editing and send-now when the native integration
+only supports enqueueing; absent capabilities can enable legacy client defaults.
+A bounded history-scan fallback must retain the last confirmed native queue and explicit unsupported queue-control
+flags. Rebuilding only identity/live status makes exact-session reloads intermittently erase pending input even
+though Codex still persists it. A successful inventory read, not an unavailable home, clears consumed input.
 
 ## A held Codex rollout needs its engine's pane identity (#17406)
 
@@ -1620,6 +1635,10 @@ settlement, and count each exported report once. A worker replacement stops ever
 so both the immediate recovery and the next request must check all loaded sessions before replacing it.
 
 ## Active Antigravity turns can exhaust the transcript cache (#21350)
+
+An async prefix check is not a cache lease. If eviction wins while the check waits, return the validated snapshot to its
+caller without putting it back outside the admission path. Watched and live exports can exceed the ordinary raw-byte quota
+but still share the global parsed-history limit. Reapply the ordinary quota when neither protection remains (#21696).
 
 Measure transcript bytes read as well as disk I/O. Repeated reads from the page cache still spend CPU on parsing and
 hashing. Share one export snapshot within a poll, and reuse wake detection while its steps are unchanged. Give active

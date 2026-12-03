@@ -2224,7 +2224,19 @@ SESSION_DELETED = []
 PINS = {"spaces": ["macbook/weather"], "sessions": []}  # GET / PUT /api/v1/pins: what the Agents list keeps on top
 # GET / PUT /api/v1/agents/display-settings (server/internal/assistant/agents_display.go): both new switches are off by default
 AGENTS_DISPLAY = {"show_botmux": True, "configured": False, "use_herdr_tab_name": False, "sort_by_activity": False, "show_filter": False,
-                  "botmux_owner_union_id": ""}
+                  "botmux_owner_union_id": "", "grouping": "", "sort": "", "row_style": ""}
+# The Agents list's grouping, sort and row style (#18750, #18851) as the hub keeps them: "" while nobody chose one.
+# MOCK_AGENTS_SORT=<word> is a saved sort; MOCK_AGENTS_SORT_BY_ACTIVITY=0|1 a saved older switch, which without a saved
+# sort stands for one: updated on, the default priority off (agentlistviewadapt.OrderOfActivity, #21940).
+AGENTS_SORTS = ("priority", "updated", "structural")
+AGENTS_GROUPINGS = ("repo", "space", "todo", "state", "machine", "app", "recent", "direction")
+AGENTS_ROW_STYLES = ("avatar", "compact", "cards", "list")
+if os.environ.get("MOCK_AGENTS_SORT_BY_ACTIVITY") in ("0", "1"):
+    AGENTS_DISPLAY["sort_by_activity"] = os.environ["MOCK_AGENTS_SORT_BY_ACTIVITY"] == "1"
+    AGENTS_DISPLAY["sort"] = "updated" if AGENTS_DISPLAY["sort_by_activity"] else "priority"
+if os.environ.get("MOCK_AGENTS_SORT") in AGENTS_SORTS:
+    AGENTS_DISPLAY["sort"] = os.environ["MOCK_AGENTS_SORT"]
+    AGENTS_DISPLAY["sort_by_activity"] = AGENTS_DISPLAY["sort"] == "updated"
 # GET /api/v1/agents/botmux-owner-candidates (server/internal/assistant/agents_botmux_owner.go): made-up union_ids only
 BOTMUX_OWNER_CANDIDATES = [{"union_id": "on_0123456789abcdef0123456789abcdef", "bots": 3, "sole": 3, "machines": 1}]
 
@@ -18962,18 +18974,19 @@ def fold_hierarchy(rows):
     ancestor on its machine is another listed row gets folded_under that ancestor, which gets children (its descendants by
     their own state). A tab's worker (tab_leads) has its lead as its parent and gets folded_as "worker" too; the lead's
     children count its workers. Orphans and cycles fold nowhere.
-    With side folding (#7944, SIDE_FOLD) a row that is no child and no Assistant row, whose parent_agent_id names another
-    listed non-Assistant row on its machine, has that row as its parent (before any tab lead): it gets folded_as "side"
+    With side folding (#7944, SIDE_FOLD) a row that is no child, whose parent_agent_id names another listed row of its own
+    kind on its machine (Agent under Agent, an assistant side chat under its assistant chat), has that row as its parent (before any tab lead): it gets folded_as "side"
     when that is its own step up, and a row that folds through a side without being one names the nearest in folded_side.
     The topmost row's children count the sides apart too (sides, sides_working, sides_needs_you, sides_unread)."""
     by = {(r["machine_id"], r["session_id"]): r for r in rows}
 
     def side_parent(r):
-        if not SIDE_FOLD or is_child_row(r) or r.get("assistant"):
+        # A side folds under a row of its own kind: an Agent's under an Agent, an assistant side chat under its chat.
+        if not SIDE_FOLD or is_child_row(r):
             return None
         p = r.get("parent_agent_id")
         row = by.get((r["machine_id"], p)) if p and p != r["session_id"] else None
-        return row if row is not None and not row.get("assistant") else None
+        return row if row is not None and bool(row.get("assistant")) == bool(r.get("assistant")) else None
     side_of = {(r["machine_id"], r["session_id"]): p for r in rows if (p := side_parent(r)) is not None}
     lead = tab_leads(rows, frozenset(side_of))
 
@@ -29660,8 +29673,15 @@ class H(BaseHTTPRequestHandler):
         if p == "/api/v1/agents/display-settings" and self.command == "PUT":  # exactly one boolean per request
             body = json.loads(self.last_body or b"{}")
             sent = [k for k in ("show_botmux", "use_herdr_tab_name", "sort_by_activity", "show_filter") if isinstance(body.get(k), bool)]
-            if isinstance(body.get("botmux_owner_union_id"), str): sent.append("botmux_owner_union_id")
+            sent += [k for k in ("botmux_owner_union_id", "grouping", "sort", "row_style") if isinstance(body.get(k), str)]
             if len(sent) != 1: return self.send_json({"error": "send exactly one switch"}, 400)
+            words = {"grouping": AGENTS_GROUPINGS, "sort": AGENTS_SORTS, "row_style": AGENTS_ROW_STYLES}.get(sent[0])
+            if words is not None and body[sent[0]] not in words:
+                return self.send_json({"error": f"{sent[0]} must be one of {', '.join(words)}"}, 400)
+            if sent[0] in ("sort", "sort_by_activity"):  # saved together: the switch on is updated, off the default priority
+                sort = body["sort"] if sent[0] == "sort" else ("updated" if body["sort_by_activity"] else "priority")
+                AGENTS_DISPLAY["sort"], AGENTS_DISPLAY["sort_by_activity"] = sort, sort == "updated"
+                return self.send_json(AGENTS_DISPLAY)
             if sent[0] == "botmux_owner_union_id":
                 owner = body["botmux_owner_union_id"].strip()
                 if owner and not re.fullmatch(r"on_[A-Za-z0-9_-]{1,125}", owner):
