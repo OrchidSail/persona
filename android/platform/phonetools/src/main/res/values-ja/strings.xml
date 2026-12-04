@@ -197,6 +197,12 @@
     <string name="phonetools_overlay_pill_running_step">実行中 · %1$d歩</string>
     <string name="phonetools_overlay_pill_attention">要対応 · タップ</string>
     <string name="phonetools_overlay_pill_returning">背景へ戻しています…</string>
+    <string name="phonetools_overlay_fg_bar_running">前面操作中</string>
+    <string name="phonetools_overlay_fg_bar_running_step">前面操作中 · #%1$d</string>
+    <string name="phonetools_overlay_fg_bar_paused">前面操作を一時停止中</string>
+    <string name="phonetools_overlay_fg_bar_attention">前面操作 · 要対応</string>
+    <string name="phonetools_overlay_fg_card_title">前面 · %1$s</string>
+    <string name="phonetools_overlay_fg_card_title_with_step">前面 · %1$s #%2$d</string>
     <string name="phonetools_overlay_inline_title">その場で操作</string>
     <string name="phonetools_overlay_inline_title_with_app">その場で操作 · %1$s</string>
     <string name="phonetools_overlay_inline_switch_fullscreen">全画面へ</string>

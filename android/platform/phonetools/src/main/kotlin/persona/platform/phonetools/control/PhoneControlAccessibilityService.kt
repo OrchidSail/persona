@@ -240,8 +240,9 @@ class PhoneControlAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * API 30+ accessibility screenshot. Automatically hides the floating overlay during capture,
-     * retries once after Android's 1s screenshot throttle, scales proportionally, and enforces a 2 MiB JPEG cap.
+     * API 30+ accessibility screenshot. Automatically hides the floating overlay only for each
+     * single capture attempt (never across the 1s throttle backoff), retries once after Android's
+     * screenshot interval throttle, scales proportionally, and enforces a 2 MiB JPEG cap.
      */
     suspend fun captureScreenshotJpeg(
         displayId: Int = Display.DEFAULT_DISPLAY,
@@ -255,20 +256,17 @@ class PhoneControlAccessibilityService : AccessibilityService() {
             return ScreenshotCaptureResult(omittedReason = "unsupported_sdk")
         }
         val overlay = PhoneControlGateState.activeOverlay
-        suspend fun capture(): ScreenshotCaptureResult {
-            val first = screenshotOnce(displayId, maxEdge, quality)
-            if (first != ScreenshotAttempt.Throttled) {
-                return (first as? ScreenshotAttempt.Done)?.result
-                    ?: ScreenshotCaptureResult(omittedReason = "capture_failed")
-            }
-            delay(1_050L)
-            return (screenshotOnce(displayId, maxEdge, quality) as? ScreenshotAttempt.Done)?.result
-                ?: ScreenshotCaptureResult(omittedReason = "capture_throttled")
-        }
-        return overlay?.hiddenWhile { capture() } ?: capture()
+        return captureScreenshotWithOverlayGuard(
+            overlay = overlay,
+            throttleRetryDelayMs = SCREENSHOT_THROTTLE_RETRY_DELAY_MS,
+            takeOnce = {
+                screenshotOnceInvoker?.invoke(this, displayId, maxEdge, quality)
+                    ?: screenshotOnce(displayId, maxEdge, quality)
+            },
+        )
     }
 
-    private sealed interface ScreenshotAttempt {
+    internal sealed interface ScreenshotAttempt {
         data class Done(val result: ScreenshotCaptureResult) : ScreenshotAttempt
         data object Throttled : ScreenshotAttempt
         data object Failed : ScreenshotAttempt
@@ -342,6 +340,28 @@ class PhoneControlAccessibilityService : AccessibilityService() {
                 disableSelfInvoker(current)
                 true
             }.getOrDefault(false)
+        }
+
+        internal const val SCREENSHOT_THROTTLE_RETRY_DELAY_MS = 1_050L
+
+        internal var screenshotOnceInvoker: (suspend (PhoneControlAccessibilityService, Int, Int, Int) -> ScreenshotAttempt)? = null
+
+        internal suspend fun captureScreenshotWithOverlayGuard(
+            overlay: TaskStatusOverlay?,
+            throttleRetryDelayMs: Long = SCREENSHOT_THROTTLE_RETRY_DELAY_MS,
+            takeOnce: suspend () -> ScreenshotAttempt,
+        ): ScreenshotCaptureResult {
+            suspend fun captureOnce(): ScreenshotAttempt =
+                if (overlay != null) overlay.hiddenWhile { takeOnce() } else takeOnce()
+
+            val first = captureOnce()
+            if (first != ScreenshotAttempt.Throttled) {
+                return (first as? ScreenshotAttempt.Done)?.result
+                    ?: ScreenshotCaptureResult(omittedReason = "capture_failed")
+            }
+            delay(throttleRetryDelayMs)
+            return (captureOnce() as? ScreenshotAttempt.Done)?.result
+                ?: ScreenshotCaptureResult(omittedReason = "capture_throttled")
         }
 
         internal fun setInstanceForTest(service: PhoneControlAccessibilityService?) {

@@ -18,4 +18,17 @@
     <color name="phonetools_overlay_stroke_attention">#FFF59E0B</color>
     <color name="phonetools_overlay_pill_attention_bg">#F51F1708</color>
     <color name="phonetools_overlay_btn_success">#FF16A34A</color>
+    <color name="phonetools_overlay_fg_frame_running_start">#FF0EA5E9</color>
+    <color name="phonetools_overlay_fg_frame_running_end">#FF2563EB</color>
+    <color name="phonetools_overlay_fg_frame_running_glow">#5238BDF8</color>
+    <color name="phonetools_overlay_fg_frame_paused_start">#FFF59E0B</color>
+    <color name="phonetools_overlay_fg_frame_paused_end">#FFD97706</color>
+    <color name="phonetools_overlay_fg_frame_paused_glow">#4DF59E0B</color>
+    <color name="phonetools_overlay_fg_frame_attention_start">#FFF97316</color>
+    <color name="phonetools_overlay_fg_frame_attention_end">#FFF59E0B</color>
+    <color name="phonetools_overlay_fg_frame_attention_glow">#66F59E0B</color>
+    <color name="phonetools_overlay_fg_bar_bg">#EB0B1220</color>
+    <color name="phonetools_overlay_fg_bar_stroke_running">#CC38BDF8</color>
+    <color name="phonetools_overlay_fg_bar_stroke_paused">#CCF59E0B</color>
+    <color name="phonetools_overlay_fg_bar_stroke_attention">#FFF97316</color>
 </resources>

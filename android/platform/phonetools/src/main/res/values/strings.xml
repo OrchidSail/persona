@@ -198,6 +198,12 @@
     <string name="phonetools_overlay_pill_running_step">Running · %1$d</string>
     <string name="phonetools_overlay_pill_attention">Action needed · Tap</string>
     <string name="phonetools_overlay_pill_returning">Returning to BG…</string>
+    <string name="phonetools_overlay_fg_bar_running">Foreground control</string>
+    <string name="phonetools_overlay_fg_bar_running_step">Foreground control · #%1$d</string>
+    <string name="phonetools_overlay_fg_bar_paused">Foreground paused</string>
+    <string name="phonetools_overlay_fg_bar_attention">Foreground · Action needed</string>
+    <string name="phonetools_overlay_fg_card_title">FG · %1$s</string>
+    <string name="phonetools_overlay_fg_card_title_with_step">FG · %1$s #%2$d</string>
     <string name="phonetools_overlay_inline_title">Handle in place</string>
     <string name="phonetools_overlay_inline_title_with_app">Handle in place · %1$s</string>
     <string name="phonetools_overlay_inline_switch_fullscreen">Fullscreen</string>
