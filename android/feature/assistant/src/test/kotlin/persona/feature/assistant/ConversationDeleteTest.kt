@@ -20,6 +20,7 @@ import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -164,9 +165,9 @@ class ConversationDeleteTest {
         rule.waitForIdle()
         rule.onNodeWithContentDescription(rule.activity.getString(R.string.assistant_conversation_list)).performClick()
         rule.waitForIdle()
-        // Row menu hides Delete… without capability.
+        // Row menu hides Delete… without capability (main lives in sidebar-header-main; index 0 is the first non-main row).
         val copyIdText = rule.activity.getString(R.string.assistant_copy_session_id)
-        rule.onAllNodesWithContentDescription(rule.activity.getString(R.string.assistant_conversation_actions))[1].performClick()
+        rule.onAllNodesWithContentDescription(rule.activity.getString(R.string.assistant_conversation_actions))[0].performClick()
         rule.waitForIdle()
         rule.onNodeWithText(copyIdText).assertExists()
         rule.onAllNodesWithText(rule.activity.getString(R.string.assistant_delete_menu)).assertCountEquals(0)
@@ -206,8 +207,8 @@ class ConversationDeleteTest {
         rule.onNodeWithContentDescription(rule.activity.getString(R.string.assistant_conversation_list)).performClick()
         rule.waitForIdle()
 
-        // Main conversation row (index 0): never offers Delete….
-        rule.onAllNodesWithContentDescription(rule.activity.getString(R.string.assistant_conversation_actions))[0].performClick()
+        // Main conversation button in narrow drawer header: never offers Delete….
+        rule.onNodeWithTag("sidebar-header-main").performTouchInput { longClick() }
         rule.waitForIdle()
         rule.onNodeWithText(copyIdText).assertExists()
         rule.onAllNodesWithText(deleteMenu).assertCountEquals(0)
