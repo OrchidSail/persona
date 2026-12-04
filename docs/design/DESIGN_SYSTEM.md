@@ -2593,7 +2593,12 @@ On HarmonyOS, public progress paragraphs stay in chronological order. A muted ac
 
 **Interleaved narration** (#20988). On Web, Apple, and Android, when work follows the latest narration in a live or interrupted turn, the collapsed summary shows that narration below it as a preview. Opening the summary moves the narration into the timeline at its original position. It appears once and stays in place as newer text streams into the reply slot. The interrupted turn keeps this placement if one of its tool results arrives after the next turn starts.
 
-**The opened summary** (web, #10247) is a flat sequence of narration and action groups, sharing one rail and indentation. The outer summary keeps the whole-exchange clock and collapsed default. Action headers name at most three kinds in first-seen order, with the first kind's icon; read/edit/search/command kinds have localized counts, and other kinds retain their existing labels. Earlier live groups start collapsed, the current one opens within the trace the reader manually opened, and a superseded run closes; all groups can be opened and closed by hand. Newly loaded completed groups start open; remembered disclosure choices remain available. The final reply appears once in its text slot. Rows lead with the file, query and target, or command; command descriptions remain in tooltips and expanded detail. Reliable per-call durations appear only from 30 seconds; the total exchange clock stays on the outer summary and run bar. The current run previews edit diffs using the existing diff renderer. The flatter layout replaces repeated time headings and nested rails so the inspected work is scannable, while preserving the top-level progressive disclosure required by super rule 2.
+The Web live summary (#22135) shows the latest active tool as a localized action with a short target when available.
+Elapsed time and the count of tool calls with a confirmed result sit beside it in the same line. Keep author-written
+summaries and full arguments in the tool disclosure, and reuse short summaries in the main label only when they fit
+the interface language. The dock clock yields while this clock is visible.
+
+**The opened summary** (web, #10247) is a flat sequence of narration and action groups, sharing one rail and indentation. The outer summary keeps the whole-exchange clock and collapsed default. Action headers name at most three kinds in first-seen order, with the first kind's icon; read/edit/search/command kinds have localized counts, and other kinds retain their existing labels. Earlier live groups start collapsed, the current one opens within the trace the reader manually opened, and a superseded run closes; all groups can be opened and closed by hand. Newly loaded completed groups start open; remembered disclosure choices remain available. The final reply appears once in its text slot. Rows lead with the file, query, target or command. Open a row to read its recorded summary and parameters. Reliable per-call durations appear from 30 seconds. The current run previews edit diffs using the existing diff renderer. The flatter layout replaces repeated time headings and nested rails so the inspected work is scannable, while preserving the top-level progressive disclosure required by super rule 2.
 
 A long finished summary draws its first 60 steps with the tap and adds idle batches of 60. Live summaries, search hits and jumps draw all requested steps immediately. Search, jump-to-step and folded history continue to open the groups holding their target (`docs/web/web.md`, "A long summary opens a screenful at a time"). A thought with words is one row in the tool rows' chrome (16 px status slot
 with the sparkle, italic `thinking-ink` words on one line, the 18 px chevron slot), opening in place only when it does
@@ -2829,8 +2834,8 @@ Kinds: questions, plan approvals, tool approvals, secret entry, MCP forms, and w
   they sat only in the closed Needs you tray, and an owner waited minutes on an approval no screen in the chat showed).
   Needs you still counts them, and its row for one closes the tray onto the card instead of drawing it a second time.
   On the web, a card the conversation's own turn waits on (its own session's request, not one of a worker or side
-  session folded under it: `lib/turn-asks.ts`, #11794) opens in To Decide by default (#12857). Only the owner can fold
-  the pager. Cards from workers or side sessions outside its tasks continue to use the waiting stack and the tray.
+  session folded under it: `lib/turn-asks.ts`, #11794) opens in To Decide by default (#12857). Cards from workers or
+  side sessions outside its tasks continue to use the waiting stack and the tray.
   **To Decide** (iOS and iPadOS #12831, Web #12857): in an assistant conversation the conversation's own cards and its tasks'
   questions and approvals are one pager over the composer (`QuestionDock`), opened from a **To Decide** entry (zh-Hans
   待选择, `QuestionDockEntry`) first in the row of entries, drawn as they are (`DockCapsule`, the needs-you tone; the
@@ -2845,10 +2850,15 @@ Kinds: questions, plan approvals, tool approvals, secret entry, MCP forms, and w
   ("Reply in Chat Instead", Deny, send it back); every other card keeps the rule below (Skip where the request can be
   cancelled). A Needs You row for the conversation's own card closes the tray and opens the pager on that card; the
   pager and a tray show one at a time, the pager stepping aside while a tray is open. The iOS pager is capped as a lone
-  question card (#6277), owns the grabber (#12306), and in a voice call stays open at half the page. The Web pager scrolls inside the composer's existing height limit. The three numbers
-  are To Decide (the pager's cards), Needs you (its rows) and, in an Agent's chat, "N pending". An Agent's chat keeps the
-  stack; the wrap-up chips stay chips after the entries. The two paragraphs below describe older stacks on Android, Web and iOS
-  before #12831.
+  question card (#6277), owns the grabber (#12306), and in a voice call stays open at half the page. The Web pager
+  scrolls inside the composer's existing height limit. Reading upward more than 60 pixels from the end folds an
+  open pager into the entry to give the reply more room, unless a control in the card has focus (#22140). Returning
+  to the end or using Jump to Bottom reopens a pager folded by scrolling and keeps the newest line above it. A
+  manual fold stays folded, and opening the pager by hand while reading keeps it open until the next upward scroll.
+  With a pending decision, Jump to Bottom shares an existing dock row below the transcript so the tail stays clear.
+  The three numbers are To Decide (the pager's cards), Needs you (its rows) and, in an Agent's chat, "N pending".
+  An Agent's chat keeps the stack, and the wrap-up chips stay chips after the entries. The two paragraphs below
+  describe older stacks on Android, Web and iOS before #12831.
   In an Agent's chat on the web, the stack holds the conversation's own cards alone, as one slot: its first card with
   "2 / 6" (where it stands in the run), the next taking its place when it is answered, and what was just answered one
   line over it that goes 3 seconds after the last answer (details with the interaction cards in `docs/web/web.md`).
