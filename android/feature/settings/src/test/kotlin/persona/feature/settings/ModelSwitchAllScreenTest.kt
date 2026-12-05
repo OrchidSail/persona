@@ -214,11 +214,11 @@ class ModelSwitchAllScreenTest {
         rule.onNodeWithText("Also switch all current conversations (main and resident supervisors)").assertIsDisplayed()
         rule.onNodeWithText("Off: only the model settings change. Current conversations keep their models.").assertIsDisplayed()
 
-        // On: each conversation is listed with its current and target model.
+        // On: the note goes and the conversations are listed instead, each with its current and target model.
         rule.onNodeWithTag("model-bulk-conversations-toggle").performClick()
         rule.waitForIdle()
         rule.onNodeWithText("On: the conversations listed above (1) switch to the new model too.").assertIsDisplayed()
-        rule.onNodeWithText("Persona").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithTag("model-bulk-conversations-off").assertDoesNotExist()
         rule.onNodeWithTag("model-bulk-apply-button").performScrollTo().performClick()
         rule.waitForIdle()
         assertTrue(applied.single().includeConversations)
