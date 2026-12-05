@@ -1634,7 +1634,7 @@ func (s *Service) runPlanTaskStart(planID, conversation string, i int, t PlanTas
 	// The admission and workspace queues publish the refusal together with its
 	// retry time. A changed launch target still follows the usual plan update.
 	planUpdate := t
-	if isAdmissionDenied(err) || errors.As(err, &wsWait) {
+	if isAdmissionDenied(err) || errors.As(err, &wsWait) || !t.reconnectReplay && runtimeBusyStart(err) {
 		planUpdate.Placement = nil
 	}
 	if t.Machine != placed || t.Why != placedWhy || t.Permission != placedPermission {
@@ -1777,6 +1777,12 @@ func (s *Service) runPlanTaskStart(planID, conversation string, i int, t PlanTas
 	// task in the admission queue (no failTodo, no failure receipt) and let the queue loop retry it (task_queue.go).
 	if !t.reconnectReplay && isAdmissionDenied(err) {
 		s.queueAdmissionRefusal(planID, i, t, err, retry)
+		return
+	}
+	// A runtime that refused the start for want of room right now (agy_pool_full and its kind, delivered "none"):
+	// the task waits for it in the same queue rather than failing and reaching its supervisor (runtime_busy_queue.go).
+	if !t.reconnectReplay && runtimeBusyStart(err) {
+		s.queueRuntimeBusy(planID, i, t, err, retry)
 		return
 	}
 	s.logf("task %s: start: %v", t.TodoID, err)
