@@ -92,6 +92,8 @@ class ModelSwitchAllConversationsStateTest {
         val state = model.state.value
         assertFalse(state.switchConversations)
         assertTrue(state.conversationSwitchOffered)
+        // The off note counts what the switch would move: the conversation already on the target is left out.
+        assertEquals(2, state.switchableConversationCount)
         assertEquals(0, state.selectedConversationCount)
         assertEquals(1, state.previewChangeCount)
         model.applySwitch()

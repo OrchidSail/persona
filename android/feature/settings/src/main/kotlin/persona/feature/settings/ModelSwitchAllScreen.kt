@@ -487,7 +487,7 @@ private fun ModelSwitchAllPreviewPage(
             } else if (state.conversationSwitchOffered && !state.switchConversations) {
                 item("conversations-off") {
                     SettingsCaption(
-                        stringResource(R.string.settings_model_bulk_conv_off_note, preview.conversations.size),
+                        stringResource(R.string.settings_model_bulk_conv_off_note, state.switchableConversationCount),
                         Modifier.testTag("model-bulk-conversations-off"),
                     )
                 }

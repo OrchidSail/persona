@@ -668,7 +668,7 @@ export function ModelSwitchAllCard({ manager, providers, activeProfileName, onCh
                 </div>
                 {showConversationToggle && !switchConversations ? (
                   <p className="text-submeta text-ink-2" data-testid="switch-all-conversations-off">
-                    {t("settings-modelconfiguration.bulk_conversations_off_note", { count: previewConversations.length })}
+                    {t("settings-modelconfiguration.bulk_conversations_off_note", { count: selectableConversations.length })}
                   </p>
                 ) : previewConversations.length > 0 ? (
                   <>

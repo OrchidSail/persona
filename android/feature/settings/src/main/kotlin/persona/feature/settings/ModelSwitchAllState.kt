@@ -68,9 +68,13 @@ internal data class ModelSwitchAllUiState(
     fun conversationIncluded(c: ModelBulkConversationChange): Boolean =
         c.selectable && c.ref.key !in excludedConversations
 
+    /** The conversations the switch would move: one already on the target is not counted. */
+    val switchableConversationCount: Int
+        get() = if (preview?.conversationsSupported == true) preview.conversations.count { it.selectable } else 0
+
     /** The preview lists a conversation the switch could move: only then is the master switch offered. */
     val conversationSwitchOffered: Boolean
-        get() = preview?.conversationsSupported == true && preview.conversations.any { it.selectable }
+        get() = switchableConversationCount > 0
 
     val selectedConversationCount: Int
         get() = if (switchConversations) preview?.conversations.orEmpty().count(::conversationIncluded) else 0

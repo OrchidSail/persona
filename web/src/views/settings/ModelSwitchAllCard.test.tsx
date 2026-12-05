@@ -253,7 +253,8 @@ describe("ModelSwitchAllCard", () => {
     expect(document.body.querySelector('[data-testid="switch-all-conversations-toggle-hint"]')?.textContent).toContain(
       "only the model settings change",
     );
-    expect(document.body.querySelector('[data-testid="switch-all-conversations-off"]')?.textContent).toContain("3 current conversations");
+    // Off and on name the same conversations: the one already on the target is not counted.
+    expect(document.body.querySelector('[data-testid="switch-all-conversations-off"]')?.textContent).toContain("2 current conversations");
     expect(document.body.querySelector('[data-testid="switch-all-conversation-toggle-main-1"]')).toBeNull();
     expect(document.body.querySelector('[data-testid="switch-all-undo-scope"]')).toBeNull();
     expect((document.body.querySelector('[data-testid="switch-all-confirm-btn"]') as HTMLButtonElement).disabled).toBe(true);
