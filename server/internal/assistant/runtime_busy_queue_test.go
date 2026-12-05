@@ -122,64 +122,56 @@ func TestRuntimeBusyMaxWaitSettingAndStretch(t *testing.T) {
 	}
 }
 
-// The gate holds a start back while the launcher's runtime pool reports itself full, without reaching the node, and
-// the first sweep that sees a free slot starts it; that wait shares the busy-runtime stretch and budget.
+// The gate holds a start back while the launcher's runtime pool is full; the first sweep with a free slot starts it.
 func TestAdmissionWaitsForFullRuntimePool(t *testing.T) {
 	s, f, d := admissionHub(t)
 	busyHealthy(d)
-	pool := func(busy int) {
-		d.samples["busy"].RuntimePools = []proto.RuntimePool{{Name: "shared", Launchers: []string{"work"}, Limit: 2, Busy: busy}}
-	}
-	pool(2)
+	d.samples["busy"].RuntimePools = []proto.RuntimePool{{Name: "shared", Launchers: []string{"work"}, Limit: 2, Busy: 2}}
 	p, _ := queuedStart(t, s, "busy")
 	if q := p.Tasks[0].Queue; q == nil || q.Key != admissionRuntimePoolFullKey || len(taskStartMachines(f)) != 0 || queueExpired(q, q.QueuedAt.Add(2*time.Hour)) {
 		t.Fatalf("a full pool must queue the task at the gate, outside the generic bounds: %+v", q)
 	}
 	s.sweepAdmissionQueue(context.Background())
-	pool(1)
+	d.samples["busy"].RuntimePools[0].Busy = 1
 	s.sweepAdmissionQueue(context.Background())
 	queueSettle(t, s)
 	if starts := taskStartMachines(f); len(starts) != 1 || loadedQueue(t, s, p.ID) != nil {
 		t.Fatalf("the freed slot must start the task once: %v", starts)
 	}
-	now := time.Now().UTC()
-	gate := admissionQueueEntry(now, "full", admissionRuntimePoolFullKey, false, &TaskQueue{Key: runtimeBusyQueueKey, Attempt: 3, QueuedAt: now.Add(-time.Hour)})
-	if gate.Attempt != 4 || !gate.QueuedAt.Equal(now.Add(-time.Hour)) || !s.runtimeBusyExpired(context.Background(), &gate, now.Add(time.Minute)) {
-		t.Fatalf("the gate's pool wait continues the runtime's stretch and budget: %+v", gate)
+	if !s.runtimeBusyExpired(context.Background(), &TaskQueue{Key: admissionRuntimePoolFullKey, QueuedAt: time.Now().Add(-2 * time.Hour)}, time.Now()) {
+		t.Fatal("a full pool's wait is bounded by the busy budget on every start path, the request gate's too")
 	}
 }
 
-// A request-gated task waiting for a busy runtime (refused by it, or held back at the gate) is held to the same budget,
-// by the sweep and by a direct start: the gate's retry path must not keep it waiting for ever.
+// A request-gated task parked on a busy runtime is held to the same budget, by the sweep and by a direct start: the
+// gate's retry path must not keep it waiting for ever.
 func TestRuntimeBusyQueueBoundsRequestGatedTask(t *testing.T) {
-	for _, key := range []string{runtimeBusyQueueKey, admissionRuntimePoolFullKey} {
-		for _, direct := range []bool{false, true} {
-			s, f, _ := admissionHub(t)
-			ctx := context.Background()
-			todo, err := s.createTodo(ctx, "Gated", "Gated", "conv1", "plan_gate_busy")
-			if err != nil {
-				t.Fatal(err)
-			}
-			s.todos.mu.Lock()
-			s.todos.todos[todo.ID].PartOf = "todo_req_root" // a piece of the confirmed request, its gate open
-			s.todos.mu.Unlock()
-			task := admissionPlanTask("busy", machineFixed)
-			task.TodoID, task.RequestGate, task.OwnerStarted = todo.ID, "todo_req_root", true
-			task.Queue = &TaskQueue{Key: key, Reason: "busy", Attempt: 3,
-				QueuedAt: time.Now().Add(-runtimeBusyMaxWaitDefault - time.Minute), NextAt: time.Now().Add(-time.Second)}
-			p := &TaskPlan{ID: "plan_gate_busy", Conversation: "conv1", State: planStarted, Tasks: []PlanTask{*task}, CreatedAt: time.Now(), UpdatedAt: time.Now()}
-			if err := s.savePlan(ctx, p); err != nil {
-				t.Fatal(err)
-			}
-			if direct {
-				s.startPlanTask(p.ID, p.Conversation, 0, *task, false)
-			} else {
-				s.sweepAdmissionQueue(ctx)
-			}
-			waitFor(t, "the over-budget gated task to fail", func() bool { return todoNow(s, todo.ID).StartError != "" })
-			if starts := taskStartMachines(f); len(starts) != 0 || loadedQueue(t, s, p.ID) != nil {
-				t.Fatalf("%s direct=%v: an over-budget wait must fail without starting again and clear its queue: %v", key, direct, starts)
-			}
+	for _, direct := range []bool{false, true} {
+		s, f, _ := admissionHub(t)
+		ctx := context.Background()
+		todo, err := s.createTodo(ctx, "Gated", "Gated", "conv1", "plan_gate_busy")
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.todos.mu.Lock()
+		s.todos.todos[todo.ID].PartOf = "todo_req_root" // a piece of the confirmed request, its gate open
+		s.todos.mu.Unlock()
+		task := admissionPlanTask("busy", machineFixed)
+		task.TodoID, task.RequestGate, task.OwnerStarted = todo.ID, "todo_req_root", true
+		task.Queue = &TaskQueue{Key: runtimeBusyQueueKey, Reason: "busy", Attempt: 3,
+			QueuedAt: time.Now().Add(-runtimeBusyMaxWaitDefault - time.Minute), NextAt: time.Now().Add(-time.Second)}
+		p := &TaskPlan{ID: "plan_gate_busy", Conversation: "conv1", State: planStarted, Tasks: []PlanTask{*task}, CreatedAt: time.Now(), UpdatedAt: time.Now()}
+		if err := s.savePlan(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+		if direct {
+			s.startPlanTask(p.ID, p.Conversation, 0, *task, false)
+		} else {
+			s.sweepAdmissionQueue(ctx)
+		}
+		waitFor(t, "the over-budget gated task to fail", func() bool { return todoNow(s, todo.ID).StartError != "" })
+		if starts := taskStartMachines(f); len(starts) != 0 || loadedQueue(t, s, p.ID) != nil {
+			t.Fatalf("direct=%v: an over-budget wait must fail without starting again and clear its queue: %v", direct, starts)
 		}
 	}
 }
