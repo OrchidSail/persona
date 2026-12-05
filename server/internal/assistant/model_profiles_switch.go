@@ -320,7 +320,7 @@ func (s *Service) modelProfileRollbackLocked(ctx context.Context, targetID strin
 			for _, tn := range slices.Sorted(maps.Keys(prev.ProfileTiers[pid])) {
 				saved, cur := prev.ProfileTiers[pid][tn], ps.Profiles[pi].Tiers[tn]
 				_, had := ps.Profiles[pi].Tiers[tn]
-				if had && cur.equal(saved) {
+				if had && cur.Equal(saved) {
 					continue
 				}
 				if undo.ProfileTiers == nil {

@@ -628,8 +628,8 @@ func (h modelBulkHost) ApplyBulkChanges(ctx context.Context, actorKind, actorNam
 					cand.PermissionMode = ""
 				}
 				cur.Candidates, cur.Runtime, cur.Channel, cur.Orchestrator = nil, "", "", proto.OrchestratorConfig{}
-				cur.setFirst(cand)
-				cur.normalize()
+				cur.SetFirst(cand)
+				cur.Normalize()
 				ps.Profiles[pi].Tiers[tn] = cur
 				changed = append(changed, "tiers."+tn)
 			}

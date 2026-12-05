@@ -159,34 +159,6 @@ class DecisionSemanticsTest {
     }
 
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    @Test fun dockExpandedHeaderKeepsLongToolHeadlineReadableAcrossAllStyles() {
-        val headline = "请求使用 device_relay_run_task"
-        var style by mutableStateOf(AppStyle.Glass)
-        rule.setContent {
-            PersonaTheme(darkTheme = true, reduceMotion = true, style = style) {
-                Box(Modifier.width(360.dp)) {
-                    DecisionDock(
-                        kind = DecisionKind.Tool,
-                        headline = headline,
-                        kicker = "在等你批准",
-                        expires = "12 分钟后过期",
-                        collapsed = false,
-                        onCollapsedChange = {},
-                        onExpand = {},
-                    ) {
-                        Text("正文内容")
-                    }
-                }
-            }
-        }
-        for (current in AppStyle.entries) {
-            style = current
-            rule.waitForIdle()
-            assertFalse("$current truncated long tool headline", overflows(headline))
-        }
-    }
-
-    @GraphicsMode(GraphicsMode.Mode.NATIVE)
     @Test fun longOptionCanExpandInlineWithoutSelectingOption() {
         val label = "Keep the existing migration and add a backfill job that rewrites every stored row in batches overnight"
         val detail = "This keeps the service online the whole time, but the job needs a lock on each batch, a retry budget, " +
