@@ -268,7 +268,7 @@ func TestModelBulkEndToEndSwitchRollbackAndResetOverrides(t *testing.T) {
 func TestModelBulkCarriesTheMainConversationThroughConversationSwitches(t *testing.T) {
 	st := &platformtest.MemStore{}
 	ctx := context.Background()
-	if err := st.PutSetting(ctx, "assistant.settings", map[string]any{"machine_id": "m1", "launcher": "claude", "main": "main-conv"}); err != nil {
+	if err := st.PutSetting(ctx, "assistant", map[string]any{"machine_id": "m1", "launcher": "claude", "main": "main-conv"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.PutSetting(ctx, "launchers.managed", []map[string]any{{"name": "work-claude", "kind": "launcher", "agent": "claude", "model": "claude-opus-4-6"}}); err != nil {
