@@ -729,8 +729,9 @@ describe("the meeting uses' models (#7980)", () => {
     await render();
     expect(rows().map((r) => r.dataset.modelPurpose)).toEqual(["assistant", "assistant.supervise", "lark.agent", "agent.new", "kb", "inbox.triage", "extension.notes"]);
     expect(requested().filter((p) => p.includes("meeting."))).toEqual([]);
-    // besides the model config, only Safety approvals' plain-explanation switch reads its preference (#23300)
-    expect(requested().filter((p) => p !== "/api/v1/assistant")).toEqual(["/api/v1/model-config"]);
+    // besides the model config, only Safety approvals' plain-explanation switch reads its preference (#23300), and
+    // Switch all models its locked overrides
+    expect(requested().filter((p) => p !== "/api/v1/assistant" && p !== "/api/v1/model-config/overrides")).toEqual(["/api/v1/model-config"]);
     expect(host.querySelector('[role="alert"]')).toBeNull();
   });
 });
