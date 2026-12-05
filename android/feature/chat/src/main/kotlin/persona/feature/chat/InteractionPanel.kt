@@ -11,6 +11,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
@@ -575,21 +576,31 @@ internal fun InteractionForm(
         } else {
             // Footer first: the action buttons are measured at their full height before the body takes what is left, so
             // they are never sliced below their touch height on a narrow or short card; past that the footer scrolls.
+            // A focused field in the body (a question's other answer) keeps its room instead: only the constraints change,
+            // never the slots, so the field stays attached and focused while the keyboard resizes the card.
+            var bodyFocused by remember { mutableStateOf(false) }
             InteractionSplitLayout(
                 full = full,
                 minBodyHeight = if (scrollableOptionActions) Tokens.Size.box80 else Tokens.Space.xl,
-                // At least one full 48dp button row (plus its divider) whenever the card has that much room at all.
-                footerFloor = if (inputActions) Tokens.Size.box150 else Tokens.MinTouch.android + Tokens.Space.l,
+                // One full 48dp button row under the pinned divider (its gap scrolls with the actions), or #23179's
+                // 150dp for inline input, whenever the card has that much room at all.
+                footerFloor = if (inputActions) Tokens.Size.box150 else Tokens.MinTouch.android + Tokens.Space.xs,
+                // Squeezed past that (a raised keyboard over a short card), the request still shows a line of its body
+                // while the buttons scroll in place; inline input keeps #23179's footer-first floor untouched.
+                minVisibleBody = if (inputActions) Tokens.Space.flush else Tokens.Space.l,
+                bodyFirst = bodyFocused,
                 modifier = Modifier.weight(1f, fill = full),
                 body = {
-                    Column(Modifier.fillMaxWidth().verticalScroll(scroll).testTag("interaction-card-body")) { content() }
+                    Column(Modifier.fillMaxWidth().onFocusChanged { bodyFocused = it.hasFocus }.verticalScroll(scroll)
+                        .testTag("interaction-card-body")) { content() }
                 },
                 footer = {
                     Column(Modifier.fillMaxWidth().testTag("interaction-card-actions")) {
-                        Spacer(Modifier.height(Tokens.Space.xs))
                         JDivider()
-                        Spacer(Modifier.height(Tokens.Space.xs))
-                        Column(Modifier.fillMaxWidth().verticalScroll(actionsScroll)) { actions() }
+                        Column(Modifier.fillMaxWidth().verticalScroll(actionsScroll)) {
+                            Spacer(Modifier.height(Tokens.Space.xs))
+                            actions()
+                        }
                     }
                 },
             )
@@ -604,13 +615,15 @@ internal fun InteractionForm(
  * [footer] first within at most `maxHeight - minBodyHeight` (but never less than `min(maxHeight, footerFloor)`) so
  * primary action buttons stay full-height and unclipped, then gives [body] all remaining height so body text never
  * overlaps the action bar. Both children keep the same slots whatever the height, so nothing is remounted or reparented
- * when the keyboard resizes the card.
+ * when the keyboard resizes the card. With [bodyFirst] (a focused field in the body) the body keeps most of the height.
  */
 @Composable
 private fun InteractionSplitLayout(
     full: Boolean,
     minBodyHeight: Dp,
     footerFloor: Dp,
+    minVisibleBody: Dp,
+    bodyFirst: Boolean,
     modifier: Modifier = Modifier,
     body: @Composable () -> Unit,
     footer: @Composable () -> Unit,
@@ -622,7 +635,8 @@ private fun InteractionSplitLayout(
         val loose = constraints.copy(minWidth = 0, minHeight = 0)
         val bounded = constraints.hasBoundedHeight
         val footerMaxPx = if (bounded) {
-            InteractionCardSplit.footerMax(constraints.maxHeight, minBodyHeight.roundToPx(), footerFloor.roundToPx())
+            InteractionCardSplit.footerMax(constraints.maxHeight, minBodyHeight.roundToPx(), footerFloor.roundToPx(), bodyFirst,
+                minVisibleBody.roundToPx())
         } else {
             constraints.maxHeight
         }
@@ -645,9 +659,23 @@ private fun InteractionSplitLayout(
 
 /** The pure height split [InteractionSplitLayout] uses, kept apart so it is unit-tested without a composition. */
 internal object InteractionCardSplit {
-    /** The most the footer may take of [maxHeight]: all but [minBody], yet at least `min(maxHeight, floor)`. */
-    fun footerMax(maxHeight: Int, minBody: Int, floor: Int): Int =
-        maxOf((maxHeight - minBody).coerceAtLeast(0), minOf(maxHeight, floor)).coerceAtMost(maxHeight).coerceAtLeast(0)
+    /** The share of the height a focused body field keeps; the footer scrolls in what is left. */
+    const val FOCUSED_BODY_SHARE = 0.6f
+
+    /**
+     * The most the footer may take of [maxHeight]: all but [minBody], yet at least `min(maxHeight, floor)`. With
+     * [bodyFirst] the body keeps at least [FOCUSED_BODY_SHARE] of the height (and [minBody]) and the floor yields.
+     * Whatever the floor, the body always keeps `min(maxHeight, minVisibleBody)`.
+     */
+    fun footerMax(maxHeight: Int, minBody: Int, floor: Int, bodyFirst: Boolean = false, minVisibleBody: Int = 0): Int {
+        if (maxHeight <= 0) return 0
+        val footer = if (bodyFirst) {
+            maxHeight - maxOf(minBody, (maxHeight * FOCUSED_BODY_SHARE).toInt())
+        } else {
+            maxOf(maxHeight - minBody, minOf(maxHeight, floor))
+        }
+        return minOf(footer, maxHeight - minOf(maxHeight, minVisibleBody)).coerceIn(0, maxHeight)
+    }
 }
 
 /** Claude Code's command prompt read off its terminal (#5265), with the same field and answer rules as iOS and web. */

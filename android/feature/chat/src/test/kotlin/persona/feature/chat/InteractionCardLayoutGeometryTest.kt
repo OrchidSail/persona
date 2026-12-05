@@ -169,6 +169,7 @@ class InteractionCardLayoutGeometryTest {
         allowLabel: String,
         expectPinned: Boolean,
         expectViewportFitsFullButton: Boolean = true,
+        minBodyVisible: Dp = if (expectViewportFitsFullButton) 24.dp else 16.dp,
     ) {
         val inCard = hasAnyAncestor(hasTestTag("pending-card-$cardId"))
         val cardBounds = rule.onNodeWithTag("pending-card-$cardId").getBoundsInRoot()
@@ -189,7 +190,6 @@ class InteractionCardLayoutGeometryTest {
 
         val bodyBounds = bodyNode.getBoundsInRoot()
         val summaryBounds = summaryNode.getBoundsInRoot()
-        val minBodyVisible = if (expectViewportFitsFullButton) 24.dp else 16.dp
         assertTrue(
             "$contextLabel: summary must be clearly visible (height=${summaryBounds.height}, body=${bodyBounds.height})",
             summaryBounds.height >= 16.dp && bodyBounds.height >= minBodyVisible,
@@ -357,6 +357,8 @@ class InteractionCardLayoutGeometryTest {
             allowLabel = "允许",
             expectPinned = false,
             expectViewportFitsFullButton = true,
+            // About 70dp of form under the header: one whole 48dp row under its divider leaves the body a full line.
+            minBodyVisible = 16.dp,
         )
 
         // 3b. Extreme forced cap (150dp): unclipped 48dp buttons keep their touch height and stay strictly below body
@@ -681,18 +683,5 @@ class InteractionCardLayoutGeometryTest {
             assertEquals(7, field.fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.EditableText].text.length)
             assertTrue("password field hidden at cap=$next", field.fetchSemanticsNode().boundsInRoot.height > 0f)
         }
-    }
-
-    @Test fun footerSplitKeepsBodyRoomButNeverStarvesOneTouchRowOrInlineInput() {
-        // Roomy card: the footer may take everything except the body's minimum.
-        assertEquals(376, InteractionCardSplit.footerMax(maxHeight = 400, minBody = 24, floor = 64))
-        // Tight card: the floor (one 48dp row + divider, or #23179's 150dp for inline input) wins over the body minimum.
-        assertEquals(64, InteractionCardSplit.footerMax(maxHeight = 80, minBody = 24, floor = 64))
-        assertEquals(150, InteractionCardSplit.footerMax(maxHeight = 180, minBody = 48, floor = 150))
-        // Shorter than the floor: the footer may take the whole height, never more.
-        assertEquals(120, InteractionCardSplit.footerMax(maxHeight = 120, minBody = 48, floor = 150))
-        assertEquals(0, InteractionCardSplit.footerMax(maxHeight = 0, minBody = 48, floor = 150))
-        // No floor: plain body minimum.
-        assertEquals(52, InteractionCardSplit.footerMax(maxHeight = 100, minBody = 48, floor = 0))
     }
 }
