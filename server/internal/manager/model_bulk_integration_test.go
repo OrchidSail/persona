@@ -271,13 +271,16 @@ func TestModelBulkCarriesTheMainConversationThroughConversationSwitches(t *testi
 	if err := st.PutSetting(ctx, "assistant.settings", map[string]any{"machine_id": "m1", "launcher": "claude", "main": "main-conv"}); err != nil {
 		t.Fatal(err)
 	}
+	if err := st.PutSetting(ctx, "launchers.managed", []map[string]any{{"name": "work-claude", "kind": "launcher", "agent": "claude", "model": "claude-opus-4-6"}}); err != nil {
+		t.Fatal(err)
+	}
 	hub := &modelBulkTestHub{hello: assistantwire.Hello{
 		Assistant: assistantwire.Placement{Machines: []string{"m1"}},
 		Models: assistantwire.HubModels{
 			AI: aiwire.Config{BaseURL: "https://api.openai.com/v1", Model: "gpt-4.1-mini"},
 			Launchers: map[string][]assistantwire.ConfiguredLauncher{"m1": {
 				{Launcher: proto.Launcher{Name: "claude", DisplayName: "Claude Code", Source: "builtin"}, AgentType: "claude"},
-				{Launcher: proto.Launcher{Name: "codex", DisplayName: "Codex", Source: "builtin"}, AgentType: "codex"},
+				{Launcher: proto.Launcher{Name: "work-claude", DisplayName: "Work Claude", Source: "persona", Model: "claude-opus-4-6"}, AgentType: "claude"},
 			}},
 		},
 	}}
@@ -302,7 +305,7 @@ func TestModelBulkCarriesTheMainConversationThroughConversationSwitches(t *testi
 		return res
 	}
 
-	preview := switchAll(`{"provider":"launcher.codex","model":"gpt-5.4","dry_run":true}`)
+	preview := switchAll(`{"provider":"launcher.work-claude","model":"claude-opus-4-6","dry_run":true}`)
 	if !preview.ConversationsSupported || len(preview.Conversations) != 1 {
 		t.Fatalf("preview conversations = %+v", preview.Conversations)
 	}
@@ -312,7 +315,7 @@ func TestModelBulkCarriesTheMainConversationThroughConversationSwitches(t *testi
 		t.Fatalf("main conversation = %+v, want it refused by the switch with its reason (no such session here)", main)
 	}
 
-	applied := switchAll(`{"provider":"launcher.codex","model":"gpt-5.4","include_conversations":true}`)
+	applied := switchAll(`{"provider":"launcher.work-claude","model":"claude-opus-4-6","include_conversations":true}`)
 	if !applied.Applied || applied.ConversationBatchID != "" || applied.Conversations[0].Outcome != assistantwire.ModelBulkConversationRefused {
 		t.Fatalf("apply = applied %v, batch %q, %+v", applied.Applied, applied.ConversationBatchID, applied.Conversations)
 	}

@@ -19,7 +19,8 @@ type fakeConversationHost struct {
 	conversations []assistantwire.ModelBulkConversationChange
 	running       map[string]fakeExecution
 	activeAgents  int
-	// refuse names conversations the batch refuses, with the reason it gives.
+	// refuse names conversations the batch refuses when it starts (after a preview that let them through), with the
+	// reason it gives.
 	refuse map[string]string
 
 	previews  []fakeSwitchBody
@@ -144,7 +145,7 @@ func (f *fakeConversationHost) ServeHTTP(w http.ResponseWriter, r *http.Request)
 			if !in.Preview {
 				item.Outcome, item.Level = "switched", proto.SwitchLive
 			}
-			if reason, ok := f.refuse[id]; ok {
+			if reason, ok := f.refuse[id]; ok && !in.Preview {
 				item.Outcome, item.Reason = "refused", reason
 			}
 			items = append(items, item)
@@ -316,7 +317,7 @@ func TestConversationBatchRoutes(t *testing.T) {
 	}{
 		{http.MethodPost, "/api/v1/model-config/switch-all/restore-conversations", `{"batch_id":"  "}`, http.StatusBadRequest},
 		{http.MethodPost, "/api/v1/model-config/switch-all/restore-conversations", `{"batch_id":"nope"}`, http.StatusNotFound},
-		{http.MethodPost, "/api/v1/model-config/switch-all/restore-conversations", `{"batch_id":"batch-1","extra":1}`, http.StatusBadRequest},
+		{http.MethodPost, "/api/v1/model-config/switch-all/restore-conversations", `{"batch_id":"batch-1","api_key":"x"}`, http.StatusBadRequest},
 		{http.MethodGet, "/api/v1/model-config/switch-all/conversations/batch-1", "", http.StatusOK},
 		{http.MethodGet, "/api/v1/model-config/switch-all/conversations/nope", "", http.StatusNotFound},
 		{http.MethodGet, "/api/v1/model-config/switch-all/conversations/a%2Fb", "", http.StatusNotFound},
