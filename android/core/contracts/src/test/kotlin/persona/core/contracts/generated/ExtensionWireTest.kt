@@ -96,6 +96,8 @@ class ExtensionWireTest {
         "CodeIntelStatusResult" to ExtensionCodeIntelStatusResult.serializer(),
         "CodeIntelSymbolsResult" to ExtensionCodeIntelSymbolsResult.serializer(),
         "CodeIntelligenceItem" to ExtensionCodeIntelligenceItem.serializer(),
+        "NotificationCategoryItem" to ExtensionNotificationCategoryItem.serializer(),
+        "ScheduleItem" to ExtensionScheduleItem.serializer(),
     )
 
     @Suppress("UNCHECKED_CAST")

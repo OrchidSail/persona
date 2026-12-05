@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -31,7 +30,6 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
-import persona.core.designsystem.AppStyle
 import persona.core.designsystem.GroupPosition
 import persona.core.designsystem.JChipTokens
 import persona.core.designsystem.JGroupItem
@@ -125,7 +123,7 @@ private fun GlassInboxFilterPill(
     val palette = PersonaTheme.palette
     val fill = if (active) palette.accent else palette.sunken
     val ink = if (active) palette.needsYou.onDot else palette.ink
-    val shape = if (PersonaTheme.style == AppStyle.Board) PersonaTheme.shapes.controlShape else CircleShape
+    val shape = PersonaTheme.shapes.chipShape
     Row(
         Modifier
             .heightIn(min = JChipTokens.height)

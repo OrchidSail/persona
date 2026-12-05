@@ -1,5 +1,7 @@
 package persona.platform.phonetools.control
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
 import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
@@ -97,6 +99,7 @@ class TaskStatusOverlay(
     private var pendingDismiss: Runnable? = null
     private var dismissGeneration: Long = 0L
     private var pulseAnimator: ObjectAnimator? = null
+    private var dismissFadeAnimator: ObjectAnimator? = null
     private var activeInteractiveSurface: Surface? = null
     private var remounting: Boolean = false
 
@@ -498,6 +501,7 @@ class TaskStatusOverlay(
             val prevView = rootView
 
             stopPulseOnMain()
+            cancelDismissFadeAnimatorOnMain()
             releaseInteractiveSurfaceOnMain()
             prevView?.let { v ->
                 v.animate().withEndAction(null).cancel()
@@ -787,6 +791,7 @@ class TaskStatusOverlay(
                 v.visibility = View.VISIBLE
             }
             if (v.alpha < 1f) {
+                cancelDismissFadeAnimatorOnMain()
                 v.animate().withEndAction(null).cancel()
                 v.alpha = 1f
             }
@@ -805,6 +810,7 @@ class TaskStatusOverlay(
                 rootView?.let { v ->
                     v.visibility = View.VISIBLE
                     if (lastSummary.isActive) {
+                        cancelDismissFadeAnimatorOnMain()
                         v.animate().withEndAction(null).cancel()
                         v.alpha = 1f
                     }
@@ -1087,10 +1093,16 @@ class TaskStatusOverlay(
             setVisualState(resolveForegroundFrameVisualState(summary))
         }
 
+    private fun cancelDismissFadeAnimatorOnMain() {
+        dismissFadeAnimator?.cancel()
+        dismissFadeAnimator = null
+    }
+
     private fun cancelPendingDismissOnMain() {
         dismissGeneration += 1L
         pendingDismiss?.let { mainHandler.removeCallbacks(it) }
         pendingDismiss = null
+        cancelDismissFadeAnimatorOnMain()
         rootView?.let { v ->
             v.animate().withEndAction(null).cancel()
             v.alpha = 1f
@@ -2104,12 +2116,28 @@ class TaskStatusOverlay(
                 if (gen != dismissGeneration || lastSummary.isActive) return@Runnable
                 val v = rootView
                 if (v != null && isShowing) {
-                    v.animate().alpha(0f).setDuration(FADE_OUT_DURATION_MS).withEndAction {
-                        if (gen == dismissGeneration && !lastSummary.isActive) {
-                            hideOnMain()
-                            onAutoDismissed()
-                        }
-                    }.start()
+                    cancelDismissFadeAnimatorOnMain()
+                    dismissFadeAnimator = ObjectAnimator.ofFloat(v, View.ALPHA, v.alpha, 0f).apply {
+                        duration = FADE_OUT_DURATION_MS
+                        addListener(object : AnimatorListenerAdapter() {
+                            private var cancelled = false
+
+                            override fun onAnimationCancel(animation: Animator) {
+                                cancelled = true
+                            }
+
+                            override fun onAnimationEnd(animation: Animator) {
+                                if (dismissFadeAnimator === animation) {
+                                    dismissFadeAnimator = null
+                                }
+                                if (!cancelled && gen == dismissGeneration && !lastSummary.isActive) {
+                                    hideOnMain()
+                                    onAutoDismissed()
+                                }
+                            }
+                        })
+                        start()
+                    }
                 } else {
                     hideOnMain()
                     onAutoDismissed()
