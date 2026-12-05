@@ -118,6 +118,9 @@ type modelProfileImage struct {
 	Launchers    map[string]LauncherModels       `json:"launchers,omitempty"`
 	ProfileTiers map[string]map[string]ModelTier `json:"profile_tiers,omitempty"`
 	Redo         bool                            `json:"redo,omitempty"` // true when this single entry redoes a rollback
+	// ConversationBatch is the conversation switch batch the same bulk switch started (modelbulk). A rollback restores
+	// the configuration only; the batch is restored on its own (restore-conversations), and the view names it.
+	ConversationBatch string `json:"conversation_batch,omitempty"`
 }
 
 func cloneLauncherModels(m LauncherModels) LauncherModels {

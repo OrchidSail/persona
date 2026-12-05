@@ -18,6 +18,8 @@ func TestModelBulkRoutesAreFullCredentialsOnly(t *testing.T) {
 		{http.MethodGet, "/api/v1/model-config/overrides"},
 		{http.MethodPost, "/api/v1/model-config/switch-all"},
 		{http.MethodPost, "/api/v1/model-config/reset-overrides"},
+		{http.MethodGet, "/api/v1/model-config/switch-all/conversations/{batch}"},
+		{http.MethodPost, "/api/v1/model-config/switch-all/restore-conversations"},
 	}
 	for _, rt := range routes {
 		if scope, ok := extwire.RouteScopes[rt[0]+" "+rt[1]]; ok {

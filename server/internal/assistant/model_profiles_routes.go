@@ -105,6 +105,9 @@ type ModelProfileUndo struct {
 	At      time.Time `json:"at"`
 	Changes []string  `json:"changes"`
 	Redo    bool      `json:"redo,omitempty"`
+	// ConversationBatches are the conversation switch batches of the bulk switches this rollback undoes. The rollback
+	// does not switch those conversations back; restore each batch for that.
+	ConversationBatches []string `json:"conversation_batches,omitempty"`
 }
 
 func rollbackUndoPreview(stack []modelProfileImage, targetIdx int) ModelProfileUndo {
@@ -124,7 +127,13 @@ func rollbackUndoPreview(stack []modelProfileImage, targetIdx int) ModelProfileU
 			changes = append(changes, "tiers."+tn)
 		}
 	}
-	return ModelProfileUndo{ID: rollbackEntryID(prev), To: prev.Profile, At: prev.At, Changes: changes, Redo: prev.Redo}
+	var batches []string
+	for _, img := range stack[targetIdx:] {
+		if img.ConversationBatch != "" && !slices.Contains(batches, img.ConversationBatch) {
+			batches = append(batches, img.ConversationBatch)
+		}
+	}
+	return ModelProfileUndo{ID: rollbackEntryID(prev), To: prev.Profile, At: prev.At, Changes: changes, Redo: prev.Redo, ConversationBatches: batches}
 }
 
 func (s *Service) modelProfilesView(ctx context.Context) (ModelProfilesView, error) {

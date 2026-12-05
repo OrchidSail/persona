@@ -8,5 +8,7 @@
   "skip_no_active_profile": "有効なモデルプロファイルがないため、エージェントプリセットは変更されませんでした。",
   "skip_launcher_required": "エージェントプリセットには直結 API ではなくランチャー接続が必要です。",
   "skip_triage_in_use": "有効な受信トレイプラグインで使用中のため、互換性のないモデルへ切り替えられません。",
-  "tiers_label": "エージェントプリセット"
+  "tiers_label": "エージェントプリセット",
+  "skip_conversation_launcher_required": "会話はランチャーで動くため、API 直接接続では切り替えられません。",
+  "err_batch_required": "元に戻す会話の切り替えを指定してください。"
 }

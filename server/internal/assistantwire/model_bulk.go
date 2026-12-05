@@ -1,6 +1,9 @@
 package assistantwire
 
-import "github.com/nwverse/persona/server/internal/wireids"
+import (
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
+)
 
 // ModelPurposeID names one model configuration purpose (e.g. "assistant", "agent.new", "kb", "meeting.room").
 type ModelPurposeID string
@@ -48,6 +51,84 @@ type ModelSwitchAllRequest struct {
 	ClearConversationPicks bool            `json:"clear_conversation_picks"`
 	ClearRoutineOverrides  bool            `json:"clear_routine_overrides"`
 	DryRun                 bool            `json:"dry_run"`
+	// IncludeConversations switches the main conversation and the resident supervisor conversations too, through the
+	// conversation switch batch (conversations_switch). A client sends it only to a hub whose preview listed
+	// conversations; an older client leaves it out and those conversations stay as they are.
+	IncludeConversations bool `json:"include_conversations,omitempty"`
+	// ExcludeConversations are conversations the person unticked in the preview; they are listed but not switched.
+	ExcludeConversations []ModelBulkConversationRef `json:"exclude_conversations,omitempty"`
+}
+
+// ModelConversationBatchID names a conversation switch batch (POST /api/v1/assistant/conversation-switches).
+type ModelConversationBatchID string
+
+// ModelBulkConversationRole says why a conversation is in a bulk switch.
+type ModelBulkConversationRole string
+
+const (
+	ModelBulkConversationMain       ModelBulkConversationRole = "main"
+	ModelBulkConversationSupervisor ModelBulkConversationRole = "supervisor"
+)
+
+// ModelBulkConversationOutcome is where one conversation of a bulk switch stands. The conversation switch batch's
+// own outcomes (ready, queued, switching, switched, refused) pass through; the bulk switch adds its own three.
+type ModelBulkConversationOutcome string
+
+const (
+	ModelBulkConversationReady     ModelBulkConversationOutcome = "ready"
+	ModelBulkConversationQueued    ModelBulkConversationOutcome = "queued"
+	ModelBulkConversationSwitching ModelBulkConversationOutcome = "switching"
+	ModelBulkConversationSwitched  ModelBulkConversationOutcome = "switched"
+	ModelBulkConversationRefused   ModelBulkConversationOutcome = "refused"
+	// ModelBulkConversationUnchanged: it already runs on the target.
+	ModelBulkConversationUnchanged ModelBulkConversationOutcome = "unchanged"
+	// ModelBulkConversationExcluded: the person left it out.
+	ModelBulkConversationExcluded ModelBulkConversationOutcome = "excluded"
+	// ModelBulkConversationSkipped: the target cannot run a conversation (not a launcher); Reason says so.
+	ModelBulkConversationSkipped ModelBulkConversationOutcome = "skipped"
+)
+
+// ModelBulkConversationTarget is what a bulk switch asks the main and resident supervisor conversations to run on: a
+// launcher and, when given, its model and effort ("" keeps the launcher's default). The zero target plans nothing.
+type ModelBulkConversationTarget struct {
+	Launcher string `json:"launcher"`
+	Model    string `json:"model,omitempty"`
+	Effort   string `json:"effort,omitempty"`
+}
+
+// ModelBulkConversationRef names one conversation by its machine and session.
+type ModelBulkConversationRef struct {
+	MachineID wireids.MachineID `json:"machine_id"`
+	SessionID wireids.SessionID `json:"session_id"`
+}
+
+// ModelBulkConversationChange is one conversation of a bulk switch: what it runs on and what it would run on, how the
+// switch goes (Level: live, resume or handoff; a handoff starts a new segment from a summary), and its outcome.
+type ModelBulkConversationChange struct {
+	ModelBulkConversationRef
+	Role           ModelBulkConversationRole    `json:"role"`
+	Title          string                       `json:"title"`
+	Before         ModelBindingSummary          `json:"before"`
+	After          ModelBindingSummary          `json:"after"`
+	LauncherChange bool                         `json:"launcher_change,omitempty"`
+	Level          proto.SwitchLevel            `json:"level,omitempty"`
+	Outcome        ModelBulkConversationOutcome `json:"outcome"`
+	Phase          string                       `json:"phase,omitempty"`
+	Reason         string                       `json:"reason,omitempty"`
+}
+
+// ModelBulkConversationsReport is a conversation switch batch as the bulk switch shows it, for
+// GET /api/v1/model-config/switch-all/conversations/{batch} and the restore.
+type ModelBulkConversationsReport struct {
+	BatchID       ModelConversationBatchID      `json:"batch_id,omitempty"`
+	RestoreOf     ModelConversationBatchID      `json:"restore_of,omitempty"`
+	Settled       bool                          `json:"settled"`
+	Conversations []ModelBulkConversationChange `json:"conversations"`
+}
+
+// ModelRestoreConversationsRequest is the payload for POST /api/v1/model-config/switch-all/restore-conversations.
+type ModelRestoreConversationsRequest struct {
+	BatchID ModelConversationBatchID `json:"batch_id"`
 }
 
 // ModelBulkPurposeChange describes one purpose whose configuration will change (or changed).
@@ -112,6 +193,16 @@ type ModelSwitchAllResponse struct {
 	RoutineOverrides  []ModelRoutineOverride          `json:"routine_overrides"`
 	RollbackAvailable bool                            `json:"rollback_available"`
 	RollbackID        ModelRollbackID                 `json:"rollback_id,omitempty"`
+	// ConversationsSupported: this hub lists and switches the main and resident supervisor conversations. An older hub
+	// leaves it out, and a client then neither shows that section nor sends include_conversations.
+	ConversationsSupported bool `json:"conversations_supported,omitempty"`
+	// Conversations is the main and resident supervisor conversations (empty when there are none).
+	Conversations []ModelBulkConversationChange `json:"conversations,omitempty"`
+	// ActiveAgents counts the task Agents at work now: a bulk switch never touches them, nor one-off conversations.
+	ActiveAgents int `json:"active_agents"`
+	// ConversationBatchID is the conversation switch batch an apply started; restore it to switch them back.
+	ConversationBatchID  ModelConversationBatchID `json:"conversation_batch_id,omitempty"`
+	ConversationsSettled bool                     `json:"conversations_settled,omitempty"`
 }
 
 // ModelResetOverridesRequest is the payload for POST /api/v1/model-config/reset-overrides.
