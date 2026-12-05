@@ -241,18 +241,14 @@ func (c *Component) SwitchAll(ctx context.Context, req assistantwire.ModelSwitch
 
 	// The main and resident supervisor conversations are planned before the models lock is taken: a conversation
 	// switch reads the launcher declarations and the conversation switch batches, never the model records, and its
-	// own lock is never taken under the models lock.
+	// own lock is never taken under the models lock. A plan that cannot be made refuses each conversation with why.
 	convHost, hasConversations := c.conversationHost()
 	convTarget, convOK := assistantwire.ModelBulkConversationTarget{}, false
 	var convRun []assistantwire.ModelBulkConversationRef
 	if hasConversations {
 		_, launcher, _, known := c.host.ModelProviderInfo(ctx, req.Provider)
 		convTarget, convOK = conversationTargetFor(req.Provider, known && launcher, req.Model, req.Effort)
-		run, err := c.planConversations(ctx, convHost, req, convTarget, convOK, &res)
-		if err != nil {
-			return res, http.StatusInternalServerError, err
-		}
-		convRun = run
+		convRun = c.planConversations(ctx, convHost, req, convTarget, convOK, &res)
 	}
 
 	unlock := c.host.LockModels()
@@ -545,7 +541,7 @@ func (c *Component) SwitchAll(ctx context.Context, req assistantwire.ModelSwitch
 	// with a switch of its own, say) is reported on that conversation and leaves everything else applied.
 	if hasConversations && req.IncludeConversations && convOK {
 		if err := c.applyConversations(ctx, convHost, convTarget, convRun, &res); err != nil {
-			return res, http.StatusInternalServerError, err
+			return res, switchStatus(err), err
 		}
 	}
 

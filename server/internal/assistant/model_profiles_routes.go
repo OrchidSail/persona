@@ -105,9 +105,6 @@ type ModelProfileUndo struct {
 	At      time.Time `json:"at"`
 	Changes []string  `json:"changes"`
 	Redo    bool      `json:"redo,omitempty"`
-	// ConversationBatches are the conversation switch batches of the bulk switches this rollback undoes. The rollback
-	// does not switch those conversations back; restore each batch for that.
-	ConversationBatches []string `json:"conversation_batches,omitempty"`
 }
 
 func rollbackUndoPreview(stack []modelProfileImage, targetIdx int) ModelProfileUndo {
@@ -127,13 +124,7 @@ func rollbackUndoPreview(stack []modelProfileImage, targetIdx int) ModelProfileU
 			changes = append(changes, "tiers."+tn)
 		}
 	}
-	var batches []string
-	for _, img := range stack[targetIdx:] {
-		if img.ConversationBatch != "" && !slices.Contains(batches, img.ConversationBatch) {
-			batches = append(batches, img.ConversationBatch)
-		}
-	}
-	return ModelProfileUndo{ID: rollbackEntryID(prev), To: prev.Profile, At: prev.At, Changes: changes, Redo: prev.Redo, ConversationBatches: batches}
+	return ModelProfileUndo{ID: rollbackEntryID(prev), To: prev.Profile, At: prev.At, Changes: changes, Redo: prev.Redo}
 }
 
 func (s *Service) modelProfilesView(ctx context.Context) (ModelProfilesView, error) {
@@ -248,11 +239,6 @@ func (s *Service) modelProfileViewsLocked(ctx context.Context, profiles []ModelP
 func profileActor(r *http.Request) ProfileActor {
 	k, n := modelbulk.RequestActor(r)
 	return ProfileActor{Kind: k, Name: n}
-}
-
-func modelProfileStatus(err error) int {
-	var bad modelProfileBadInputError
-	return modelbulk.ProfileErrorStatus(err, errModelProfileAtomicStore, errModelProfileNotFound, errModelProfileConflict, errModelProfileNoRollback, errors.As(err, &bad))
 }
 
 // modelProfileInput is PUT /api/v1/model-profiles/{id}: the whole profile, or (capture) the configuration as it is now
@@ -393,7 +379,10 @@ func renamedTiers(was, in map[string]ModelTier) map[string]string {
 
 type modelBulkHost struct{ *Service }
 
-func (h modelBulkHost) ProfileStatus(err error) int { return modelProfileStatus(err) }
+func (h modelBulkHost) ProfileStatus(err error) int {
+	var bad modelProfileBadInputError
+	return modelbulk.ProfileErrorStatus(err, errModelProfileAtomicStore, errModelProfileNotFound, errModelProfileConflict, errModelProfileNoRollback, errors.As(err, &bad))
+}
 func (h modelBulkHost) ProfilesView(ctx context.Context) (any, error) {
 	return h.modelProfilesView(ctx)
 }
@@ -676,29 +665,54 @@ func (h modelBulkHost) ClearConversationPicks(ctx context.Context, picks []assis
 			plain = append(plain, string(p.SessionID))
 		}
 	}
-	if len(plain) > 0 {
-		h.modelPicks.write.Lock()
-		h.modelPicks.mu.Lock()
-		if !h.modelPicksLocked(ctx) {
-			h.modelPicks.mu.Unlock()
-			h.modelPicks.write.Unlock()
-			return i18n.Err("assistant-model_pick.err_unreadable")
-		}
-		next := maps.Clone(h.modelPicks.m)
-		h.modelPicks.mu.Unlock()
-		for _, sid := range plain {
-			delete(next, sid)
-		}
-		if err := st.PutSetting(ctx, modelPicksKey, next); err != nil {
-			h.modelPicks.write.Unlock()
-			return err
-		}
-		h.modelPicks.mu.Lock()
-		h.modelPicks.m = next
-		h.modelPicks.mu.Unlock()
-		h.modelPicks.write.Unlock()
+	if len(plain) == 0 {
+		return nil
 	}
+	b := &h.modelPicks
+	b.write.Lock()
+	defer b.write.Unlock()
+	b.mu.Lock()
+	readable, next := h.modelPicksLocked(ctx), maps.Clone(b.m)
+	b.mu.Unlock()
+	if !readable {
+		return i18n.Err("assistant-model_pick.err_unreadable")
+	}
+	for _, sid := range plain {
+		delete(next, sid)
+	}
+	if err := st.PutSetting(ctx, modelPicksKey, next); err != nil {
+		return err
+	}
+	b.mu.Lock()
+	b.m = next
+	b.mu.Unlock()
 	return nil
+}
+
+// BulkConversations are the conversations a bulk switch carries: the main conversation and the supervisors of the
+// resident directions still open (the set the idle fresh-segment rotation looks after), each once and on the machine it
+// runs on. agents counts the task Agents at work on the online computers, which it leaves alone.
+func (h modelBulkHost) BulkConversations(ctx context.Context) (out []assistantwire.ModelBulkConversationChange, agents int) {
+	cfg := h.settings(ctx)
+	for i, id := range append([]string{cfg.Main}, cfg.Leaders...) {
+		d := h.directionOf(id)
+		if id == "" || i > 0 && d != nil && (d.Outside != nil || d.EndedAt != nil) ||
+			slices.ContainsFunc(out, func(c assistantwire.ModelBulkConversationChange) bool { return string(c.SessionID) == id }) {
+			continue
+		}
+		m := h.directionMachine(ctx, cfg, id)
+		ref := assistantwire.ModelBulkConversationRef{MachineID: wireids.MachineID(m), SessionID: wireids.SessionID(id)}
+		out = append(out, assistantwire.ModelBulkConversationChange{ModelBulkConversationRef: ref, Role: cond(i == 0, assistantwire.ModelBulkConversationMain, assistantwire.ModelBulkConversationSupervisor), Title: cmp.Or(h.conversationTitle(ctx, m, id), short(id))})
+	}
+	for _, dev := range h.devices(ctx) {
+		rows, _ := h.sessions(ctx, dev.ID)
+		for _, row := range rows {
+			if dev.Online && !row.Assistant && row.PaneID != "" && !row.IsDeleted() && (row.State == proto.StateWorking || row.Status == proto.StatusWorking) {
+				agents++
+			}
+		}
+	}
+	return out, agents
 }
 func (h modelBulkHost) ClearRoutineOverrides(ctx context.Context, routines []assistantwire.ModelRoutineOverride) error {
 	for _, rt := range routines {

@@ -3,7 +3,6 @@ package modelbulk_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"slices"
 	"testing"
@@ -13,47 +12,65 @@ import (
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
-var errFakeBatchMissing = errors.New("conversation switch batch not found")
-
-// fakeConversationHost is fakeHost with the main and resident supervisor conversations.
+// fakeConversationHost is fakeHost with the main and resident supervisor conversations, and the assistant's
+// conversation switch API answered as conversations_switch.go answers it.
 type fakeConversationHost struct {
 	*fakeHost
 	conversations []assistantwire.ModelBulkConversationChange
+	running       map[string]fakeExecution
 	activeAgents  int
-	// refuse names conversations the batch refuses at apply time, with the reason it gives.
-	refuse map[wireids.SessionID]string
+	// refuse names conversations the batch refuses, with the reason it gives.
+	refuse map[string]string
 
-	plans     []assistantwire.ModelBulkConversationTarget
-	switched  [][]assistantwire.ModelBulkConversationRef
-	target    assistantwire.ModelBulkConversationTarget
-	linked    map[assistantwire.ModelRollbackID]assistantwire.ModelConversationBatchID
-	restored  []assistantwire.ModelConversationBatchID
+	previews  []fakeSwitchBody
+	switched  []fakeSwitchBody
+	restored  []string
 	lockOrder []string
 }
 
+type fakeExecution struct {
+	Launcher string `json:"launcher"`
+	Model    string `json:"model,omitempty"`
+	Effort   string `json:"effort,omitempty"`
+}
+
+type fakeSwitchBody struct {
+	ConversationIDs []string `json:"conversation_ids"`
+	Launcher        string   `json:"launcher"`
+	Model           string   `json:"model"`
+	Effort          string   `json:"effort"`
+	Preview         bool     `json:"preview"`
+	RestoreBatchID  string   `json:"restore_batch_id"`
+}
+
+type fakeSwitchItem struct {
+	Machine        string            `json:"machine"`
+	ConversationID string            `json:"conversation_id"`
+	Before         fakeExecution     `json:"before"`
+	Target         fakeExecution     `json:"target"`
+	Outcome        string            `json:"outcome"`
+	Reason         string            `json:"reason,omitempty"`
+	Level          proto.SwitchLevel `json:"level,omitempty"`
+}
+
 func newFakeConversationHost() *fakeConversationHost {
+	ref := func(m, s string) assistantwire.ModelBulkConversationRef {
+		return assistantwire.ModelBulkConversationRef{MachineID: wireids.MachineID(m), SessionID: wireids.SessionID(s)}
+	}
 	return &fakeConversationHost{
 		fakeHost:     newFakeHost(),
 		activeAgents: 3,
 		conversations: []assistantwire.ModelBulkConversationChange{
-			{
-				ModelBulkConversationRef: assistantwire.ModelBulkConversationRef{MachineID: "m1", SessionID: "main-1"},
-				Role:                     assistantwire.ModelBulkConversationMain, Title: "Persona",
-				Before: assistantwire.ModelBindingSummary{Provider: "launcher.claude", ProviderName: "Claude Code", Model: "claude-sonnet-4-6"},
-			},
-			{
-				ModelBulkConversationRef: assistantwire.ModelBulkConversationRef{MachineID: "m2", SessionID: "lead-1"},
-				Role:                     assistantwire.ModelBulkConversationSupervisor, Title: "Travel",
-				Before: assistantwire.ModelBindingSummary{Provider: "launcher.codex", ProviderName: "Codex", Model: "gpt-5.4"},
-			},
-			{
-				ModelBulkConversationRef: assistantwire.ModelBulkConversationRef{MachineID: "m1", SessionID: "lead-2"},
-				Role:                     assistantwire.ModelBulkConversationSupervisor, Title: "Home",
-				Before: assistantwire.ModelBindingSummary{Provider: "launcher.claude", ProviderName: "Claude Code", Model: "claude-sonnet-4-6"},
-			},
+			{ModelBulkConversationRef: ref("m1", "main-1"), Role: assistantwire.ModelBulkConversationMain, Title: "Persona"},
+			{ModelBulkConversationRef: ref("m2", "lead-1"), Role: assistantwire.ModelBulkConversationSupervisor, Title: "Travel"},
+			{ModelBulkConversationRef: ref("m1", "lead-2"), Role: assistantwire.ModelBulkConversationSupervisor, Title: "Home"},
 		},
-		refuse: map[wireids.SessionID]string{},
-		linked: map[assistantwire.ModelRollbackID]assistantwire.ModelConversationBatchID{},
+		running: map[string]fakeExecution{
+			"main-1": {Launcher: "claude", Model: "claude-sonnet-4-6"},
+			"lead-1": {Launcher: "codex", Model: "gpt-5.4"},
+			"lead-2": {Launcher: "claude", Model: "claude-sonnet-4-6"},
+		},
+		refuse: map[string]string{},
 	}
 }
 
@@ -62,80 +79,84 @@ func (f *fakeConversationHost) LockModels() func() {
 	return func() {}
 }
 
-func (f *fakeConversationHost) after(target assistantwire.ModelBulkConversationTarget) assistantwire.ModelBindingSummary {
-	provider := assistantwire.ModelProviderID("launcher." + target.Launcher)
-	return assistantwire.ModelBindingSummary{Provider: provider, ProviderName: f.providers[provider].name, Model: target.Model, Effort: target.Effort}
-}
-
-func (f *fakeConversationHost) PlanBulkConversations(_ context.Context, target assistantwire.ModelBulkConversationTarget) ([]assistantwire.ModelBulkConversationChange, int, error) {
+func (f *fakeConversationHost) BulkConversations(context.Context) ([]assistantwire.ModelBulkConversationChange, int) {
 	f.lockOrder = append(f.lockOrder, "plan")
-	f.plans = append(f.plans, target)
-	out := make([]assistantwire.ModelBulkConversationChange, 0, len(f.conversations))
+	return slices.Clone(f.conversations), f.activeAgents
+}
+
+func (f *fakeConversationHost) machineOf(id string) string {
 	for _, c := range f.conversations {
-		if target.Launcher == "" {
-			c.Outcome = assistantwire.ModelBulkConversationUnchanged
-			out = append(out, c)
-			continue
+		if string(c.SessionID) == id {
+			return string(c.MachineID)
 		}
-		c.After = f.after(target)
-		switch {
-		case c.Before == c.After:
-			c.Outcome = assistantwire.ModelBulkConversationUnchanged
-		default:
-			c.Outcome = assistantwire.ModelBulkConversationReady
-			c.LauncherChange = c.Before.Provider != c.After.Provider
-			c.Level = proto.SwitchLive
-			if c.LauncherChange {
-				c.Level = proto.SwitchHandoff
+	}
+	return "m1"
+}
+
+func (f *fakeConversationHost) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get(assistantwire.RoleHeader) != "" {
+		http.Error(w, `{"error":"an in-process call carries no role"}`, http.StatusBadRequest)
+		return
+	}
+	report := map[string]any{"settled": true}
+	var items []fakeSwitchItem
+	switch {
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/assistant/conversation-switches/batch-1":
+		report["batch_id"] = "batch-1"
+		items = append(items, fakeSwitchItem{Machine: "m1", ConversationID: "main-1", Outcome: "switched", Level: proto.SwitchHandoff,
+			Before: f.running["main-1"], Target: fakeExecution{Launcher: "codex", Model: "gpt-5.4"}})
+	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/assistant/conversation-switches":
+		var in fakeSwitchBody
+		dec := json.NewDecoder(r.Body)
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&in); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"bad body"}`))
+			return
+		}
+		if in.RestoreBatchID != "" {
+			if in.RestoreBatchID != "batch-1" {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"error":"conversation switch batch not found"}`))
+				return
 			}
+			f.restored = append(f.restored, in.RestoreBatchID)
+			report["batch_id"], report["restore_of"] = "batch-2", in.RestoreBatchID
+			items = append(items,
+				fakeSwitchItem{Machine: "m1", ConversationID: "main-1", Outcome: "switched", Target: f.running["main-1"]},
+				fakeSwitchItem{Machine: "m2", ConversationID: "lead-1", Outcome: "refused", Reason: "the conversation changed independently; its newer settings were left untouched"},
+			)
+			break
 		}
-		out = append(out, c)
-	}
-	return out, f.activeAgents, nil
-}
-
-func (f *fakeConversationHost) SwitchBulkConversations(_ context.Context, target assistantwire.ModelBulkConversationTarget, refs []assistantwire.ModelBulkConversationRef) (assistantwire.ModelBulkConversationsReport, error) {
-	f.switched = append(f.switched, slices.Clone(refs))
-	f.target = target
-	report := assistantwire.ModelBulkConversationsReport{BatchID: "batch-1", Settled: true}
-	for _, ref := range refs {
-		item := assistantwire.ModelBulkConversationChange{ModelBulkConversationRef: ref, After: f.after(target), Outcome: assistantwire.ModelBulkConversationSwitched, Phase: "accepted"}
-		if reason, ok := f.refuse[ref.SessionID]; ok {
-			item.Outcome, item.Phase, item.Reason = assistantwire.ModelBulkConversationRefused, "rejected", reason
+		if in.Launcher == "nope" {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"launcher nope is not configured"}`))
+			return
 		}
-		report.Conversations = append(report.Conversations, item)
+		if in.Preview {
+			f.previews = append(f.previews, in)
+		} else {
+			f.switched = append(f.switched, in)
+			report["batch_id"] = "batch-1"
+		}
+		for _, id := range in.ConversationIDs {
+			item := fakeSwitchItem{Machine: f.machineOf(id), ConversationID: id, Before: f.running[id], Target: fakeExecution{Launcher: in.Launcher, Model: in.Model, Effort: in.Effort}, Outcome: "ready"}
+			if !in.Preview {
+				item.Outcome, item.Level = "switched", proto.SwitchLive
+			}
+			if reason, ok := f.refuse[id]; ok {
+				item.Outcome, item.Reason = "refused", reason
+			}
+			items = append(items, item)
+		}
+	default:
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"error":"conversation switch batch not found"}`))
+		return
 	}
-	return report, nil
-}
-
-func (f *fakeConversationHost) BulkConversationBatch(_ context.Context, batch assistantwire.ModelConversationBatchID) (assistantwire.ModelBulkConversationsReport, error) {
-	if batch != "batch-1" {
-		return assistantwire.ModelBulkConversationsReport{}, errFakeBatchMissing
-	}
-	return assistantwire.ModelBulkConversationsReport{BatchID: batch, Settled: true, Conversations: []assistantwire.ModelBulkConversationChange{}}, nil
-}
-
-func (f *fakeConversationHost) RestoreBulkConversations(_ context.Context, batch assistantwire.ModelConversationBatchID) (assistantwire.ModelBulkConversationsReport, error) {
-	if batch != "batch-1" {
-		return assistantwire.ModelBulkConversationsReport{}, errFakeBatchMissing
-	}
-	f.restored = append(f.restored, batch)
-	return assistantwire.ModelBulkConversationsReport{BatchID: "batch-2", RestoreOf: batch, Settled: true, Conversations: []assistantwire.ModelBulkConversationChange{
-		{ModelBulkConversationRef: assistantwire.ModelBulkConversationRef{MachineID: "m1", SessionID: "main-1"}, Outcome: assistantwire.ModelBulkConversationSwitched},
-		{ModelBulkConversationRef: assistantwire.ModelBulkConversationRef{MachineID: "m2", SessionID: "lead-1"}, Outcome: assistantwire.ModelBulkConversationRefused, Reason: "the conversation changed independently; its newer settings were left untouched"},
-	}}, nil
-}
-
-func (f *fakeConversationHost) LinkRollbackConversations(_ context.Context, rollback assistantwire.ModelRollbackID, batch assistantwire.ModelConversationBatchID) error {
-	f.linked[rollback] = batch
-	return nil
-}
-
-func (f *fakeConversationHost) ConversationBatchStatus(err error) int {
-	if errors.Is(err, errFakeBatchMissing) {
-		return http.StatusNotFound
-	}
-	return http.StatusInternalServerError
+	report["items"] = items
+	raw, _ := json.Marshal(report)
+	_, _ = w.Write(raw)
 }
 
 func switchAll(t *testing.T, mux *http.ServeMux, body string) assistantwire.ModelSwitchAllResponse {
@@ -201,8 +222,8 @@ func TestSwitchAllPreviewListsMainAndSupervisorConversations(t *testing.T) {
 	if excluded := got["lead-2"]; excluded.Outcome != assistantwire.ModelBulkConversationExcluded {
 		t.Fatalf("unticked supervisor = %+v, want excluded", excluded)
 	}
-	if len(h.switched) != 0 || res.ConversationBatchID != "" {
-		t.Fatalf("a preview switched conversations: %v", h.switched)
+	if len(h.switched) != 0 || res.ConversationBatchID != "" || len(h.previews) != 1 || len(h.previews[0].ConversationIDs) != 3 {
+		t.Fatalf("a preview switched conversations: %v (previews %v)", h.switched, h.previews)
 	}
 	// Conversations are planned before the models lock: their own lock is never taken under it.
 	if len(h.lockOrder) < 2 || h.lockOrder[0] != "plan" {
@@ -213,19 +234,19 @@ func TestSwitchAllPreviewListsMainAndSupervisorConversations(t *testing.T) {
 func TestSwitchAllAppliesConversationsAndReportsEachOutcome(t *testing.T) {
 	h := newFakeConversationHost()
 	h.refuse["lead-2"] = "another logical switch is still running"
-	h.conversations[1].Before = assistantwire.ModelBindingSummary{Provider: "launcher.claude", ProviderName: "Claude Code", Model: "claude-opus-4-6"}
+	h.running["lead-1"] = fakeExecution{Launcher: "claude", Model: "claude-opus-4-6"}
 	mux := newTestMux(t, h)
 	res := switchAll(t, mux, `{"provider":"launcher.codex","model":"gpt-5.4","effort":"high","include_conversations":true,
 		"exclude_conversations":[{"machine_id":"m2","session_id":"lead-1"}]}`)
 
-	if len(h.switched) != 1 || len(h.switched[0]) != 2 || h.switched[0][0].SessionID != "main-1" || h.switched[0][1].SessionID != "lead-2" {
-		t.Fatalf("switched = %v, want main-1 and lead-2 (lead-1 excluded)", h.switched)
-	}
-	if h.target != (assistantwire.ModelBulkConversationTarget{Launcher: "codex", Model: "gpt-5.4", Effort: "high"}) {
-		t.Fatalf("conversation target = %+v", h.target)
+	want := fakeSwitchBody{ConversationIDs: []string{"main-1", "lead-2"}, Launcher: "codex", Model: "gpt-5.4", Effort: "high"}
+	if len(h.switched) != 1 || !slices.Equal(h.switched[0].ConversationIDs, want.ConversationIDs) || h.switched[0].Launcher != want.Launcher ||
+		h.switched[0].Model != want.Model || h.switched[0].Effort != want.Effort {
+		t.Fatalf("switched = %+v, want main-1 and lead-2 (lead-1 excluded) to codex gpt-5.4 high", h.switched)
 	}
 	got := conversationOutcomes(res)
-	if c := got["main-1"]; c.Outcome != assistantwire.ModelBulkConversationSwitched || c.Role != assistantwire.ModelBulkConversationMain || c.Title != "Persona" {
+	if c := got["main-1"]; c.Outcome != assistantwire.ModelBulkConversationSwitched || c.Role != assistantwire.ModelBulkConversationMain || c.Title != "Persona" ||
+		c.Before.ProviderName != "Claude Code" || c.After.ProviderName != "Codex" || c.After.Effort != "high" {
 		t.Fatalf("main = %+v, want switched with its role and title kept", c)
 	}
 	if c := got["lead-2"]; c.Outcome != assistantwire.ModelBulkConversationRefused || c.Reason != "another logical switch is still running" {
@@ -236,9 +257,6 @@ func TestSwitchAllAppliesConversationsAndReportsEachOutcome(t *testing.T) {
 	}
 	if !res.Applied || res.ConversationBatchID != "batch-1" || !res.ConversationsSettled {
 		t.Fatalf("applied=%v batch=%q settled=%v", res.Applied, res.ConversationBatchID, res.ConversationsSettled)
-	}
-	if h.linked["rb-1"] != "batch-1" {
-		t.Fatalf("rollback links = %v, want rb-1 -> batch-1", h.linked)
 	}
 }
 
@@ -261,8 +279,8 @@ func TestSwitchAllDirectAPISkipsConversations(t *testing.T) {
 	if len(h.switched) != 0 {
 		t.Fatalf("a direct API target switched conversations: %v", h.switched)
 	}
-	if len(h.plans) != 1 || h.plans[0] != (assistantwire.ModelBulkConversationTarget{}) {
-		t.Fatalf("plans = %v, want one zero-target listing", h.plans)
+	if len(h.previews) != 0 {
+		t.Fatalf("a direct API target previewed a conversation switch: %v", h.previews)
 	}
 	for _, c := range res.Conversations {
 		if c.Outcome != assistantwire.ModelBulkConversationSkipped || c.Reason == "" || c.After != (assistantwire.ModelBindingSummary{}) {
@@ -286,7 +304,10 @@ func TestConversationBatchRoutes(t *testing.T) {
 	if report.RestoreOf != "batch-1" || len(report.Conversations) != 2 || report.Conversations[1].Reason == "" {
 		t.Fatalf("restore report = %+v, want each conversation's outcome", report)
 	}
-	if !slices.Equal(h.restored, []assistantwire.ModelConversationBatchID{"batch-1"}) {
+	if report.Conversations[0].Role != assistantwire.ModelBulkConversationMain || report.Conversations[0].Title != "Persona" {
+		t.Fatalf("restore report = %+v, want the main conversation named", report.Conversations[0])
+	}
+	if !slices.Equal(h.restored, []string{"batch-1"}) {
 		t.Fatalf("restored = %v", h.restored)
 	}
 	for _, tc := range []struct {
@@ -298,6 +319,7 @@ func TestConversationBatchRoutes(t *testing.T) {
 		{http.MethodPost, "/api/v1/model-config/switch-all/restore-conversations", `{"batch_id":"batch-1","extra":1}`, http.StatusBadRequest},
 		{http.MethodGet, "/api/v1/model-config/switch-all/conversations/batch-1", "", http.StatusOK},
 		{http.MethodGet, "/api/v1/model-config/switch-all/conversations/nope", "", http.StatusNotFound},
+		{http.MethodGet, "/api/v1/model-config/switch-all/conversations/a%2Fb", "", http.StatusNotFound},
 	} {
 		if rec := doJSON(t, mux, tc.method, tc.path, "full", "", tc.body); rec.Code != tc.want {
 			t.Errorf("%s %s %s: got %d, want %d (%s)", tc.method, tc.path, tc.body, rec.Code, tc.want, rec.Body.String())
@@ -309,6 +331,23 @@ func TestConversationBatchRoutes(t *testing.T) {
 		}
 		if rec := doJSON(t, mux, http.MethodGet, "/api/v1/model-config/switch-all/conversations/batch-1", role, "", ""); rec.Code != http.StatusForbidden {
 			t.Errorf("batch status as %s: got %d, want 403", role, rec.Code)
+		}
+	}
+}
+
+// A target the conversation switch refuses outright (no such launcher) still lists each conversation, refused with
+// why, and the configuration switch goes ahead.
+func TestSwitchAllRefusedConversationTargetListsWhy(t *testing.T) {
+	h := newFakeConversationHost()
+	h.providers["launcher.nope"] = h.providers["launcher.codex"]
+	mux := newTestMux(t, h)
+	res := switchAll(t, mux, `{"provider":"launcher.nope","model":"x","include_conversations":true}`)
+	if len(h.switched) != 0 || res.ConversationBatchID != "" {
+		t.Fatalf("a refused plan switched %v", h.switched)
+	}
+	for _, c := range res.Conversations {
+		if c.Outcome != assistantwire.ModelBulkConversationRefused || c.Reason != "launcher nope is not configured" {
+			t.Fatalf("conversation = %+v, want refused with the switch's reason", c)
 		}
 	}
 }

@@ -4,7 +4,6 @@ import (
 	"net/http"
 
 	"github.com/nwverse/persona/server/internal/assistant/modelbulk"
-	"github.com/nwverse/persona/server/internal/proto"
 )
 
 const catalogLookupMaxIDs = modelbulk.CatalogLookupMaxIDs
@@ -16,8 +15,4 @@ func (s *Service) providerCatalogRoutes() {
 		writeBodyErr,
 		enrichModel,
 	))
-}
-
-func catalogLookup(ids []string) ([]proto.ProviderModel, error) {
-	return modelbulk.CatalogLookup(ids, enrichModel)
 }

@@ -113,7 +113,6 @@ type ModelBulkConversationChange struct {
 	LauncherChange bool                         `json:"launcher_change,omitempty"`
 	Level          proto.SwitchLevel            `json:"level,omitempty"`
 	Outcome        ModelBulkConversationOutcome `json:"outcome"`
-	Phase          string                       `json:"phase,omitempty"`
 	Reason         string                       `json:"reason,omitempty"`
 }
 

@@ -58,7 +58,6 @@ export interface ModelBulkConversationChange extends ModelBulkConversationRef {
   launcher_change?: boolean;
   level?: ModelSwitchLevel;
   outcome: ModelBulkConversationOutcome;
-  phase?: string;
   reason?: string;
 }
 

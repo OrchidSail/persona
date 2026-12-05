@@ -118,9 +118,6 @@ type modelProfileImage struct {
 	Launchers    map[string]LauncherModels       `json:"launchers,omitempty"`
 	ProfileTiers map[string]map[string]ModelTier `json:"profile_tiers,omitempty"`
 	Redo         bool                            `json:"redo,omitempty"` // true when this single entry redoes a rollback
-	// ConversationBatch is the conversation switch batch the same bulk switch started (modelbulk). A rollback restores
-	// the configuration only; the batch is restored on its own (restore-conversations), and the view names it.
-	ConversationBatch string `json:"conversation_batch,omitempty"`
 }
 
 func cloneLauncherModels(m LauncherModels) LauncherModels {
@@ -152,18 +149,7 @@ func cloneModelProfile(p ModelProfile) ModelProfile {
 		}
 		p.Launchers = launchers
 	}
-	if p.Tiers != nil {
-		tiers := make(map[string]ModelTier, len(p.Tiers))
-		for name, tier := range p.Tiers {
-			if tier.Host != nil {
-				tier.Host = new(*tier.Host)
-			}
-			tier.Candidates = slices.Clone(tier.Candidates)
-			tier.Aliases = slices.Clone(tier.Aliases)
-			tiers[name] = tier
-		}
-		p.Tiers = tiers
-	}
+	p.Tiers = modelbulk.CloneTiers(p.Tiers)
 	return p
 }
 
@@ -178,12 +164,7 @@ func cloneProfileImage(img modelProfileImage) modelProfileImage {
 			out.Launchers[name] = cloneLauncherModels(m)
 		}
 	}
-	if img.ProfileTiers != nil {
-		out.ProfileTiers = make(map[string]map[string]ModelTier, len(img.ProfileTiers))
-		for pid, tiers := range img.ProfileTiers {
-			out.ProfileTiers[pid] = cloneModelProfile(ModelProfile{Tiers: tiers}).Tiers
-		}
-	}
+	out.ProfileTiers = modelbulk.MergeProfileTiers(nil, img.ProfileTiers)
 	return out
 }
 
@@ -268,15 +249,7 @@ func composeRollbackImage(stack []modelProfileImage, targetIdx int) modelProfile
 			}
 			out.Launchers[name] = cur
 		}
-		for pid, tiers := range stack[i].ProfileTiers {
-			if out.ProfileTiers == nil {
-				out.ProfileTiers = map[string]map[string]ModelTier{}
-			}
-			if out.ProfileTiers[pid] == nil {
-				out.ProfileTiers[pid] = map[string]ModelTier{}
-			}
-			maps.Copy(out.ProfileTiers[pid], cloneModelProfile(ModelProfile{Tiers: tiers}).Tiers)
-		}
+		out.ProfileTiers = modelbulk.MergeProfileTiers(out.ProfileTiers, stack[i].ProfileTiers)
 	}
 	return out
 }

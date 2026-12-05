@@ -87,7 +87,6 @@ data class ModelBulkConversationChange(
     @SerialName("launcher_change") val launcherChange: Boolean = false,
     @SerialName("level") val level: String? = null,
     @SerialName("outcome") val outcome: String = "",
-    @SerialName("phase") val phase: String? = null,
     @SerialName("reason") val reason: String? = null,
 ) {
     val ref: ModelBulkConversationRef get() = ModelBulkConversationRef(machineId, sessionId)
