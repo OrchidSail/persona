@@ -238,7 +238,8 @@ export const NavRow = memo(function NavRow({ k, reg, hover, active, to, go, icon
       onFocus={() => hover(k)}
       onBlur={() => hover(null)}
       aria-current={active ? "page" : undefined}
-      className={cx("relative z-10 flex w-full items-center gap-2 rounded-[7px] px-2 sidebar-row transition-transform duration-150 active:scale-[0.98] [@media(pointer:coarse)]:min-h-11", active && CURRENT_ROW, inFill && !active && "hover:bg-hover", onMenu && (active ? "pr-8" : "group-hover/row:pr-8"), onMenu && "[@media(hover:none)]:pr-11")}
+      // inside a group's fill the hover fill fades in (150 ms) with the press, instead of snapping
+      className={cx("relative z-10 flex w-full items-center gap-2 rounded-[7px] px-2 sidebar-row duration-150 active:scale-[0.98] [@media(pointer:coarse)]:min-h-11", inFill ? "transition-[background-color,transform]" : "transition-transform", active && CURRENT_ROW, inFill && !active && "hover:bg-hover", onMenu && (active ? "pr-8" : "group-hover/row:pr-8"), onMenu && "[@media(hover:none)]:pr-11")}
     >
       <span className={active ? "text-ink" : "text-ink-3"} style={pageIconStyle(color, active)}>
         {agent ? <AgentMark agent={agent} size={14} decorative />
@@ -269,7 +270,7 @@ export const NavRow = memo(function NavRow({ k, reg, hover, active, to, go, icon
           const box = e.currentTarget.parentElement ?? e.currentTarget;
           onMenu({ anchor: box }, box, true);
         }}
-        className="absolute top-1/2 right-1 z-20 hidden size-6 -translate-y-1/2 items-center justify-center rounded-[6px] text-ink-3 hover:bg-hover-2 hover:text-ink group-hover/row:flex [@media(hover:none)]:right-0 [@media(hover:none)]:flex [@media(hover:none)]:size-11 [@media(hover:none)]:bg-transparent"
+        className="absolute top-1/2 right-1 z-20 hidden size-6 -translate-y-1/2 items-center justify-center rounded-chip text-ink-3 hover:bg-hover-2 hover:text-ink group-hover/row:flex [@media(hover:none)]:right-0 [@media(hover:none)]:flex [@media(hover:none)]:size-11 [@media(hover:none)]:bg-transparent"
       >
         <Icon name="more" size={14} />
       </button>
@@ -347,7 +348,7 @@ export const ShellRow = memo(function ShellRow({ k, reg, hover, active, to, go, 
           onMenu({ anchor: box }, box, true);
         }}
         className={cx(
-          "absolute top-1/2 right-1 z-20 size-6 -translate-y-1/2 items-center justify-center rounded-[6px] text-ink-3 hover:text-ink group-hover/row:flex [@media(hover:none)]:right-0 [@media(hover:none)]:flex [@media(hover:none)]:size-11 [@media(hover:none)]:bg-transparent",
+          "absolute top-1/2 right-1 z-20 size-6 -translate-y-1/2 items-center justify-center rounded-chip text-ink-3 hover:text-ink group-hover/row:flex [@media(hover:none)]:right-0 [@media(hover:none)]:flex [@media(hover:none)]:size-11 [@media(hover:none)]:bg-transparent",
           active ? "flex hover:bg-hover" : "hidden hover:bg-hover-2",
         )}
       >
@@ -677,7 +678,9 @@ export const SessionRow = memo(function SessionRow({ s: row, k, reg, hover, acti
       // a touch screen: rows a finger can hit (44), and room at the end for the ⋯ that is always there; the open row
       // keeps its ⋯ too, so it has room for it
       className={cx(
-        "relative z-10 flex w-full gap-2 rounded-[7px] sidebar-row transition-transform duration-150 active:scale-[0.98] [@media(pointer:coarse)]:min-h-11",
+        "relative z-10 flex w-full gap-2 rounded-[7px] sidebar-row duration-150 active:scale-[0.98] [@media(pointer:coarse)]:min-h-11",
+        // inside a group's fill the hover fill fades in (150 ms) with the press, instead of snapping
+        inFill ? "transition-[background-color,transform]" : "transition-transform",
         unified ? (leading ? "pl-1" : "pl-0") : "px-2",
         style === "list" ? "items-center" : "items-start py-1.5",
         style === "cards" && "rounded-[9px] pl-3.5 shadow-hairline",
@@ -879,7 +882,7 @@ export const SessionRow = memo(function SessionRow({ s: row, k, reg, hover, acti
       className={inFlow
         ? cx("touch-hit relative z-20 flex size-5 shrink-0 items-center justify-center self-center rounded-[5px] text-ink-3 transition-[opacity,background-color,color] hover:text-ink [@media(hover:none)]:size-11",
           active ? "opacity-100 hover:bg-hover" : "opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100 hover:bg-hover-2 [@media(hover:none)]:opacity-100")
-        : cx("absolute top-1/2 right-1 z-20 size-6 -translate-y-1/2 items-center justify-center rounded-[6px] text-ink-3 hover:text-ink group-hover/row:flex [@media(hover:none)]:right-0 [@media(hover:none)]:flex [@media(hover:none)]:size-11 [@media(hover:none)]:bg-transparent", active ? "flex hover:bg-hover" : "hidden hover:bg-hover-2")}
+        : cx("absolute top-1/2 right-1 z-20 size-6 -translate-y-1/2 items-center justify-center rounded-chip text-ink-3 hover:text-ink group-hover/row:flex [@media(hover:none)]:right-0 [@media(hover:none)]:flex [@media(hover:none)]:size-11 [@media(hover:none)]:bg-transparent", active ? "flex hover:bg-hover" : "hidden hover:bg-hover-2")}
     >
       <Icon name="more" size={14} />
     </button>
@@ -896,6 +899,7 @@ export const SessionRow = memo(function SessionRow({ s: row, k, reg, hover, acti
           leading ? "pl-1.5" : "pl-2",
           onMenu ? "pr-1.5" : "pr-2",
           active && CURRENT_ROW,
+          inFill && "transition-colors",
           inFill && !active && "hover:bg-hover",
         )}
       >
@@ -907,7 +911,7 @@ export const SessionRow = memo(function SessionRow({ s: row, k, reg, hover, acti
   }
   if (!onMenu) return link;
   return (
-    <div className={cx("group/row relative rounded-[7px]", inFill && !active && "hover:bg-hover")}>
+    <div className={cx("group/row relative rounded-[7px]", inFill && "transition-colors", inFill && !active && "hover:bg-hover")}>
       {link}
       {menuButton(false)}
     </div>
@@ -940,10 +944,9 @@ function agentViewItems(page: MenuPage, setPage: (p: MenuPage) => void, p: Agent
       label: t("sidebar.new_group"),
       icon: "plus",
       divider: true,
-      onSelect: () => {
-        const name = prompt(t("sidebar.group_name"))?.trim();
-        if (name) updateAgentPrefs((x) => addSection(x, name));
-      },
+      onSelect: () => {},
+      // the row turns into the name's input (Enter adds the group, Esc leaves it), not the browser's prompt()
+      rename: { value: "", placeholder: t("sidebar.group_name"), commit: (name) => updateAgentPrefs((x) => addSection(x, name)) },
     },
     { key: "reset", label: t("sidebar.reset_view"), divider: true, disabled: isDefaultView(p), onSelect: () => updateAgentPrefs(resetView) },
     { key: "all", label: t("sidebar.view_all"), onSelect: () => navigate({ name: "agents" }) },

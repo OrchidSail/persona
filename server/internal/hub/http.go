@@ -248,7 +248,13 @@ func (h *Hub) auth(next http.Handler) http.Handler {
 				failures = failed.fail(authSourceKey(r), time.Now(), h.cfg.Security)
 			}
 			if ext && sure { // nobody's: a manager's relay holds its extensions' requests till its next bus connection
-				authRefused(w, r, extwire.RefusedToken)
+				if h.proofNamesAnAwayManager(r.Context(), proof) {
+					// Still enrolled but unreachable: the relay may turn the 401 into a retryable 503. Revocation
+					// removes the roster identity first, so its token refusal stays terminal.
+					authRefused(w, r, extwire.RefusedManagerOffline)
+				} else {
+					authRefused(w, r, extwire.RefusedToken)
+				}
 			}
 			h.securityError(w, r, http.StatusUnauthorized, "", failures)
 			return
@@ -558,12 +564,19 @@ func conversationWriter(w http.ResponseWriter, m *Machine, sid string) *conversa
 }
 
 func callErr(w http.ResponseWriter, r *http.Request, err error) {
-	// A 499 requires cancellation of the original request, even if a downstream operation was canceled.
-	if r != nil && errors.Is(r.Context().Err(), context.Canceled) {
-		w.WriteHeader(statusClientClosedRequest)
+	if writeClientClosedRequest(w, r) {
 		return
 	}
 	callErrNoRequest(w, err)
+}
+
+func writeClientClosedRequest(w http.ResponseWriter, r *http.Request) bool {
+	// A 499 requires cancellation of the original request, even if a downstream operation was canceled.
+	if r != nil && errors.Is(r.Context().Err(), context.Canceled) {
+		w.WriteHeader(statusClientClosedRequest)
+		return true
+	}
+	return false
 }
 
 func callErrNoRequest(w http.ResponseWriter, err error) {
@@ -814,6 +827,9 @@ func (h *Hub) sessionItemFull(w http.ResponseWriter, r *http.Request, m *Machine
 // sessionImage serves an item's original or its explicitly requested preview as raw bytes.
 func (h *Hub) sessionImage(w http.ResponseWriter, r *http.Request, m *Machine) {
 	defer h.enterForegroundRead(m)()
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	w.Header().Set("Referrer-Policy", "no-referrer")
 	query := r.URL.Query()
 	params := map[string]any{"session_id": r.PathValue("sid"), "item_id": r.PathValue("iid")}
 	var preview int
@@ -847,23 +863,30 @@ func (h *Hub) sessionImage(w http.ResponseWriter, r *http.Request, m *Machine) {
 		writeErr(w, http.StatusBadGateway, err)
 		return
 	}
-	mime := img.Mime
+	var contentType string
 	cache := "private, max-age=31536000, immutable"
 	var tag string
 	if preview != 0 {
 		var ok bool
-		if mime, ok = safeThumbMime(img.Mime); !ok {
+		if contentType, ok = safeThumbMime(img.Mime); !ok {
 			writeErr(w, http.StatusBadGateway, errors.New("invalid image preview"))
 			return
 		}
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Content-Security-Policy", "sandbox")
-		tag = fmt.Sprintf("%q", fmt.Sprintf("preview-%d-%s", preview, img.Version))
+		tag = fmt.Sprintf("%q", fmt.Sprintf("preview-%d-%s-%s", preview, img.Version, contentType))
 		if query.Get("v") != img.Version {
 			cache = "private, no-cache"
 		}
 	} else {
-		tag = fmt.Sprintf(`"original-%s"`, img.ContentVersion())
+		contentType = safeSessionImageMime(img.Mime)
+		if contentType == "image/svg+xml" {
+			// Preserve inline <style> rendering inside <img> while forcing top-level navigation to download
+			// (preventing zero-JS meta-refresh/referrer exfiltration of ?token= URLs).
+			w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
+			w.Header().Set("Content-Disposition", "attachment")
+		} else if contentType == "application/octet-stream" {
+			w.Header().Set("Content-Disposition", "attachment")
+		}
+		tag = fmt.Sprintf("%q", fmt.Sprintf("original-%s-%s", contentType, img.ContentVersion()))
 	}
 	w.Header().Set("Cache-Control", cache)
 	w.Header().Set("ETag", tag)
@@ -871,18 +894,20 @@ func (h *Hub) sessionImage(w http.ResponseWriter, r *http.Request, m *Machine) {
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
-	if mime != "" {
-		w.Header().Set("Content-Type", mime)
-	}
+	w.Header().Set("Content-Type", contentType)
 	_, _ = w.Write(data)
 }
 
 func (h *Hub) sessionVisualization(w http.ResponseWriter, r *http.Request, m *Machine) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	w.Header().Set("Referrer-Policy", "no-referrer")
 	var html string
 	if !readSessionItem(w, r, m, "session.visualization", false, &html) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Content-Disposition", "attachment")
 	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
 	_, _ = w.Write([]byte(html))
 }
@@ -1016,6 +1041,8 @@ type sessionStartRequest struct {
 	// Runtime and Channel are the requested execution dimensions; the manager resolves their legacy launcher.
 	Runtime          string             `json:"runtime,omitempty"`
 	Channel          string             `json:"channel,omitempty"`
+	Tier             string             `json:"tier,omitempty"`
+	Capability       string             `json:"capability,omitempty"`
 	ModelAliases     proto.ModelAliases `json:"model_aliases,omitempty"`
 	MachineID        string             `json:"machine_id"`
 	Cwd              string             `json:"cwd"`
@@ -1401,6 +1428,8 @@ func (h *Hub) startSessionWith(w http.ResponseWriter, r *http.Request, p session
 		params["require_launcher"] = true
 	}
 	note, err := h.agentStartParams(ctx, m, params, name)
+	delete(params, "tier")
+	delete(params, "capability")
 	cancel()
 	if err != nil {
 		var refused *startRefused
