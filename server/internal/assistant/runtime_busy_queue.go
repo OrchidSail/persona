@@ -2,24 +2,21 @@ package assistant
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
-	"slices"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/runtimebusy"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // The runtime-busy queue. A runtime on the target computer can refuse a start before it sends anything because it has
 // no room right now: the Antigravity companion's shared worker pool is full (agy_pool_full), it is restarting for an
 // update (agy_upgrading), or other work did not settle in time (agy_cold_start_timeout). Each of these says
-// delivered "none" and retryable true. Such a refusal is not a failed start: like an admission-gate refusal
-// (task_queue.go) the task stays open, its card reads as waiting, and the admission queue loop starts it again once a
-// minute until it starts or has waited runtime_busy_max_wait_minutes (assistant.admission; one hour by default). Only
-// then does it fail, and only then do its supervisor and owner hear of it. Before, the refusal failed the task at once
-// and escalated it although the pool frees up by itself as soon as another task ends.
+// delivered "none" and retryable true (runtimebusy.Refusal). Such a refusal is not a failed start: like an
+// admission-gate refusal (task_queue.go) the task stays open, its card reads as waiting, and the admission queue loop
+// starts it again once a minute until it starts or has waited runtime_busy_max_wait_minutes (assistant.admission; one
+// hour by default). Only then does it fail, and only then do its supervisor and owner hear of it. Before, the refusal
+// failed the task at once and escalated it although the pool frees up by itself as soon as another task ends.
 
 const (
 	// runtimeBusyQueueKey marks a task waiting for a busy runtime on its computer. It is also the i18n key of the
@@ -32,32 +29,10 @@ const (
 	runtimeBusyMaxWaitDefault = time.Hour
 )
 
-// runtimeBusyCodes are the coded refusals that always mean "no room right now, nothing was sent".
-var runtimeBusyCodes = []string{proto.CodeAgyPoolFull, proto.CodeAgyUpgrading, proto.CodeAgyColdStartTimeout}
-
-// runtimeBusyStart reports whether err is a runtime's refusal of a start for want of room right now: one of
-// runtimeBusyCodes, or any other coded refusal whose data says both delivered "none" (nothing ran, so starting again
-// cannot open a second Agent) and retryable true. A refusal that says delivered anything else, or retryable false, is
-// never one, and neither is a cancelled start.
-func runtimeBusyStart(err error) bool {
-	var re *rpc.Error
-	if !errors.As(err, &re) || re.Code == "" || re.Code == "cancelled" {
-		return false
-	}
-	var data struct {
-		Delivered string `json:"delivered"`
-		Retryable *bool  `json:"retryable"`
-	}
-	if len(re.Data) > 0 {
-		_ = json.Unmarshal(re.Data, &data)
-	}
-	if data.Delivered != "" && data.Delivered != "none" || data.Retryable != nil && !*data.Retryable {
-		return false
-	}
-	if slices.Contains(runtimeBusyCodes, re.Code) {
-		return true
-	}
-	return data.Delivered == "none" && data.Retryable != nil && *data.Retryable
+// runtimeBusyRefused: err is a runtime's refusal of a start for want of room right now (runtimebusy.Refusal).
+func runtimeBusyRefused(err error) bool {
+	_, ok := runtimebusy.Refusal(err)
+	return ok
 }
 
 // runtimeBusyMaxWait is the longest a task waits for a busy runtime before its start fails.
@@ -112,12 +87,7 @@ func (s *Service) queueRuntimeBusy(planID string, i int, t PlanTask, err error, 
 		s.clearAdmissionQueue(ctx, planID, i, t.TodoID)
 		return
 	}
-	var re *rpc.Error
-	_ = errors.As(err, &re)
-	code := ""
-	if re != nil {
-		code = re.Code
-	}
+	code, _ := runtimebusy.Refusal(err)
 	now := time.Now().UTC()
 	reason := s.runtimeBusyReason(ctx, t.Machine, code)
 	var q TaskQueue
