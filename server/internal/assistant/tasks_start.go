@@ -1496,7 +1496,7 @@ func (s *Service) runPlanTaskStart(planID, conversation string, i int, t PlanTas
 		if !s.claimRequestStart(ctx, &t) {
 			return
 		}
-		if queueExpired(queued, time.Now()) {
+		if now := time.Now(); queueExpired(queued, now) || s.runtimeBusyExpired(ctx, queued, now) {
 			task := &TaskPlan{ID: planID, Conversation: conversation}
 			s.failQueuedStart(ctx, task, i, t, queued)
 			return

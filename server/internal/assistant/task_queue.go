@@ -342,6 +342,12 @@ func (s *Service) sweepAdmissionQueue(ctx context.Context) {
 				}
 				continue
 			}
+			// A busy runtime's wait has its own budget whatever holds the task, a request gate included: the gate's
+			// branch below retries without ever reaching the bounds check.
+			if s.runtimeBusyExpired(cctx, q, now) {
+				s.failQueuedStart(cctx, p, i, pt, q)
+				continue
+			}
 			readiness, err := s.taskTodoReadiness(cctx, todo, pt)
 			if err != nil {
 				s.logf("task %s: admission queue: read prerequisites: %v", pt.TodoID, err)
@@ -354,7 +360,7 @@ func (s *Service) sweepAdmissionQueue(ctx context.Context) {
 			if !readiness.ready() {
 				continue
 			}
-			if queueExpired(q, now) || q.Key == runtimeBusyQueueKey && now.Sub(q.QueuedAt) >= s.runtimeBusyMaxWait(cctx) {
+			if queueExpired(q, now) {
 				s.failQueuedStart(cctx, p, i, pt, q)
 				continue
 			}

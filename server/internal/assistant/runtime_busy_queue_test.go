@@ -121,3 +121,36 @@ func TestRuntimeBusyMaxWaitSettingAndStretch(t *testing.T) {
 		t.Fatalf("a busy refusal after a busy wait continues the stretch: %+v", q)
 	}
 }
+
+// A request-gated task parked on a busy runtime is held to the same budget, by the sweep and by a direct start: the
+// gate's retry path must not keep it waiting for ever.
+func TestRuntimeBusyQueueBoundsRequestGatedTask(t *testing.T) {
+	for _, direct := range []bool{false, true} {
+		s, f, _ := admissionHub(t)
+		ctx := context.Background()
+		todo, err := s.createTodo(ctx, "Gated", "Gated", "conv1", "plan_gate_busy")
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.todos.mu.Lock()
+		s.todos.todos[todo.ID].PartOf = "todo_req_root" // a piece of the confirmed request, its gate open
+		s.todos.mu.Unlock()
+		task := admissionPlanTask("busy", machineFixed)
+		task.TodoID, task.RequestGate, task.OwnerStarted = todo.ID, "todo_req_root", true
+		task.Queue = &TaskQueue{Key: runtimeBusyQueueKey, Reason: "busy", Attempt: 3,
+			QueuedAt: time.Now().Add(-runtimeBusyMaxWaitDefault - time.Minute), NextAt: time.Now().Add(-time.Second)}
+		p := &TaskPlan{ID: "plan_gate_busy", Conversation: "conv1", State: planStarted, Tasks: []PlanTask{*task}, CreatedAt: time.Now(), UpdatedAt: time.Now()}
+		if err := s.savePlan(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+		if direct {
+			s.startPlanTask(p.ID, p.Conversation, 0, *task, false)
+		} else {
+			s.sweepAdmissionQueue(ctx)
+		}
+		waitFor(t, "the over-budget gated task to fail", func() bool { return todoNow(s, todo.ID).StartError != "" })
+		if starts := taskStartMachines(f); len(starts) != 0 || loadedQueue(t, s, p.ID) != nil {
+			t.Fatalf("direct=%v: an over-budget wait must fail without starting again and clear its queue: %v", direct, starts)
+		}
+	}
+}
