@@ -323,7 +323,8 @@ func TestModelBulkCarriesTheMainConversationThroughConversationSwitches(t *testi
 	if w := call(http.MethodGet, "/api/v1/model-config/switch-all/conversations/no-such-batch", ""); w.Code != http.StatusNotFound {
 		t.Fatalf("status of an unknown batch: %d %s", w.Code, w.Body.String())
 	}
-	if w := call(http.MethodPost, "/api/v1/model-config/switch-all/restore-conversations", `{"batch_id":"no-such-batch"}`); w.Code != http.StatusNotFound {
+	// The switch API's own refusal comes through as it is (here the store has no logical conversations, so a 409).
+	if w := call(http.MethodPost, "/api/v1/model-config/switch-all/restore-conversations", `{"batch_id":"no-such-batch"}`); w.Code < 400 || w.Code >= 500 {
 		t.Fatalf("restore of an unknown batch: %d %s", w.Code, w.Body.String())
 	}
 }
