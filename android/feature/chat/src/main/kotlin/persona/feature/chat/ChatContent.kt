@@ -628,9 +628,17 @@ private fun AssistantWorkSummary(line: ChatLine.Work, hidesThoughts: Boolean, on
     AssistantFoldLine(label, line.open) { onToggle(line.id) }
 }
 
-/** One muted line that opens and closes what it stands for: the work summary, a folded background round (#4314). */
+/**
+ * One muted line that opens and closes what it stands for: the work summary, a folded background round (#4314). [leading]:
+ * an icon after the caret (a folded card review's eye).
+ */
 @Composable
-internal fun AssistantFoldLine(label: String, open: Boolean, modifier: Modifier = Modifier, onToggle: () -> Unit) {
+internal fun AssistantFoldLine(label: String, open: Boolean, modifier: Modifier = Modifier, onToggle: () -> Unit) =
+    AssistantFoldLine(label, open, leading = null, modifier = modifier, onToggle = onToggle)
+
+@Composable
+internal fun AssistantFoldLine(label: String, open: Boolean, leading: persona.core.designsystem.icons.PhIcon?,
+    modifier: Modifier = Modifier, onToggle: () -> Unit) {
     val state = stringResource(if (open) R.string.chat_tasks_expanded else R.string.chat_tasks_collapsed)
     val spoken = stringResource(persona.core.designsystem.R.string.designsystem_with_state, label, state)
     Row(modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onToggle)
@@ -639,6 +647,7 @@ internal fun AssistantFoldLine(label: String, open: Boolean, modifier: Modifier 
         horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
         JIcon(if (open) PhIcons.CaretDown else PhIcons.CaretRight, decorative = true,
             size = Tokens.Space.m, tint = PersonaTheme.palette.ink3)
+        if (leading != null) JIcon(leading, decorative = true, size = Tokens.Space.m, tint = PersonaTheme.palette.ink3)
         Text(label,
             style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink3,
             maxLines = 1, overflow = TextOverflow.Ellipsis)
