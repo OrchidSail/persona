@@ -28,7 +28,7 @@ The table below is for Orca; where the herdr engine differs is in the table in t
 | Codex desktop App chats: list, state, send text and images | ✅ | Through the App's bus, the named pipe `\\.\pipe\codex-ipc` ("Codex" below) |
 | Codex CLI running in a plain terminal | ✅ view, state | Seen as running from the rollout it holds open (working / done as on macOS), so never resumed into a second writer; view only, as on macOS. On a `--listen` app-server it joins like anywhere else |
 | Resume an exited Codex CLI thread from the phone | ❌ | The Orca engine does not resume Codex on any platform; it works with the herdr engine (herdr table below) |
-| Processes the node starts itself: managed launchers, `codex` start | ✅ | `osproc.Exec`: Windows has no exec, so it starts a child in the same console and exits with its exit code ("herdr" below) |
+| Processes the node starts itself: managed launchers, `codex` start | ✅ | `osproc.Exec`: Windows has no exec, so it starts a child in the same console and exits with its exit code ("herdr" below). A Codex start's first message is one argument read from its start file, never typed; measured on a real Windows 11 machine on 2026-12-04 ("Codex" below) |
 | hub self-update | ❌ | Still `syscall.Exec`; the hub doesn't run natively on Windows (#1179) |
 | Updating the resident node through the hub ([node-update.md](node-update.md)) | ✅ | **Redeploy** works as on Linux and macOS once the scheduled task's supervisor runs the node with `--supervised` (persona-link from this change on). With no exec on Windows, the node moves its running file aside, puts the new one in place and exits asking the supervisor to start it again at once ("Updates through the hub" below). A node under an older supervisor says to run `persona-link install` once; the hub needs a `personad-windows-<arch>.exe` build of its version to send: in its `bin/nodes` (`deploy.sh` puts it there, a hub update installs it from releases after v0.9.1), or the release's ("Node packages" in node-update.md) |
 | Passive mode (hub connects to this machine) | Not verified | Builds, and `install --listen` takes the same path; you have to open the port in Windows Firewall yourself (`install` prints the `New-NetFirewallRule` command) |
@@ -150,6 +150,33 @@ The hub updates a Windows node the way it updates any other ([node-update.md](no
 
 The first update needs a supervisor that passes `--supervised`: install once with a persona-link and personad from this change on. The hub sends the `personad-windows-<arch>.exe` it finds among its node builds (`~/.persona/bin/nodes`, "Node packages" in [node-update.md](node-update.md)), or the same program's `.exe.gz` from the immutable versioned release manifest. A Windows node's downloaded filename keeps `.exe`, including in the manager's cache.
 
+### Hot handover and safe supervisor replacement
+
+Windows nodes use the same `persona.handover/v2` state machine (`server/internal/sessionhost/handover`) as Unix nodes, with a Spawn adapter in place of `syscall.Exec`:
+
+- **Job Object breakaway prerequisite**: session hosts start with `CREATE_BREAKAWAY_FROM_JOB | DETACHED_PROCESS | CREATE_NO_WINDOW` (`server/internal/osproc/runner_windows.go`) and fail closed when the enclosing Job Object lacks `JOB_OBJECT_LIMIT_BREAKAWAY_OK` (`osproc.CheckRunnerBreakaway`, `osproc.StartRunnerCommand`). The scheduled-task supervisor (`server/cmd/persona-link/supervise_windows.go`) sets and verifies `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK` (`0x2800`), so normal children still exit with the supervisor while detached session hosts survive node updates and supervisor restarts.
+- **Exit code 75 Spawn handover**: before exiting on Windows (`server/internal/nodeupdate/os_windows.go`, `server/internal/nodecmd/handover_spawn.go`, `server/internal/nodecmd/handover_windows.go`), the outgoing node checks Job breakaway capability, writes the `node-restarting` marker, records its active runtime named pipe under `run/handover/runtime-pipe.json`, cleanly closes its runtime pipe listener and attach transport/lock (which `os.Exit` skips in `defer`), sweeps stale AF_UNIX socket files, and exits with `nodeproto.RestartExitCode` (`75`). The supervisor restarts the replacement process immediately (typically 1–4 s, inside the 15 s MCP retry window) instead of waiting the 10 s non-75 delay. On startup, the replacement validates the pending generation in `run/handover`, reclaims the runtime pipe, rebuilds `node.sock`, and resumes or rolls back via exit `75` so the restored binary can take sessions back from the same snapshot.
+- **Safe `persona-link-service.exe` replacement and rollback**: older Windows installs whose `persona-link-service.exe` predates `JOB_OBJECT_LIMIT_BREAKAWAY_OK` (`LimitFlags=0x2000`) must upgrade the supervisor before enabling Windows hot handover. Use `scripts/operations/windows_link_service_upgrade.py`:
+
+  ```powershell
+  # 1. Rehearse backup, health check, breakaway check, reconnect check, and rollback in an isolated temp folder
+  python scripts/operations/windows_link_service_upgrade.py --drill --work-dir D:\temp\persona-drill
+
+  # 2. Validate candidate PE architecture and subsystem without stopping the live service
+  python scripts/operations/windows_link_service_upgrade.py --dry-run `
+    --target "$env:USERPROFILE\.persona\bin\persona-link-service.exe" `
+    --candidate D:\staging\persona-link.exe --convert-gui `
+    --backup-dir D:\backups\persona-link
+
+  # 3. Execute guarded live replacement (backs up first, verifies health + reconnect, rolls back automatically on failure)
+  python scripts/operations/windows_link_service_upgrade.py --confirm-live `
+    --target "$env:USERPROFILE\.persona\bin\persona-link-service.exe" `
+    --candidate D:\staging\persona-link.exe --convert-gui `
+    --backup-dir D:\backups\persona-link
+  ```
+
+  The script enforces four operational safety invariants in code: it backs up and SHA-256-verifies the existing `persona-link-service.exe` before stopping the scheduled task; it automatically restores the verified backup and confirms old-service recovery and node reconnection if startup, Job breakaway verification, or reconnection fails (manual rollback is also available via `--rollback --journal <path>`); it keeps backups and staging off `C:\` by default (refusing large writes to `C:\`); and it blocks any reboot (`shutdown`, `Restart-Computer`), WSL shutdown/termination (`wsl --shutdown`, `wsl -t`), or credential file read.
+
 ## Tray
 
 The tray icon is the Windows counterpart of the Mac menu bar App ([link.md](link.md), "Tray and menu bar App"): it shows the link's state and does what the App's menu does, item for item.
@@ -213,11 +240,11 @@ herdr has a native Windows build since 0.9.5 (ConPTY panes, [official notes](htt
 | Capability | Windows (herdr) | Notes |
 | --- | --- | --- |
 | List sessions and state, read transcripts | ✅ | Same as macOS / Linux |
-| Create a session from the phone, resume a session that isn't running | ✅ | The node types the start command in a new tab, as elsewhere |
+| Create a session from the phone, resume a session that isn't running | ✅ | The node types the start command in a new tab, as elsewhere; in herdr's default PowerShell pane through the Git Bash handoff below. Claude starts and resumes checked in Windows PowerShell 5.1, PowerShell 7 and Git Bash panes (2026-12-04, #8107) |
 | Send messages (multi-line as one), keys, interrupt | ✅ | |
 | Answer question / permission cards | ✅ | Via Claude Code hooks, no screen reading |
 | Live terminal (`terminal session observe`) | ❌ | herdr has no direct terminal attach on Windows; falls back to reading the screen |
-| Codex in a herdr tab: list, send, answer cards | ✅ (tests) | The terminal route as elsewhere ([codex.md](../integrations/codex.md)); not run against a real herdr on Windows |
+| Codex in a herdr tab: list, send, answer cards | ✅ (tests) | The terminal route as elsewhere ([codex.md](../integrations/codex.md)); not run against a real herdr on Windows. A Codex start in a PowerShell pane was checked only as far as the handoff running `personad codex-start` (#8107): that machine had no `codex` on the PATH herdr gives its panes |
 | Resume an exited Codex thread from the phone | ✅ (tests) | `codex resume <id>` in a new tab through `personad codex-start`, which runs the `codex.exe` behind npm's `codex.cmd` ("Codex" below); not run against a real herdr on Windows |
 | Claude in the desktop app or in a terminal Persona does not drive | ✅ | As in the Orca table above |
 
@@ -233,9 +260,10 @@ herdr has a native Windows build since 0.9.5 (ConPTY panes, [official notes](htt
     ```
 
   - **herdr's default PowerShell** (Windows PowerShell 5.1 or PowerShell 7), through a handoff to Git Bash (#8107); it needs the full Git for Windows. The node writes the Agent's POSIX command, with its `PERSONA_HOME` / `unset` prefix, to the same self-deleting 0600 start file as on macOS / Linux, and types one short PowerShell line that uses `&` to run Git Bash with `-ic` and source that file (`-ic` is how the node already reads launchers, so aliases, functions and `PATH` from `~/.bashrc` work). Only the Git Bash path and the file's path cross PowerShell, single-quoted with every single-quote character PowerShell knows doubled. When Git Bash cannot be found through `CLAUDE_CODE_GIT_BASH_PATH`, `git` or the standard install directories, the start fails with that reason before anything is typed; it never falls back to WSL's `bash`.
-    **The handoff has not been confirmed on a real Windows machine yet**: its quoting and the choice of line are covered by tests on other systems and the Windows build compiles, nothing more. If a start fails in a PowerShell pane, set Git Bash as above and report what the pane showed in #8107.
+    **Checked on a real Windows 11 machine** (2026-12-04; herdr 0.9.5, Git for Windows, Claude Code 2.1.337; "Real-machine checks" below): in Windows PowerShell 5.1 and PowerShell 7 panes the node typed only the `&` line, and Claude Code came up with `--mcp-config`, `--settings`, `--allowedTools` and each `--plugin-dir` as whole arguments, also under a folder whose name has a space, an apostrophe, a typographic apostrophe and Chinese characters. A launcher defined only in `~/.bashrc` ran, a two-line first message arrived as one message, and a resume started `--resume` in a new pane. If a start still fails in a PowerShell pane, set Git Bash as above and report what the pane showed in #8107.
 
   A host that reports PowerShell or pwsh for its new pane gets the handoff. When classic herdr leaves the shell unnamed, the node checks the foreground program, then `[terminal] default_shell` (`HERDR_CONFIG_PATH`, `XDG_CONFIG_HOME`, `%APPDATA%\herdr`), then defaults to PowerShell. Bash and sh source the start file in the pane. Other POSIX shells selected this way get the command typed directly. `cmd.exe` is refused before anything is written or typed.
+  Before it types, a start waits for the new pane's shell to be at rest: its screen quiet and only shells in front. On Windows, Windows PowerShell (`powershell.exe`) and `cmd.exe` count as shells there too (`paneShellProgram`), as pwsh and Git Bash do. Until #8107 was checked on Windows they did not, so every start in herdr's default PowerShell pane waited out the full 15 s (`shellSettleWait`) before typing, and the `cmd.exe` and missing-Git-Bash refusals came as late. They now come in about a second.
   For an adopted pane (Run Agent Here, a stopped session's terminal, a launcher or engine switch), the node reads the foreground programs, innermost last. An innermost PowerShell or pwsh selects the handoff (#9854) when the pane passes the shell-prompt check. The shared check recognizes executable names such as `bash.exe` and `pwsh.exe`. Adopted Git Bash panes keep their existing command handling.
   Launcher sync's `"shell": "bash"` and `"rc_file": "~/.bashrc"` describe the Git Bash that reads launcher definitions, not the shell in herdr's pane.
   **Not covered by the handoff**: a pane of Orca, Tern or herdr-core that names no shell (Orca opens Git Bash itself when it can, #9810); and classic herdr's own restore after it restarts, whose `resume_argv` is still a POSIX `eval` command that PowerShell cannot run. After a herdr restart, use the app's ordinary Resume, which opens a new pane.
@@ -247,19 +275,24 @@ herdr has a native Windows build since 0.9.5 (ConPTY panes, [official notes](htt
   `claude` manually once on that computer to finish onboarding, or set `"hasCompletedOnboarding": true` in `%USERPROFILE%\.claude.json`.
 ## Local sockets
 
-The node's `node.sock`, `runtime.sock` and `node-attach.sock` are still AF_UNIX socket files on Windows (available since Windows 10 1803), under `%USERPROFILE%\.persona\`.
-They weren't switched to named pipes: Go's `net` supports them directly, so the hooks, persona-link and `--stdio` forwarding code didn't change a line. Listening, connecting, half-close (`CloseWrite`) and replacing a leftover socket file were verified on a real Windows 11 machine.
-Limits: the path can't exceed 108 bytes (a very deep `%USERPROFILE%` gives `bind: invalid argument`); permission bits like `0600` mean nothing on Windows, so it relies on the user directory's own ACL.
+The node's `runtime.sock` and `node-attach.sock` live under `%USERPROFILE%\.persona\`, and on Windows `node.sock` lives inside the DACL-isolated subdirectory `%USERPROFILE%\.persona\run\sock\node.sock` (`server/internal/nodeclient/socket_windows.go`, `server/internal/node/socket_windows.go`).
+All three remain AF_UNIX socket files (available since Windows 10 1803): Go's `net` supports them directly, and listening, connecting, half-close (`CloseWrite`), and replacing leftover socket files work natively.
+Because Windows ignores POSIX mode bits such as `0600` and top-level user directories can carry inherited group ACEs (such as sandbox user groups), the node creates `%USERPROFILE%\.persona\run\sock` and `%USERPROFILE%\.persona\run\handover` before calling `bind()` and locks each directory to a protected DACL granting full inheritable access exclusively to the current user and `NT AUTHORITY\SYSTEM` (`D:P(A;OICI;FA;;;<user>)(A;OICI;FA;;;SY)`). Every socket file bound inside `run\sock` inherits only those two ACEs with no bind-to-DACL race window, and both `Node.listenOnce` (`server/internal/node/hooks.go`) and standby (`server/internal/node/spool_standby.go`) fail closed if any other SID is present.
+`launch.key` and `node-restarting` remain directly under `%USERPROFILE%\.persona\`, and `nodeclient.Dial` falls back to `%USERPROFILE%\.persona\node.sock` during N/N-1 rolling upgrades if the isolated socket is not yet listening.
+Limits: the socket path still cannot exceed 108 bytes (a very deep `%USERPROFILE%` gives `bind: invalid argument`).
 
 **Runtimes on Node.js use a named pipe.** Node.js on Windows treats every `net.connect` path as a named pipe and cannot
 reach an AF_UNIX socket (`connect EACCES`), so the built-in Antigravity, opencode and Paseo companions never connected to
 `runtime.sock`: agy stayed the plain CLI launcher, which can start Agents but not the main chat. The node therefore also
 listens on `\\.\pipe\persona-runtime-<random>` and passes that path to the companions it starts (`--socket` and
-`PERSONA_RUNTIME_SOCKET`; `server/internal/node/runtimepipe_windows.go`). The name is new on every start and handed only
-to processes the node starts, after the node owns the pipe, so nobody can create it first. Its DACL allows only the
-node's account, remote clients are refused, and its handles are not inheritable. As on the socket, the node does not know
-the connecting process. If the pipe cannot be created, the node logs `runtime pipe:` and passes `runtime.sock` as before.
-A runtime started by hand on Windows still defaults to `runtime.sock` and cannot connect.
+`PERSONA_RUNTIME_SOCKET`; `server/internal/node/runtimepipe_windows.go`). The name is random on every fresh start and handed only
+to processes the node starts, after the node owns the pipe, so nobody can create it first. Across a Windows Spawn handover, the
+outgoing node saves its active pipe name inside the protected `run\handover` directory and waits for its pipe listener to close
+before exiting with code `75`; the replacement node reclaims that exact pipe exclusively (`FILE_FLAG_FIRST_PIPE_INSTANCE`, retrying
+briefly while the old kernel handle releases) so surviving companion processes reconnect without interruption, falling back to a fresh
+random pipe name if reclaim fails. Its DACL allows only the node's account, remote clients are refused, and its handles are not
+inheritable. As on the socket, the node does not know the connecting process. If the pipe cannot be created, the node logs
+`runtime pipe:` and passes `runtime.sock` as before. A runtime started by hand on Windows still defaults to `runtime.sock` and cannot connect.
 
 ## Orca
 
@@ -289,6 +322,16 @@ What the node needs to know about Codex on macOS / Linux comes from `ps`, `lsof`
   A thread the App has not loaded is opened with `codex://threads/<id>` through `ShellExecute` (no console window), only once `HKEY_CLASSES_ROOT\codex` is a URL protocol with a handler: the package registers it as a packaged app's protocol, with no `shell\open\command`.
 - **`personad codex-start`**: npm installs `codex` as `codex.cmd`, and a batch file has `cmd.exe` read its arguments again, the first message among them (quotes, `&`, `%`, line breaks). codex-start runs the `codex.exe` the shim would start
   (with the `CODEX_MANAGED_*` variables its `codex.js` sets); another batch file launcher is refused when there is a message.
+- **A start's first message** (#11145): Orca's pane runs Git Bash, which sources the start file that runs `personad codex-start <file>`; the Herdr App runs that command as program arguments. Either way only
+  the file's path crosses the terminal: codex-start reads the message from the 0600 file and hands it to `codex.exe` as one argument after `--`, and the start succeeds only once the rollout's first user
+  message is that text. Measured on a real Windows 11 machine (2026-12-04, Codex CLI 0.174.0 from npm) with `TestCodexStartWindowsLive` (`server/internal/node/codex_start_live_windows_test.go`, opt-in:
+  a real ConPTY, `personad codex-start` and `codex.exe`): a 43-line message with CJK, characters outside the BMP, both quotes, blank lines and a tab was recorded byte for byte, through Orca's Git Bash hop
+  and as program arguments alike, and reached the model unchanged. A command line over Windows' 32,767 UTF-16 units is refused before Codex runs, and so is a launcher not on `PATH`; neither leaves a
+  thread. A start that fails after Codex made its thread closes its own pane first, then archives that thread alone (the `codex.exe` holding its rollout carries the pane's `ORCA_PANE_KEY`); a second start
+  in the same directory with the same message stayed open and unarchived. What this could not cover is in `docs/archive/operations/windows-records.md`.
+- **Which Codex a start runs**: `codex` from `PATH`, as npm's `codex.cmd` (resolved to its `codex.exe`) or a packaged `codex.exe`. The `codex.exe` the Codex App keeps under
+  `%LOCALAPPDATA%\OpenAI\Codex\bin\<build>\` is not on `PATH` and is no terminal Agent: without `--no-daemon` it refuses to run outside the App ("this CLI has no complete local package"). On a computer
+  with only the App, a terminal Codex start ends at once with `codex not found in PATH`; install the Codex CLI.
 - **app-server on `--listen unix://`**: Codex on Windows serves its control socket as an AF_UNIX file too. Windows has no mode bits, so the socket and its directory must be this user's, with an access list that lets nobody else in
   (SYSTEM and Administrators aside); a `unix://C:\…` endpoint is a path, not a URL with a host. Codex's background daemon (`codex app-server daemon start`) does not start from npm's launcher on Windows, so a plain `codex` there runs in its own process.
   The real-machine check of all this (2026-11-07) is in `docs/archive/operations/windows-records.md`.
@@ -313,4 +356,5 @@ If Git Bash can't be found, these commands don't start (the machine info has no 
 ## Real-machine checks
 
 The earlier platform support was checked on a real Windows 10 or 11 machine between 2026-11-03 and 2026-11-07: Orca and Claude through the hub and an Android phone, the herdr engine, install and start at logon, the tray, Claude outside Persona's terminals, and Codex. The tray's return with the Persona helper icon and without notifications (2026-11-25) was checked on a real Windows 11 machine against a live hub: the panel, its state lines and the sign-in switch. The newer desktop project and session changes have the narrower validation scope described above.
+The PowerShell start handoff (#8107) was checked on 2026-12-04 on a real Windows 11 machine against a herdr 0.9.5 of its own, never the machine's Persona: `server/internal/node/herdrstart_live_windows_test.go` (build tag `herdrlive`; its header says how to run it) runs the node's real start in that herdr's panes, records each line the node types, and reads each Agent's command line from `Win32_Process`.
 What ran, what was found on the way, and what each check could not cover are in `docs/archive/operations/windows-records.md`.

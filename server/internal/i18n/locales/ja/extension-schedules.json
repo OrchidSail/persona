@@ -1,0 +1,13 @@
+{
+  "every_minutes": "{n} 分ごと",
+  "every_hour": "1 時間ごと",
+  "every_hours": "{n} 時間ごと",
+  "every_day": "毎日",
+  "every_days": "{n} 日ごと",
+  "cron_custom": "カスタムスケジュール",
+  "status_ok": "完了",
+  "status_failed": "失敗",
+  "status_interrupted": "中断",
+  "status_skipped": "スキップ",
+  "status_running": "実行中"
+}

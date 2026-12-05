@@ -246,34 +246,14 @@ internal fun AssistantViewCard(key: String, version: Long, card: AssistantCard, 
     // declarative replies; open validates at the confirmed card version and opens inside the app without locking replies.
     val bridge = if (htmlEnabled && host.interactive && registered) {
         HtmlBridgeHost(
-            reply = if (locked || busy) null else { componentKey, text, seen ->
-                if (seen != currentVersion) {
-                    feedback?.notice(changedText)
-                    false
-                } else {
-                    val outcome = host.actions.html(host.conversation, key, componentKey, pageName, seen, text = text)
-                    say(outcome)
-                    outcome is CardOutcome.Recorded
-                }
+            reply = if (locked || busy) null else { componentKey, text ->
+                say(host.actions.html(host.conversation, key, componentKey, pageName, version, text = text))
             },
-            open = { componentKey, url, seen ->
-                if (seen != currentVersion) {
-                    feedback?.notice(changedText)
-                    false
-                } else {
-                    when (val outcome = host.actions.html(host.conversation, key, componentKey, pageName, seen, url = url)) {
-                        is CardOutcome.Open -> if (seen == currentVersion) {
-                            open(outcome.url)
-                            true
-                        } else {
-                            feedback?.notice(changedText)
-                            false
-                        }
-                        else -> {
-                            say(outcome)
-                            false
-                        }
-                    }
+            open = { componentKey, url ->
+                val seen = currentVersion
+                when (val outcome = host.actions.html(host.conversation, key, componentKey, pageName, seen, url = url)) {
+                    is CardOutcome.Open -> if (seen == currentVersion) open(outcome.url) else feedback?.notice(changedText)
+                    else -> say(outcome)
                 }
             },
         )
@@ -321,18 +301,7 @@ internal fun AssistantViewCard(key: String, version: Long, card: AssistantCard, 
             })
         }
         CompositionLocalProvider(LocalViewHtml provides { item, m ->
-            AssistantHtmlItem(
-                item = item,
-                card = card,
-                modifier = m,
-                bridge = bridge,
-                cardKey = key,
-                version = version,
-                pageName = pageName,
-                answered = answer != null,
-                enabled = htmlEnabled,
-                onVersionChanged = { feedback?.notice(changedText) },
-            )
+            AssistantHtmlItem(item, card, m, bridge)
         }) {
             ExtensionViewColumn(state, handle)
         }

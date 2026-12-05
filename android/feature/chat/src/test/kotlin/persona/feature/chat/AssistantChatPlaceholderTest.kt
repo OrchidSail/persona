@@ -30,8 +30,8 @@ import persona.core.designsystem.AppStyle
 import persona.core.designsystem.HomeChrome
 import persona.core.designsystem.LocalHomeChrome
 import persona.core.designsystem.NavItem
-import persona.core.designsystem.icons.PersonaIcons
 import persona.core.designsystem.PersonaTheme
+import persona.core.designsystem.icons.PhIcons
 
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [35], qualifiers = "en-w400dp-h900dp-xhdpi")
@@ -128,8 +128,8 @@ class AssistantChatPlaceholderTest {
     }
 
     @Test
-    fun assistantChatUnderHomeChromeHonorsPlaceholderOverride() {
-        val session = Session(machineId = "mac", sessionId = "lead-home", title = "Growth", status = "idle", assistant = true)
+    fun homeAssistantHostKeepsCustomPlaceholderAndFallsBackWhenClearedOrReadOnly() {
+        val session = Session(machineId = "mac", sessionId = "lead-1", title = "Growth", status = "idle", assistant = true)
         val (chats, sender, sessions) = fixture(session)
         val interactions = object : InteractionCenter {
             override val pending = MutableStateFlow(emptyList<persona.core.contracts.Interaction>())
@@ -137,10 +137,7 @@ class AssistantChatPlaceholderTest {
             override suspend fun refresh() = Unit
         }
         val homeChrome = HomeChrome(
-            items = listOf(
-                NavItem("assistant", "Assistant", PersonaIcons.home),
-                NavItem("agents", "Agents", PersonaIcons.agents),
-            ),
+            items = listOf(NavItem("assistant", "Assistant", PhIcons.House)),
             selected = "assistant",
             onSelect = {},
             leading = {},
@@ -148,7 +145,7 @@ class AssistantChatPlaceholderTest {
         var placeholder by mutableStateOf<String?>("Message Growth…")
         var readOnly by mutableStateOf(false)
         rule.setContent {
-            PersonaTheme(style = AppStyle.Brief, reduceMotion = true) {
+            PersonaTheme(style = AppStyle.Glass, reduceMotion = true) {
                 CompositionLocalProvider(
                     LocalHomeChrome provides homeChrome,
                     LocalAssistantChatPlaceholder provides placeholder,
@@ -167,6 +164,11 @@ class AssistantChatPlaceholderTest {
         rule.onAllNodesWithText("Ask Persona").assertCountEquals(0)
 
         rule.runOnIdle { placeholder = null }
+        rule.waitForIdle()
+        rule.onNodeWithText("Ask Persona").assertExists()
+        rule.onAllNodesWithText("Message Growth…").assertCountEquals(0)
+
+        rule.runOnIdle { placeholder = "   " }
         rule.waitForIdle()
         rule.onNodeWithText("Ask Persona").assertExists()
 

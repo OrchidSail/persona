@@ -24,7 +24,9 @@ import (
 	"github.com/nwverse/persona/sdk/go/wire"
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
+	"github.com/nwverse/persona/server/internal/assistant/webbundlereview"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/db"
@@ -347,6 +349,17 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 		database.Close()
 	}()
 	checkPoolCapacity(ctx, database, logf)
+	// Acquire the single-writer manager lease with a strictly monotonic epoch before starting background loops or
+	// state writers; fence every manager setting write against this epoch and release it after in-flight work drains.
+	writerLease, err := acquireManagerWriterLease(ctx, database, writerLeaseHolderID(o.ID), defaultWriterLeaseTTL, defaultWriterLeaseRetry, logf)
+	if err != nil {
+		return fmt.Errorf("writer lease: %w", err)
+	}
+	stopWriterLease := startWriterLeaseRenewal(ctx, database, writerLease, defaultWriterLeaseTTL, stop, logf)
+	defer func() {
+		stopWriterLease()
+		releaseManagerWriterLease(database, writerLease, logf)
+	}()
 	// Its own secret.key (keyrotate.go), before anything of it reads a secret; the old key's watcher, if any, stops
 	// before the database closes.
 	keyDone := make(chan struct{})
@@ -403,6 +416,11 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 			ext.NodeConnected(machine)
 			if svc != nil {
 				svc.NodeConnected(ctx, machine)
+			}
+		},
+		OnResumed: func(machine string) {
+			if svc != nil {
+				svc.startNodeReachable(ctx, machine)
 			}
 		},
 		OnEvent: func(machine, event string, params json.RawMessage) bool { return ext.NodeEvent(machine, event, params) },
@@ -463,6 +481,9 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 			return bh.Answer(ctx, method, params)
 		},
 		AssistantEvent: func(event string, params json.RawMessage) { bh.TellLocal(event, params) },
+		WebBundleReviewer: func(ctx context.Context) (string, func(context.Context, extwire.WebBundleReviewRun) extwire.WebBundleReviewResult, error) {
+			return webbundlereview.Select(ctx, devs, svc.id, svc.mainMachine(ctx), svc.resolveModel, svc.requestCtxLang(ctx))
+		},
 		// A meeting's audio socket (assistantwire.SocketRoutes): svc is made below, before the extensions run.
 		AssistantSocket: func(w http.ResponseWriter, r *http.Request) { svc.ServeSocket(w, r) },
 		TranscriptionChanged: func() {
@@ -473,6 +494,11 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 		TracksChanged: func() {
 			if svc != nil {
 				svc.tracksChanged()
+			}
+		},
+		MCPToolsChanged: func() {
+			if svc != nil {
+				svc.extensionToolsChanged()
 			}
 		},
 		AssistantTools: func() []proto.Tool { return svc.toolsNow() },
@@ -523,12 +549,13 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 	// providers' keys are sealed with its own secret.key.
 	svc = New(Options{Hub: bh, Store: func() Store { return assistantStore }, Logf: logf, Devices: devs,
 		ModulesOff: modulesOff, // the built-in modules switched off (modules.go)
-		KB:         &KBOptions{Dir: o.KBDir, KeyDir: o.HandlesDir}, SecretKey: o.SecretKey,
+		KB:         &knowledge.Options{Dir: o.KBDir, KeyDir: o.HandlesDir}, SecretKey: o.SecretKey,
 		Trust: devs, AgentDirs: devs, HerdrSessions: devs, OrcaChats: devs, ID: o.ID, Build: version, RepositoryConfig: o.ConfigFile,
 		RemoteImageCache: filepath.Join(home, "cache", "remote-images")})
 	// A node can reconnect before the scheduler starts. Its restored approval
 	// timers and storage retries belong to this manager's lifetime too.
 	svc.running.Store(&ctx)
+	svc.setWriterLeaseLostHandler(stop)
 	svc.SetExtensions(ext) // the connectors', Cua's and ego's tools, in this process (fleet_tools.go)
 	// When the north star's recording began (north_star.go).
 	go svc.northStarStarted(ctx)
@@ -536,15 +563,19 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 		o.Ready(func(ctx context.Context) (bool, string) { return managerIdle(ctx, bh, svc, ext) })
 	}
 	logf("connecting to %s as %s", hub, o.ID)
+	// Keep devices and extensions alive while bh.Run drains in-flight scheduled tasks and relay handlers on SIGTERM,
+	// then stop them cleanly before releasing the writer lease and closing the database.
+	depCtx, stopDeps := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopDeps()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_ = devs.Run(ctx) // after ctx: hands the machines over to the next manager, then lets them go
+		_ = devs.Run(depCtx) // after depCtx: hands the machines over to the next manager, then lets them go
 	}()
 	extDone := make(chan struct{})
 	go func() {
 		defer close(extDone)
-		_ = ext.Run(ctx) // after ctx: stops the extensions' programs (they are the manager's children)
+		_ = ext.Run(depCtx) // after depCtx: stops the extensions' programs (they are the manager's children)
 	}()
 	var developmentDone chan *managerupdate.DevelopmentImage
 	if o.ID != assistantwire.AssistantID || o.Deploy == DeployService {
@@ -572,7 +603,8 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 		}()
 	}
 	err = bh.Run(ctx, svc)
-	stop() // a refused token ends Run before ctx: the computers and the extensions stop with it
+	stop()     // a refused token ends Run before ctx: stop background work
+	stopDeps() // in-flight tasks/relays have drained: stop computers and extensions before releasing the writer lease
 	<-done
 	<-extDone
 	if developmentDone != nil {

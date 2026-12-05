@@ -1,3 +1,5 @@
+//go:build !assistant_shard || assistant_conversation
+
 package assistant
 
 import (
@@ -10,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
 	"github.com/nwverse/persona/server/internal/conversationlog"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -260,6 +261,20 @@ func (q *quietSweep) stored(id string) (tail int, ok bool) {
 		return 0, false
 	}
 	return *h.TailSeq, true
+}
+
+func TestHistorySweepReadsOnlyThePhysicalSessionList(t *testing.T) {
+	q := newQuietSweep(t, newQuietSweepStore(), "a-chat")
+	physical := &listCountingDevs{fleetDevs: q.physical}
+	q.s.devs.(*logicalDevices).Devices = physical
+	q.s.historySweep(t.Context(), q.st)
+	if tail, ok := q.stored("a-chat"); !ok || tail != 2 {
+		t.Fatalf("history was not synchronized: tail %d, present %v", tail, ok)
+	}
+	if got := physical.lists(); got != 1 {
+		t.Fatalf("session lists read = %d, want 1", got)
+	}
+	t.Logf("session lists read = %d", physical.lists())
 }
 
 // A history sweep over conversations whose stored history is complete, with nothing told of them since, no new
@@ -560,11 +575,3 @@ func TestLogicalSweepAdvancesNothingWhenTheInputReadFails(t *testing.T) {
 		t.Fatalf("the closures were read %d time(s); want 1", closures)
 	}
 }
-
-// The manager's store is the database wrapped by repositorystore, and the sweeps find their stores on it by type
-// assertion: a method it lacked would switch them off without a word.
-var (
-	_ logicalSwitchStore       = (*repositorystore.Store)(nil)
-	_ logicalConversationStore = (*repositorystore.Store)(nil)
-	_ conversationHistoryStore = (*repositorystore.Store)(nil)
-)

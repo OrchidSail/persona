@@ -4,13 +4,16 @@ import { ButtonStyles } from '../design/Controls';
 import { common } from '@kit.AbilityKit';
 import { ComposeListItemV2, ContentItemV2 } from '@kit.ArkUI';
 import { ClientModel } from '../models/ClientModel';
-import { Decision } from '../models/Wire';
+import { Decision, ResourceRow } from '../models/Wire';
 import { DeviceFeatures, DevicePermissionRow, DeviceVoiceLine, DeviceVoiceRun, deviceFeatures } from '../models/DeviceFeatures';
 import { InteractionDecisionForm } from './InteractionDecisionForm';
 import { Tokens } from '../design/Tokens';
 import { tr } from '../design/Strings';
 import { NativeEnvironment, nativeEnvironment } from '../platform/NativeEnvironment';
 import { clipboardOfferWatcher, NativeClipboardOfferWatcher } from '../platform/NativeClipboardOffer';
+import { PostPairingNetworkSheet } from './PostPairingNetworkSheet';
+import { Symbols } from '../design/Symbols';
+import { Haptics } from '../platform/Haptics';
 
 @ComponentV2
 export struct DevicePage {
@@ -19,10 +22,12 @@ export struct DevicePage {
   @Param active: boolean = true;
   @Event onLeave: (owner: ClientModel) => void = (_owner: ClientModel): void => {};
   @Event onLink: (address: string) => void = () => {};
+  @Event onOpenVoiceSettings: (page: string, row: ResourceRow) => void = (_page: string, _row: ResourceRow): void => {};
   @Local device: DeviceFeatures = deviceFeatures;
   @Local private env: NativeEnvironment = nativeEnvironment;
   @Local private clipboardOffer: NativeClipboardOfferWatcher = clipboardOfferWatcher;
   @Local private paneWidth: number = 0;
+  @Local private networkSheetOpen: boolean = false;
 
   private isCompact(): boolean {
     return this.env.isCompactSlab || Tokens.isCompactWidth(this.paneWidth);
@@ -213,6 +218,36 @@ export struct DevicePage {
           .padding({ left: Tokens.page, right: Tokens.page, top: Tokens.inset, bottom: Tokens.inset })
           .alignItems(VerticalAlign.Center)
         }.width('100%')
+        ListItem() {
+          Button({ type: ButtonType.Normal }) {
+            Row({ space: Tokens.gap }) {
+              SymbolGlyph($r('sys.symbol.qrcode')).fontSize('18vp').fontColor([Colors.link])
+              Column({ space: 2 }) {
+                Text(tr('net_pair_title'))
+                  .fontSize(Tokens.typeSize('bodyUi', this.isCompact()))
+                  .minFontScale(Tokens.typeMinScale('bodyUi'))
+                  .maxFontScale(Tokens.typeMaxScale('bodyUi'))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Colors.ink)
+                Text(tr('net_pair_entry_subtitle'))
+                  .fontSize(Tokens.typeSize('caption', this.isCompact()))
+                  .minFontScale(Tokens.typeMinScale('caption'))
+                  .maxFontScale(Tokens.typeMaxScale('caption'))
+                  .fontColor($r('sys.color.font_secondary'))
+              }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+              SymbolGlyph(Symbols.expand).fontSize('13vp').fontColor([Colors.tertiary])
+            }
+            .width('100%')
+            .constraintSize({ minHeight: Tokens.touch })
+            .padding({ left: Tokens.page, right: Tokens.page, top: Tokens.inset, bottom: Tokens.inset })
+            .alignItems(VerticalAlign.Center)
+          }
+          .width('100%')
+          .padding(0)
+          .backgroundColor(Color.Transparent)
+          .onClick(() => { Haptics.selection(); this.networkSheetOpen = true; })
+          .id('device.post_pairing_network')
+        }.width('100%')
       }.width('100%').height('100%').padding({ bottom: Tokens.listTail })
     }.width('100%').height('100%')
   }
@@ -269,6 +304,25 @@ export struct DevicePage {
             .padding({ left: Tokens.page, right: Tokens.page, top: Tokens.inset, bottom: Tokens.inset })
         }.id('voice.notice')
       }
+      if ((this.device.voiceStatus === 'voice_needs_setup' || !!this.device.voiceNotice) &&
+        this.device.voiceSettingsDestination()) {
+        ListItem() {
+          Button(tr('open_settings'), { type: ButtonType.Capsule })
+            .constraintSize({ minHeight: Tokens.controlBar })
+            .padding({ left: Tokens.spaceM, right: Tokens.spaceM })
+            .backgroundColor(Colors.selection)
+            .fontColor(Colors.link)
+            .fontSize(Tokens.typeSize('caption', this.isCompact()))
+            .minFontScale(Tokens.typeMinScale('caption'))
+            .maxFontScale(Tokens.typeMaxScale('caption'))
+            .onClick(() => {
+              Haptics.tap();
+              const target = this.device.voiceSettingsDestination();
+              if (target) this.onOpenVoiceSettings(target.page, target.row);
+            })
+            .id('voice.open_settings')
+        }.padding({ left: Tokens.page, right: Tokens.page, bottom: Tokens.inset })
+      }
       if (this.model.decision) this.pendingDecision(this.model.decision)
       ForEach(this.device.voiceRuns, (run: DeviceVoiceRun) => {
         this.voiceRunRow(run)
@@ -308,10 +362,23 @@ export struct DevicePage {
     }.width('100%').height('100%').padding({ bottom: Tokens.listTail })
   }
 
+  @Builder networkSheetBuilder() {
+    PostPairingNetworkSheet({
+      model: this.model,
+      onClose: () => { this.networkSheetOpen = false; }
+    })
+  }
+
   build() {
     Column() {
       if (this.page === 'voice') this.voiceContent()
       else this.phoneContent()
+      Column().width(0).height(0)
+        .bindSheet($$this.networkSheetOpen, this.networkSheetBuilder(), {
+          height: SheetSize.LARGE,
+          showClose: false,
+          backgroundColor: Colors.sheetBackground
+        })
     }.width('100%').height('100%')
       .onAreaChange((_old: Area, area: Area) => {
         const w = Number(area.width);
