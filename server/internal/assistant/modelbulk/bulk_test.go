@@ -269,7 +269,7 @@ func (d testDefects) Report(r *http.Request, def defect.Defect) {
 	d.t.Errorf("unexpected defect on %s: %v", r.URL.Path, def)
 }
 
-func newTestMux(t *testing.T, h *fakeHost) *http.ServeMux {
+func newTestMux(t *testing.T, h modelbulk.Host) *http.ServeMux {
 	t.Helper()
 	mux := http.NewServeMux()
 	reg := seam.NewRegistry(testRoutes{mux}, testAccess{}, testBodies{}, testDefects{t})
