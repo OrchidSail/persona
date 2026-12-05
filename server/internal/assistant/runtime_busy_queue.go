@@ -42,9 +42,10 @@ func runtimeBusyWaitKey(key string) bool {
 	return key == runtimeBusyQueueKey || key == admissionRuntimePoolFullKey
 }
 
-// runtimeBusyExpired reports whether q waited for a busy runtime past its budget.
+// runtimeBusyExpired reports whether q waited for a busy runtime past its budget. Every path that can start a queued
+// task checks it, the request gate's included, since the generic bounds (queueExpired) leave this wait out.
 func (s *Service) runtimeBusyExpired(ctx context.Context, q *TaskQueue, now time.Time) bool {
-	return runtimeBusyWaitKey(q.Key) && now.Sub(q.QueuedAt) >= s.runtimeBusyMaxWait(ctx)
+	return q != nil && runtimeBusyWaitKey(q.Key) && now.Sub(q.QueuedAt) >= s.runtimeBusyMaxWait(ctx)
 }
 
 // runtimeBusyMaxWait is the longest a task waits for a busy runtime before its start fails.
