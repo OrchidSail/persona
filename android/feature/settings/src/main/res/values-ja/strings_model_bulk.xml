@@ -57,7 +57,7 @@
     <string name="settings_model_bulk_undo_banner">一括切替を適用しました。いつでも元の設定に戻せます。</string>
     <string name="settings_model_bulk_undo_action">元に戻す</string>
     <string name="settings_model_bulk_conv_section">メイン会話と常駐スーパーバイザー (%1$d)</string>
-    <string name="settings_model_bulk_conv_hint">既定ではすべて含まれます。オフにするとそのまま残ります。実行中のターンは中断されず、作業中の会話はそのターンが終わってから切り替わります。</string>
+    <string name="settings_model_bulk_conv_hint">オフにするとそのまま残ります。実行中のターンは中断されず、作業中の会話はそのターンが終わってから切り替わります。</string>
     <string name="settings_model_bulk_conv_none">切り替えるメイン会話や常駐スーパーバイザーはありません。</string>
     <string name="settings_model_bulk_conv_agents_untouched">作業中のエージェント（%1$d）と単発の会話には影響しません。</string>
     <string name="settings_model_bulk_conv_undo_scope">元に戻す操作はモデル設定のみを戻し、これらの会話は戻しません。適用後に「会話を元に戻す」を使ってください。その後に変更された会話は新しい設定のままです。</string>
@@ -76,6 +76,10 @@
     <string name="settings_model_bulk_conv_outcome_excluded">そのまま</string>
     <string name="settings_model_bulk_conv_outcome_skipped">スキップ</string>
     <string name="settings_model_bulk_conv_started_notice">会話を切り替えています</string>
+    <string name="settings_model_bulk_conv_toggle_title">現在のすべての会話も切り替える（メイン会話と常駐スーパーバイザー）</string>
+    <string name="settings_model_bulk_conv_toggle_on">オン：上に表示した %1$d 件の会話も新しいモデルに切り替わります。</string>
+    <string name="settings_model_bulk_conv_toggle_off">オフ：モデル設定だけを変更し、今の会話はそのままです。</string>
+    <string name="settings_model_bulk_conv_off_note">切り替えません：現在の %1$d 件の会話は今のモデルのままです。一緒に切り替えるには、下の「現在のすべての会話も切り替える」をオンにしてください。</string>
     <string name="settings_model_bulk_result_title">会話の切り替え結果</string>
     <string name="settings_model_bulk_result_pending">まだ切り替え中の会話があります。「更新」で状況を確認できます。</string>
     <string name="settings_model_bulk_result_refresh">更新</string>

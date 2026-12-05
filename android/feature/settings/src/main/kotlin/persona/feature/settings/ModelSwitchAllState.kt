@@ -50,6 +50,11 @@ internal data class ModelSwitchAllUiState(
     val resetPicks: Boolean = true,
     val resetRoutines: Boolean = true,
     val resetError: UiText? = null,
+    /**
+     * The master switch for the main and resident supervisor conversations. Off by default: switching a live
+     * conversation can hand it over to a new launcher, a heavier step the person turns on themselves.
+     */
+    val switchConversations: Boolean = false,
     /** Conversations unticked in the preview, by [persona.core.contracts.api.ModelBulkConversationRef.key]. */
     val excludedConversations: Set<String> = emptySet(),
     /** The conversation switch an apply started, as it stands: each conversation's outcome and reason. */
@@ -63,8 +68,12 @@ internal data class ModelSwitchAllUiState(
     fun conversationIncluded(c: ModelBulkConversationChange): Boolean =
         c.selectable && c.ref.key !in excludedConversations
 
+    /** The preview lists a conversation the switch could move: only then is the master switch offered. */
+    val conversationSwitchOffered: Boolean
+        get() = preview?.conversationsSupported == true && preview.conversations.any { it.selectable }
+
     val selectedConversationCount: Int
-        get() = preview?.conversations.orEmpty().count(::conversationIncluded)
+        get() = if (switchConversations) preview?.conversations.orEmpty().count(::conversationIncluded) else 0
 
     /** What a confirm would change: configuration, overrides and the ticked conversations. */
     val previewChangeCount: Int
@@ -204,12 +213,14 @@ internal class ModelSwitchAllModel(private val api: ModelConfiguration) {
         it.copy(excludedConversations = if (included) it.excludedConversations - c.ref.key else it.excludedConversations + c.ref.key)
     }
 
+    fun setSwitchConversations(enabled: Boolean) = mutable.update { it.copy(switchConversations = enabled) }
+
     fun dismissConversationResult() = mutable.update { it.copy(conversationResult = null, resultError = null) }
 
     private fun buildRequest(dryRun: Boolean): ModelSwitchAllRequest {
         val cur = mutable.value
         // Only a hub whose preview listed conversations is told about them: an older one rejects unknown fields.
-        val conversations = !dryRun && cur.preview?.conversationsSupported == true
+        val conversations = !dryRun && cur.preview?.conversationsSupported == true && cur.switchConversations
         return ModelSwitchAllRequest(
             provider = cur.providerId,
             model = cur.effectiveModelInput.ifBlank { null },
@@ -234,7 +245,7 @@ internal class ModelSwitchAllModel(private val api: ModelConfiguration) {
         mutable.update { it.copy(previewBusy = true, error = null) }
         return try {
             val res = api.switchAllModels(buildRequest(dryRun = true))
-            mutable.update { it.copy(preview = res, previewBusy = false, error = null, excludedConversations = emptySet()) }
+            mutable.update { it.copy(preview = res, previewBusy = false, error = null, excludedConversations = emptySet(), switchConversations = false) }
             res
         } catch (cancel: CancellationException) {
             throw cancel

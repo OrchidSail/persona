@@ -131,6 +131,7 @@ internal fun ModelSwitchAllPage(
             applying = state.applyBusy,
             error = state.error?.resolve(res),
             onToggleConversation = { change, on -> bulkModel.setConversationIncluded(change, on) },
+            onSwitchConversations = { bulkModel.setSwitchConversations(it) },
             onBack = { bulkModel.clearPreview() },
             onConfirm = {
                 scope.launch {
@@ -404,6 +405,7 @@ private fun ModelSwitchAllPreviewPage(
     applying: Boolean,
     error: String?,
     onToggleConversation: (ModelBulkConversationChange, Boolean) -> Unit,
+    onSwitchConversations: (Boolean) -> Unit,
     onBack: () -> Unit,
     onConfirm: () -> Unit,
 ) {
@@ -482,6 +484,13 @@ private fun ModelSwitchAllPreviewPage(
                 item("conversations-none") {
                     SettingsCaption(stringResource(R.string.settings_model_bulk_conv_none))
                 }
+            } else if (state.conversationSwitchOffered && !state.switchConversations) {
+                item("conversations-off") {
+                    SettingsCaption(
+                        stringResource(R.string.settings_model_bulk_conv_off_note, preview.conversations.size),
+                        Modifier.testTag("model-bulk-conversations-off"),
+                    )
+                }
             } else {
                 item("conversations-hint") {
                     SettingsCaption(stringResource(R.string.settings_model_bulk_conv_hint))
@@ -551,6 +560,25 @@ private fun ModelSwitchAllPreviewPage(
                 modifier = Modifier.fillMaxWidth().padding(top = Tokens.Space.l),
                 verticalArrangement = Arrangement.spacedBy(Tokens.Space.s),
             ) {
+                // The master switch for the current conversations sits right above the button that applies it.
+                if (state.conversationSwitchOffered) {
+                    JGroupItem(GroupPosition(first = true, last = true)) {
+                        JSwitchRow(
+                            title = stringResource(R.string.settings_model_bulk_conv_toggle_title),
+                            subtitle = if (state.switchConversations) {
+                                stringResource(R.string.settings_model_bulk_conv_toggle_on, state.selectedConversationCount)
+                            } else {
+                                stringResource(R.string.settings_model_bulk_conv_toggle_off)
+                            },
+                            checked = state.switchConversations,
+                            onCheckedChange = onSwitchConversations,
+                            enabled = !applying,
+                            titleLines = 3,
+                            subtitleLines = 3,
+                            modifier = Modifier.testTag("model-bulk-conversations-toggle"),
+                        )
+                    }
+                }
                 JButton(
                     text = stringResource(R.string.settings_model_bulk_apply_button),
                     onClick = onConfirm,

@@ -60,6 +60,9 @@ export function ModelSwitchAllCard({ manager, providers, activeProfileName, onCh
   const [error, setError] = useState("");
   // Conversations the person unticked in the preview, by conversationKey.
   const [excluded, setExcluded] = useState<ReadonlySet<string>>(new Set());
+  // The master switch for the main and resident supervisor conversations. Off by default: switching a live
+  // conversation can hand it over to a new launcher, a heavier step the person turns on themselves.
+  const [switchConversations, setSwitchConversations] = useState(false);
   const [result, setResult] = useState<ModelBulkConversationsReport | null>(null);
   const [resultBusy, setResultBusy] = useState(false);
   const [resultError, setResultError] = useState("");
@@ -167,7 +170,7 @@ export function ModelSwitchAllCard({ manager, providers, activeProfileName, onCh
       dry_run: dryRun,
     };
     // Only a hub whose preview listed conversations is told about them: an older one rejects unknown fields.
-    if (!dryRun && preview?.conversations_supported) {
+    if (!dryRun && preview?.conversations_supported && switchConversations) {
       req.include_conversations = true;
       const out = (preview.conversations ?? []).filter((c) => excluded.has(conversationKey(c)));
       if (out.length > 0) {
@@ -184,6 +187,7 @@ export function ModelSwitchAllCard({ manager, providers, activeProfileName, onCh
     try {
       const res = await switchAllModels(buildRequest(true), manager);
       setExcluded(new Set());
+      setSwitchConversations(false);
       setPreview(res);
     } catch (e) {
       setError(errorText(e));
@@ -290,9 +294,11 @@ export function ModelSwitchAllCard({ manager, providers, activeProfileName, onCh
   };
 
   const previewConversations = preview?.conversations ?? [];
-  const selectedConversations = previewConversations.filter(
-    (c) => conversationSelectable(c) && !excluded.has(conversationKey(c)),
-  ).length;
+  const selectableConversations = previewConversations.filter(conversationSelectable);
+  const selectedConversations = switchConversations
+    ? selectableConversations.filter((c) => !excluded.has(conversationKey(c))).length
+    : 0;
+  const showConversationToggle = Boolean(preview?.conversations_supported) && selectableConversations.length > 0;
   const previewChangeCount = preview
     ? preview.purposes.length +
       preview.tiers.length +
@@ -519,20 +525,47 @@ export function ModelSwitchAllCard({ manager, providers, activeProfileName, onCh
         title={t("settings-modelconfiguration.bulk_preview_title")}
         width={520}
         footer={
-          <>
-            <Button tone="quiet" disabled={applyBusy} onClick={() => setPreview(null)}>
-              {t("settings-modelconfiguration.bulk_cancel")}
-            </Button>
-            <Button
-              tone="primary"
-              testId="switch-all-confirm-btn"
-              busy={applyBusy}
-              disabled={applyBusy || previewChangeCount === 0}
-              onClick={() => void confirmSwitch()}
-            >
-              {t("settings-modelconfiguration.bulk_confirm_action")}
-            </Button>
-          </>
+          <div className="flex min-w-0 flex-1 flex-col gap-2">
+            {showConversationToggle && (
+              <label
+                data-testid="switch-all-conversations-toggle"
+                className="flex cursor-pointer items-start gap-2 rounded-control border border-line bg-surface px-3 py-2"
+              >
+                <input
+                  type="checkbox"
+                  className="mt-0.5"
+                  data-testid="switch-all-conversations-toggle-input"
+                  checked={switchConversations}
+                  disabled={applyBusy}
+                  onChange={(e) => setSwitchConversations(e.target.checked)}
+                />
+                <span className="min-w-0">
+                  <span className="block text-label font-medium text-ink">
+                    {t("settings-modelconfiguration.bulk_conversations_toggle")}
+                  </span>
+                  <span className="block text-submeta text-ink-3" data-testid="switch-all-conversations-toggle-hint">
+                    {switchConversations
+                      ? t("settings-modelconfiguration.bulk_conversations_toggle_on", { count: selectedConversations })
+                      : t("settings-modelconfiguration.bulk_conversations_toggle_off")}
+                  </span>
+                </span>
+              </label>
+            )}
+            <div className="flex items-center justify-end gap-2">
+              <Button tone="quiet" disabled={applyBusy} onClick={() => setPreview(null)}>
+                {t("settings-modelconfiguration.bulk_cancel")}
+              </Button>
+              <Button
+                tone="primary"
+                testId="switch-all-confirm-btn"
+                busy={applyBusy}
+                disabled={applyBusy || previewChangeCount === 0}
+                onClick={() => void confirmSwitch()}
+              >
+                {t("settings-modelconfiguration.bulk_confirm_action")}
+              </Button>
+            </div>
+          </div>
         }
       >
         {preview && (
@@ -629,7 +662,11 @@ export function ModelSwitchAllCard({ manager, providers, activeProfileName, onCh
                 <div className="mb-1 text-submeta font-semibold text-ink-2">
                   {t("settings-modelconfiguration.bulk_section_conversations", { count: previewConversations.length })}
                 </div>
-                {previewConversations.length > 0 ? (
+                {showConversationToggle && !switchConversations ? (
+                  <p className="text-submeta text-ink-2" data-testid="switch-all-conversations-off">
+                    {t("settings-modelconfiguration.bulk_conversations_off_note", { count: previewConversations.length })}
+                  </p>
+                ) : previewConversations.length > 0 ? (
                   <>
                     <p className="mb-1.5 text-submeta text-ink-3">{t("settings-modelconfiguration.bulk_conversations_hint")}</p>
                     <div className="divide-y divide-line rounded-control bg-inset px-3">

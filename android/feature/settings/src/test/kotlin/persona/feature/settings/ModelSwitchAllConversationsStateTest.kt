@@ -84,12 +84,33 @@ class ModelSwitchAllConversationsStateTest {
         }
     }
 
-    @Test fun previewIncludesConversationsByDefaultAndApplySendsExclusions() = runBlocking {
+    @Test fun theMasterSwitchStartsOffAndAnApplyThenLeavesConversationsAlone() = runBlocking {
+        val calls = Calls()
+        val model = ModelSwitchAllModel(api(calls, supported = true))
+        model.syncDefaults(providers, hasActiveProfile = false)
+        assertNotNull(model.previewSwitch())
+        val state = model.state.value
+        assertFalse(state.switchConversations)
+        assertTrue(state.conversationSwitchOffered)
+        assertEquals(0, state.selectedConversationCount)
+        assertEquals(1, state.previewChangeCount)
+        model.applySwitch()
+        assertFalse(calls.switches.last().includeConversations)
+        assertTrue(calls.switches.last().excludeConversations.isEmpty())
+
+        // A fresh preview turns it off again, even after it was on.
+        model.setSwitchConversations(true)
+        model.previewSwitch()
+        assertFalse(model.state.value.switchConversations)
+    }
+
+    @Test fun switchingConversationsOnIncludesEachAndApplySendsExclusions() = runBlocking {
         val calls = Calls()
         val model = ModelSwitchAllModel(api(calls, supported = true))
         model.syncDefaults(providers, hasActiveProfile = false)
         val preview = model.previewSwitch()
         assertNotNull(preview)
+        model.setSwitchConversations(true)
         val state = model.state.value
         assertTrue(planned.take(2).all(state::conversationIncluded))
         assertFalse(state.conversationIncluded(planned[2]))
@@ -138,6 +159,8 @@ class ModelSwitchAllConversationsStateTest {
         val model = ModelSwitchAllModel(api(calls, supported = false))
         model.syncDefaults(providers, hasActiveProfile = false)
         model.previewSwitch()
+        assertFalse(model.state.value.conversationSwitchOffered)
+        model.setSwitchConversations(true)
         assertEquals(1, model.state.value.previewChangeCount)
         model.applySwitch()
         assertFalse(calls.switches.last().includeConversations)
