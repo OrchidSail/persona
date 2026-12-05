@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/runtimebusy"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -149,11 +150,14 @@ type admissionLimits struct {
 	// group is the launcher group of the start's launcher; grouped is false when none names it (no launcher line).
 	group   LauncherGroup
 	grouped bool
+	// launcher is the start's launcher, for the runtime-pool line; "" when the decision is not about one start.
+	launcher string
 }
 
 // withLauncher adds the launcher line of the start's launcher (already resolved by startLauncher) to lim.
 func (lim admissionLimits) withLauncher(cfg AdmissionSettings, launcher string) admissionLimits {
 	lim.group, lim.grouped = cfg.launcherGroup(launcher)
+	lim.launcher = strings.TrimSpace(launcher)
 	return lim
 }
 
@@ -333,6 +337,9 @@ type admissionMachineFacts struct {
 	claudeProcs *int
 	// problems are the node's machine problems (#20496); an older node reports none, which skips the health line
 	problems []proto.MachineProblem
+	// pools are the worker pools the computer's runtimes reported (#23413); an older node or runtime reports none,
+	// which skips the runtime-pool line
+	pools []proto.RuntimePool
 }
 
 // machineFacts is what the gate reads for one machine. managed=false means the resource layer does not retain this
@@ -368,6 +375,7 @@ func (s *Service) machineFacts(machineID string) (facts admissionMachineFacts, m
 		memTotal:    sample.MemTotal,
 		claudeProcs: sample.ClaudeProcs,
 		problems:    sample.Problems,
+		pools:       sample.RuntimePools,
 	}
 	// Unlike memory, swap is optional: a computer without swap, or a reading that makes no sense, skips the swap line
 	// rather than failing admission.
@@ -459,7 +467,25 @@ func (s *Service) machineViolationWith(p *placement, machineID string, lim admis
 			hit(admissionMessage(key, apierr.MachineProblemArgs(pr)))
 		}
 	}
+	if msg := runtimePoolViolation(facts.pools, lim.launcher); msg != nil {
+		hit(msg)
+	}
 	return first
+}
+
+// admissionRuntimePoolFullKey is the refusal of a start whose launcher's runtime pool on the computer is full.
+const admissionRuntimePoolFullKey = "assistant-tasks.admission_runtime_pool_full"
+
+// runtimePoolViolation is the runtime-pool line (#23413): a start on a launcher whose runtime reported a full worker
+// pool (the Antigravity companion's shared pool at PERSONA_AGY_SHARED_MAX) would only wait on the computer and then be
+// refused with agy_pool_full, so the gate waits here instead, or moves a flexible task. Without a launcher, or a pool
+// that names it, the line is skipped.
+func runtimePoolViolation(pools []proto.RuntimePool, launcher string) *i18n.Message {
+	busy, limit, full := runtimebusy.FullPool(pools, launcher)
+	if !full {
+		return nil
+	}
+	return admissionMessage(admissionRuntimePoolFullKey, i18n.Args{"launcher": launcher, "busy": busy, "limit": limit})
 }
 
 // admissionProblemKeys word the health line by the problem's kind (proto.MachineProblem.RefusesStarts).

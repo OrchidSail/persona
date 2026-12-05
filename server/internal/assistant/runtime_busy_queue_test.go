@@ -121,3 +121,30 @@ func TestRuntimeBusyMaxWaitSettingAndStretch(t *testing.T) {
 		t.Fatalf("a busy refusal after a busy wait continues the stretch: %+v", q)
 	}
 }
+
+// The gate holds a start back while the launcher's runtime pool reports itself full, without reaching the node, and
+// the first sweep that sees a free slot starts it; that wait shares the busy-runtime stretch and budget.
+func TestAdmissionWaitsForFullRuntimePool(t *testing.T) {
+	s, f, d := admissionHub(t)
+	busyHealthy(d)
+	pool := func(busy int) {
+		d.samples["busy"].RuntimePools = []proto.RuntimePool{{Name: "shared", Launchers: []string{"work"}, Limit: 2, Busy: busy}}
+	}
+	pool(2)
+	p, _ := queuedStart(t, s, "busy")
+	if q := p.Tasks[0].Queue; q == nil || q.Key != admissionRuntimePoolFullKey || len(taskStartMachines(f)) != 0 || queueExpired(q, q.QueuedAt.Add(2*time.Hour)) {
+		t.Fatalf("a full pool must queue the task at the gate, outside the generic bounds: %+v", q)
+	}
+	s.sweepAdmissionQueue(context.Background())
+	pool(1)
+	s.sweepAdmissionQueue(context.Background())
+	queueSettle(t, s)
+	if starts := taskStartMachines(f); len(starts) != 1 || loadedQueue(t, s, p.ID) != nil {
+		t.Fatalf("the freed slot must start the task once: %v", starts)
+	}
+	now := time.Now().UTC()
+	gate := admissionQueueEntry(now, "full", admissionRuntimePoolFullKey, false, &TaskQueue{Key: runtimeBusyQueueKey, Attempt: 3, QueuedAt: now.Add(-time.Hour)})
+	if gate.Attempt != 4 || !gate.QueuedAt.Equal(now.Add(-time.Hour)) || !s.runtimeBusyExpired(context.Background(), &gate, now.Add(time.Minute)) {
+		t.Fatalf("the gate's pool wait continues the runtime's stretch and budget: %+v", gate)
+	}
+}
