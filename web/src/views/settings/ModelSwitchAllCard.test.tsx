@@ -53,6 +53,18 @@ describe("ModelSwitchAllCard", () => {
     expect(host.querySelector('[data-testid="model-switch-all-card"]')).toBeNull();
   });
 
+  it("treats an overrides answer without its lists as none instead of failing to draw", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => json({}));
+
+    await act(async () => {
+      root.render(<ModelSwitchAllCard providers={providers} onChanged={vi.fn()} />);
+    });
+    await flush();
+
+    expect(host.querySelector('[data-testid="model-switch-all-card"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="reset-overrides-btn"]')?.textContent).toBe("Reset locked overrides");
+  });
+
   it("previews changes, skipped incompatible items, and applies with rollback hint", async () => {
     const calls: { url: string; method: string; body?: Record<string, unknown> }[] = [];
     const onChanged = vi.fn();

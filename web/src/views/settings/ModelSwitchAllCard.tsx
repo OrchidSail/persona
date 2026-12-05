@@ -97,7 +97,11 @@ export function ModelSwitchAllCard({ manager, providers, activeProfileName, onCh
         return;
       }
       setSupported(true);
-      setOverrides(res);
+      // A partial answer (a hub or a stub without one of the lists) counts as empty lists, never a crash.
+      setOverrides({
+        conversation_picks: Array.isArray(res.conversation_picks) ? res.conversation_picks : [],
+        routine_overrides: Array.isArray(res.routine_overrides) ? res.routine_overrides : [],
+      });
     } catch (e) {
       if (signal?.aborted) return;
       if (e instanceof ApiError && e.status === 404) {
