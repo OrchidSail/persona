@@ -50,4 +50,17 @@
     <dimen name="phonetools_overlay_inline_gap">6dp</dimen>
     <dimen name="phonetools_overlay_gesture_exclusion_edge">32dp</dimen>
     <dimen name="phonetools_overlay_gesture_exclusion_height">196dp</dimen>
+    <dimen name="phonetools_overlay_fg_frame_stroke_width">3.5dp</dimen>
+    <dimen name="phonetools_overlay_fg_frame_glow_width">10dp</dimen>
+    <dimen name="phonetools_overlay_fg_frame_corner_radius">20dp</dimen>
+    <dimen name="phonetools_overlay_fg_bar_height">36dp</dimen>
+    <dimen name="phonetools_overlay_fg_bar_top_margin">36dp</dimen>
+    <dimen name="phonetools_overlay_fg_bar_padding_horizontal">10dp</dimen>
+    <dimen name="phonetools_overlay_fg_bar_stroke_width">1.5dp</dimen>
+    <dimen name="phonetools_overlay_fg_bar_btn_height">24dp</dimen>
+    <dimen name="phonetools_overlay_fg_bar_btn_padding_horizontal">8dp</dimen>
+    <dimen name="phonetools_overlay_fg_bar_toggle_size">22dp</dimen>
+    <dimen name="phonetools_overlay_fg_bar_gap">5dp</dimen>
+    <dimen name="phonetools_overlay_fg_bar_text">10.5sp</dimen>
+    <dimen name="phonetools_overlay_fg_bar_label_max_width">148dp</dimen>
 </resources>

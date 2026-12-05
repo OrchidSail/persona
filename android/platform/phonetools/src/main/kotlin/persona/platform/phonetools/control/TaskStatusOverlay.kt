@@ -34,6 +34,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import persona.platform.phonetools.R
@@ -46,6 +47,7 @@ enum class OverlayDisplayMode {
     LIGHT_CARD,
     INLINE_INTERACTIVE,
     FULLSCREEN_BAR,
+    FOREGROUND_BAR,
 }
 
 /**
@@ -87,13 +89,22 @@ class TaskStatusOverlay(
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val gestureDepth = AtomicInteger(0)
+    private val hiddenDepth = AtomicInteger(0)
 
     private var windowManager: WindowManager? = null
     private var rootView: View? = null
     private var layoutParams: WindowManager.LayoutParams? = null
     private var pendingDismiss: Runnable? = null
+    private var dismissGeneration: Long = 0L
     private var pulseAnimator: ObjectAnimator? = null
     private var activeInteractiveSurface: Surface? = null
+    private var remounting: Boolean = false
+
+    private var foregroundFrameWindowManager: WindowManager? = null
+    private var foregroundFrameView: ForegroundControlFrameView? = null
+    private var foregroundFrameParams: WindowManager.LayoutParams? = null
+    private var foregroundFrameHostContext: Context? = null
+    private var foregroundFrameWindowType: Int = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
 
     private var minimized: Boolean = initialMinimized
     private var userToggledPreference: Boolean = false
@@ -136,8 +147,17 @@ class TaskStatusOverlay(
 
     private var fullscreenLabelView: TextView? = null
 
+    private var foregroundBarLabelView: TextView? = null
+    private var foregroundBarPauseBtn: TextView? = null
+    private var foregroundBarStopBtn: TextView? = null
+    private var foregroundBarExpandBtn: TextView? = null
+
     @Volatile
     var isShowing: Boolean = false
+        private set
+
+    @Volatile
+    var isForegroundFrameShowing: Boolean = false
         private set
 
     val displayMode: OverlayDisplayMode
@@ -151,6 +171,24 @@ class TaskStatusOverlay(
 
     internal val currentLayoutParams: WindowManager.LayoutParams?
         get() = layoutParams
+
+    internal val currentRootViewForTest: View?
+        get() = rootView
+
+    internal val foregroundFrameLayoutParams: WindowManager.LayoutParams?
+        get() = foregroundFrameParams
+
+    internal val activeForegroundFrameWindowType: Int?
+        get() = if (isForegroundFrameShowing) foregroundFrameWindowType else null
+
+    internal val foregroundFrameViewForTest: ForegroundControlFrameView?
+        get() = foregroundFrameView
+
+    internal val activeHiddenDepth: Int
+        get() = hiddenDepth.get()
+
+    internal val activeGestureDepth: Int
+        get() = gestureDepth.get()
 
     internal val activeWindowType: Int?
         get() = if (isShowing) mountedWindowType else null
@@ -171,10 +209,11 @@ class TaskStatusOverlay(
             if (minimized == nextMinimized) return@post
             minimized = nextMinimized
             if (isShowing && lastSummary.isActive) {
-                val desiredMode = resolveDisplayMode(lastSummary)
+                val desiredMode = resolveDisplayMode(lastSummary, usingVirtualDisplay = usingVirtualDisplayMode)
                 if (desiredMode != currentMode) {
                     switchModeOnMain(desiredMode)
                     if (isShowing) {
+                        ensureVisibleAndOpaqueOnMain()
                         bindCurrentModeOnMain(lastSummary)
                     }
                 }
@@ -199,7 +238,7 @@ class TaskStatusOverlay(
                 hideOnMain()
                 return@post
             }
-            val desiredMode = resolveDisplayMode(summary)
+            val desiredMode = resolveDisplayMode(summary, usingVirtualDisplay = usingVirtualDisplayMode)
             if (!isShowing) {
                 currentMode = desiredMode
                 showOnMain(desiredMode)
@@ -209,9 +248,11 @@ class TaskStatusOverlay(
                 remountCurrentModeOnMain()
             }
             if (isShowing) {
+                ensureVisibleAndOpaqueOnMain()
                 updateKeepScreenOnFlagOnMain(summary.keepScreenOnForeground && !usingVirtualDisplayMode)
                 bindCurrentModeOnMain(summary)
             }
+            syncForegroundFrameOnMain(summary, usingVirtualDisplay = usingVirtualDisplayMode)
         }
     }
 
@@ -220,15 +261,39 @@ class TaskStatusOverlay(
         latestPreviewBitmap = bitmap
         latestPreviewProtected = protectedFrame
         val _ = mainHandler.post {
-            if (!isShowing) return@post
+            if (!isShowing) {
+                if (lastSummary.isActive) {
+                    syncForegroundFrameOnMain(lastSummary, usingVirtualDisplay = usingVirtualDisplayMode)
+                } else {
+                    hideForegroundFrameOnMain()
+                }
+                return@post
+            }
+            if (lastSummary.isActive) {
+                val desiredMode = resolveDisplayMode(lastSummary, usingVirtualDisplay = usingVirtualDisplayMode)
+                if (desiredMode != currentMode) {
+                    switchModeOnMain(desiredMode)
+                }
+            }
+            if (!isShowing) {
+                syncForegroundFrameOnMain(lastSummary, usingVirtualDisplay = usingVirtualDisplayMode)
+                return@post
+            }
+            ensureVisibleAndOpaqueOnMain()
             updateKeepScreenOnFlagOnMain(lastSummary.keepScreenOnForeground && !usingVirtualDisplay)
             when (currentMode) {
-                OverlayDisplayMode.LIGHT_CARD -> bindPreviewOnMain(bitmap, usingVirtualDisplay, protectedFrame)
+                OverlayDisplayMode.LIGHT_CARD -> {
+                    bindPreviewOnMain(bitmap, usingVirtualDisplay, protectedFrame)
+                    bindSummaryOnMain(lastSummary)
+                }
+                OverlayDisplayMode.MINI_PILL -> bindSummaryOnMain(lastSummary)
+                OverlayDisplayMode.FOREGROUND_BAR -> bindForegroundBarOnMain(lastSummary)
                 OverlayDisplayMode.INLINE_INTERACTIVE -> {
                     inlineProtectedBanner?.visibility = if (protectedFrame) View.VISIBLE else View.GONE
                 }
-                else -> Unit
+                OverlayDisplayMode.FULLSCREEN_BAR -> Unit
             }
+            syncForegroundFrameOnMain(lastSummary, usingVirtualDisplay = usingVirtualDisplayMode)
         }
     }
 
@@ -241,39 +306,57 @@ class TaskStatusOverlay(
 
     suspend fun <T> passGesturesThrough(block: suspend () -> T): T {
         if (usingVirtualDisplayMode || !isShowing) return block()
-        val depth = gestureDepth.incrementAndGet()
-        if (depth == 1) {
-            withContext(Dispatchers.Main) { setTouchableOnMain(false) }
-        }
+        val _ = gestureDepth.incrementAndGet()
         return try {
+            withContext(Dispatchers.Main.immediate) {
+                if (gestureDepth.get() > 0) setTouchableOnMain(false)
+            }
             block()
         } finally {
             if (gestureDepth.decrementAndGet() <= 0) {
                 gestureDepth.set(0)
-                withContext(Dispatchers.Main) { setTouchableOnMain(true) }
+                withContext(NonCancellable + Dispatchers.Main.immediate) {
+                    setTouchableOnMain(true)
+                }
             }
         }
     }
 
     suspend fun <T> hiddenWhile(block: suspend () -> T): T {
-        if (usingVirtualDisplayMode || !isShowing) return block()
-        withContext(Dispatchers.Main) { rootView?.visibility = View.INVISIBLE }
-        delay(60L)
+        if (usingVirtualDisplayMode || (!isShowing && !isForegroundFrameShowing)) return block()
+        val _ = hiddenDepth.incrementAndGet()
         return try {
+            withContext(Dispatchers.Main.immediate) {
+                if (hiddenDepth.get() > 0) setWindowsHiddenOnMain(hidden = true)
+            }
+            delay(HIDDEN_SETTLE_DELAY_MS)
             block()
         } finally {
-            withContext(Dispatchers.Main) {
-                if (isShowing) rootView?.visibility = View.VISIBLE
+            if (hiddenDepth.decrementAndGet() <= 0) {
+                hiddenDepth.set(0)
+                withContext(NonCancellable + Dispatchers.Main.immediate) {
+                    setWindowsHiddenOnMain(hidden = false)
+                }
             }
         }
     }
 
-    internal fun resolveDisplayMode(summary: OverlayTaskSummary): OverlayDisplayMode {
-        val preferredCompactMode =
-            if (minimized) OverlayDisplayMode.MINI_PILL else OverlayDisplayMode.LIGHT_CARD
+    internal fun resolveDisplayMode(
+        summary: OverlayTaskSummary,
+        usingVirtualDisplay: Boolean = summary.usingVirtualDisplay,
+    ): OverlayDisplayMode {
+        val isForegroundControl = summary.isActive && !usingVirtualDisplay
+        val preferredCompactMode = when {
+            !minimized -> OverlayDisplayMode.LIGHT_CARD
+            isForegroundControl -> OverlayDisplayMode.FOREGROUND_BAR
+            else -> OverlayDisplayMode.MINI_PILL
+        }
         if (!summary.isActive) {
             return when (currentMode) {
-                OverlayDisplayMode.LIGHT_CARD, OverlayDisplayMode.MINI_PILL -> currentMode
+                OverlayDisplayMode.LIGHT_CARD,
+                OverlayDisplayMode.MINI_PILL,
+                OverlayDisplayMode.FOREGROUND_BAR,
+                -> currentMode
                 OverlayDisplayMode.INLINE_INTERACTIVE, OverlayDisplayMode.FULLSCREEN_BAR -> preferredCompactMode
             }
         }
@@ -287,25 +370,55 @@ class TaskStatusOverlay(
         }
     }
 
+    internal fun shouldShowForegroundFrame(
+        summary: OverlayTaskSummary,
+        usingVirtualDisplay: Boolean = summary.usingVirtualDisplay,
+    ): Boolean =
+        summary.isActive &&
+            !usingVirtualDisplay &&
+            summary.handoverPhase != HandoverPhase.FULLSCREEN &&
+            summary.handoverPhase != HandoverPhase.INLINE
+
+    internal fun resolveForegroundFrameVisualState(summary: OverlayTaskSummary): ForegroundFrameVisualState =
+        when {
+            summary.isWaitingOnPhone ||
+                summary.handoverPhase == HandoverPhase.PENDING_ATTENTION ||
+                summary.status == "waiting_on_phone" ||
+                summary.status == "waiting_for_answer" -> ForegroundFrameVisualState.ATTENTION
+            summary.isPaused || summary.status == "paused" -> ForegroundFrameVisualState.PAUSED
+            else -> ForegroundFrameVisualState.RUNNING
+        }
+
     internal fun resolveWindowCandidates(): List<OverlayWindowHost> = buildList {
-        val a11yHost = accessibilityHostProvider()
-        if (a11yHost != null && isDefaultDisplayAccessibilityHost(a11yHost)) {
-            add(
-                OverlayWindowHost(
-                    hostContext = a11yHost,
-                    windowType = WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                    isAccessibilityHost = true,
-                ),
+        val a11yHost = accessibilityHostProvider()?.takeIf { isDefaultDisplayAccessibilityHost(it) }
+        val a11yCandidate = a11yHost?.let {
+            OverlayWindowHost(
+                hostContext = it,
+                windowType = WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                isAccessibilityHost = true,
             )
         }
-        if (canDrawOverlaysProvider()) {
-            add(
-                OverlayWindowHost(
-                    hostContext = resolveAppOverlayContext(),
-                    windowType = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                    isAccessibilityHost = false,
-                ),
+        val appCandidate = if (canDrawOverlaysProvider()) {
+            OverlayWindowHost(
+                hostContext = resolveAppOverlayContext(),
+                windowType = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                isAccessibilityHost = false,
             )
+        } else {
+            null
+        }
+        if (a11yCandidate != null && a11yHost !== failedAccessibilityHost) {
+            val _ = add(a11yCandidate)
+            if (appCandidate != null) {
+                val _ = add(appCandidate)
+            }
+        } else {
+            if (appCandidate != null) {
+                val _ = add(appCandidate)
+            }
+            if (a11yCandidate != null) {
+                val _ = add(a11yCandidate)
+            }
         }
     }
 
@@ -343,6 +456,9 @@ class TaskStatusOverlay(
             failedAccessibilityHost = null
         }
         if (!lastSummary.isActive) {
+            if (isForegroundFrameShowing) {
+                hideForegroundFrameOnMain()
+            }
             if (isShowing &&
                 mountedWindowType == WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY &&
                 (service == null || service !== mountedHostContext)
@@ -356,49 +472,63 @@ class TaskStatusOverlay(
                 remountCurrentModeOnMain()
             }
         } else if (resolveWindowCandidates().isNotEmpty()) {
-            val desiredMode = resolveDisplayMode(lastSummary)
+            val desiredMode = resolveDisplayMode(lastSummary, usingVirtualDisplay = usingVirtualDisplayMode)
             currentMode = desiredMode
             showOnMain(desiredMode)
             if (isShowing) {
+                ensureVisibleAndOpaqueOnMain()
                 updateKeepScreenOnFlagOnMain(lastSummary.keepScreenOnForeground && !usingVirtualDisplayMode)
                 bindCurrentModeOnMain(lastSummary)
             }
         }
+        syncForegroundFrameOnMain(lastSummary, usingVirtualDisplay = usingVirtualDisplayMode)
     }
 
     private fun remountCurrentModeOnMain() {
-        val targetMode = currentMode
-        val preservedMinimized = minimized
-        val preservedSummary = lastSummary
-        val preservedVirtual = usingVirtualDisplayMode
-        val preservedBitmap = latestPreviewBitmap
-        val preservedProtected = latestPreviewProtected
-        val prevWm = windowManager
-        val prevView = rootView
+        if (remounting) return
+        remounting = true
+        try {
+            val targetMode = currentMode
+            val preservedMinimized = minimized
+            val preservedSummary = lastSummary
+            val preservedVirtual = usingVirtualDisplayMode
+            val preservedBitmap = latestPreviewBitmap
+            val preservedProtected = latestPreviewProtected
+            val prevWm = windowManager
+            val prevView = rootView
 
-        stopPulseOnMain()
-        releaseInteractiveSurfaceOnMain()
-        if (prevWm != null && prevView != null) {
-            val _ = runCatching { prevWm.removeViewImmediate(prevView) }
-        }
-        clearViewRefs()
-        windowManager = null
-        mountedHostContext = null
-        rootView = null
-        layoutParams = null
-        isShowing = false
+            stopPulseOnMain()
+            releaseInteractiveSurfaceOnMain()
+            prevView?.let { v ->
+                v.animate().withEndAction(null).cancel()
+                v.alpha = 1f
+            }
+            if (prevWm != null && prevView != null) {
+                val _ = runCatching { prevWm.removeViewImmediate(prevView) }
+            }
+            clearViewRefs()
+            windowManager = null
+            mountedHostContext = null
+            rootView = null
+            layoutParams = null
+            isShowing = false
 
-        minimized = preservedMinimized
-        lastSummary = preservedSummary
-        usingVirtualDisplayMode = preservedVirtual
-        latestPreviewBitmap = preservedBitmap
-        latestPreviewProtected = preservedProtected
-        currentMode = targetMode
+            minimized = preservedMinimized
+            lastSummary = preservedSummary
+            usingVirtualDisplayMode = preservedVirtual
+            latestPreviewBitmap = preservedBitmap
+            latestPreviewProtected = preservedProtected
+            currentMode = targetMode
 
-        showOnMain(targetMode)
-        if (isShowing) {
-            updateKeepScreenOnFlagOnMain(preservedSummary.keepScreenOnForeground && !preservedVirtual)
-            bindCurrentModeOnMain(preservedSummary)
+            showOnMain(targetMode)
+            if (isShowing) {
+                ensureVisibleAndOpaqueOnMain()
+                updateKeepScreenOnFlagOnMain(preservedSummary.keepScreenOnForeground && !preservedVirtual)
+                bindCurrentModeOnMain(preservedSummary)
+            }
+            syncForegroundFrameOnMain(preservedSummary, usingVirtualDisplay = preservedVirtual)
+        } finally {
+            remounting = false
         }
     }
 
@@ -412,6 +542,11 @@ class TaskStatusOverlay(
             val wm = windowManagerProvider(candidate.hostContext) ?: continue
             val viewCtx = viewContextFor(candidate.hostContext)
             val (view, params) = buildViewAndParamsForMode(viewCtx, candidate.windowType, mode, wm)
+            view.alpha = 1f
+            view.visibility = if (hiddenDepth.get() > 0) View.INVISIBLE else View.VISIBLE
+            if (gestureDepth.get() > 0) {
+                params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            }
             val mounted = try {
                 wm.addView(view, params)
                 true
@@ -464,6 +599,8 @@ class TaskStatusOverlay(
                 (currentMode == OverlayDisplayMode.LIGHT_CARD && nextMode == OverlayDisplayMode.MINI_PILL))
         ) {
             if (prevView is LinearLayout && previewContainer != null) {
+                prevView.animate().withEndAction(null).cancel()
+                prevView.alpha = 1f
                 currentMode = nextMode
                 applyCompactCardOrPillLayoutOnMain(relayout = true)
                 return
@@ -471,6 +608,8 @@ class TaskStatusOverlay(
         }
 
         if (prevView != null) {
+            prevView.animate().withEndAction(null).cancel()
+            prevView.alpha = 1f
             val _ = runCatching { prevWm.removeViewImmediate(prevView) }
         }
         clearViewRefs()
@@ -565,10 +704,32 @@ class TaskStatusOverlay(
                 attachTopBarDragBehavior(view, params, wm)
                 view to params
             }
+            OverlayDisplayMode.FOREGROUND_BAR -> {
+                val view = buildForegroundStatusBar(ctx)
+                val params = WindowManager.LayoutParams(
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    dimenPx(R.dimen.phonetools_overlay_fg_bar_height),
+                    windowType,
+                    baseFlags or keepFlag,
+                    PixelFormat.TRANSLUCENT,
+                ).apply {
+                    title = OVERLAY_WINDOW_TITLE
+                    gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                    x = 0
+                    y = dimenPx(R.dimen.phonetools_overlay_fg_bar_top_margin)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    }
+                }
+                attachTopBarDragBehavior(view, params, wm, openHandoverOnTapWhenWaiting = true)
+                view to params
+            }
         }
     }
 
     private fun hideOnMain() {
+        cancelPendingDismissOnMain()
+        hideForegroundFrameOnMain()
         if (!isShowing) {
             failedAccessibilityHost = null
             return
@@ -579,6 +740,7 @@ class TaskStatusOverlay(
         val wm = windowManager
         val view = rootView
         if (wm != null && view != null) {
+            view.animate().withEndAction(null).cancel()
             val _ = runCatching { wm.removeViewImmediate(view) }
         }
         clearViewRefs()
@@ -611,6 +773,204 @@ class TaskStatusOverlay(
         inlineProtectedBanner = null
         inlineTextureView = null
         fullscreenLabelView = null
+        foregroundBarLabelView = null
+        foregroundBarPauseBtn = null
+        foregroundBarStopBtn = null
+        foregroundBarExpandBtn = null
+    }
+
+    private fun ensureVisibleAndOpaqueOnMain() {
+        if (!isShowing) return
+        val v = rootView ?: return
+        if (hiddenDepth.get() == 0) {
+            if (v.visibility != View.VISIBLE) {
+                v.visibility = View.VISIBLE
+            }
+            if (v.alpha < 1f) {
+                v.animate().withEndAction(null).cancel()
+                v.alpha = 1f
+            }
+        }
+        if (gestureDepth.get() == 0) {
+            setTouchableOnMain(true)
+        }
+    }
+
+    private fun setWindowsHiddenOnMain(hidden: Boolean) {
+        if (hidden) {
+            rootView?.visibility = View.INVISIBLE
+            foregroundFrameView?.visibility = View.INVISIBLE
+        } else {
+            if (isShowing) {
+                rootView?.let { v ->
+                    v.visibility = View.VISIBLE
+                    if (lastSummary.isActive) {
+                        v.animate().withEndAction(null).cancel()
+                        v.alpha = 1f
+                    }
+                }
+            }
+            if (isForegroundFrameShowing) {
+                foregroundFrameView?.let { frame ->
+                    frame.visibility = View.VISIBLE
+                    frame.alpha = 1f
+                    frame.startBreathing()
+                }
+            }
+        }
+    }
+
+    private fun updateViewLayoutOrRemountOnMain(
+        wm: WindowManager,
+        view: View,
+        params: WindowManager.LayoutParams,
+        allowRemount: Boolean = true,
+    ): Boolean {
+        val res = runCatching { wm.updateViewLayout(view, params) }
+        if (res.isSuccess) return true
+        if (allowRemount && lastSummary.isActive && !remounting) {
+            if (mountedWindowType == WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY) {
+                failedAccessibilityHost = mountedHostContext
+            }
+            remountCurrentModeOnMain()
+        }
+        return false
+    }
+
+    private fun needsForegroundFrameHostMigrationOnMain(): Boolean {
+        if (!isForegroundFrameShowing) return false
+        val preferred = resolveWindowCandidates().firstOrNull() ?: return true
+        return when (foregroundFrameWindowType) {
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY -> {
+                !preferred.isAccessibilityHost || preferred.hostContext !== foregroundFrameHostContext
+            }
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY -> {
+                preferred.isAccessibilityHost && preferred.hostContext !== failedAccessibilityHost
+            }
+            else -> true
+        }
+    }
+
+    private fun syncForegroundFrameOnMain(
+        summary: OverlayTaskSummary,
+        usingVirtualDisplay: Boolean = usingVirtualDisplayMode,
+    ) {
+        if (!shouldShowForegroundFrame(summary, usingVirtualDisplay = usingVirtualDisplay)) {
+            if (isForegroundFrameShowing) {
+                hideForegroundFrameOnMain()
+            }
+            return
+        }
+        val visualState = resolveForegroundFrameVisualState(summary)
+        if (!isForegroundFrameShowing) {
+            showForegroundFrameOnMain(visualState)
+            return
+        }
+        if (needsForegroundFrameHostMigrationOnMain()) {
+            hideForegroundFrameOnMain()
+            showForegroundFrameOnMain(visualState)
+            return
+        }
+        foregroundFrameView?.let { frame ->
+            frame.setVisualState(visualState)
+            if (hiddenDepth.get() == 0) {
+                if (frame.visibility != View.VISIBLE) {
+                    frame.visibility = View.VISIBLE
+                }
+                if (frame.alpha < 1f) {
+                    frame.animate().withEndAction(null).cancel()
+                    frame.alpha = 1f
+                }
+                frame.startBreathing()
+            }
+        }
+    }
+
+    private fun buildForegroundFrameParams(windowType: Int): WindowManager.LayoutParams {
+        val flags = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+        return WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            windowType,
+            flags,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            title = FOREGROUND_FRAME_WINDOW_TITLE
+            gravity = Gravity.TOP or Gravity.START
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                fitInsetsTypes = 0
+            }
+        }
+    }
+
+    private fun showForegroundFrameOnMain(visualState: ForegroundFrameVisualState) {
+        if (isForegroundFrameShowing) return
+        val candidates = resolveWindowCandidates()
+        if (candidates.isEmpty()) return
+
+        for (candidate in candidates) {
+            val wm = windowManagerProvider(candidate.hostContext) ?: continue
+            val viewCtx = viewContextFor(candidate.hostContext)
+            val view = ForegroundControlFrameView(viewCtx).apply {
+                setVisualState(visualState)
+                alpha = 1f
+                visibility = if (hiddenDepth.get() > 0) View.INVISIBLE else View.VISIBLE
+            }
+            val params = buildForegroundFrameParams(candidate.windowType)
+            val mounted = try {
+                wm.addView(view, params)
+                true
+            } catch (_: WindowManager.BadTokenException) {
+                false
+            } catch (_: SecurityException) {
+                false
+            } catch (_: Throwable) {
+                false
+            }
+            if (mounted) {
+                foregroundFrameWindowManager = wm
+                foregroundFrameHostContext = candidate.hostContext
+                foregroundFrameWindowType = candidate.windowType
+                foregroundFrameView = view
+                foregroundFrameParams = params
+                isForegroundFrameShowing = true
+                if (candidate.isAccessibilityHost) {
+                    failedAccessibilityHost = null
+                }
+                view.startBreathing()
+                return
+            } else {
+                view.stopBreathing()
+                if (candidate.isAccessibilityHost) {
+                    failedAccessibilityHost = candidate.hostContext
+                }
+            }
+        }
+    }
+
+    private fun hideForegroundFrameOnMain() {
+        val wm = foregroundFrameWindowManager
+        val view = foregroundFrameView
+        isForegroundFrameShowing = false
+        if (view != null) {
+            view.stopBreathing()
+            view.animate().withEndAction(null).cancel()
+        }
+        if (wm != null && view != null) {
+            val _ = runCatching { wm.removeViewImmediate(view) }
+        }
+        foregroundFrameWindowManager = null
+        foregroundFrameView = null
+        foregroundFrameParams = null
+        foregroundFrameHostContext = null
+        foregroundFrameWindowType = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
     }
 
     private fun releaseInteractiveSurfaceOnMain() {
@@ -633,7 +993,7 @@ class TaskStatusOverlay(
         }
         if (nextFlags != params.flags) {
             params.flags = nextFlags
-            val _ = runCatching { wm.updateViewLayout(view, params) }
+            val _ = updateViewLayoutOrRemountOnMain(wm, view, params)
         }
     }
 
@@ -710,9 +1070,31 @@ class TaskStatusOverlay(
         return view
     }
 
+    internal fun buildForegroundBarForTest(ctx: Context, summary: OverlayTaskSummary): LinearLayout {
+        lastSummary = summary
+        usingVirtualDisplayMode = summary.usingVirtualDisplay
+        currentMode = OverlayDisplayMode.FOREGROUND_BAR
+        val view = buildForegroundStatusBar(ctx)
+        rootView = view
+        bindForegroundBarOnMain(summary)
+        stopPulseOnMain()
+        rootView = null
+        return view
+    }
+
+    internal fun buildForegroundFrameForTest(ctx: Context, summary: OverlayTaskSummary): ForegroundControlFrameView =
+        ForegroundControlFrameView(ctx).apply {
+            setVisualState(resolveForegroundFrameVisualState(summary))
+        }
+
     private fun cancelPendingDismissOnMain() {
+        dismissGeneration += 1L
         pendingDismiss?.let { mainHandler.removeCallbacks(it) }
         pendingDismiss = null
+        rootView?.let { v ->
+            v.animate().withEndAction(null).cancel()
+            v.alpha = 1f
+        }
     }
 
     private fun stopPulseOnMain() {
@@ -742,7 +1124,7 @@ class TaskStatusOverlay(
         }
         if (nextFlags == params.flags) return
         params.flags = nextFlags
-        val _ = runCatching { wm.updateViewLayout(view, params) }
+        val _ = updateViewLayoutOrRemountOnMain(wm, view, params)
     }
 
     private fun currentPillWidthPx(summary: OverlayTaskSummary): Int =
@@ -1305,6 +1687,104 @@ class TaskStatusOverlay(
         return bar
     }
 
+    private fun buildForegroundStatusBar(ctx: Context): LinearLayout {
+        val padH = dimenPx(R.dimen.phonetools_overlay_fg_bar_padding_horizontal)
+        val bar = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(padH, 0, padH, 0)
+            elevation = dimenPx(R.dimen.phonetools_overlay_elevation).toFloat()
+            background = GradientDrawable().apply {
+                setColor(colorRes(R.color.phonetools_overlay_fg_bar_bg))
+                cornerRadius = dimenPx(R.dimen.phonetools_overlay_fg_bar_height) / 2f
+                setStroke(
+                    dimenPx(R.dimen.phonetools_overlay_fg_bar_stroke_width),
+                    colorRes(R.color.phonetools_overlay_fg_bar_stroke_running),
+                )
+            }
+        }
+
+        val dotSize = dimenPx(R.dimen.phonetools_overlay_dot_size)
+        val dot = View(ctx).apply {
+            layoutParams = LinearLayout.LayoutParams(dotSize, dotSize).apply {
+                marginEnd = dimenPx(R.dimen.phonetools_overlay_dot_margin_end)
+            }
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(colorRes(R.color.phonetools_overlay_dot_running))
+            }
+        }
+        statusDotView = dot
+
+        val gap = dimenPx(R.dimen.phonetools_overlay_fg_bar_gap)
+        val label = TextView(ctx).apply {
+            text = context.getString(R.string.phonetools_overlay_fg_bar_running)
+            setTextColor(colorRes(R.color.phonetools_overlay_text))
+            setTextSize(TypedValue.COMPLEX_UNIT_PX, context.resources.getDimension(R.dimen.phonetools_overlay_fg_bar_text))
+            setTypeface(typeface, Typeface.BOLD)
+            includeFontPadding = false
+            isSingleLine = true
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            maxWidth = dimenPx(R.dimen.phonetools_overlay_fg_bar_label_max_width)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                marginEnd = gap
+            }
+        }
+        foregroundBarLabelView = label
+
+        val btnH = dimenPx(R.dimen.phonetools_overlay_fg_bar_btn_height)
+        val btnPadH = dimenPx(R.dimen.phonetools_overlay_fg_bar_btn_padding_horizontal)
+
+        val pauseBarBtn = makeCompactTopButton(
+            ctx,
+            context.getString(R.string.phonetools_overlay_action_pause),
+            colorRes(R.color.phonetools_overlay_btn_neutral),
+            btnH,
+            btnPadH,
+            marginEndPx = gap,
+        ) { onTogglePause() }
+        foregroundBarPauseBtn = pauseBarBtn
+
+        val stopBarBtn = makeCompactTopButton(
+            ctx,
+            context.getString(R.string.phonetools_overlay_action_stop),
+            colorRes(R.color.phonetools_overlay_btn_stop),
+            btnH,
+            btnPadH,
+            marginEndPx = gap,
+        ) { onEmergencyStop() }
+        foregroundBarStopBtn = stopBarBtn
+
+        val toggleSize = dimenPx(R.dimen.phonetools_overlay_fg_bar_toggle_size)
+        val expandBtn = TextView(ctx).apply {
+            text = context.getString(R.string.phonetools_overlay_expand_symbol)
+            contentDescription = context.getString(R.string.phonetools_overlay_expand_cd)
+            gravity = Gravity.CENTER
+            setTextColor(colorRes(R.color.phonetools_overlay_text_secondary))
+            setTextSize(TypedValue.COMPLEX_UNIT_PX, context.resources.getDimension(R.dimen.phonetools_overlay_button_text))
+            layoutParams = LinearLayout.LayoutParams(toggleSize, toggleSize)
+            background = GradientDrawable().apply {
+                setColor(colorRes(R.color.phonetools_overlay_btn_neutral))
+                cornerRadius = toggleSize / 2f
+            }
+            setOnClickListener {
+                setUserExpandedPreferenceOnMain(expanded = true)
+            }
+        }
+        foregroundBarExpandBtn = expandBtn
+
+        bar.addView(dot)
+        bar.addView(label)
+        bar.addView(pauseBarBtn)
+        bar.addView(stopBarBtn)
+        bar.addView(expandBtn)
+        return bar
+    }
+
     private fun makeModalButton(
         ctx: Context,
         label: String,
@@ -1408,9 +1888,7 @@ class TaskStatusOverlay(
         val params = layoutParams ?: return
         params.width = if (isPill) currentPillWidthPx(lastSummary) else fixedCardWidthPx
         params.height = if (isPill) dimenPx(R.dimen.phonetools_overlay_pill_height) else computeExpandedCardHeightPx()
-        if (runCatching { wm.updateViewLayout(view, params) }.isFailure && lastSummary.isActive) {
-            remountCurrentModeOnMain()
-        }
+        val _ = updateViewLayoutOrRemountOnMain(wm, view, params)
     }
 
     private fun bindCurrentModeOnMain(summary: OverlayTaskSummary) {
@@ -1423,6 +1901,7 @@ class TaskStatusOverlay(
             }
             OverlayDisplayMode.INLINE_INTERACTIVE -> bindInlineOnMain(summary)
             OverlayDisplayMode.FULLSCREEN_BAR -> bindFullscreenBarOnMain(summary)
+            OverlayDisplayMode.FOREGROUND_BAR -> bindForegroundBarOnMain(summary)
         }
     }
 
@@ -1438,6 +1917,73 @@ class TaskStatusOverlay(
     private fun bindFullscreenBarOnMain(s: OverlayTaskSummary) {
         fullscreenLabelView?.text = s.targetAppLabel?.take(12)?.takeIf { it.isNotBlank() }
             ?: context.getString(R.string.phonetools_overlay_fullscreen_bar_label)
+    }
+
+    private fun bindForegroundBarOnMain(s: OverlayTaskSummary) {
+        val statusRes = statusStringResFor(s.status)
+        val dotColorRes = dotColorResFor(s.status)
+        (statusDotView?.background as? GradientDrawable)?.setColor(colorRes(dotColorRes))
+
+        val isAttentionActive = s.isWaitingOnPhone && s.isActive
+        val isPausedActive = (s.isPaused || s.status == "paused") && s.isActive
+        val strokeColorRes = when {
+            isAttentionActive -> R.color.phonetools_overlay_fg_bar_stroke_attention
+            isPausedActive -> R.color.phonetools_overlay_fg_bar_stroke_paused
+            s.isActive -> R.color.phonetools_overlay_fg_bar_stroke_running
+            else -> R.color.phonetools_overlay_stroke
+        }
+        (rootView?.background as? GradientDrawable)?.let { bg ->
+            bg.setColor(
+                colorRes(
+                    if (isAttentionActive) R.color.phonetools_overlay_pill_attention_bg
+                    else R.color.phonetools_overlay_fg_bar_bg,
+                ),
+            )
+            bg.setStroke(dimenPx(R.dimen.phonetools_overlay_fg_bar_stroke_width), colorRes(strokeColorRes))
+        }
+        if (isAttentionActive) {
+            startPulseOnMain()
+        } else {
+            stopPulseOnMain()
+        }
+
+        foregroundBarLabelView?.text = when {
+            !s.isActive -> context.getString(statusRes)
+            isAttentionActive -> context.getString(R.string.phonetools_overlay_fg_bar_attention)
+            isPausedActive -> context.getString(R.string.phonetools_overlay_fg_bar_paused)
+            s.step > 0 -> context.getString(R.string.phonetools_overlay_fg_bar_running_step, s.step)
+            else -> context.getString(R.string.phonetools_overlay_fg_bar_running)
+        }
+        foregroundBarPauseBtn?.text = context.getString(
+            if (s.isPaused) R.string.phonetools_overlay_action_resume else R.string.phonetools_overlay_action_pause,
+        )
+        val controlsEnabled = s.isActive
+        foregroundBarPauseBtn?.isEnabled = controlsEnabled
+        foregroundBarStopBtn?.isEnabled = controlsEnabled
+        foregroundBarPauseBtn?.alpha = if (controlsEnabled) 1f else 0.5f
+        foregroundBarStopBtn?.alpha = if (controlsEnabled) 1f else 0.5f
+
+        scheduleAutoDismissIfTerminalOnMain(s)
+    }
+
+    private fun statusStringResFor(status: String): Int = when (status) {
+        "running", "starting" -> R.string.phonetools_overlay_status_running
+        "queued" -> R.string.phonetools_overlay_status_queued
+        "paused" -> R.string.phonetools_overlay_status_paused
+        "waiting_on_phone" -> R.string.phonetools_overlay_status_waiting_on_phone
+        "waiting_for_answer" -> R.string.phonetools_overlay_status_waiting_for_answer
+        "done" -> R.string.phonetools_overlay_status_done
+        "failed" -> R.string.phonetools_overlay_status_failed
+        "cancelled" -> R.string.phonetools_overlay_status_cancelled
+        else -> R.string.phonetools_overlay_status_idle
+    }
+
+    private fun dotColorResFor(status: String): Int = when (status) {
+        "running", "starting" -> R.color.phonetools_overlay_dot_running
+        "waiting_on_phone", "paused", "waiting_for_answer" -> R.color.phonetools_overlay_dot_warning
+        "done" -> R.color.phonetools_overlay_dot_done
+        "failed", "cancelled" -> R.color.phonetools_overlay_dot_error
+        else -> R.color.phonetools_overlay_dot_idle
     }
 
     private fun bindPreviewOnMain(bitmap: Bitmap?, isVirtual: Boolean, protectedFrame: Boolean = false) {
@@ -1465,27 +2011,12 @@ class TaskStatusOverlay(
     }
 
     private fun bindSummaryOnMain(s: OverlayTaskSummary) {
-        val statusRes = when (s.status) {
-            "running", "starting" -> R.string.phonetools_overlay_status_running
-            "queued" -> R.string.phonetools_overlay_status_queued
-            "paused" -> R.string.phonetools_overlay_status_paused
-            "waiting_on_phone" -> R.string.phonetools_overlay_status_waiting_on_phone
-            "waiting_for_answer" -> R.string.phonetools_overlay_status_waiting_for_answer
-            "done" -> R.string.phonetools_overlay_status_done
-            "failed" -> R.string.phonetools_overlay_status_failed
-            "cancelled" -> R.string.phonetools_overlay_status_cancelled
-            else -> R.string.phonetools_overlay_status_idle
-        }
-        val dotColorRes = when (s.status) {
-            "running", "starting" -> R.color.phonetools_overlay_dot_running
-            "waiting_on_phone", "paused", "waiting_for_answer" -> R.color.phonetools_overlay_dot_warning
-            "done" -> R.color.phonetools_overlay_dot_done
-            "failed", "cancelled" -> R.color.phonetools_overlay_dot_error
-            else -> R.color.phonetools_overlay_dot_idle
-        }
+        val statusRes = statusStringResFor(s.status)
+        val dotColorRes = dotColorResFor(s.status)
         (statusDotView?.background as? GradientDrawable)?.setColor(colorRes(dotColorRes))
 
         val isPill = currentMode == OverlayDisplayMode.MINI_PILL
+        val isForegroundActive = s.isActive && !usingVirtualDisplayMode
         val isAttentionActive = s.isWaitingOnPhone && s.isActive
         val isAttentionPill = isPill && isAttentionActive
         val isAttentionCard = currentMode == OverlayDisplayMode.LIGHT_CARD && isAttentionActive
@@ -1496,12 +2027,15 @@ class TaskStatusOverlay(
                     else R.color.phonetools_overlay_bg,
                 ),
             )
+            val strokeColorRes = when {
+                isAttentionPill || isAttentionCard -> R.color.phonetools_overlay_stroke_attention
+                isForegroundActive && (s.isPaused || s.status == "paused") -> R.color.phonetools_overlay_fg_bar_stroke_paused
+                isForegroundActive -> R.color.phonetools_overlay_fg_bar_stroke_running
+                else -> R.color.phonetools_overlay_stroke
+            }
             bg.setStroke(
                 dimenPx(R.dimen.phonetools_overlay_stroke_width),
-                colorRes(
-                    if (isAttentionPill || isAttentionCard) R.color.phonetools_overlay_stroke_attention
-                    else R.color.phonetools_overlay_stroke,
-                ),
+                colorRes(strokeColorRes),
             )
         }
         if (isAttentionPill || isAttentionCard) {
@@ -1516,16 +2050,25 @@ class TaskStatusOverlay(
             val targetW = currentPillWidthPx(s)
             if (params != null && wm != null && view != null && params.width != targetW) {
                 params.width = targetW
-                val _ = runCatching { wm.updateViewLayout(view, params) }
+                val _ = updateViewLayoutOrRemountOnMain(wm, view, params)
             }
         }
 
         val statusLabel = context.getString(statusRes)
         statusTitleView?.text = when {
+            isAttentionPill && isForegroundActive -> context.getString(R.string.phonetools_overlay_fg_bar_attention)
             isAttentionPill -> context.getString(R.string.phonetools_overlay_pill_attention)
             isPill && s.handoverPhase == HandoverPhase.RETURNING -> context.getString(R.string.phonetools_overlay_pill_returning)
+            isPill && isForegroundActive && (s.isPaused || s.status == "paused") ->
+                context.getString(R.string.phonetools_overlay_fg_bar_paused)
+            isPill && isForegroundActive && s.step > 0 ->
+                context.getString(R.string.phonetools_overlay_fg_bar_running_step, s.step)
+            isPill && isForegroundActive -> context.getString(R.string.phonetools_overlay_fg_bar_running)
             isPill && s.isActive && s.step > 0 -> context.getString(R.string.phonetools_overlay_pill_running_step, s.step)
             isPill && s.isActive -> context.getString(R.string.phonetools_overlay_pill_running)
+            isForegroundActive && s.step > 0 ->
+                context.getString(R.string.phonetools_overlay_fg_card_title_with_step, statusLabel, s.step)
+            isForegroundActive -> context.getString(R.string.phonetools_overlay_fg_card_title, statusLabel)
             s.step > 0 -> context.getString(R.string.phonetools_overlay_title_with_step, statusLabel, s.step)
             else -> context.getString(R.string.phonetools_overlay_title_plain, statusLabel)
         }
@@ -1550,21 +2093,26 @@ class TaskStatusOverlay(
         stopBtn?.isEnabled = controlsEnabled
         controlsRow?.alpha = if (controlsEnabled) 1f else 0.5f
 
+        scheduleAutoDismissIfTerminalOnMain(s)
+    }
+
+    private fun scheduleAutoDismissIfTerminalOnMain(s: OverlayTaskSummary) {
         if (!s.isActive && pendingDismiss == null) {
+            val gen = dismissGeneration
             val dismiss = Runnable {
-                if (!lastSummary.isActive) {
-                    val v = rootView
-                    if (v != null && isShowing) {
-                        v.animate().alpha(0f).setDuration(FADE_OUT_DURATION_MS).withEndAction {
-                            if (!lastSummary.isActive) {
-                                hideOnMain()
-                                onAutoDismissed()
-                            }
-                        }.start()
-                    } else {
-                        hideOnMain()
-                        onAutoDismissed()
-                    }
+                pendingDismiss = null
+                if (gen != dismissGeneration || lastSummary.isActive) return@Runnable
+                val v = rootView
+                if (v != null && isShowing) {
+                    v.animate().alpha(0f).setDuration(FADE_OUT_DURATION_MS).withEndAction {
+                        if (gen == dismissGeneration && !lastSummary.isActive) {
+                            hideOnMain()
+                            onAutoDismissed()
+                        }
+                    }.start()
+                } else {
+                    hideOnMain()
+                    onAutoDismissed()
                 }
             }
             pendingDismiss = dismiss
@@ -1610,7 +2158,7 @@ class TaskStatusOverlay(
                     if (dragging) {
                         params.x = (startX - dx.toInt()).coerceIn(edgeMargin, maxOffsetX)
                         params.y = (startY + dy.toInt()).coerceIn(minTopY, maxOffsetY)
-                        val _ = runCatching { wm.updateViewLayout(container, params) }
+                        val _ = updateViewLayoutOrRemountOnMain(wm, container, params, allowRemount = false)
                     }
                     true
                 }
@@ -1618,7 +2166,7 @@ class TaskStatusOverlay(
                     if (dragging) {
                         val mid = (edgeMargin + maxOffsetX) / 2
                         params.x = if (params.x > mid) maxOffsetX else edgeMargin
-                        val _ = runCatching { wm.updateViewLayout(container, params) }
+                        val _ = updateViewLayoutOrRemountOnMain(wm, container, params, allowRemount = true)
                     } else if (currentMode == OverlayDisplayMode.MINI_PILL) {
                         if (lastSummary.isWaitingOnPhone) {
                             onOpenHandover()
@@ -1636,13 +2184,17 @@ class TaskStatusOverlay(
     private fun setUserExpandedPreferenceOnMain(expanded: Boolean) {
         userToggledPreference = true
         minimized = !expanded
-        currentMode = if (expanded) OverlayDisplayMode.LIGHT_CARD else OverlayDisplayMode.MINI_PILL
         onExpandedPreferenceChanged(expanded)
-        applyCompactCardOrPillLayoutOnMain(relayout = true)
-        if (expanded) {
-            bindPreviewOnMain(latestPreviewBitmap, usingVirtualDisplayMode, latestPreviewProtected)
+        val nextMode = resolveDisplayMode(lastSummary, usingVirtualDisplay = usingVirtualDisplayMode)
+        if (nextMode != currentMode) {
+            switchModeOnMain(nextMode)
+        } else if (currentMode == OverlayDisplayMode.MINI_PILL || currentMode == OverlayDisplayMode.LIGHT_CARD) {
+            applyCompactCardOrPillLayoutOnMain(relayout = true)
         }
-        bindSummaryOnMain(lastSummary)
+        if (isShowing) {
+            ensureVisibleAndOpaqueOnMain()
+            bindCurrentModeOnMain(lastSummary)
+        }
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -1650,6 +2202,7 @@ class TaskStatusOverlay(
         bar: LinearLayout,
         params: WindowManager.LayoutParams,
         wm: WindowManager,
+        openHandoverOnTapWhenWaiting: Boolean = false,
     ) {
         val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
         val minTopY = dimenPx(R.dimen.phonetools_overlay_min_top_y)
@@ -1680,7 +2233,13 @@ class TaskStatusOverlay(
                     if (dragging) {
                         params.x = startX + dx.toInt()
                         params.y = (startY + dy.toInt()).coerceIn(minTopY, maxY)
-                        val _ = runCatching { wm.updateViewLayout(bar, params) }
+                        val _ = updateViewLayoutOrRemountOnMain(wm, bar, params, allowRemount = false)
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (!dragging && openHandoverOnTapWhenWaiting && lastSummary.isWaitingOnPhone) {
+                        onOpenHandover()
                     }
                     true
                 }
@@ -1696,6 +2255,8 @@ class TaskStatusOverlay(
     companion object {
         const val AUTO_DISMISS_DELAY_MS = 2_500L
         const val OVERLAY_WINDOW_TITLE = "PersonaTaskStatusOverlay"
+        const val FOREGROUND_FRAME_WINDOW_TITLE = "PersonaForegroundControlFrame"
         private const val FADE_OUT_DURATION_MS = 220L
+        private const val HIDDEN_SETTLE_DELAY_MS = 60L
     }
 }

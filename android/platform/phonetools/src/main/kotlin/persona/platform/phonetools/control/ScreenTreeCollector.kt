@@ -1,6 +1,7 @@
 package persona.platform.phonetools.control
 
 import android.graphics.Rect
+import android.os.Build
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 
@@ -37,6 +38,20 @@ internal object ScreenTreeCollector {
         AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER,
     )
 
+    private val SKIPPED_WINDOW_TITLES = setOf(
+        TaskStatusOverlay.OVERLAY_WINDOW_TITLE,
+        TaskStatusOverlay.FOREGROUND_FRAME_WINDOW_TITLE,
+    )
+
+    internal fun isOwnOverlayWindow(window: AccessibilityWindowInfo): Boolean {
+        if (window.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) return true
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            val title = runCatching { window.title?.toString() }.getOrNull()
+            if (title != null && title in SKIPPED_WINDOW_TITLES) return true
+        }
+        return false
+    }
+
     fun hasRenderableContentWindows(
         windows: List<AccessibilityWindowInfo>,
         ownPackage: String,
@@ -56,6 +71,7 @@ internal object ScreenTreeCollector {
         ownPackage: String,
     ): List<AccessibilityWindowInfo> = windows
         .filter { it.type !in SKIPPED_WINDOW_TYPES }
+        .filter { !isOwnOverlayWindow(it) }
         .filter { it.root?.packageName?.toString() != ownPackage || it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
         .sortedByDescending { it.layer }
 
