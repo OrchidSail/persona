@@ -327,7 +327,8 @@ func (s *Service) larkAgentIncompatibleStatus(ctx context.Context, l i18n.Lang, 
 }
 
 func (h modelBulkHost) ModelConfigCatalog(ctx context.Context) (any, any, string, error) {
-	ctx = withSettingsMemo(withLocalDefaultProbe(ctx))
+	// Every purpose shares the provider list, settings reads and device inventory.
+	ctx = withRequestDeviceMemo(withLocalDefaultProbe(ctx))
 	providers, purposes := h.modelProviders(ctx), []ModelPurpose{}
 	for _, id := range modelConfigIDs {
 		p, err := h.modelPurpose(ctx, id, providers)
@@ -349,9 +350,11 @@ func (h modelBulkHost) ModelConfigCatalog(ctx context.Context) (any, any, string
 
 func (h modelBulkHost) ModelConfigPurpose(ctx context.Context, id string, probeLocal bool) (any, any, string, int, error) {
 	if probeLocal {
-		ctx = withLocalDefaultProbe(ctx)
+		ctx = withRequestDeviceMemo(withLocalDefaultProbe(ctx))
+	} else {
+		// Read the saved settings with a memo created after the write.
+		ctx = withSettingsMemo(ctx)
 	}
-	ctx = withSettingsMemo(ctx)
 	providers := h.modelProviders(ctx)
 	p, err := h.modelPurpose(ctx, id, providers)
 	if err != nil {

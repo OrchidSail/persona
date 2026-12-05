@@ -13,6 +13,7 @@ import (
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/assistant/modelbulk"
+	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -89,7 +90,7 @@ func parseManagedLauncher(raw json.RawMessage) (LauncherModels, error) {
 		return LauncherModels{}, err
 	}
 	var out LauncherModels
-	known := out.fields(nil)
+	known := launcherModelFields(&out, nil)
 	for name, rawValue := range fields {
 		i := slices.IndexFunc(known, func(f launcherField) bool { return f.name == name })
 		if i < 0 {
@@ -192,8 +193,8 @@ func (s *Service) setModelProfileBindings(ctx context.Context, raw json.RawMessa
 			for _, name := range slices.Sorted(maps.Keys(launchers)) {
 				fields := cloneLauncherModels(current[name])
 				patchModel := launchers[name]
-				patch := patchModel.fields(nil)
-				for i, f := range fields.fields(nil) {
+				patch := launcherModelFields(&patchModel, nil)
+				for i, f := range launcherModelFields(&fields, nil) {
 					if *patch[i].set != nil {
 						*f.set = profileValue(**patch[i].set)
 					}
@@ -325,7 +326,7 @@ func modelProfileChangedFields(before, after ModelProfile) []string {
 		a, aok := before.Launchers[name]
 		b, bok := after.Launchers[name]
 		fieldChanged := false
-		af, bf := a.fields(nil), b.fields(nil)
+		af, bf := launcherModelFields(&a, nil), launcherModelFields(&b, nil)
 		for i := range af {
 			av, bv := *af[i].set, *bf[i].set
 			if (av == nil) != (bv == nil) || av != nil && *av != *bv {
@@ -347,7 +348,7 @@ func modelProfileChangedFields(before, after ModelProfile) []string {
 	for _, name := range slices.Sorted(maps.Keys(tierNames)) {
 		a, aok := before.Tiers[name]
 		b, bok := after.Tiers[name]
-		if aok != bok || !a.equal(b) {
+		if aok != bok || !a.Equal(b) {
 			changed = append(changed, "tiers."+name)
 		}
 	}
@@ -372,7 +373,7 @@ func modelProfileCardChange(l i18n.Lang, id, field string, before, after ModelPr
 		name := strings.TrimPrefix(field, "tiers.")
 		a, aok := before.Tiers[name]
 		b, bok := after.Tiers[name]
-		beforeText, afterText = tierCardText(l, mapTier(a, aok)), tierCardText(l, mapTier(b, bok))
+		beforeText, afterText = settings.TierCardText(l, mapTier(a, aok)), settings.TierCardText(l, mapTier(b, bok))
 	case field == "name":
 		beforeText, afterText = before.Name, after.Name
 	case field == "description":
@@ -405,7 +406,7 @@ func launcherCardText(l i18n.Lang, launchers map[string]LauncherModels, name, fi
 	if !ok {
 		return i18n.T(l, "assistant-settings_tool.none")
 	}
-	for _, f := range m.fields(nil) {
+	for _, f := range launcherModelFields(&m, nil) {
 		if f.name != field {
 			continue
 		}

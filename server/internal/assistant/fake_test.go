@@ -1315,17 +1315,6 @@ func (m *memStore) PutPlacement(ctx context.Context, p db.PlacementRow) error {
 	return nil
 }
 
-func (m *memStore) placementRow(id string) (db.PlacementRow, bool) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	row, ok := m.placements[id]
-	if !ok {
-		return db.PlacementRow{}, false
-	}
-	row.Decision = slices.Clone(row.Decision)
-	return row, true
-}
-
 func (m *memStore) ConfirmPendingPlacement(ctx context.Context, taskID, machine, sessionID string) (bool, error) {
 	if taskID == "" || machine == "" || sessionID == "" {
 		return false, nil
@@ -1397,7 +1386,8 @@ func (noPlans) CreateTaskPlan(context.Context, db.TaskPlanRow) error {
 func (noPlans) TaskPlan(context.Context, string) (*db.TaskPlanRow, error) {
 	return nil, errors.New("no task_plans here")
 }
-func (noPlans) TaskPlans(context.Context, string) ([]db.TaskPlanRow, error) {
+func (noPlans) TaskPlans(context.Context, string) ([]db.TaskPlanRow, error) { return nil, nil }
+func (noPlans) TaskPlansMadeSince(context.Context, time.Time) ([]db.TaskPlanRow, error) {
 	return nil, nil
 }
 func (noPlans) TaskPlansByID(context.Context, []string) ([]db.TaskPlanRow, error) {

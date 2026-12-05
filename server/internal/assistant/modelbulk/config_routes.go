@@ -52,7 +52,7 @@ func (c *Component) registerConfigRoutes(h ConfigRoutesHost) {
 		apierr.WriteJSON(w, purposeResponse{Purpose: purpose, Providers: providers, DefaultPermissionMode: defPerm})
 	}
 	c.route("GET /api/v1/model-config/purposes/{id}", func(w http.ResponseWriter, r *http.Request) {
-		detail(w, r, false)
+		detail(w, r, true)
 	})
 	c.route("GET /api/v1/model-config/providers/{id}/models", h.ModelConfigProviderModels)
 	update := func(w http.ResponseWriter, r *http.Request) {

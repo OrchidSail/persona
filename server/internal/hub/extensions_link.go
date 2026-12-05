@@ -64,7 +64,8 @@ type extLink struct {
 	// calls are the requests being relayed, by caller, so a revoked device's end (extension_calls.go).
 	calls relayedCalls
 	// relays are the relay streams kept open to each manager between requests (extensions_relays.go).
-	relays relayPools
+	relays               relayPools
+	webBundleOwnerProofs sync.Map // proof -> webBundleOwnerAdmission
 }
 
 type keptAnswer struct {
@@ -237,7 +238,7 @@ func desktopEqual(a, b *proto.Desktop) bool {
 
 // features are the hub's features with those of the extensions serving part of the API.
 func (h *Hub) features() []string {
-	out := append(slices.Clone(proto.Features), featureSessionsList, featureSessionsLookup, featureSessionsPaneSource, featureSessionsManager, featureSessionsPageCounts,
+	out := append(slices.Clone(proto.Features), featureSnapshotPages, featureSessionsList, featureSessionsLookup, featureSessionsPaneSource, featureSessionsManager, featureSessionsPageCounts,
 		featureSessionsSearch, featureAgentsPageCounts, featureAgentsProviderOR, featureSessionsHierarchy, featureSessionsCrossMachineHierarchy, featureSessionsCatalog, featureSessionsTodo, featureSessionsQuickFilters, featureSessionsJustFinished, featureSessionsAgentIntroduced, featureSessionsAgentsOnly, featureMachineRename, featureDesktopUnregister, nodeproto.MCPWait, "starred_messages")
 	out = append(out, h.agentSessionArchiveFeatures()...)
 	out = append(out, h.agentAutonameFeatures()...)
@@ -471,6 +472,9 @@ func (h *Hub) emitToExtensionsContext(ctx context.Context, owner, event string, 
 func (h *Hub) extensionRoutesRelayed(api *http.ServeMux) {
 	for _, pattern := range extwire.Routes {
 		relay := func(w http.ResponseWriter, r *http.Request) { h.relayToManager(w, r, false) }
+		if op := extwire.WebBundleRoute(pattern); op != "" {
+			relay = func(w http.ResponseWriter, r *http.Request) { h.relayWebBundleOwner(w, r, op) }
+		}
 		if strings.HasPrefix(pattern, "/api/v1/agents/") || strings.Contains(pattern, " /api/v1/agents/") {
 			// Messages to the personal Agents (terminal_controls.go), on both broad and concrete relay patterns.
 			relay = h.withoutTerminalControls(relay)
@@ -621,6 +625,7 @@ func (h *Hub) relayTo(w http.ResponseWriter, r *http.Request, admin bool, id str
 	}
 	set(extwire.HeaderHub, h.hubID())
 	set(extwire.HeaderUIPlatform, platform)
+	set(extwire.HeaderWebBundleOwnerProof, webBundleOwnerProofOf(r.Context()))
 	if rc := requestClientOf(r.Context()); rc.Platform != "" {
 		v := rc.Platform
 		if rc.Version != "" {
