@@ -16,7 +16,7 @@ import type { Item } from "../../lib/types";
 import { Button, cx, Dialog } from "../../ui/atoms";
 import { ErrorDetailsText, ErrorNotice } from "../../ui/ErrorNotice";
 import { Icon } from "../../ui/icons";
-import { Markdown } from "../../ui/Markdown";
+import { MarkdownOnDemand } from "../../ui/MarkdownOnDemand";
 import { SegmentView, type RenderTraceInput } from "./SegmentView";
 import { LatestReplyId } from "./latest-message-time";
 import { CompactDivider } from "./Steps";
@@ -105,7 +105,7 @@ function LineBody({ line, mid, sid, streaming, expandFold, assistant, launcher, 
         />
       );
     case "notice":
-      return <LineNotice item={line.item} assistant={assistant} />;
+      return <LineNotice item={line.item} assistant={assistant} onDivider={line.onDivider} />;
     case "compact":
       return <CompactDivider item={line.item} />;
     case "recaps":
@@ -151,9 +151,13 @@ function SupervisionLine({ line, ...props }: LineProps & { line: Extract<ChatLin
 }
 
 /** A notice on a line of its own: a wake opening new work (a hairline divider), "Interrupted", or a long local command's output. */
-function LineNotice({ item, assistant }: { item: Item; assistant?: boolean }) {
+function LineNotice({ item, assistant, onDivider }: { item: Item; assistant?: boolean; onDivider?: boolean }) {
   const [open, setOpen] = useState(false);
-  if (item.model_refusal) return <Suspense fallback={null}><RefusalNotice item={item} plain={assistant} /></Suspense>;
+  if (item.model_refusal) {
+    // a Persona conversation's refusal whose switch the exchange's model divider already says, with its reason (#23233)
+    if (assistant && onDivider) return null;
+    return <Suspense fallback={null}><RefusalNotice item={item} plain={assistant} /></Suspense>;
+  }
   if (item.wake) {
     const w = wakeSummary(item);
     return (
@@ -226,7 +230,7 @@ function RecapDrawer({ items, open, onClose }: { items: Item[]; open: boolean; o
                 {t(n === 0 && items.length > 1 ? "chat-lines.recap_newest_written" : "chat-lines.recap_written", { ago: ago(it.ts) })}
               </span>
             )}
-            <Markdown text={it.text ?? ""} lineBreaks />
+            <MarkdownOnDemand text={it.text ?? ""} lineBreaks />
           </section>
         ))}
       </div>
@@ -257,7 +261,7 @@ function RecapStrip({ item, onClose }: { item: Item; onClose: () => void }) {
           {item.ts && <span className="font-normal text-ink-3">· {ago(item.ts)}</span>}
         </span>
         <ScrollFold className="max-h-[6lh] text-[13px] leading-relaxed text-ink-2">
-          <Markdown text={item.text ?? ""} small lineBreaks />
+          <MarkdownOnDemand text={item.text ?? ""} small lineBreaks />
         </ScrollFold>
       </div>
       <button type="button" onClick={onClose} aria-label={t("chat-lines.recap_close")} title={t("chat-lines.close")} className="flex size-6 shrink-0 items-center justify-center rounded-[6px] text-ink-3 transition-colors hover:bg-hover-2 hover:text-ink">
@@ -271,7 +275,7 @@ const CLOSED_RECAPS = "persona.closedRecaps";
 const DISMISSED_ERRORS = "persona.dismissedErrors";
 
 /** What was closed in one conversation (`key`), by id, kept in this browser: the newest 200 or so conversations. */
-function closedIn(store: string, key: string): string | undefined {
+export function closedIn(store: string, key: string): string | undefined {
   try {
     return (JSON.parse(localStorage.getItem(store) ?? "{}") as Record<string, string>)[key];
   } catch {
@@ -279,7 +283,7 @@ function closedIn(store: string, key: string): string | undefined {
   }
 }
 
-function closeIn(store: string, key: string, id: string) {
+export function closeIn(store: string, key: string, id: string) {
   let all: Record<string, string> = {};
   try {
     all = JSON.parse(localStorage.getItem(store) ?? "{}");

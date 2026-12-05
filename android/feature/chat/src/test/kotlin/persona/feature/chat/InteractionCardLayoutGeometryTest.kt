@@ -21,11 +21,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -33,14 +35,19 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -49,6 +56,7 @@ import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import persona.core.contracts.Interaction
+import persona.core.contracts.InteractionField
 import persona.core.contracts.Question
 import persona.core.contracts.QuestionOption
 import persona.core.designsystem.AppStyle
@@ -66,6 +74,8 @@ import java.time.Instant
  *   2. Action buttons sit completely inside the card container (zero vertical clipping) with >= 48dp touch height.
  *   3. Long tool names in the header (e.g. `device_relay_run_task`) are never truncated mid-word by expiry/icons.
  *   4. Question and plan approval cards keep content and actions unclipped across collapsed and expanded states.
+ *   5. Shrinking a card (an IME opening) never remounts or reparents its action footer, so a focused inline field in it
+ *      keeps its focus target attached (#23178 / #23179): there is no height-driven switch to a single unified scroll.
  *
  * Optional screenshots are written only when `-Dpersona.shots=<dir>` is provided (never inside the repo by default).
  */
@@ -159,6 +169,7 @@ class InteractionCardLayoutGeometryTest {
         allowLabel: String,
         expectPinned: Boolean,
         expectViewportFitsFullButton: Boolean = true,
+        minBodyVisible: Dp = if (expectViewportFitsFullButton) 24.dp else 16.dp,
     ) {
         val inCard = hasAnyAncestor(hasTestTag("pending-card-$cardId"))
         val cardBounds = rule.onNodeWithTag("pending-card-$cardId").getBoundsInRoot()
@@ -179,7 +190,6 @@ class InteractionCardLayoutGeometryTest {
 
         val bodyBounds = bodyNode.getBoundsInRoot()
         val summaryBounds = summaryNode.getBoundsInRoot()
-        val minBodyVisible = if (expectViewportFitsFullButton) 24.dp else 16.dp
         assertTrue(
             "$contextLabel: summary must be clearly visible (height=${summaryBounds.height}, body=${bodyBounds.height})",
             summaryBounds.height >= 16.dp && bodyBounds.height >= minBodyVisible,
@@ -329,7 +339,7 @@ class InteractionCardLayoutGeometryTest {
             )
         }
 
-        // 3. Compact unified-scroll cap (200dp, e.g. IME + open tray): scrolls cleanly with full unclipped 48dp buttons
+        // 3. Compact cap (200dp, e.g. IME + open tray): body and footer each scroll in place with full unclipped 48dp buttons
         rule.runOnIdle {
             width = 360.dp
             style = AppStyle.Brief
@@ -347,9 +357,11 @@ class InteractionCardLayoutGeometryTest {
             allowLabel = "允许",
             expectPinned = false,
             expectViewportFitsFullButton = true,
+            // About 70dp of form under the header: one whole 48dp row under its divider leaves the body a full line.
+            minBodyVisible = 16.dp,
         )
 
-        // 3b. Extreme forced cap (150dp): unclipped 48dp buttons are never sliced by a 0.6f cap and stay strictly below body
+        // 3b. Extreme forced cap (150dp): unclipped 48dp buttons keep their touch height and stay strictly below body
         rule.runOnIdle {
             width = 360.dp
             style = AppStyle.Brief
@@ -552,7 +564,7 @@ class InteractionCardLayoutGeometryTest {
             assertTrue("plan $currentStyle: Send back >= 48dp", rejectBtn.height >= Tokens.MinTouch.android - eps)
             assertTrue("plan $currentStyle: Send back inside card", rejectBtn.bottom <= planCardBounds.bottom + eps)
 
-            // Multi-question card at minimum resized height (240dp)
+            // Multi-question card at minimum resized height (280dp)
             rule.runOnIdle {
                 active = question
                 cap = PendingStack.MINIMUM_RESIZE_HEIGHT
@@ -580,14 +592,14 @@ class InteractionCardLayoutGeometryTest {
             rule.waitForIdle()
             rule.onNodeWithTag("interaction-grabber").assertIsDisplayed()
 
-            // Permission card with Always allow + scope caption at minimum resized height (240dp -> unified scroll)
+            // Permission card with Always allow + scope caption at minimum resized height (280dp -> footer scrolls in place)
             rule.runOnIdle {
                 active = alwaysPerm
                 cap = PendingStack.MINIMUM_RESIZE_HEIGHT
             }
             rule.waitForIdle()
             assertPermissionCardGeometry(
-                contextLabel = "en alwaysPerm $currentStyle cap=240dp",
+                contextLabel = "en alwaysPerm $currentStyle cap=280dp",
                 cardId = alwaysPerm.id,
                 headlineText = "Wants to use device_relay_run_task",
                 denyLabel = "Deny",
@@ -608,6 +620,68 @@ class InteractionCardLayoutGeometryTest {
                 expectPinned = true,
             )
             store.toggle()
+        }
+    }
+
+    @Config(sdk = [35], qualifiers = "en-w360dp-h800dp-xhdpi", application = QuestionTestApplication::class)
+    @Test fun shrinkingCardNeverRemountsActionFooterSoFocusedSecretFieldSurvives() {
+        val secretRun = Interaction(
+            id = "ix_secret_geometry",
+            machineId = "hub",
+            sessionId = "chat",
+            kind = "permission",
+            toolName = "secret_run",
+            summary = "Mac mini\nRun privileged helper\n$ sudo -S -k -p '' echo ok",
+            toolInput = buildJsonObject {
+                put("machine", "macmini")
+                put("machine_name", "Mac mini")
+                put("purpose", "Run privileged helper")
+                put("commands", JsonArray(listOf(JsonPrimitive("sudo -S -k -p '' echo ok"))))
+                put("delivery", "stdin")
+            },
+            fields = listOf(InteractionField(key = "password", label = "Password", secret = true)),
+        )
+        val plain = permissionCard()
+        var active by mutableStateOf(plain)
+        var cap by mutableStateOf(380.dp)
+        var keyboard by mutableStateOf(false)
+        rule.setContent {
+            PersonaTheme(darkTheme = true, reduceMotion = true, style = AppStyle.Brief) {
+                Box(Modifier.width(360.dp).fillMaxHeight(), contentAlignment = Alignment.BottomCenter) {
+                    InteractionPanel(
+                        requests = listOf(active), machine = null, maxHeight = cap, busyId = null,
+                        uncertainIds = emptySet(), onResolve = { _, _ -> }, onTerminal = null, onOverlay = {},
+                        keyboard = keyboard,
+                    )
+                }
+            }
+        }
+        fun footerId() = rule.onNodeWithTag("interaction-card-actions").fetchSemanticsNode().id
+
+        // A plain permission card: the footer node is the same one at every cap (no branch swap, no reparenting).
+        rule.waitForIdle()
+        val plainFooter = footerId()
+        for (next in listOf(260.dp, 200.dp, Tokens.Size.box150, 120.dp, 380.dp)) {
+            rule.runOnIdle { cap = next; keyboard = next < 380.dp }
+            rule.waitForIdle()
+            assertEquals("permission footer remounted at cap=$next", plainFooter, footerId())
+        }
+
+        // A secret_run card: the focused password keeps focus, its text and its footer node while the IME shrinks the card.
+        rule.runOnIdle { active = secretRun; cap = 380.dp; keyboard = false }
+        rule.waitForIdle()
+        val field = rule.onNode(hasSetTextAction())
+        field.requestFocus()
+        field.performTextInput("hunter2")
+        rule.waitForIdle()
+        val secretFooter = footerId()
+        for (next in listOf(260.dp, 200.dp, Tokens.Size.box150, 120.dp, 380.dp)) {
+            rule.runOnIdle { cap = next; keyboard = next < 380.dp }
+            rule.waitForIdle()
+            field.assertIsFocused()
+            assertEquals("secret_run footer remounted at cap=$next", secretFooter, footerId())
+            assertEquals(7, field.fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.EditableText].text.length)
+            assertTrue("password field hidden at cap=$next", field.fetchSemanticsNode().boundsInRoot.height > 0f)
         }
     }
 }

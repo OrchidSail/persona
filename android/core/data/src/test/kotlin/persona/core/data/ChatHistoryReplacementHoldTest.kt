@@ -345,6 +345,51 @@ class ChatHistoryReplacementHoldTest {
         authoritativeEmptyReplacementCommitsWhenConfirmed(Adapter.Rust)
     }
 
+    /**
+     * #23181 alignment: a settled streamed reply keeps its stable display ID with a display -> canonical alias. While a
+     * history rewrite is held, the snapshot on screen keeps that alias (so persona-view cards stay unlocked and
+     * server lookups resolve to the transcript ID); the alias resets only once the replacement history commits.
+     */
+    @Test fun heldSnapshotKeepsCanonicalItemIdsUntilReplacementCommits() = runBlocking {
+        val h1Items = listOf(user(1, "Question one"))
+        val reply = assistant(2, "Settled streamed reply")
+        withFixture(Adapter.Kotlin, h1Items, initialHistory = "h1", initialHasMore = true) {
+            connection.events.emit(DeltaEvent(key.machineId, key.sessionId, "Settled streamed"))
+            pump { snapshot.get().items.size == 2 }
+            val draftId = snapshot.get().items.last().id
+            connection.events.emit(DeltaEvent(key.machineId, key.sessionId))
+            connection.events.emit(ItemsEvent(key.machineId, key.sessionId, listOf(reply), "h1", fromSeq = 1, toSeq = 2))
+            pump { snapshot.get().canonicalItemIds[draftId] == reply.id }
+            val settled = snapshot.get()
+            assertEquals(listOf(h1Items[0].id, draftId), settled.items.map { it.id })
+            emissions.clear()
+
+            val reloadRequested = CompletableDeferred<Unit>()
+            val reloadResponse = CompletableDeferred<ItemsResponse>()
+            transport.fetch = {
+                reloadRequested.complete(Unit)
+                reloadResponse.await()
+            }
+            connection.events.emit(ItemsEvent(key.machineId, key.sessionId, listOf(assistant(4, "Late")), "h2", fromSeq = 3, toSeq = 4))
+            pump { reloadRequested.isCompleted }
+            delay(10)
+
+            assertEquals("held rows keep their stable display IDs", settled.items.map { it.id }, snapshot.get().items.map { it.id })
+            assertEquals("held snapshot keeps the display -> canonical alias", mapOf(draftId to reply.id), snapshot.get().canonicalItemIds)
+            assertTrue("no emission during the hold drops the alias of a shown row", emissions.filter { emitted ->
+                emitted.items.any { it.id == draftId }
+            }.all { it.canonicalItemIds[draftId] == reply.id })
+            repository.fullText(key, draftId)
+            assertEquals("server lookups on a held row resolve to its canonical ID", reply.id, transport.fullItemId)
+
+            val h2Items = listOf(user(1, "Question one"), assistant(2, "Settled streamed reply", id = "native-2#0"))
+            reloadResponse.complete(ItemsResponse(h2Items, hasMore = true, history = "h2", toSeq = 2))
+            pump { snapshot.get().verified && snapshot.get().history == "h2" }
+            assertEquals(h2Items.map { it.id }, snapshot.get().items.map { it.id })
+            assertEquals("replacement history starts with a fresh alias map", emptyMap<String, String>(), snapshot.get().canonicalItemIds)
+        }
+    }
+
     @Test fun streamingDeltaDuringHistoryRewriteIsBufferedAndReplayedOnCommit() = runBlocking {
         val h1Items = listOf(user(1, "Question one"), assistant(2, "Assistant reply one"))
         val h2Items = listOf(user(1, "Question one"), assistant(2, "Assistant reply one"), user(3, "Question two"))

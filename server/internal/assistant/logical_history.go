@@ -158,12 +158,11 @@ func (s *Service) logicalFullItem(ctx context.Context, c *db.LogicalConversation
 	}
 	seg, source := segs[0], p.ItemID
 	if id, item, ok := proto.ParseSegmentItemID(p.ItemID); ok {
-		for _, candidate := range segs {
-			if candidate.Ordinal > 1 && candidate.ID == id {
-				seg, source = candidate, item
-				break
-			}
+		i := slices.IndexFunc(segs, func(candidate conversationlog.Segment) bool { return candidate.Ordinal > 1 && candidate.ID == id })
+		if i < 0 {
+			return nil, logicalRefusal(ctx, "private_segment")
 		}
+		seg, source = segs[i], item
 	}
 	st, ok := s.store().(logicalConversationStore)
 	if !ok {
@@ -197,11 +196,10 @@ func (s *Service) logicalFullItem(ctx context.Context, c *db.LogicalConversation
 	if !ok || projected.ID != p.ItemID {
 		return nil, logicalRefusal(ctx, "private_segment")
 	}
-	if seg.State == "retired" {
-		projected.RetiredSegment = true
-	}
+	projected.RetiredSegment = projected.RetiredSegment || seg.State == "retired"
 	if method == "session.image" {
 		var image proto.Image
+		params["preview"] = p.Preview
 		if err := s.physicalHistoryCall(segCtx, seg.MachineID, method, params, &image); err != nil {
 			return nil, err
 		}

@@ -62,7 +62,7 @@ func modelProfileChanges(p ModelProfile, records map[string]modelRecord, stored 
 			l = &stored[i].ManagedLauncher
 		}
 		m := p.Launchers[name]
-		for _, f := range m.fields(l) {
+		for _, f := range launcherModelFields(&m, l) {
 			if *f.set != nil && (l == nil || *f.launcher != **f.set) { // a launcher no longer there: all of it
 				changes = append(changes, name+"."+f.name)
 			}
@@ -113,7 +113,7 @@ func rollbackUndoPreview(stack []modelProfileImage, targetIdx int) ModelProfileU
 	changes = append(changes, slices.Sorted(maps.Keys(prev.Purposes))...)
 	for _, name := range slices.Sorted(maps.Keys(prev.Launchers)) {
 		m := prev.Launchers[name]
-		for _, f := range m.fields(nil) {
+		for _, f := range launcherModelFields(&m, nil) {
 			if *f.set != nil {
 				changes = append(changes, name+"."+f.name)
 			}
@@ -301,9 +301,9 @@ func mergeTierInput(was, in map[string]ModelTier, candidatePolicySent map[string
 			old, ok = was[f], true
 		}
 		if ok && t.Candidates == nil {
-			first := t.first()
+			first := t.First()
 			t.Candidates = slices.Clone(old.Candidates)
-			t.setFirst(first)
+			t.SetFirst(first)
 		}
 		if ok && t.Host == nil {
 			t.Host = old.Host
@@ -321,7 +321,7 @@ func mergeTierInput(was, in map[string]ModelTier, candidatePolicySent map[string
 				taken[strings.TrimSpace(a)] = true
 			}
 		}
-		t.normalize()
+		t.Normalize()
 		out[name] = t
 	}
 	slices.Sort(kept)
@@ -364,7 +364,7 @@ func renamedTiers(was, in map[string]ModelTier) map[string]string {
 	for _, a := range added {
 		var match []string
 		for _, g := range gone {
-			if !used[g] && was[g].first() == in[a].first() && about(was[g]) == about(in[a]) {
+			if !used[g] && was[g].First() == in[a].First() && about(was[g]) == about(in[a]) {
 				match = append(match, g)
 			}
 		}

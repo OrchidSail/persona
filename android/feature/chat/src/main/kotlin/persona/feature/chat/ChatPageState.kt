@@ -352,8 +352,10 @@ internal fun rememberChatPageLines(key: SessionKey, renderStyle: ChatRenderStyle
     var jumpItem by jumpItemState
     // Every style draws the hub's task records among the lines (#4339 C13) and folds supervision rounds inline.
     val inlineRecords = true
-    val backgroundFolding = if (foldsBackground || ((inlineRecords || !supervisingConversation) && renderStyle.compactToolSummary))
-        persona.core.domain.tasks.BackgroundFolding(openWork, search.selected?.itemId ?: jumpItem, rounds = foldsBackground) else null
+    val resolvedJumpItem = jumpItem?.let(snapshot.canonicalItemIds::displayItemId)
+    // Every Persona conversation folds a routed internal card review (web #22683), whatever the background rounds switch says.
+    val backgroundFolding = if (foldsBackground || renderStyle.compactToolSummary)
+        persona.core.domain.tasks.BackgroundFolding(openWork, search.selected?.itemId ?: resolvedJumpItem, rounds = foldsBackground) else null
     val assistantPresentation = remember(projection, snapshot.items, feed, renderStyle, backgroundFolding, inlineRecords, supervisingConversation) {
         if (renderStyle.compactToolSummary) {
             val presentation = persona.core.domain.tasks.AssistantConversation.project(projection.lines, snapshot.items, backgroundFolding,
@@ -374,9 +376,9 @@ internal fun rememberChatPageLines(key: SessionKey, renderStyle: ChatRenderStyle
     val earliest = remember(snapshot.hasOlder, snapshot.olderBoundaryKnown, snapshot.loading, snapshot.items) {
         loadedEarliest(snapshot.items, snapshot.hasOlder, snapshot.olderBoundaryKnown, snapshot.loading)
     }
-    val baseLines = remember(assistantPresentation, search.selected, jumpItem, feed, tasks, taskPlans, taskTodos,
+    val baseLines = remember(assistantPresentation, search.selected, resolvedJumpItem, feed, tasks, taskPlans, taskTodos,
         taskCardProjection, renderStyle, inlineRecords, nestedSubagents, viewedStrips, modelChanges, places, snapshot.hasOlder, earliest, openWork) {
-        searchVisibleLines(assistantPresentation.foreground, search.selected?.itemId ?: jumpItem)
+        searchVisibleLines(assistantPresentation.foreground, search.selected?.itemId ?: resolvedJumpItem)
             .let {
                 when {
                     tasks == null -> it
@@ -1011,7 +1013,8 @@ internal fun rememberChatPageForkRewind(key: SessionKey, chrome: ChatChromeBindi
     canSend: Boolean, localSending: Boolean, localQueued: Boolean, items: List<Item>, composer: ChatComposerState,
     flags: ChatPageFlags, notice: MutableState<String?>, res: android.content.res.Resources,
     scope: kotlinx.coroutines.CoroutineScope, sessions: SessionsRepository,
-    history: String? = null, viewingHistory: Boolean = false): ChatPageForkRewind {
+    history: String? = null, viewingHistory: Boolean = false,
+    canonicalItemIds: Map<String, String> = emptyMap()): ChatPageForkRewind {
     var forking by flags.forking
     var rewindBusy by flags.rewindBusy
     var shownNotice by notice
@@ -1025,7 +1028,7 @@ internal fun rememberChatPageForkRewind(key: SessionKey, chrome: ChatChromeBindi
             forking = true
             scope.launch {
                 try {
-                    val id = forkService.fork(from, itemId)
+                    val id = forkService.fork(from, canonicalItemIds.canonicalItemId(itemId))
                     shownNotice = res.getString(R.string.chat_menu_forked)
                     try { sessions.refresh() } catch (e: CancellationException) { throw e } catch (_: Exception) { }
                     openFork(SessionKey(from.machineId, id))
@@ -1166,22 +1169,38 @@ internal fun rememberChatPageProjection(
         streaming = snapshot.streamingItemIds.isNotEmpty(),
     )
     val currentEmptyGuards = rememberUpdatedState(emptyGuards)
-    val projection by produceState(persona.core.domain.lines.ChatSnapshot(emptyList(), emptyList(), persona.core.domain.lines.TaskIndex()),
-        items, live, openWork, emptyGuards, projectionVersion) {
-        value = withContext(Dispatchers.Default) {
+    // Pair the async projection atomically with the snapshot window it was built from, so folding and feed clipping
+    // never mix an older projection's line IDs with a newer snapshot's items or pagination boundary (#23181 keeps
+    // display IDs stable; canonicalItemIds stays the newest map, a superset for the paired items).
+    val hasOlder = snapshot.hasOlder
+    val olderBoundaryKnown = snapshot.olderBoundaryKnown
+    val loading = snapshot.loading
+    val projected by produceState(ProjectedTimeline(),
+        items, hasOlder, olderBoundaryKnown, loading, live, openWork, emptyGuards, projectionVersion) {
+        val lines = withContext(Dispatchers.Default) {
             timeline.lines(items, live, openWork.toSet(), emptyGuards)
         }
+        value = ProjectedTimeline(lines, items, hasOlder, olderBoundaryKnown, loading)
         projectedFrom.value = items
+    }
+    val projection = projected.snapshot
+    val projectedSnapshot = remember(snapshot, projected) {
+        projected.items?.let { built ->
+            snapshot.copy(items = built, hasOlder = projected.hasOlder,
+                olderBoundaryKnown = projected.olderBoundaryKnown, loading = projected.loading)
+        } ?: snapshot.copy(items = emptyList(), hasOlder = false, olderBoundaryKnown = false, loading = true)
     }
     // Where the header counts "Working 22 min" from: the start of the turn that runs now (iOS `Turn.startedAt`).
     val runningSince = remember(projection) { projection.liveTurnId?.let { id -> projection.turns.firstOrNull { it.id == id }?.start } }
     val liveWorkLines = remember(projection) { liveWorkIds(projection.lines) }
-    return ChatPageProjection(projection, runningSince, liveWorkLines, emptyGuards, currentEmptyGuards)
+    return ChatPageProjection(projection, projectedSnapshot, runningSince, liveWorkLines, emptyGuards, currentEmptyGuards)
 }
 
 /** What [rememberChatPageProjection] hands back to ChatPage. */
 internal class ChatPageProjection(
     val projection: persona.core.domain.lines.ChatSnapshot,
+    /** The snapshot window [projection] was built from: what [rememberChatPageLines] presents alongside it. */
+    val projectedSnapshot: persona.core.contracts.api.ChatSnapshot,
     val runningSince: java.time.Instant?,
     val liveWorkLines: Set<String>,
     val emptyGuards: EmptyResponseGuards,

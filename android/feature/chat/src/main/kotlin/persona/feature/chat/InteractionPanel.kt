@@ -11,6 +11,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
@@ -132,15 +133,7 @@ internal fun InteractionPanel(
             Column(Modifier.heightIn(max = cardMaxHeight).testTag("pending-card-${request.id}"), verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
                 labels[request.id]?.let { StackLabelLine(it) }
                 DecisionDock(
-                    kind = when (request.kind) {
-                        "permission" -> if (request.toolName == "Bash" || request.isSecretRun || request.isCommandInputPermission)
-                            DecisionKind.Command else DecisionKind.Tool
-                        "plan" -> DecisionKind.Plan
-                        "question" -> DecisionKind.Question
-                        "elicitation" -> DecisionKind.Form
-                        "screen" -> DecisionKind.Screen
-                        else -> DecisionKind.Other
-                    },
+                    kind = request.toDecisionKind(),
                     headline = headline, expires = RequestExpiry.label(request.expiresAt, now)?.text(),
                     modifier = Modifier.weight(1f, fill = false),
                     collapsed = folded, onCollapsedChange = { fold -> folds.set(request.id, fold); onFold(request, fold) },
@@ -171,6 +164,19 @@ internal fun InteractionPanel(
             }
         }
     }
+}
+
+internal fun Interaction.toDecisionKind(): DecisionKind = when (kind) {
+    "permission" -> if (toolName == "Bash" || isSecretRun || isCommandInputPermission) {
+        DecisionKind.Command
+    } else {
+        DecisionKind.Tool
+    }
+    "plan" -> DecisionKind.Plan
+    "question" -> DecisionKind.Question
+    "elicitation" -> DecisionKind.Form
+    "screen" -> DecisionKind.Screen
+    else -> DecisionKind.Other
 }
 
 internal fun Interaction.isLocalDiscard(blocked: String?): Boolean =
@@ -419,7 +425,7 @@ internal fun InteractionForm(
     }
     val content: @Composable () -> Unit = {
         val sourceLabel = interaction.requestSourceLabel()
-        val hasStatus = uncertain || (!readOnly && busy) || refusal != null
+        val hasStatus = deliveryUncertain || (!readOnly && !interaction.answerLocked && busy) || (delivery == null && refusal != null)
         val hasExpiryLine = readOnly || (full && delivery == null && !uncertain && !busy)
         if (interaction.kind == "question") DelegateNotes(interaction, recommendationOnOptions)
         // In the conversation's dock the session is the page itself and the countdown is in the dock's header.
@@ -547,64 +553,53 @@ internal fun InteractionForm(
             }
         }
     }
-    // Large accessibility text — and very short viewports where body + full action buttons cannot both stay unclipped —
-    // scroll body and actions together in one viewport instead of slicing buttons below their touch height.
+    // Large accessibility text scrolls together with vertically arranged actions. The choice depends on the font scale
+    // alone, never on the height left over: a keyboard opening or closing must not move the actions (and a focused
+    // password or field inside them) to another parent, or its focus target detaches and the IME collapses (#23178).
     val largeText = LocalDensity.current.fontScale >= 1.5f
-    val hasFooter = !readOnly && when (interaction.kind) {
-        "permission", "plan", "elicitation" -> true
-        "question" -> question != null && (questions.size > 1 || question.multiSelect || !draft.other[question.question].isNullOrBlank())
-        "screen" -> secret || commandPair != null || options.isNotEmpty() || interaction.dialog?.multi == true
-        else -> false
-    }
+    val actionsScroll = rememberScrollState()
+    // Inline input actions (secret_run, permission fields) keep at least the 150dp #23179 gives them under a raised IME.
+    val inputActions = interaction.isSecretRun || (command == null && interaction.hasFieldsForm)
+    // Screen option lists scroll inside the footer, so the request body above them keeps a little more room.
     val scrollableOptionActions = interaction.kind == "screen" && !secret && commandPair == null && options.isNotEmpty()
-    val tallFooter = when (interaction.kind) {
-        "permission" -> when {
-            interaction.isSecretRun -> true
-            interaction.isSecretHandoff -> !interaction.alwaysLabel.isNullOrBlank()
-            command != null -> false
-            interaction.hasFieldsForm -> true
-            else -> interaction.offersAlways || interaction.ownerApprovalPhrase != null
-        }
-        "plan", "elicitation" -> true
-        else -> false
-    }
-    val minBodyRoom = if (scrollableOptionActions) Tokens.Size.box80 else Tokens.MinTouch.android
-    val minPinnedHeight = when {
-        scrollableOptionActions -> Tokens.Size.box80 + Tokens.Size.box64
-        tallFooter -> Tokens.Size.box150 + Tokens.MinTouch.android
-        else -> Tokens.MinTouch.android * 2 + Tokens.Space.l
-    }
-    val latestActions by rememberUpdatedState(actions)
-    val movableActions = remember(interaction.id) { movableContentOf { latestActions() } }
-    BoxWithConstraints(if (full) Modifier.fillMaxHeight() else Modifier) {
-        val unifiedScroll = largeText || (hasFooter && constraints.hasBoundedHeight && maxHeight < minPinnedHeight)
-        if (!hasFooter || unifiedScroll) {
-            Column(Modifier.fillMaxWidth().then(if (full) Modifier.fillMaxHeight() else Modifier).verticalScroll(scroll)) {
-                Column(Modifier.fillMaxWidth().testTag("interaction-card-body")) { content() }
-                if (hasFooter) {
+    Column(if (full) Modifier.fillMaxHeight() else Modifier) {
+        if (largeText || readOnly) {
+            Column(Modifier.weight(1f, fill = full).verticalScroll(scroll).testTag("interaction-card-body")) {
+                content()
+                if (largeText && !readOnly) {
                     Spacer(Modifier.height(Tokens.Space.s))
                     JDivider()
                     Spacer(Modifier.height(Tokens.Space.s))
-                    Column(Modifier.fillMaxWidth().testTag("interaction-card-actions")) { movableActions() }
+                    Column(Modifier.fillMaxWidth().testTag("interaction-card-actions")) { actions() }
                 }
             }
         } else {
-            val footerScroll = rememberScrollState()
+            // Footer first: the action buttons are measured at their full height before the body takes what is left, so
+            // they are never sliced below their touch height on a narrow or short card; past that the footer scrolls.
+            // A focused field in the body (a question's other answer) keeps its room instead: only the constraints change,
+            // never the slots, so the field stays attached and focused while the keyboard resizes the card.
+            var bodyFocused by remember { mutableStateOf(false) }
             InteractionSplitLayout(
                 full = full,
-                minBodyHeight = minBodyRoom,
+                minBodyHeight = if (scrollableOptionActions) Tokens.Size.box80 else Tokens.Space.xl,
+                // One full 48dp button row under the pinned divider (its gap scrolls with the actions), or #23179's
+                // 150dp for inline input, whenever the card has that much room at all.
+                footerFloor = if (inputActions) Tokens.Size.box150 else Tokens.MinTouch.android + Tokens.Space.xs,
+                // Squeezed past that (a raised keyboard over a short card), the request still shows a line of its body
+                // while the buttons scroll in place; inline input keeps #23179's footer-first floor untouched.
+                minVisibleBody = if (inputActions) Tokens.Space.flush else Tokens.Space.l,
+                bodyFirst = bodyFocused,
+                modifier = Modifier.weight(1f, fill = full),
                 body = {
-                    Column(Modifier.fillMaxWidth().verticalScroll(scroll).testTag("interaction-card-body")) {
-                        content()
-                    }
+                    Column(Modifier.fillMaxWidth().onFocusChanged { bodyFocused = it.hasFocus }.verticalScroll(scroll)
+                        .testTag("interaction-card-body")) { content() }
                 },
                 footer = {
                     Column(Modifier.fillMaxWidth().testTag("interaction-card-actions")) {
-                        Spacer(Modifier.height(Tokens.Space.xs))
                         JDivider()
-                        Spacer(Modifier.height(Tokens.Space.s))
-                        Column(Modifier.fillMaxWidth().verticalScroll(footerScroll)) {
-                            movableActions()
+                        Column(Modifier.fillMaxWidth().verticalScroll(actionsScroll)) {
+                            Spacer(Modifier.height(Tokens.Space.xs))
+                            actions()
                         }
                     }
                 },
@@ -617,47 +612,69 @@ internal fun InteractionForm(
 
 /**
  * Splits a pending card's form into a scrollable [body] above a pinned [footer] within its bounded height: measures
- * [footer] first within at most `maxHeight - minBodyHeight` so primary action buttons stay full-height and unclipped,
- * then gives [body] all remaining height so body text never overlaps or collides with the action bar.
+ * [footer] first within at most `maxHeight - minBodyHeight` (but never less than `min(maxHeight, footerFloor)`) so
+ * primary action buttons stay full-height and unclipped, then gives [body] all remaining height so body text never
+ * overlaps the action bar. Both children keep the same slots whatever the height, so nothing is remounted or reparented
+ * when the keyboard resizes the card. With [bodyFirst] (a focused field in the body) the body keeps most of the height.
  */
 @Composable
 private fun InteractionSplitLayout(
     full: Boolean,
     minBodyHeight: Dp,
+    footerFloor: Dp,
+    minVisibleBody: Dp,
+    bodyFirst: Boolean,
+    modifier: Modifier = Modifier,
     body: @Composable () -> Unit,
     footer: @Composable () -> Unit,
 ) {
     Layout(content = {
         Box { body() }
         Box { footer() }
-    }) { measurables, constraints ->
+    }, modifier = modifier) { measurables, constraints ->
         val loose = constraints.copy(minWidth = 0, minHeight = 0)
-        val bodyMeasurable = measurables[0]
-        val footerMeasurable = measurables[1]
-        val minBodyPx = minBodyHeight.roundToPx()
-        val footerMaxPx = if (constraints.hasBoundedHeight) {
-            (constraints.maxHeight - minBodyPx).coerceAtLeast(0)
+        val bounded = constraints.hasBoundedHeight
+        val footerMaxPx = if (bounded) {
+            InteractionCardSplit.footerMax(constraints.maxHeight, minBodyHeight.roundToPx(), footerFloor.roundToPx(), bodyFirst,
+                minVisibleBody.roundToPx())
         } else {
             constraints.maxHeight
         }
-        val footerPlaceable = footerMeasurable.measure(loose.copy(maxHeight = footerMaxPx))
-        val bodyMaxPx = if (constraints.hasBoundedHeight) {
-            (constraints.maxHeight - footerPlaceable.height).coerceAtLeast(0)
-        } else {
-            constraints.maxHeight
-        }
-        val bodyConstraints = if (full && constraints.hasBoundedHeight) {
+        val footerPlaceable = measurables[1].measure(loose.copy(maxHeight = footerMaxPx))
+        val bodyMaxPx = if (bounded) (constraints.maxHeight - footerPlaceable.height).coerceAtLeast(0) else constraints.maxHeight
+        val bodyConstraints = if (full && bounded) {
             loose.copy(minHeight = bodyMaxPx, maxHeight = bodyMaxPx)
         } else {
             loose.copy(maxHeight = bodyMaxPx)
         }
-        val bodyPlaceable = bodyMeasurable.measure(bodyConstraints)
+        val bodyPlaceable = measurables[0].measure(bodyConstraints)
         val width = constraints.constrainWidth(maxOf(bodyPlaceable.width, footerPlaceable.width))
         val height = constraints.constrainHeight(bodyPlaceable.height + footerPlaceable.height)
         layout(width, height) {
             bodyPlaceable.placeRelative(0, 0)
             footerPlaceable.placeRelative(0, bodyPlaceable.height)
         }
+    }
+}
+
+/** The pure height split [InteractionSplitLayout] uses, kept apart so it is unit-tested without a composition. */
+internal object InteractionCardSplit {
+    /** The share of the height a focused body field keeps; the footer scrolls in what is left. */
+    const val FOCUSED_BODY_SHARE = 0.6f
+
+    /**
+     * The most the footer may take of [maxHeight]: all but [minBody], yet at least `min(maxHeight, floor)`. With
+     * [bodyFirst] the body keeps at least [FOCUSED_BODY_SHARE] of the height (and [minBody]) and the floor yields.
+     * Whatever the floor, the body always keeps `min(maxHeight, minVisibleBody)`.
+     */
+    fun footerMax(maxHeight: Int, minBody: Int, floor: Int, bodyFirst: Boolean = false, minVisibleBody: Int = 0): Int {
+        if (maxHeight <= 0) return 0
+        val footer = if (bodyFirst) {
+            maxHeight - maxOf(minBody, (maxHeight * FOCUSED_BODY_SHARE).toInt())
+        } else {
+            maxOf(maxHeight - minBody, minOf(maxHeight, floor))
+        }
+        return minOf(footer, maxHeight - minOf(maxHeight, minVisibleBody)).coerceIn(0, maxHeight)
     }
 }
 

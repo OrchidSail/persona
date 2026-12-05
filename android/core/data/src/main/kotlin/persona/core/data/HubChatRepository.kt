@@ -222,6 +222,7 @@ class HubChatRepository(
                                     entry.lock.withLock {
                                         entry.continuity.accept(pushPlan.input)
                                         entry.partial = true
+                                        if (pushPlan.input.items.isNotEmpty()) entry.replacing = null
                                         firstPageIn(entry)
                                         if (entry.pageErrorKind != ItemsErrorKind.Unavailable) scheduleAutoRetryLocked(entry)
                                         publish(entry, verified = false)
@@ -300,11 +301,23 @@ class HubChatRepository(
                         requestSync(entry.key)
                     }
                     // The hub's own failure for the chat (a backlog it could not read): said, and a first page no longer awaited.
-                    is ErrorEvent -> event.sessionKey?.let { key -> update(key) {
-                        if (it.continuity.asynchronous) recordAsyncError(it, event.error.ifBlank { DataText.of(Key.UnknownError) })
-                        else it.eventError = event.error.ifBlank { DataText.of(Key.UnknownError) }
-                        firstPageIn(it)
-                    } }
+                    is ErrorEvent -> when (event.code) {
+                        SocketSnapshot.ItemsPageRequired, SocketSnapshot.RefreshVisible -> {
+                            val keys = synchronized(entries) {
+                                entries.values.filter {
+                                    (it.references > 0 || it.lingering || it.awaited) &&
+                                        (event.machineId == null || event.machineId == it.key.machineId) &&
+                                        (event.sessionKey == null || event.sessionKey == it.key)
+                                }.map { it.key }
+                            }
+                            keys.forEach(::requestSync)
+                        }
+                        else -> event.sessionKey?.let { key -> update(key) {
+                            if (it.continuity.asynchronous) recordAsyncError(it, event.error.ifBlank { DataText.of(Key.UnknownError) })
+                            else it.eventError = event.error.ifBlank { DataText.of(Key.UnknownError) }
+                            firstPageIn(it)
+                        } }
+                    }
                     is SessionsEvent -> retainedEntries().filter { it.key.machineId == event.machineId }.forEach { entry ->
                         entry.lock.withLock {
                             if (sessions !is HubSessionsRepository && connection.state.value == ConnectionState.Online)
@@ -813,8 +826,11 @@ class HubChatRepository(
         } }
     }
 
-    override suspend fun loadImage(session: SessionKey, itemId: String) =
-        images.get("${session.path}:$itemId") { transport.image(session, itemId) }
+    override suspend fun loadImage(session: SessionKey, itemId: String): ByteArray {
+        val entry = existing(session)
+        val canonical = entry?.lock?.withLock { entry.realtime.canonicalId(itemId) } ?: itemId
+        return images.get("${session.path}:$canonical") { transport.image(session, canonical) }
+    }
     override suspend fun fullText(session: SessionKey, itemId: String): String {
         val entry = existing(session)
         val canonical = entry?.lock?.withLock { entry.realtime.canonicalId(itemId) } ?: itemId
@@ -1009,20 +1025,25 @@ class HubChatRepository(
      *
      * When a history change resets or truncates an already populated transcript while a replacement
      * fetch (`FetchLatest` or `FetchAfter`) is still pending, keep the last committed snapshot on
-     * screen until the replacement completes (matching web `useTranscript.ts` `replacing`).
+     * screen until the replacement completes (matching web `useTranscript.ts` `replacing`). The held
+     * snapshot keeps its own `canonicalItemIds` (#23181), so display IDs and canonical lookups stay
+     * paired with the rows actually on screen.
+     *
+     * [released] ends the hold outright: an authoritative reload, or a degraded fallback page that
+     * carries the new history's rows, replaces what is shown.
      */
     private fun updateReplacing(
         entry: Entry,
         previousHistory: String?,
         state: ContinuityAdapter.State,
         requests: List<Action>,
-        reloadApplied: Boolean,
+        released: Boolean,
         contentApplied: Boolean,
-        gap: persona.core.domain.ContinuityReducer.Gap,
+        gap: Gap,
         follow: Boolean = false,
         zeroOriginComplete: Boolean = false,
     ) {
-        if (reloadApplied) {
+        if (released) {
             entry.replacing = null
             return
         }
@@ -1039,8 +1060,7 @@ class HubChatRepository(
         }
         if (entry.replacing != null) {
             val overtaken = state.items.any { it.seq > state.covered }
-            val complete = contentApplied && !pending && !follow && !overtaken &&
-                gap == persona.core.domain.ContinuityReducer.Gap.None &&
+            val complete = contentApplied && !pending && !follow && !overtaken && gap == Gap.None &&
                 (state.covered > 0 || zeroOriginComplete)
             if (complete) entry.replacing = null
         }
@@ -1060,8 +1080,8 @@ class HubChatRepository(
             entry.eventError = null
         }
         firstPageIn(entry)
-        updateReplacing(entry, previousHistory, result.state, result.requests, reloadApplied = false,
-            contentApplied = true, gap = result.gap,
+        updateReplacing(entry, previousHistory, result.state, result.requests, released = fallback && input.batch.items.isNotEmpty(),
+            contentApplied = !fallback, gap = result.gap,
             zeroOriginComplete = input.batch.fromSeq == 0 && !input.batch.moreAfter)
         publish(entry, verified = !fallback && result.verified && (isAuthoritativeBacklog || entry.state.value.verified))
         result.requests
@@ -1123,7 +1143,8 @@ class HubChatRepository(
                 val follow = settled && !hasFill && (overtaken || entry.continuity.behind) &&
                     entry.followupPages < 8 && (entry.followupCoverage == null || result.state.covered > entry.followupCoverage!!)
                 updateReplacing(entry, previousHistory, result.state, result.requests,
-                    reloadApplied = result.reloadApplied, contentApplied = result.contentApplied,
+                    released = result.reloadApplied || (hasFallbackPage && result.contentApplied && result.state.items.isNotEmpty()),
+                    contentApplied = result.contentApplied && !hasFallbackPage,
                     gap = result.gap, follow = follow,
                     zeroOriginComplete = result.afterApplied && result.verified)
                 if (result.stateChanged || result.contentApplied || hasAuthoritativePage || hasFallbackPage)
@@ -1303,6 +1324,7 @@ class HubChatRepository(
                         val effectiveHasMore = entry.reducer.hasMore != false || page.hasMore
                         entry.continuity.accept(Input.Older(page.items, hasMore = effectiveHasMore))
                         entry.partial = true
+                        if (page.items.isNotEmpty()) entry.replacing = null
                         if (entry.pageErrorKind != ItemsErrorKind.Unavailable) {
                             scheduleAutoRetryLocked(entry)
                         }
@@ -1320,7 +1342,7 @@ class HubChatRepository(
                         }
                         entry.eventError = null
                         shouldPersist = true
-                        updateReplacing(entry, previousHistory, result.state, emptyList(), reloadApplied = true,
+                        updateReplacing(entry, previousHistory, result.state, emptyList(), released = true,
                             contentApplied = true, gap = result.gap)
                         publish(entry, verified = !overtaken)
                         if (overtaken || entry.continuity.behind) dispatch(entry, entry.continuity.accept(Input.HubChanged)!!.requests)
@@ -1593,6 +1615,7 @@ class HubChatRepository(
                                     val effectiveHasMore = entry.reducer.hasMore != false || page.hasMore
                                     entry.continuity.accept(Input.Older(page.items, hasMore = effectiveHasMore))
                                     entry.partial = true
+                                    if (page.items.isNotEmpty()) entry.replacing = null
                                     if (entry.pageErrorKind != ItemsErrorKind.Unavailable) scheduleAutoRetryLocked(entry)
                                     publish(entry, verified = false)
                                     emptyList()
@@ -1610,7 +1633,7 @@ class HubChatRepository(
                                     }
                                     val nextRequests = if (result.requests.isEmpty() && overtaken)
                                         entry.continuity.accept(Input.ContinueFill)!!.requests else result.requests
-                                    updateReplacing(entry, previousHistory, result.state, nextRequests, reloadApplied = false,
+                                    updateReplacing(entry, previousHistory, result.state, nextRequests, released = false,
                                         contentApplied = true, gap = result.gap,
                                         zeroOriginComplete = page.fromSeq == 0 && !page.moreAfter)
                                     publish(entry, verified = caughtUp && result.verified)
@@ -1632,6 +1655,7 @@ class HubChatRepository(
                                     val effectiveHasMore = entry.reducer.hasMore != false || page.hasMore
                                     entry.continuity.accept(Input.Older(page.items, hasMore = effectiveHasMore))
                                     entry.partial = true
+                                    if (page.items.isNotEmpty()) entry.replacing = null
                                     if (entry.pageErrorKind != ItemsErrorKind.Unavailable) scheduleAutoRetryLocked(entry)
                                     publish(entry, verified = false)
                                     emptyList()
@@ -1646,7 +1670,7 @@ class HubChatRepository(
                                     } else {
                                         clearSyncBackoffLocked(entry)
                                     }
-                                    updateReplacing(entry, previousHistory, result.state, emptyList(), reloadApplied = true,
+                                    updateReplacing(entry, previousHistory, result.state, emptyList(), released = true,
                                         contentApplied = true, gap = result.gap)
                                     publish(entry, verified = settledTail)
                                     if (overtaken || entry.continuity.behind) entry.continuity.accept(Input.ContinueFill)!!.requests else emptyList()
@@ -1729,12 +1753,13 @@ class HubChatRepository(
         // From here an event's change may be missing from the snapshot below, so the next event starts another save.
         entry.persistPending.set(false)
         val snapshot = entry.lock.withLock {
+            // A held replacement keeps the previous history on screen; its intermediate empty state is never saved.
             if (entry.replacing != null) return@withLock null
             // Every page, catch-up and push of a chat saves through here: one nobody observes stops growing.
             if (trimUnobserved(entry)) publish(entry)
             val state = entry.reducer
             CachedChat(state.items, state.history, state.covered, state.hasMore)
-        } ?: return
+        } ?: return@withLock
         try {
             cache.save(entry.key, snapshot)
         } catch (cancelled: CancellationException) {
@@ -1793,6 +1818,10 @@ class HubChatRepository(
                     ended = runtime.ended || (it.ended && !relisted),
                     replaced = runtime.replaced || (it.replaced && !relisted),
                     stopping = runtime.stopping,
+                    pageError = entry.pageError,
+                    pageErrorKind = entry.pageErrorKind,
+                    retrying = entry.retrying,
+                    autoRetryPending = entry.autoRetryPending,
                 )
             }
             return
@@ -1855,6 +1884,7 @@ class HubChatRepository(
             history = entry.reducer.history,
             streamingItemIds = entry.realtime.streamingItemIds(),
             liveText = entry.realtime.liveText(),
+            canonicalItemIds = entry.realtime.canonicalItemIds(),
             hasOlder = entry.reducer.hasMore == true, olderBoundaryKnown = entry.reducer.hasMore != null,
             error = entry.eventError, verified = verified,
             lastSeenMessageId = lastSeen?.let(entry.realtime::displayId),

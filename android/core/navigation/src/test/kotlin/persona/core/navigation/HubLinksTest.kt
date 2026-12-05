@@ -51,6 +51,7 @@ class HubLinksTest {
         assertEquals(HubPage.Screen(TodosRoute), page("$hub/todos"))
         assertEquals(HubPage.Knowledge("docs"), page("persona://kb/docs"))
         assertEquals(HubPage.KnowledgeEntry("docs", "notes/plan.md"), page("persona://kb/docs/notes/plan.md"))
+        assertNull(page("persona://kb/unknown"))
         assertEquals(HubPage.Screen(InboxRoute), page("$hub/inbox"))
         assertEquals(HubPage.Screen(InboxItemRoute("mail:1")), page("$hub/inbox/mail:1"))
         assertEquals(HubPage.Screen(AgentsRoute), page("$hub/agents"))
