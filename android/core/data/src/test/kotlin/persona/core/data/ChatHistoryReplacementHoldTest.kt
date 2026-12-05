@@ -362,6 +362,7 @@ class ChatHistoryReplacementHoldTest {
             pump { snapshot.get().canonicalItemIds[draftId] == reply.id }
             val settled = snapshot.get()
             assertEquals(listOf(h1Items[0].id, draftId), settled.items.map { it.id })
+            emissions.clear()
 
             val reloadRequested = CompletableDeferred<Unit>()
             val reloadResponse = CompletableDeferred<ItemsResponse>()
