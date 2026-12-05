@@ -39,6 +39,6 @@ internal fun BackgroundRoundLine(round: BackgroundRound, onToggle: (String) -> U
         else -> stringResource(if (round.live) R.string.chat_background_round_live else R.string.chat_background_round,
             stringResource(R.string.chat_source_label, sourceTitle(round.source)))
     }
-    AssistantFoldLine(label, round.open, leading = PersonaIcons.view.takeIf { round.cardReview },
-        modifier = Modifier.testTag("background-round-${round.id}")) { onToggle(round.id) }
+    AssistantFoldLine(label, round.open, Modifier.testTag("background-round-${round.id}"),
+        onToggle = { onToggle(round.id) }, active = round.live, leading = PersonaIcons.view.takeIf { round.cardReview })
 }

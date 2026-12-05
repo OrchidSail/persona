@@ -248,7 +248,13 @@ func (h *Hub) auth(next http.Handler) http.Handler {
 				failures = failed.fail(authSourceKey(r), time.Now(), h.cfg.Security)
 			}
 			if ext && sure { // nobody's: a manager's relay holds its extensions' requests till its next bus connection
-				authRefused(w, r, extwire.RefusedToken)
+				if h.proofNamesAnAwayManager(r.Context(), proof) {
+					// Still enrolled but unreachable: the relay may turn the 401 into a retryable 503. Revocation
+					// removes the roster identity first, so its token refusal stays terminal.
+					authRefused(w, r, extwire.RefusedManagerOffline)
+				} else {
+					authRefused(w, r, extwire.RefusedToken)
+				}
 			}
 			h.securityError(w, r, http.StatusUnauthorized, "", failures)
 			return
@@ -558,12 +564,19 @@ func conversationWriter(w http.ResponseWriter, m *Machine, sid string) *conversa
 }
 
 func callErr(w http.ResponseWriter, r *http.Request, err error) {
-	// A 499 requires cancellation of the original request, even if a downstream operation was canceled.
-	if r != nil && errors.Is(r.Context().Err(), context.Canceled) {
-		w.WriteHeader(statusClientClosedRequest)
+	if writeClientClosedRequest(w, r) {
 		return
 	}
 	callErrNoRequest(w, err)
+}
+
+func writeClientClosedRequest(w http.ResponseWriter, r *http.Request) bool {
+	// A 499 requires cancellation of the original request, even if a downstream operation was canceled.
+	if r != nil && errors.Is(r.Context().Err(), context.Canceled) {
+		w.WriteHeader(statusClientClosedRequest)
+		return true
+	}
+	return false
 }
 
 func callErrNoRequest(w http.ResponseWriter, err error) {
