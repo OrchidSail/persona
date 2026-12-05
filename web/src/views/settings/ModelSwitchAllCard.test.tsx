@@ -165,7 +165,116 @@ describe("ModelSwitchAllCard", () => {
     expect(applyCall).toBeDefined();
     expect(applyCall?.body?.provider).toBe("launcher.codex");
     expect(applyCall?.body?.clear_conversation_picks).toBe(true);
+    // A hub whose preview did not list conversations is never sent the conversation fields.
+    expect(applyCall?.body).not.toHaveProperty("include_conversations");
+    expect(applyCall?.body).not.toHaveProperty("exclude_conversations");
+    expect(document.body.querySelector('[data-testid="switch-all-preview-conversations"]')).toBeNull();
     expect(onChanged).toHaveBeenCalledTimes(1);
+  });
+
+  it("lists the main and supervisor conversations, applies with exclusions, echoes each outcome and restores", async () => {
+    const calls: { url: string; method: string; body?: Record<string, unknown> }[] = [];
+    const before = { provider: "launcher.claude", provider_name: "Claude Code", model: "claude-sonnet-4-6" };
+    const after = { provider: "launcher.codex", provider_name: "Codex", model: "gpt-5.4" };
+    const planned = [
+      { machine_id: "m1", session_id: "main-1", role: "main", title: "Persona", before, after, launcher_change: true, level: "handoff", outcome: "ready" },
+      { machine_id: "m2", session_id: "lead-1", role: "supervisor", title: "Travel", before, after, launcher_change: true, level: "handoff", outcome: "queued" },
+      { machine_id: "m1", session_id: "lead-2", role: "supervisor", title: "Home", before: after, after, outcome: "unchanged" },
+    ];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : undefined;
+      calls.push({ url, method, body });
+      if (url.includes("/model-config/overrides")) return json({ conversation_picks: [], routine_overrides: [] });
+      if (url.includes("/switch-all/restore-conversations")) {
+        return json({
+          batch_id: "batch-2",
+          restore_of: "batch-1",
+          settled: false,
+          conversations: [{ machine_id: "m1", session_id: "main-1", role: "main", title: "Persona", before: after, after: before, outcome: "switching" }],
+        });
+      }
+      if (url.includes("/model-config/switch-all")) {
+        const dryRun = Boolean(body?.dry_run);
+        return json({
+          dry_run: dryRun,
+          applied: !dryRun,
+          target: after,
+          purposes: [],
+          tiers: [],
+          skipped: [],
+          conversation_picks: [],
+          routine_overrides: [],
+          rollback_available: false,
+          conversations_supported: true,
+          active_agents: 2,
+          conversations: dryRun
+            ? planned
+            : [
+                { ...planned[0], outcome: "refused", reason: "another logical switch is still running" },
+                { ...planned[1], outcome: "excluded" },
+                planned[2],
+              ],
+          conversation_batch_id: dryRun ? undefined : "batch-1",
+          conversations_settled: !dryRun,
+        });
+      }
+      return json({ models: [] });
+    });
+
+    await act(async () => {
+      root.render(<ModelSwitchAllCard providers={providers} onChanged={vi.fn()} />);
+    });
+    await flush();
+    await act(async () => {
+      (host.querySelector('[data-testid="switch-all-preview-btn"]') as HTMLButtonElement).click();
+    });
+    await flush();
+
+    const section = document.body.querySelector('[data-testid="switch-all-preview-conversations"]');
+    expect(section?.textContent).toContain("Main conversation and resident supervisors (3)");
+    expect(section?.textContent).toContain("Changes launcher: continues in a new segment from a handoff summary.");
+    expect(document.body.querySelector('[data-testid="switch-all-agents-untouched"]')?.textContent).toContain("Agents at work (2)");
+    expect(document.body.querySelector('[data-testid="switch-all-undo-scope"]')?.textContent).toContain("Undo restores model settings only");
+    // Included by default; a conversation already on the target has nothing to untick.
+    const mainToggle = document.body.querySelector('[data-testid="switch-all-conversation-toggle-main-1"]') as HTMLInputElement;
+    const leadToggle = document.body.querySelector('[data-testid="switch-all-conversation-toggle-lead-1"]') as HTMLInputElement;
+    expect(mainToggle.checked).toBe(true);
+    expect(leadToggle.checked).toBe(true);
+    expect(document.body.querySelector('[data-testid="switch-all-conversation-toggle-lead-2"]')).toBeNull();
+    expect((document.body.querySelector('[data-testid="switch-all-confirm-btn"]') as HTMLButtonElement).disabled).toBe(false);
+
+    await act(async () => {
+      leadToggle.click();
+    });
+    await act(async () => {
+      (document.body.querySelector('[data-testid="switch-all-confirm-btn"]') as HTMLButtonElement).click();
+    });
+    await flush();
+
+    const previewCall = calls.find((c) => c.url.includes("/model-config/switch-all") && c.body?.dry_run === true);
+    expect(previewCall?.body).not.toHaveProperty("include_conversations");
+    const applyCall = calls.find((c) => c.url.includes("/model-config/switch-all") && c.body?.dry_run === false);
+    expect(applyCall?.body?.include_conversations).toBe(true);
+    expect(applyCall?.body?.exclude_conversations).toEqual([{ machine_id: "m2", session_id: "lead-1" }]);
+
+    const result = document.body.querySelector('[data-testid="switch-all-result"]');
+    expect(result?.textContent).toContain("Not switched");
+    expect(result?.textContent).toContain("another logical switch is still running");
+    expect(result?.textContent).toContain("Left as is");
+    expect(document.body.querySelector('[data-testid="switch-all-result-undo-scope"]')).not.toBeNull();
+
+    await act(async () => {
+      (document.body.querySelector('[data-testid="switch-all-result-restore"]') as HTMLButtonElement).click();
+    });
+    await flush();
+    const restoreCall = calls.find((c) => c.url.includes("/switch-all/restore-conversations"));
+    expect(restoreCall?.method).toBe("POST");
+    expect(restoreCall?.body).toEqual({ batch_id: "batch-1" });
+    expect(document.body.querySelector('[data-testid="switch-all-result"]')?.textContent).toContain("Switching");
+    expect((document.body.querySelector('[data-testid="switch-all-result-restore"]') as HTMLButtonElement).disabled).toBe(true);
+    expect(document.body.querySelector('[data-testid="switch-all-result-refresh"]')).not.toBeNull();
   });
 
   it("opens standalone reset overrides dialog and confirms reset", async () => {

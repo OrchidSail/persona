@@ -6,6 +6,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import persona.core.contracts.api.ModelBindingSummary
+import persona.core.contracts.api.ModelBulkConversationChange
+import persona.core.contracts.api.ModelBulkConversationsReport
 import persona.core.contracts.api.ModelConfiguration
 import persona.core.contracts.api.ModelConfigurationUnsupported
 import persona.core.contracts.api.ModelOverridesSummary
@@ -48,9 +50,37 @@ internal data class ModelSwitchAllUiState(
     val resetPicks: Boolean = true,
     val resetRoutines: Boolean = true,
     val resetError: UiText? = null,
+    /** Conversations unticked in the preview, by [persona.core.contracts.api.ModelBulkConversationRef.key]. */
+    val excludedConversations: Set<String> = emptySet(),
+    /** The conversation switch an apply started, as it stands: each conversation's outcome and reason. */
+    val conversationResult: ModelBulkConversationsReport? = null,
+    val resultBusy: Boolean = false,
+    val resultError: UiText? = null,
 ) {
     val effectiveModelInput: String
         get() = if (customModelMode) customModelText.trim() else modelId.trim()
+
+    fun conversationIncluded(c: ModelBulkConversationChange): Boolean =
+        c.selectable && c.ref.key !in excludedConversations
+
+    val selectedConversationCount: Int
+        get() = preview?.conversations.orEmpty().count(::conversationIncluded)
+
+    /** What a confirm would change: configuration, overrides and the ticked conversations. */
+    val previewChangeCount: Int
+        get() = (preview?.totalChangeCount ?: 0) + selectedConversationCount
+}
+
+/** next with each conversation's role and title from prev, and the batch it restores kept across polls. */
+internal fun mergeConversationReport(prev: ModelBulkConversationsReport, next: ModelBulkConversationsReport): ModelBulkConversationsReport {
+    val known = prev.conversations.associateBy { it.ref.key }
+    return next.copy(
+        restoreOf = next.restoreOf ?: prev.restoreOf,
+        conversations = next.conversations.map { c ->
+            val was = known[c.ref.key] ?: return@map c
+            c.copy(role = c.role.ifBlank { was.role }, title = c.title.ifBlank { was.title })
+        },
+    )
 }
 
 internal fun selectableBulkProviders(providers: List<ModelProvider>): List<ModelProvider> =
@@ -170,8 +200,16 @@ internal class ModelSwitchAllModel(private val api: ModelConfiguration) {
 
     fun clearPreview() = mutable.update { it.copy(preview = null, error = null) }
 
+    fun setConversationIncluded(c: ModelBulkConversationChange, included: Boolean) = mutable.update {
+        it.copy(excludedConversations = if (included) it.excludedConversations - c.ref.key else it.excludedConversations + c.ref.key)
+    }
+
+    fun dismissConversationResult() = mutable.update { it.copy(conversationResult = null, resultError = null) }
+
     private fun buildRequest(dryRun: Boolean): ModelSwitchAllRequest {
         val cur = mutable.value
+        // Only a hub whose preview listed conversations is told about them: an older one rejects unknown fields.
+        val conversations = !dryRun && cur.preview?.conversationsSupported == true
         return ModelSwitchAllRequest(
             provider = cur.providerId,
             model = cur.effectiveModelInput.ifBlank { null },
@@ -181,6 +219,12 @@ internal class ModelSwitchAllModel(private val api: ModelConfiguration) {
             clearConversationPicks = cur.clearConversationPicks,
             clearRoutineOverrides = cur.clearRoutineOverrides,
             dryRun = dryRun,
+            includeConversations = conversations,
+            excludeConversations = if (conversations) {
+                cur.preview?.conversations.orEmpty().filter { it.ref.key in cur.excludedConversations }.map { it.ref }
+            } else {
+                emptyList()
+            },
         )
     }
 
@@ -190,7 +234,7 @@ internal class ModelSwitchAllModel(private val api: ModelConfiguration) {
         mutable.update { it.copy(previewBusy = true, error = null) }
         return try {
             val res = api.switchAllModels(buildRequest(dryRun = true))
-            mutable.update { it.copy(preview = res, previewBusy = false, error = null) }
+            mutable.update { it.copy(preview = res, previewBusy = false, error = null, excludedConversations = emptySet()) }
             res
         } catch (cancel: CancellationException) {
             throw cancel
@@ -209,7 +253,16 @@ internal class ModelSwitchAllModel(private val api: ModelConfiguration) {
         mutable.update { it.copy(applyBusy = true, error = null) }
         return try {
             val res = api.switchAllModels(buildRequest(dryRun = false))
-            mutable.update { it.copy(applyBusy = false, preview = null, error = null) }
+            val started = res.conversationBatchId?.takeIf(String::isNotBlank)?.let { batch ->
+                ModelBulkConversationsReport(
+                    batchId = batch,
+                    settled = res.conversationsSettled,
+                    conversations = res.conversations.filter { it.outcome != ModelBulkConversationChange.OUTCOME_UNCHANGED },
+                )
+            }
+            mutable.update {
+                it.copy(applyBusy = false, preview = null, error = null, conversationResult = started, resultError = null)
+            }
             loadOverrides()
             res
         } catch (cancel: CancellationException) {
@@ -220,6 +273,40 @@ internal class ModelSwitchAllModel(private val api: ModelConfiguration) {
         } catch (failure: Throwable) {
             mutable.update { it.copy(applyBusy = false, error = failureReasonText(failure)) }
             null
+        }
+    }
+
+    /** Polls the started (or restoring) batch for where its conversations stand. */
+    suspend fun refreshConversationResult() {
+        val cur = mutable.value.conversationResult ?: return
+        val batch = cur.batchId?.takeIf(String::isNotBlank) ?: return
+        if (mutable.value.resultBusy) return
+        mutable.update { it.copy(resultBusy = true, resultError = null) }
+        try {
+            val next = api.bulkConversationBatch(batch)
+            mutable.update { it.copy(resultBusy = false, conversationResult = mergeConversationReport(cur, next)) }
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (failure: Throwable) {
+            mutable.update { it.copy(resultBusy = false, resultError = failureReasonText(failure)) }
+        }
+    }
+
+    /** Switches the batch's conversations back to what they ran before it; true once the restore started. */
+    suspend fun restoreConversations(): Boolean {
+        val cur = mutable.value.conversationResult ?: return false
+        val batch = cur.batchId?.takeIf(String::isNotBlank) ?: return false
+        if (mutable.value.resultBusy || cur.restoreOf != null) return false
+        mutable.update { it.copy(resultBusy = true, resultError = null) }
+        return try {
+            val next = api.restoreBulkConversations(batch)
+            mutable.update { it.copy(resultBusy = false, conversationResult = mergeConversationReport(cur, next)) }
+            true
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (failure: Throwable) {
+            mutable.update { it.copy(resultBusy = false, resultError = failureReasonText(failure)) }
+            false
         }
     }
 

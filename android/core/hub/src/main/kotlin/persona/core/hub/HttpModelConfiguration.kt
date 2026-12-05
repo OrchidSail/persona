@@ -3,6 +3,8 @@ package persona.core.hub
 import persona.core.contracts.JsonCodec
 import persona.core.contracts.api.*
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody
@@ -96,6 +98,21 @@ class HttpModelConfiguration internal constructor(
         JsonCodec.decodeFromString(call("/api/v1/model-config/reset-overrides", "POST", request.toJson()))
     } catch (failure: HubFailure) {
         throw if (failure.status == 404) ModelConfigurationUnsupported() else failure
+    }
+
+    override suspend fun bulkConversationBatch(batchId: String): ModelBulkConversationsReport = try {
+        val path = HttpUrl.Builder().scheme("https").host("example.com")
+            .addPathSegments("api/v1/model-config/switch-all/conversations").addPathSegment(batchId).build().encodedPath
+        JsonCodec.decodeFromString(call(path, "GET"))
+    } catch (failure: HubFailure) {
+        throw if (failure.status == 404 && failure.code == null && failure.message.startsWith("HTTP ")) ModelConfigurationUnsupported() else failure
+    }
+
+    override suspend fun restoreBulkConversations(batchId: String): ModelBulkConversationsReport = try {
+        val body = buildJsonObject { put("batch_id", batchId) }
+        JsonCodec.decodeFromString(call("/api/v1/model-config/switch-all/restore-conversations", "POST", body))
+    } catch (failure: HubFailure) {
+        throw if (failure.status == 404 && failure.code == null && failure.message.startsWith("HTTP ")) ModelConfigurationUnsupported() else failure
     }
 
     /** A hub without model configuration answers 404 from its router, without the JSON error of a missing purpose. */

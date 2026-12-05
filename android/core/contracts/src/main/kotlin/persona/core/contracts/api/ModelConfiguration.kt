@@ -50,6 +50,10 @@ interface ModelConfiguration {
                 kotlinx.coroutines.withContext(owner) { source.switchAllModels(request) }
             override suspend fun resetModelOverrides(request: ModelResetOverridesRequest) =
                 kotlinx.coroutines.withContext(owner) { source.resetModelOverrides(request) }
+            override suspend fun bulkConversationBatch(batchId: String) =
+                kotlinx.coroutines.withContext(owner) { source.bulkConversationBatch(batchId) }
+            override suspend fun restoreBulkConversations(batchId: String) =
+                kotlinx.coroutines.withContext(owner) { source.restoreBulkConversations(batchId) }
         }
     }
 
@@ -99,6 +103,12 @@ interface ModelConfiguration {
 
     /** `POST /api/v1/model-config/reset-overrides`: preview or clear locked conversations & scheduled task overrides. */
     suspend fun resetModelOverrides(request: ModelResetOverridesRequest): ModelResetOverridesResponse = throw ModelConfigurationUnsupported()
+
+    /** `GET /api/v1/model-config/switch-all/conversations/{batch}`: where a bulk switch's conversations stand. */
+    suspend fun bulkConversationBatch(batchId: String): ModelBulkConversationsReport = throw ModelConfigurationUnsupported()
+
+    /** `POST /api/v1/model-config/switch-all/restore-conversations`: switches a bulk switch's conversations back. */
+    suspend fun restoreBulkConversations(batchId: String): ModelBulkConversationsReport = throw ModelConfigurationUnsupported()
 }
 
 /** [LauncherModels] for model configuration, and the machine whose CLI answered. */
