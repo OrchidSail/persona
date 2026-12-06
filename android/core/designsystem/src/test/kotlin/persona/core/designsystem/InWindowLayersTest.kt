@@ -119,6 +119,72 @@ class InWindowLayersTest {
         assertEquals(1, roots())
     }
 
+    @Test fun systemBackClosesTheTopLayerFirstAndNeverTheWindowUnderIt() {
+        var sheetOpen by mutableStateOf(true)
+        var dialogOpen by mutableStateOf(true)
+        var fullOpen by mutableStateOf(false)
+        var windowClosed = 0
+        var dispatcher: androidx.activity.OnBackPressedDispatcher? = null
+        rule.setContent {
+            PersonaTheme(reduceMotion = true) {
+                // The surface's own back (the assistant overlay ends its session on it).
+                androidx.activity.compose.BackHandler { windowClosed++ }
+                dispatcher = androidx.activity.compose.LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+                val layers = remember { InWindowLayers() }
+                CompositionLocalProvider(LocalInWindowLayers provides layers) {
+                    Box(Modifier.fillMaxSize()) {
+                        if (sheetOpen) JActionSheet(listOf(JAction("Morning", onClick = {})), { sheetOpen = false }, title = "When")
+                        if (dialogOpen) JDialog({ dialogOpen = false }, title = "Discard the choice?", confirm = "Discard" to {})
+                        if (fullOpen) JFullScreen({ fullOpen = false }) { Text("Whole card") }
+                        InWindowLayerHost(layers)
+                    }
+                }
+            }
+        }
+        fun back() { rule.runOnIdle { dispatcher!!.onBackPressed() }; rule.waitForIdle() }
+
+        back()
+        assertFalse("the dialog, opened last, closes first", dialogOpen)
+        assertTrue(sheetOpen)
+        assertEquals(0, windowClosed)
+        rule.onNodeWithTag("in-window-sheet").assertIsDisplayed()
+
+        back()
+        assertFalse(sheetOpen)
+        assertEquals(0, windowClosed)
+
+        rule.runOnIdle { fullOpen = true }
+        rule.onNodeWithTag("in-window-full-screen").assertIsDisplayed()
+        back()
+        assertFalse(fullOpen)
+        assertEquals(0, windowClosed)
+
+        back()
+        assertEquals("with no layer open, back is the window's again", 1, windowClosed)
+    }
+
+    @Test fun backOnADialogThatCannotBeDismissedKeepsItAndTheWindow() {
+        var windowClosed = 0
+        var dispatcher: androidx.activity.OnBackPressedDispatcher? = null
+        rule.setContent {
+            PersonaTheme(reduceMotion = true) {
+                androidx.activity.compose.BackHandler { windowClosed++ }
+                dispatcher = androidx.activity.compose.LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+                val layers = remember { InWindowLayers() }
+                CompositionLocalProvider(LocalInWindowLayers provides layers) {
+                    Box(Modifier.fillMaxSize()) {
+                        JDialog({ error("busy: not dismissible") }, title = "Saving", confirm = "Save" to {}, confirmLoading = true)
+                        InWindowLayerHost(layers)
+                    }
+                }
+            }
+        }
+        rule.runOnIdle { dispatcher!!.onBackPressed() }
+        rule.waitForIdle()
+        rule.onNodeWithTag("in-window-dialog").assertIsDisplayed()
+        assertEquals(0, windowClosed)
+    }
+
     @Test fun withoutLayersTheDialogStillOpensItsOwnWindow() {
         rule.setContent {
             PersonaTheme(reduceMotion = true) {
