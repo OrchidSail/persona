@@ -749,7 +749,7 @@ func (s *Service) runConversationSwitchInPlace(ctx context.Context, item *conver
 	_, err := s.pickModel(ctx, item.ConversationID, item.Machine, proto.ModelPick{
 		Runtime: item.Target.Runtime, Channel: item.Target.Channel, Launcher: item.Target.Launcher,
 		Model: item.Target.Model, Effort: item.Target.Effort,
-	}, s.lang(ctx))
+	}, s.lang(ctx), assistantwire.ModelPickBySwitch)
 	if conversationSwitchBusyError(err) {
 		item.Outcome, item.Phase = conversationSwitchQueued, ""
 		return false

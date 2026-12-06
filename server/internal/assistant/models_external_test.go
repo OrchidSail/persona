@@ -814,7 +814,7 @@ func TestExternalAgentKindChecksNeverReadTheOrdinaryShell(t *testing.T) {
 					var params map[string]any
 					var err error
 					if entry == "pick" {
-						_, err = s.pickModel(ctx, "main", "server", proto.ModelPick{Launcher: l.Name, Model: "vendor/model-one"}, i18n.En)
+						_, err = s.pickModel(ctx, "main", "server", proto.ModelPick{Launcher: l.Name, Model: "vendor/model-one"}, i18n.En, assistantwire.ModelPickByApp)
 					} else {
 						params, err = s.SendParams(ctx, SendParams{MachineID: "server", SessionID: "main", Lang: "en", Params: map[string]any{"text": "hi"}})
 					}

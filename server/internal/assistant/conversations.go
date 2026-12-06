@@ -2507,7 +2507,7 @@ func (s *Service) toolConversationNew(ctx context.Context, self string, args jso
 		row := modelRoutingOf(tierChoice, c.MachineID)
 		row.SessionID = c.SessionID
 		s.recordModelRouting(ctx, row)
-		pick := modelPick{MachineID: c.MachineID, Launcher: preset.Launcher, Model: preset.Model, Effort: preset.Effort, At: time.Now().UTC()}
+		pick := modelPick{MachineID: c.MachineID, Launcher: preset.Launcher, Model: preset.Model, Effort: preset.Effort, At: time.Now().UTC(), Source: assistantwire.ModelPickByTier}
 		if err := s.setModelPick(sctx, c.SessionID, &pick); err != nil {
 			note += " " + i18n.T(lang, "assistant-conversations.pick_save_failed", i18n.Args{"error": err.Error()})
 		}

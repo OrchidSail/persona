@@ -7,6 +7,9 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.hasScrollToNodeAction
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.performScrollToNode
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -95,6 +98,17 @@ class ModelSwitchAllScreenTest {
             sessionId = "sess-42",
             title = "Refactor thread",
             current = ModelBindingSummary(provider = "launcher.codex", providerName = "Codex", model = "gpt-5.4"),
+            role = "main",
+            source = "switch",
+            launcherChange = true,
+        )
+        val otherKind = ModelConversationPickOverride(
+            sessionId = "sess-43",
+            title = "Trip to Kyoto",
+            current = ModelBindingSummary(provider = "launcher.codex", providerName = "Codex", model = "gpt-5.4"),
+            role = "supervisor",
+            source = "app",
+            otherEngine = true,
         )
         val api = object : ModelConfiguration {
             override suspend fun catalog() = catalog
@@ -111,7 +125,7 @@ class ModelSwitchAllScreenTest {
                     purposes = listOf(
                         ModelBulkPurposeChange(
                             purposeId = "assistant",
-                            name = "Main chat",
+                            name = "Conversation defaults",
                             before = ModelBindingSummary(providerName = "Codex", model = "gpt-5.4"),
                             after = ModelBindingSummary(providerName = "Claude Code", model = "sonnet"),
                         ),
@@ -124,6 +138,7 @@ class ModelSwitchAllScreenTest {
                             reason = "Requires an API provider.",
                         ),
                     ),
+                    conversationPicks = if (request.clearConversationPicks) listOf(pick, otherKind) else emptyList(),
                     rollbackId = if (!request.dryRun) "rb-1" else null,
                 )
             }
@@ -153,14 +168,33 @@ class ModelSwitchAllScreenTest {
         rule.waitForIdle()
         rule.onNodeWithText("Information screening").assertIsDisplayed()
         rule.onNodeWithText("Requires an API provider.").assertIsDisplayed()
+        // The conversations with a model of their own sit under a switch that starts off: a note, no list.
+        rule.onNodeWithText("Make all current conversations follow the defaults").assertIsDisplayed()
+        rule.onNodeWithTag("model-bulk-follow-off-note").assertIsDisplayed()
+        rule.onNodeWithTag("model-bulk-pick-sess-42").assertDoesNotExist()
+        // On: each one shows what it is, that it changes launcher, and who set its model.
+        rule.onNodeWithTag("model-bulk-follow-switch").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("model-bulk-follow-off-note").assertDoesNotExist()
+        rule.onNodeWithText("Refactor thread").assertIsDisplayed()
+        rule.onNodeWithText("Main conversation").assertIsDisplayed()
+        rule.onNodeWithText("Changes launcher").assertIsDisplayed()
+        rule.onNodeWithText("Set by a conversation switch", substring = true).assertIsDisplayed()
+        // One on another kind of agent says it keeps its agent, and the note below says why.
+        rule.onNodeWithText("Keeps its agent").assertIsDisplayed()
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("model-bulk-follow-engine-hint"))
+        rule.onNodeWithTag("model-bulk-follow-engine-hint").assertIsDisplayed()
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("model-bulk-apply-button"))
         rule.onNodeWithTag("model-bulk-apply-button").assertIsDisplayed().performClick()
         rule.waitForIdle()
         assertEquals("launcher.claude", appliedSwitch?.provider)
+        assertTrue(appliedSwitch?.clearConversationPicks == true)
 
-        // 2. Open Reset locked overrides, verify locked chat shown, confirm reset.
+        // 2. Open Follow defaults again, verify the conversation and where its model came from, confirm.
         rule.onNodeWithTag("model-reset-overrides-entry").assertIsDisplayed().performClick()
         rule.waitForIdle()
         rule.onNodeWithText("Refactor thread").assertIsDisplayed()
+        rule.onNodeWithText("Set by a conversation switch", substring = true).assertIsDisplayed()
         rule.onNodeWithTag("model-bulk-reset-confirm-button").assertIsDisplayed().performClick()
         rule.waitForIdle()
         assertTrue(appliedReset?.clearConversationPicks == true)

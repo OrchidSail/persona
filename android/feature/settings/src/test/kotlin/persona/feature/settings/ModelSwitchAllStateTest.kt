@@ -127,7 +127,7 @@ class ModelSwitchAllStateTest {
                         dryRun = req.dryRun,
                         applied = !req.dryRun,
                         target = ModelBindingSummary(provider = req.provider, model = req.model, effort = req.effort),
-                        purposes = listOf(ModelBulkPurposeChange(purposeId = "assistant", name = "Main chat")),
+                        purposes = listOf(ModelBulkPurposeChange(purposeId = "assistant", name = "Conversation defaults")),
                         skipped = listOf(ModelBulkSkippedItem(purposeId = "inbox.triage", name = "Screening", code = "incompatible", reason = "API only")),
                         conversationPicks = if (req.clearConversationPicks) sampleOverrides.conversationPicks else emptyList(),
                         rollbackId = if (!req.dryRun) "rb-9" else null,
@@ -146,13 +146,18 @@ class ModelSwitchAllStateTest {
 
         model.selectModel("sonnet")
         model.selectEffort("high")
-        model.setClearConversationPicks(true)
 
+        // The preview always asks for the conversations with a model of their own, and starts with the switch off.
+        model.setFollowDefaults(true)
         val preview = model.previewSwitch()
         assertNotNull(preview)
         assertTrue(preview!!.dryRun)
+        assertTrue(requests[0].clearConversationPicks)
+        assertEquals(1, preview.conversationPicks.size)
+        assertFalse(model.state.value.followDefaults)
         assertEquals(1, preview.skipped.size)
         assertNotNull(model.state.value.preview)
+        model.setFollowDefaults(true)
 
         // Changing any option invalidates stale preview.
         model.setIncludeTiers(false)
@@ -168,6 +173,31 @@ class ModelSwitchAllStateTest {
         assertFalse(requests[1].includeTiers)
         assertTrue(requests[1].clearConversationPicks)
         assertEquals(0, model.state.value.overrides.conversationPicks.size)
+    }
+
+    @Test fun switchingWithTheFollowSwitchOffOnlyChangesTheDefaults() = runBlocking {
+        val requests = mutableListOf<ModelSwitchAllRequest>()
+        val model = ModelSwitchAllModel(
+            fakeApi(
+                onSwitchAll = { req ->
+                    requests += req
+                    ModelSwitchAllResponse(
+                        dryRun = req.dryRun,
+                        applied = !req.dryRun,
+                        purposes = listOf(ModelBulkPurposeChange(purposeId = "assistant", name = "Conversation defaults")),
+                        conversationPicks = if (req.clearConversationPicks) sampleOverrides.conversationPicks else emptyList(),
+                    )
+                },
+            ),
+        )
+        model.loadOverrides()
+        model.syncDefaults(providers, hasActiveProfile = false)
+        assertNotNull(model.previewSwitch())
+        val applied = model.applySwitch()
+        assertNotNull(applied)
+        assertTrue(requests[0].clearConversationPicks)
+        assertFalse(requests[1].clearConversationPicks)
+        assertEquals(0, applied!!.conversationPicks.size)
     }
 
     @Test fun resetOverridesPreviewAndApplyFlowAnd404Handling() = runBlocking {

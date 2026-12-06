@@ -19,7 +19,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import java.time.Instant
 import kotlinx.coroutines.launch
+import persona.core.contracts.api.ModelConversationPickOverride
 import persona.core.contracts.api.ModelProfile
 import persona.core.contracts.api.ModelProvider
 import persona.core.contracts.api.ModelResetOverridesResponse
@@ -110,6 +112,8 @@ internal fun ModelSwitchAllPage(
         ModelSwitchAllPreviewPage(
             preview = preview,
             applying = state.applyBusy,
+            followDefaults = state.followDefaults,
+            onFollowDefaults = { bulkModel.setFollowDefaults(it) },
             error = state.error?.resolve(res),
             onBack = { bulkModel.clearPreview() },
             onConfirm = {
@@ -213,17 +217,6 @@ internal fun ModelSwitchAllPage(
                     checked = state.includeTiers,
                     onCheckedChange = { bulkModel.setIncludeTiers(it) },
                     modifier = Modifier.testTag("model-bulk-opt-tiers"),
-                )
-            }
-        }
-        item("opt-picks") {
-            JGroupItem(GroupPosition(first = false, last = false)) {
-                JSwitchRow(
-                    title = stringResource(R.string.settings_model_bulk_opt_picks_title, state.overrides.conversationPicks.size),
-                    subtitle = stringResource(R.string.settings_model_bulk_opt_picks_subtitle),
-                    checked = state.clearConversationPicks,
-                    onCheckedChange = { bulkModel.setClearConversationPicks(it) },
-                    modifier = Modifier.testTag("model-bulk-opt-picks"),
                 )
             }
         }
@@ -381,12 +374,18 @@ private fun ModelBulkPickerSheets(
 private fun ModelSwitchAllPreviewPage(
     preview: ModelSwitchAllResponse,
     applying: Boolean,
+    followDefaults: Boolean,
+    onFollowDefaults: (Boolean) -> Unit,
     error: String?,
     onBack: () -> Unit,
     onConfirm: () -> Unit,
 ) {
     val res = LocalResources.current
     val targetLabel = formatBulkBinding(res, preview.target)
+    val picks = preview.conversationPicks
+    // The preview always lists the conversations with a model of their own; they change only with the switch on.
+    val changeCount = preview.purposes.size + preview.tiers.size + preview.routineOverrides.size +
+        (if (followDefaults) picks.size else 0)
     JListPage(title = stringResource(R.string.settings_model_bulk_preview_title), onBack = onBack) {
         item("target") {
             JNotice(
@@ -394,7 +393,7 @@ private fun ModelSwitchAllPreviewPage(
                 Modifier.padding(top = Tokens.Space.s).testTag("model-bulk-preview-target"),
             )
         }
-        if (preview.totalChangeCount == 0) {
+        if (changeCount == 0) {
             item("nothing") {
                 JNotice(
                     stringResource(R.string.settings_model_bulk_preview_nothing),
@@ -432,13 +431,47 @@ private fun ModelSwitchAllPreviewPage(
                 }
             }
         }
-        if (preview.conversationPicks.isNotEmpty()) {
-            item("picks-header") {
-                JSectionHeader(stringResource(R.string.settings_model_bulk_preview_picks, preview.conversationPicks.size))
+        item("picks-header") {
+            JSectionHeader(stringResource(R.string.settings_model_bulk_preview_picks, picks.size))
+        }
+        if (picks.isEmpty()) {
+            item("picks-none") {
+                SettingsCaption(
+                    stringResource(R.string.settings_model_bulk_follow_none),
+                    Modifier.testTag("model-bulk-follow-none"),
+                )
             }
-            itemsIndexed(preview.conversationPicks, key = { _, item -> "bulk-c-${item.sessionId}" }) { idx, pick ->
-                JGroupItem(GroupPosition.of(idx, preview.conversationPicks.size)) {
-                    JRow(title = pick.title, subtitle = formatBulkBinding(res, pick.current), chevron = false)
+        } else {
+            // The switch sits right above the conversations it acts on; off keeps the list folded away.
+            item("follow-switch") {
+                JGroupItem(GroupPosition.Single) {
+                    JSwitchRow(
+                        title = stringResource(R.string.settings_model_bulk_follow_title),
+                        subtitle = if (followDefaults) {
+                            stringResource(R.string.settings_model_bulk_follow_on, picks.size)
+                        } else {
+                            stringResource(R.string.settings_model_bulk_follow_off)
+                        },
+                        checked = followDefaults,
+                        enabled = !applying,
+                        onCheckedChange = onFollowDefaults,
+                        subtitleLines = Int.MAX_VALUE,
+                        titleLines = Int.MAX_VALUE, // the title wraps at large font sizes rather than cut off mid-sentence
+                        modifier = Modifier.testTag("model-bulk-follow-switch"),
+                    )
+                }
+            }
+            if (followDefaults) {
+                itemsIndexed(picks, key = { _, item -> "bulk-c-${item.sessionId}" }) { idx, pick ->
+                    ModelPickRow(pick, GroupPosition.of(idx, picks.size), if (idx == 0) Modifier.padding(top = Tokens.Space.s) else Modifier)
+                }
+                pickNotes(picks)
+            } else {
+                item("follow-off-note") {
+                    SettingsCaption(
+                        stringResource(R.string.settings_model_bulk_follow_off_note, picks.size),
+                        Modifier.padding(top = Tokens.Space.s).testTag("model-bulk-follow-off-note"),
+                    )
                 }
             }
         }
@@ -481,6 +514,14 @@ private fun ModelSwitchAllPreviewPage(
             item("rollback-note") {
                 SettingsCaption(stringResource(R.string.settings_model_bulk_rollback_note), Modifier.padding(top = Tokens.Space.s))
             }
+            if (followDefaults && picks.isNotEmpty()) {
+                item("follow-undo-scope") {
+                    SettingsCaption(
+                        stringResource(R.string.settings_model_bulk_follow_undo_scope),
+                        Modifier.padding(top = Tokens.Space.xs).testTag("model-bulk-follow-undo-scope"),
+                    )
+                }
+            }
         }
         if (!error.isNullOrBlank()) {
             item("apply-error") {
@@ -496,7 +537,7 @@ private fun ModelSwitchAllPreviewPage(
                     text = stringResource(R.string.settings_model_bulk_apply_button),
                     onClick = onConfirm,
                     loading = applying,
-                    enabled = !applying && preview.totalChangeCount > 0,
+                    enabled = !applying && changeCount > 0,
                     modifier = Modifier.fillMaxWidth().testTag("model-bulk-apply-button"),
                 )
                 JButton(
@@ -558,10 +599,9 @@ internal fun ModelResetOverridesPage(
                     }
                 }
                 itemsIndexed(preview.conversationPicks, key = { _, item -> "rp-${item.sessionId}" }) { idx, pick ->
-                    JGroupItem(GroupPosition.of(idx, preview.conversationPicks.size)) {
-                        JRow(title = pick.title, subtitle = formatBulkBinding(res, pick.current), chevron = false)
-                    }
+                    ModelPickRow(pick, GroupPosition.of(idx, preview.conversationPicks.size))
                 }
+                pickNotes(preview.conversationPicks)
             }
             if (preview.routineOverrides.isNotEmpty()) {
                 item("routines-toggle") {
@@ -603,5 +643,78 @@ internal fun ModelResetOverridesPage(
                 )
             }
         }
+    }
+}
+
+/**
+ * A conversation with a model of its own: what it is to the assistant, what it runs on, who set that and when, and
+ * whether following the defaults moves it to another launcher (the usual handoff at its next turn).
+ */
+@Composable
+private fun ModelPickRow(pick: ModelConversationPickOverride, position: GroupPosition, modifier: Modifier = Modifier) {
+    val res = LocalResources.current
+    val lines = listOfNotNull(formatBulkBinding(res, pick.current), pickMeta(res, pick))
+    JGroupItem(position, modifier) {
+        JRow(
+            title = pick.title,
+            subtitle = lines.joinToString("\n"),
+            subtitleLines = 3,
+            chevron = false,
+            modifier = Modifier.testTag("model-bulk-pick-${pick.sessionId}"),
+            titleAccessory = pick.role?.let { role -> pickRoleText(res, role) }?.let { text -> { JTag(text) } },
+            trailing = when {
+                pick.otherEngine -> {
+                    { JTag(stringResource(R.string.settings_model_bulk_follow_engine_badge), status = Status.NeedsYou) }
+                }
+                pick.launcherChange -> {
+                    { JTag(stringResource(R.string.settings_model_bulk_follow_launcher_badge)) }
+                }
+                else -> null
+            },
+        )
+    }
+}
+
+/** What the tags in a list of conversations mean, for the tags the list shows. */
+private fun LazyListScope.pickNotes(picks: List<ModelConversationPickOverride>) {
+    if (picks.any { it.launcherChange }) {
+        item("follow-launcher-hint") {
+            SettingsCaption(
+                stringResource(R.string.settings_model_bulk_follow_launcher_hint),
+                Modifier.padding(top = Tokens.Space.s).testTag("model-bulk-follow-launcher-hint"),
+            )
+        }
+    }
+    if (picks.any { it.otherEngine }) {
+        item("follow-engine-hint") {
+            SettingsCaption(
+                stringResource(R.string.settings_model_bulk_follow_engine_hint),
+                Modifier.padding(top = Tokens.Space.s).testTag("model-bulk-follow-engine-hint"),
+            )
+        }
+    }
+}
+
+internal fun pickRoleText(res: Resources, role: String): String? = when (role) {
+    "main" -> res.getString(R.string.settings_model_bulk_role_main)
+    "supervisor" -> res.getString(R.string.settings_model_bulk_role_supervisor)
+    else -> null
+}
+
+/** Who set a conversation's own model and how long ago, as far as the hub recorded it; null when it recorded neither. */
+internal fun pickMeta(res: Resources, pick: ModelConversationPickOverride, now: Instant = Instant.now()): String? {
+    val source = when (pick.source) {
+        "app" -> R.string.settings_model_bulk_pick_source_app
+        "start" -> R.string.settings_model_bulk_pick_source_start
+        "tier" -> R.string.settings_model_bulk_pick_source_tier
+        "switch" -> R.string.settings_model_bulk_pick_source_switch
+        "chat" -> R.string.settings_model_bulk_pick_source_chat
+        "last_good" -> R.string.settings_model_bulk_pick_source_last_good
+        else -> null
+    }?.let(res::getString)
+    val time = pick.pickedAt?.takeIf { it.isNotBlank() }?.let { SentText.ago(res, it, now) }?.takeIf { it != "—" }
+    return when {
+        source != null && time != null -> res.getString(R.string.settings_model_bulk_pick_meta, source, time)
+        else -> source ?: time
     }
 }

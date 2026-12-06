@@ -1,6 +1,10 @@
 package assistantwire
 
-import "github.com/nwverse/persona/server/internal/wireids"
+import (
+	"time"
+
+	"github.com/nwverse/persona/server/internal/wireids"
+)
 
 // ModelPurposeID names one model configuration purpose (e.g. "assistant", "agent.new", "kb", "meeting.room").
 type ModelPurposeID string
@@ -76,13 +80,44 @@ type ModelBulkSkippedItem struct {
 	Reason     string            `json:"reason"`
 }
 
-// ModelConversationPickOverride is a conversation that currently pins its own model override.
+// ModelConversationRole is what a conversation with its own model is to the assistant: its main conversation, a
+// resident direction's supervisor, or "" for any other conversation.
+type ModelConversationRole string
+
+const (
+	ModelConversationMain       ModelConversationRole = "main"
+	ModelConversationSupervisor ModelConversationRole = "supervisor"
+)
+
+// ModelPickSource is how a conversation came to run on a model of its own instead of the defaults; "" is a pick
+// saved before the hub recorded it, or a segment's model (Logical).
+type ModelPickSource string
+
+const (
+	ModelPickByApp      ModelPickSource = "app"       // chosen in the conversation's model picker
+	ModelPickByStart    ModelPickSource = "start"     // the model the conversation was started on
+	ModelPickByTier     ModelPickSource = "tier"      // the tier the assistant started it on
+	ModelPickBySwitch   ModelPickSource = "switch"    // a conversation switch moved it there
+	ModelPickByChat     ModelPickSource = "chat"      // a chat command, such as Lark's /model
+	ModelPickByLastGood ModelPickSource = "last_good" // put back on the last setting that worked
+)
+
+// ModelConversationPickOverride is a conversation that currently pins its own model override. Clearing it makes the
+// conversation follow the defaults from its next turn (Main chat's for the main conversation, the conversation
+// defaults' for any other). LauncherChange: that turn runs on another launcher of the same kind of agent.
+// OtherEngine: the defaults run another kind of agent (Claude Code and Codex, say), which an existing conversation
+// can't continue on: it keeps running on its own agent until it is switched in the conversation.
 type ModelConversationPickOverride struct {
-	SessionID wireids.SessionID   `json:"session_id"`
-	MachineID wireids.MachineID   `json:"machine_id,omitempty"`
-	Title     string              `json:"title"`
-	Current   ModelBindingSummary `json:"current"`
-	Logical   bool                `json:"logical,omitempty"`
+	SessionID      wireids.SessionID     `json:"session_id"`
+	MachineID      wireids.MachineID     `json:"machine_id,omitempty"`
+	Title          string                `json:"title"`
+	Current        ModelBindingSummary   `json:"current"`
+	Logical        bool                  `json:"logical,omitempty"`
+	Role           ModelConversationRole `json:"role,omitempty"`
+	Source         ModelPickSource       `json:"source,omitempty"`
+	PickedAt       time.Time             `json:"picked_at,omitzero"`
+	LauncherChange bool                  `json:"launcher_change,omitempty"`
+	OtherEngine    bool                  `json:"other_engine,omitempty"`
 }
 
 // ModelRoutineOverride is a scheduled task that currently pins its own model override.
