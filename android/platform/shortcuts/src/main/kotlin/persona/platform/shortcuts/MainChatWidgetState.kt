@@ -259,7 +259,7 @@ object MainChatWidgetState {
             mainNeedsYou -> maxOf(mainSession?.pendingInteractions ?: 0, 1)
             else -> 0
         }
-        val lead = if (trayNeeds != null) {
+        val lead = if (trayNeeds != null && mainKey != null) {
             trayNeeds.first?.let { row -> pendingItem(row, mainKey, liveByKey, resources) }
         } else leadPending
 
