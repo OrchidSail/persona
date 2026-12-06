@@ -368,8 +368,18 @@ func normalizeNativeAuthRecord(r *LauncherHealth) bool {
 	if r.State == healthOK || r.State == healthNotLoggedIn {
 		return false
 	}
-	if r.Kind != errKindAuth && !isNativeNotLoggedIn(r.Error, r.Kind, "", false) {
-		return false
+	cleanErr := r.Error
+	if cleanErr != "" {
+		cleanErr = textfmt.LauncherErrorSummary(cleanErr, 400)
+	}
+	if r.Kind != errKindAuth {
+		effectiveKind := r.Kind
+		if effectiveKind == "" || effectiveKind == errKindOther {
+			effectiveKind = classifyLauncherError(cleanErr)
+		}
+		if !isNativeNotLoggedIn(cleanErr, effectiveKind, "", false) {
+			return false
+		}
 	}
 	r.State = healthNotLoggedIn
 	r.Kind = errKindNotLoggedIn
@@ -562,23 +572,289 @@ func (s *Service) healthSaveLocked(ctx context.Context) {
 	}
 }
 
+type healthDeviceInventory struct {
+	complete bool
+	devices  []Device
+	paired   map[string]Device
+	others   map[string]bool
+}
+
+func (s *Service) readHealthDeviceInventory(ctx context.Context) healthDeviceInventory {
+	if s.hub == nil {
+		return healthDeviceInventory{}
+	}
+	if _, ok := ctx.Value(requestDeviceMemoKey{}).(*requestDeviceMemo); ok {
+		return healthDeviceInventory{}
+	}
+	var res struct {
+		Devices  []Device `json:"devices"`
+		Complete bool     `json:"complete"`
+		Others   []string `json:"others"`
+	}
+	if err := s.call(ctx, DeviceAll, DeviceDevicesList, map[string]any{}, &res); err != nil || !res.Complete {
+		return healthDeviceInventory{}
+	}
+	inv := healthDeviceInventory{
+		complete: true,
+		devices:  res.Devices,
+		paired:   make(map[string]Device, len(res.Devices)),
+		others:   make(map[string]bool, len(res.Others)),
+	}
+	for _, d := range res.Devices {
+		if d.ID != "" {
+			inv.paired[d.ID] = d
+		}
+		if canon := s.canonical(d.ID); canon != "" {
+			inv.paired[canon] = d
+		}
+	}
+	for _, id := range res.Others {
+		if id != "" {
+			inv.others[id] = true
+		}
+		if canon := s.canonical(id); canon != "" {
+			inv.others[canon] = true
+		}
+	}
+	return inv
+}
+
+func (inv healthDeviceInventory) deviceOf(s *Service, machine string) (Device, bool) {
+	if d, ok := inv.paired[machine]; ok {
+		return d, true
+	}
+	if canon := s.canonical(machine); canon != "" {
+		if d, ok := inv.paired[canon]; ok {
+			return d, true
+		}
+	}
+	for _, d := range inv.devices {
+		if s.sameMachine(machine, d.ID) {
+			return d, true
+		}
+	}
+	return Device{}, false
+}
+
+func (inv healthDeviceInventory) isOther(s *Service, machine string) bool {
+	if inv.others[machine] {
+		return true
+	}
+	if canon := s.canonical(machine); canon != "" && inv.others[canon] {
+		return true
+	}
+	return false
+}
+
+// pruneRemovedMachinesLocked drops persisted health state for computers that are no longer paired when the hub
+// reported a complete device inventory (paired offline machines stay; ids in others are left intact). b.mu held.
+func (s *Service) pruneRemovedMachinesLocked(ctx context.Context, inv healthDeviceInventory) int {
+	if !inv.complete {
+		return 0
+	}
+	b := &s.health
+	removed := 0
+	isRemoved := func(machine string) bool {
+		if machine == "" {
+			return false
+		}
+		if _, ok := inv.deviceOf(s, machine); ok {
+			return false
+		}
+		return !inv.isOther(s, machine)
+	}
+	for key, r := range b.recs {
+		if r == nil {
+			delete(b.recs, key)
+			removed++
+			continue
+		}
+		if !isRemoved(r.Machine) {
+			continue
+		}
+		delete(b.recs, key)
+		delete(b.recheckAt, key)
+		delete(b.recheckAt, healthKey(r.Machine, r.Launcher))
+		delete(b.online, r.Machine)
+		removed++
+	}
+	for machine := range b.repairs {
+		if isRemoved(machine) {
+			delete(b.repairs, machine)
+			removed++
+		}
+	}
+	for key := range b.quotaLimits {
+		if isRemoved(key.Machine) {
+			delete(b.quotaLimits, key)
+			removed++
+		}
+	}
+	for key := range b.counted {
+		if isRemoved(key[0]) {
+			delete(b.counted, key)
+			removed++
+		}
+	}
+	if removed > 0 {
+		s.healthSaveLocked(ctx)
+	}
+	return removed
+}
+
+func (s *Service) pruneRemovedMachineHealthRecords(ctx context.Context) int {
+	b := &s.health
+	b.mu.Lock()
+	s.healthLoadLocked(ctx)
+	hasAny := len(b.recs) > 0 || len(b.repairs) > 0 || len(b.quotaLimits) > 0 || len(b.counted) > 0
+	b.mu.Unlock()
+	if !hasAny {
+		return 0
+	}
+	inv := s.readHealthDeviceInventory(ctx)
+	if !inv.complete {
+		return 0
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	s.healthLoadLocked(ctx)
+	return s.pruneRemovedMachinesLocked(ctx, inv)
+}
+
+// nativeChannelUnexposedOnOnlineMachine reports whether rec is a residual native-channel record for a runtime that
+// an online paired computer with a known launcher inventory does not expose (for example a Windows host without
+// Claude Code carrying an old not_in_terminal error). Offline computers are never filtered here because node.info
+// fields such as ClaudeVersion may be absent until reconnect.
+func nativeChannelUnexposedOnOnlineMachine(rec LauncherHealth, dev Device, z zshrcLaunchers, hasZ bool) bool {
+	if rec.ChannelKind != proto.ChannelNative || (!dev.Online && !dev.Reachable) {
+		return false
+	}
+	if !hasZ || (len(z.Launchers) == 0 && z.Sync.SyncedAt == nil) {
+		return false
+	}
+	rt, ok := proto.NativeChannelRuntime(rec.Channel)
+	if !ok || rt == "" {
+		return false
+	}
+	if rt == "claude" && strings.TrimSpace(dev.ClaudeVersion) != "" {
+		return false
+	}
+	for _, l := range z.Launchers {
+		if l.Source == "persona" || proto.IsExternalLauncher(l.Name) {
+			continue
+		}
+		if snapshotRuntime(l) == rt {
+			return false
+		}
+	}
+	if rec.Kind == errKindNotInTerminal {
+		return true
+	}
+	return z.Sync.SyncedAt != nil && !rec.CheckedAt.IsZero() && !z.Sync.SyncedAt.Before(rec.CheckedAt)
+}
+
+// isStaleFailure reports whether r is a failing, repairing, or blocked record whose validity window has elapsed
+// (healthStale, or a usage limit whose reset has passed; active AGY quota limits never expire by clock alone).
+// Records with a zero CheckedAt stay visible for synthetic fixtures without timestamps.
+func (r LauncherHealth) isStaleFailure() bool {
+	if r.State == "" || r.State == healthOK || r.State == healthNotLoggedIn {
+		return false
+	}
+	if r.CheckedAt.IsZero() {
+		return false
+	}
+	return !r.failing()
+}
+
+// projectFreshHealth drops expired non-quota failing/repairing/blocked records (and expired failing protocol
+// endpoints on multi-protocol managed channels) from read views without mutating the underlying store.
+func projectFreshHealth(rec LauncherHealth) (LauncherHealth, bool) {
+	if len(rec.Endpoints) > 0 && rec.Kind != errKindUsageLimit {
+		freshEps := make([]assistantwire.EndpointHealth, 0, len(rec.Endpoints))
+		dropped := false
+		for _, ep := range rec.Endpoints {
+			epState := string(ep.State)
+			if epState != "" && epState != healthOK && epState != healthNotLoggedIn &&
+				string(ep.Kind) != errKindUsageLimit &&
+				!ep.CheckedAt.IsZero() && time.Since(ep.CheckedAt) >= healthStale {
+				dropped = true
+				continue
+			}
+			freshEps = append(freshEps, ep)
+		}
+		if dropped {
+			if len(freshEps) == 0 {
+				return LauncherHealth{}, false
+			}
+			rec.Endpoints = freshEps
+			aggregateEndpoints(&rec, rec.Launcher)
+		}
+	}
+	if rec.isStaleFailure() {
+		return LauncherHealth{}, false
+	}
+	return rec, true
+}
+
 // healthRecords are the records, by machine and channel; state and machine filter them when set.
 func (s *Service) healthRecords(ctx context.Context, state, machine string) []LauncherHealth {
 	return s.healthRecordsFor(ctx, state, machine, "")
 }
 
-// healthRecordsFor returns the health records filtered by optional state, machine, and channel.
-// ?state=failing strictly excludes healthNotLoggedIn.
+// healthRecordsFor returns the active health records filtered by optional state, machine, and channel.
+// ?state=failing strictly excludes healthNotLoggedIn. When the hub provides a complete device inventory, records
+// belonging to removed/unpaired computers are pruned and unexposed native-channel residuals on online computers are
+// filtered out; expired non-quota failing/repairing/blocked records past healthStale are omitted from read views.
 func (s *Service) healthRecordsFor(ctx context.Context, state, machine, channel string) []LauncherHealth {
 	state, machine, channel = strings.TrimSpace(state), strings.TrimSpace(machine), strings.TrimSpace(channel)
 	s.pruneDisallowedHealthRecords(ctx, machine)
 	b := &s.health
 	b.mu.Lock()
 	s.healthLoadLocked(ctx)
+	hasRecs := len(b.recs) > 0
+	b.mu.Unlock()
+	if !hasRecs {
+		return []LauncherHealth{}
+	}
+
+	inv := s.readHealthDeviceInventory(ctx)
+	var seenByMachine map[string]zshrcLaunchers
+	if inv.complete && len(inv.devices) > 0 {
+		seen, _ := s.zshrcLaunchersLastSeen(ctx, inv.devices...)
+		if len(seen) > 0 {
+			seenByMachine = make(map[string]zshrcLaunchers, len(seen))
+			for _, z := range seen {
+				seenByMachine[z.MachineID] = z
+			}
+		}
+	}
+
+	b.mu.Lock()
+	s.healthLoadLocked(ctx)
+	if inv.complete {
+		s.pruneRemovedMachinesLocked(ctx, inv)
+	}
 	out := []LauncherHealth{}
 	for _, r := range b.recs {
+		if r == nil {
+			continue
+		}
 		rec := *r
 		inferStoredHealthChannel(&rec)
+		if inv.complete {
+			dev, ok := inv.deviceOf(s, rec.Machine)
+			if !ok {
+				continue
+			}
+			if z, hasZ := seenByMachine[dev.ID]; nativeChannelUnexposedOnOnlineMachine(rec, dev, z, hasZ) {
+				continue
+			}
+		}
+		fresh, keep := projectFreshHealth(rec)
+		if !keep {
+			continue
+		}
+		rec = fresh
 		if state != "" {
 			if state == healthFailing && rec.State == healthNotLoggedIn {
 				continue
@@ -791,7 +1067,7 @@ var launcherErrorKinds = []struct {
 	// account for model …"), which is a pool outage rather than a bad model name (#13372).
 	{errKindUpstream, lazyre.New(`(?i)no other eligible account|no eligible upstream|upstream attempt budget`)},
 	{errKindModelRoute, lazyre.New(`(?i)bare claude model name|cannot be routed|no account match|model[^.\n]{0,60}(not found|not supported|not available|does not exist|unknown)|unknown model|invalid model`)},
-	{errKindAuth, lazyre.New(`(?i)\b40[13]\b|invalid (or missing )?(api[ _-]?key|x-api-key|token|bearer)|authentication_error|unauthori[sz]ed|not logged in|please run /login|token (has )?expired|permission_error|forbidden|requires \w+ auth|no \w+ auth token|auth login`)},
+	{errKindAuth, lazyre.New(`(?i)\b40[13]\b|invalid (or missing )?(api[ _-]?key|x-api-key|token|bearer)|authentication_error|authentication[ _-]?required|unauthenticated|auth_required|unauthori[sz]ed|not logged in|please run /login|token (has )?expired|permission_error|forbidden|requires \w+ auth|no \w+ auth token|auth login`)},
 	// A JSON-RPC "Method not found" is a CLI that predates a method its runtime calls (an Antigravity CLI without
 	// session/set_mode, #14533): updating the CLI is the fix.
 	{errKindCLIOutdated, lazyre.New(`(?i)unknown option|unrecognized option|unexpected argument|method not found|please (update|upgrade)|(update|upgrade) (claude|codex|your)|version[^.\n]{0,40}(too old|no longer supported|not supported|outdated)|minimum (required )?version|requires (a )?newer`)},
@@ -815,7 +1091,7 @@ func classifyLauncherError(text string) string {
 	return errKindOther
 }
 
-var nativeNotLoggedInRe = lazyre.New(`(?i)not logged in|please run /login|missing bearer|401\s+unauthori[sz]ed|\bunauthori[sz]ed\b|unauthenticated|auth_required|no oauth token|no \w+ auth token|requires \w+ auth|auth login|codex_not_logged_in|sign in|please log in|authentication_error|invalid (or missing )?(api[ _-]?key|x-api-key|token|bearer)|token (has )?expired`)
+var nativeNotLoggedInRe = lazyre.New(`(?i)not logged in|please run /login|missing bearer|401\s+unauthori[sz]ed|\bunauthori[sz]ed\b|unauthenticated|auth_required|authentication[ _-]?required|no oauth token|no \w+ auth token|requires \w+ auth|auth login|codex_not_logged_in|sign in|please log in|authentication_error|invalid (or missing )?(api[ _-]?key|x-api-key|token|bearer)|token (has )?expired`)
 
 // isNativeNotLoggedIn reports whether a failure on a native sign-in channel means missing local credentials rather
 // than a broken managed gateway or CLI defect.

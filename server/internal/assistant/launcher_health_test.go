@@ -16,6 +16,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -32,6 +33,11 @@ func TestClassifyLauncherError(t *testing.T) {
 		`90 秒内没有回答`:                                                                             errKindTimeout,
 		`API Error: 401 {"error":"invalid or missing API key"}`:                                 errKindAuth,
 		`Not logged in · Please run /login`:                                                     errKindAuth,
+		`Authentication required`:                                                               errKindAuth,
+		`authentication required`:                                                               errKindAuth,
+		`agy: Authentication required. Please visit the URL to log in:`:                         errKindAuth,
+		`auth_required`:                                                                         errKindAuth,
+		`unauthenticated`:                                                                       errKindAuth,
 		"`model_provider = \"trae\"` requires Trae auth. Please run `traecli auth login --sso`": errKindAuth,
 		`ERROR codex_models_manager: No Trae auth token available for Trae model fetch`:         errKindAuth,
 		`error: unknown option '--plugin-dir'`:                                                  errKindCLIOutdated,
@@ -1410,4 +1416,344 @@ func TestCodexSignInStartCountsAsAuth(t *testing.T) {
 		close(release)
 		synctest.Wait()
 	})
+}
+
+func TestAuthenticationRequiredNormalizesNativeAgyAndKeepsManagedAuthFailing(t *testing.T) {
+	st := &memStore{}
+	f := newFakeHub().withMachine()
+	s := newServiceOn(t, f, st)
+	ctx := context.Background()
+
+	s.recordHealth(ctx, "worker", "agy", healthResult{
+		agent:  "agy",
+		err:    "Authentication required",
+		source: healthSourceCheck,
+	})
+	r, ok := s.launcherHealth(ctx, "worker", "agy")
+	if !ok {
+		t.Fatal("missing recorded native agy health")
+	}
+	if r.State != healthNotLoggedIn || r.Kind != errKindNotLoggedIn || r.Fails != 0 {
+		t.Fatalf("native agy Authentication required must normalize to neutral not_logged_in: %+v", r)
+	}
+	if r.Channel != proto.NativeChannel("agy") || r.ChannelKind != proto.ChannelNative {
+		t.Fatalf("unexpected channel metadata: channel=%q kind=%q", r.Channel, r.ChannelKind)
+	}
+	if r.failing() {
+		t.Fatalf("native not_logged_in record must not report failing: %+v", r)
+	}
+	if !r.unusableForDispatch() {
+		t.Fatalf("native not_logged_in record must remain unusable for dispatch: %+v", r)
+	}
+
+	// Managed gateways returning Authentication required still fail as auth (not neutral not_logged_in).
+	if err := s.saveChannel(ctx, proto.ChannelConfig{
+		Name:    "gw",
+		BaseURL: "https://example.invalid",
+		APIKey:  "sk-test",
+		Share:   "all",
+		Endpoints: []proto.ChannelEndpoint{
+			{Protocol: proto.ProtocolAnthropicMessages},
+		},
+	}, nil); err != nil {
+		t.Fatal(err)
+	}
+	s.recordHealth(ctx, "worker", "gw", healthResult{
+		agent:  "claude",
+		err:    "Authentication required",
+		source: healthSourceCheck,
+	})
+	gw, ok := s.launcherHealth(ctx, "worker", "gw")
+	if !ok {
+		t.Fatal("missing recorded managed gw health")
+	}
+	if gw.State != healthFailing || gw.Kind != errKindAuth {
+		t.Fatalf("managed channel Authentication required must remain failing(auth): %+v", gw)
+	}
+}
+
+func TestHealthLoadLockedNormalizesLegacyAuthenticationRequiredRecords(t *testing.T) {
+	st := &memStore{}
+	f := newFakeHub().withMachine()
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	// Historical records written before Authentication required was recognized were stored as kind=other/failing.
+	seed := healthStore{
+		Records: []LauncherHealth{
+			{
+				Machine:   "worker",
+				Launcher:  "agy",
+				Agent:     "agy",
+				Channel:   proto.NativeChannel("agy"),
+				State:     healthFailing,
+				Kind:      errKindOther,
+				Error:     "Authentication required",
+				CheckedAt: now,
+				Source:    healthSourceCheck,
+				Fails:     3,
+			},
+			{
+				Machine:       "worker",
+				Launcher:      "claude",
+				Agent:         "claude",
+				State:         healthBlocked,
+				Kind:          errKindOther,
+				Error:         "\x1b[31mAuthentication required\x1b[0m",
+				CheckedAt:     now,
+				Source:        healthSourceCheck,
+				Fails:         4,
+				Repairs:       2,
+				BlockedReason: "no repair agent",
+			},
+			{
+				Machine:     "worker",
+				Launcher:    "gw",
+				Agent:       "claude",
+				Channel:     "gw",
+				ChannelKind: proto.ChannelManaged,
+				State:       healthFailing,
+				Kind:        errKindOther,
+				Error:       "Authentication required",
+				CheckedAt:   now,
+				Source:      healthSourceCheck,
+				Fails:       2,
+			},
+		},
+	}
+	if err := st.PutSetting(ctx, launchersHealthKey, seed); err != nil {
+		t.Fatal(err)
+	}
+
+	s1 := newServiceOn(t, f, st)
+	for _, launcher := range []string{"agy", "claude"} {
+		r, ok := s1.launcherHealth(ctx, "worker", launcher)
+		if !ok || r.State != healthNotLoggedIn || r.Kind != errKindNotLoggedIn || r.Fails != 0 || r.Repairs != 0 || r.BlockedReason != "" {
+			t.Fatalf("first load %s did not normalize legacy Authentication required: %+v (ok=%v)", launcher, r, ok)
+		}
+	}
+	if gw, ok := s1.launcherHealth(ctx, "worker", "gw"); !ok || gw.State != healthFailing {
+		t.Fatalf("managed channel must stay failing on load: %+v (ok=%v)", gw, ok)
+	}
+
+	// Verify normalized records were persisted back and reload idempotently.
+	var persisted healthStore
+	found, err := st.Setting(ctx, launchersHealthKey, &persisted)
+	if err != nil || !found {
+		t.Fatalf("persisted health setting missing: found=%v err=%v", found, err)
+	}
+	for _, r := range persisted.Records {
+		if (r.Launcher == "agy" || r.Launcher == "claude") && (r.State != healthNotLoggedIn || r.Kind != errKindNotLoggedIn) {
+			t.Fatalf("persisted record %s not migrated: %+v", r.Launcher, r)
+		}
+	}
+	s2 := newServiceOn(t, f, st)
+	if r, ok := s2.launcherHealth(ctx, "worker", "agy"); !ok || r.State != healthNotLoggedIn || r.Kind != errKindNotLoggedIn {
+		t.Fatalf("second load agy not idempotent: %+v (ok=%v)", r, ok)
+	}
+}
+
+func TestHealthRecordsPrunesRemovedMachinesAndKeepsPairedOffline(t *testing.T) {
+	st := &memStore{}
+	f := newFakeHub()
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	f.mu.Lock()
+	f.devices = []Device{
+		{ID: "online-box", Name: "Online Box", Online: true, Reachable: true, ClaudeVersion: "2.1.50"},
+		{ID: "offline-box", Name: "Offline Box", Online: false, Reachable: false},
+	}
+	f.devicesFull = true
+	f.devicesOther = []string{"pending-box"}
+	f.mu.Unlock()
+
+	seed := healthStore{
+		Records: []LauncherHealth{
+			{Machine: "online-box", Launcher: "claude", Agent: "claude", Channel: proto.NativeChannel("claude"), ChannelKind: proto.ChannelNative, State: healthOK, CheckedAt: now, Source: healthSourceCheck},
+			{Machine: "offline-box", Launcher: "claude", Agent: "claude", Channel: proto.NativeChannel("claude"), ChannelKind: proto.ChannelNative, State: healthFailing, Kind: errKindTimeout, Error: "timed out", CheckedAt: now.Add(-10 * time.Minute), Source: healthSourceCheck, Fails: 1},
+			{Machine: "pending-box", Launcher: "claude", Agent: "claude", Channel: proto.NativeChannel("claude"), ChannelKind: proto.ChannelNative, State: healthFailing, Kind: errKindTimeout, Error: "timed out", CheckedAt: now.Add(-10 * time.Minute), Source: healthSourceCheck, Fails: 1},
+			{Machine: "removed-box", Launcher: "claude", Agent: "claude", Channel: proto.NativeChannel("claude"), ChannelKind: proto.ChannelNative, State: healthBlocked, Kind: errKindOther, Error: "old error", CheckedAt: now.Add(-10 * time.Minute), Source: healthSourceCheck, Fails: 3},
+		},
+		Repairs: []machineRepair{
+			{Machine: "offline-box", Launchers: []string{"claude"}, AgentMachine: "online-box", SessionID: "s1", StartedAt: now},
+			{Machine: "removed-box", Launchers: []string{"claude"}, AgentMachine: "online-box", SessionID: "s2", StartedAt: now},
+		},
+	}
+	if err := st.PutSetting(ctx, launchersHealthKey, seed); err != nil {
+		t.Fatal(err)
+	}
+
+	s := newServiceOn(t, f, st)
+	recs := s.healthRecords(ctx, "", "")
+	gotMachines := make([]string, 0, len(recs))
+	for _, r := range recs {
+		gotMachines = append(gotMachines, r.Machine)
+	}
+	if !slices.Contains(gotMachines, "online-box") || !slices.Contains(gotMachines, "offline-box") {
+		t.Fatalf("paired online/offline machines must remain visible: got %v", gotMachines)
+	}
+	if slices.Contains(gotMachines, "removed-box") {
+		t.Fatalf("removed machine leaked into health records: got %v", gotMachines)
+	}
+	if slices.Contains(gotMachines, "pending-box") {
+		t.Fatalf("unconfirmed other machine should not appear in active list: got %v", gotMachines)
+	}
+
+	// Persisted store must prune removed-box while keeping paired offline-box and pending-box (in others).
+	var persisted healthStore
+	if found, err := st.Setting(ctx, launchersHealthKey, &persisted); err != nil || !found {
+		t.Fatalf("persisted store read failed: found=%v err=%v", found, err)
+	}
+	var persistedMachines []string
+	for _, r := range persisted.Records {
+		persistedMachines = append(persistedMachines, r.Machine)
+	}
+	if slices.Contains(persistedMachines, "removed-box") {
+		t.Fatalf("removed-box was not pruned from persisted store: %v", persistedMachines)
+	}
+	if !slices.Contains(persistedMachines, "offline-box") || !slices.Contains(persistedMachines, "pending-box") {
+		t.Fatalf("offline-box and pending-box must stay in persisted store: %v", persistedMachines)
+	}
+	for _, rep := range persisted.Repairs {
+		if rep.Machine == "removed-box" {
+			t.Fatalf("removed-box repair was not pruned: %+v", persisted.Repairs)
+		}
+	}
+
+	// When the hub inventory is incomplete (complete=false), never prune anything.
+	st2 := &memStore{}
+	if err := st2.PutSetting(ctx, launchersHealthKey, seed); err != nil {
+		t.Fatal(err)
+	}
+	f2 := newFakeHub()
+	f2.mu.Lock()
+	f2.devices = []Device{{ID: "online-box", Name: "Online Box", Online: true, Reachable: true}}
+	f2.devicesFull = false
+	f2.mu.Unlock()
+	s2 := newServiceOn(t, f2, st2)
+	if got := s2.healthRecords(ctx, "", ""); len(got) != 4 {
+		t.Fatalf("incomplete inventory must not prune or hide records: got %d, want 4", len(got))
+	}
+}
+
+func TestHealthRecordsFiltersStaleFailuresButKeepsValidLimitsAndNeutralStates(t *testing.T) {
+	st := &memStore{}
+	f := newFakeHub()
+	ctx := context.Background()
+	now := time.Now().UTC()
+	staleAt := now.Add(-healthStale - time.Hour)
+	freshAt := now.Add(-30 * time.Minute)
+	futureReset := now.Add(2 * time.Hour)
+	pastReset := now.Add(-30 * time.Minute)
+
+	f.mu.Lock()
+	f.devices = []Device{
+		{ID: "worker", Name: "Worker", Online: true, Reachable: true, ClaudeVersion: "2.1.50"},
+	}
+	f.devicesFull = true
+	f.mu.Unlock()
+
+	seed := healthStore{
+		Records: []LauncherHealth{
+			{Machine: "worker", Launcher: "stale-fail", Agent: "claude", Channel: "stale-fail", ChannelKind: proto.ChannelManaged, State: healthFailing, Kind: errKindTimeout, Error: "timed out", CheckedAt: staleAt, Source: healthSourceCheck, Fails: 2},
+			{Machine: "worker", Launcher: "stale-blocked", Agent: "claude", Channel: "stale-blocked", ChannelKind: proto.ChannelManaged, State: healthBlocked, Kind: errKindOther, Error: "old failure", CheckedAt: staleAt, Source: healthSourceCheck, Fails: 3, BlockedReason: "no repair"},
+			{Machine: "worker", Launcher: "expired-limit", Agent: "claude", Channel: "expired-limit", ChannelKind: proto.ChannelManaged, State: healthFailing, Kind: errKindUsageLimit, Error: "You've hit your limit", CheckedAt: staleAt, ResetsAt: &pastReset, Source: healthSourceCheck},
+			{Machine: "worker", Launcher: "fresh-fail", Agent: "claude", Channel: "fresh-fail", ChannelKind: proto.ChannelManaged, State: healthFailing, Kind: errKindTimeout, Error: "timed out", CheckedAt: freshAt, Source: healthSourceCheck, Fails: 1},
+			{Machine: "worker", Launcher: "active-limit", Agent: "claude", Channel: "active-limit", ChannelKind: proto.ChannelManaged, State: healthFailing, Kind: errKindUsageLimit, Error: "You've hit your limit", CheckedAt: staleAt, ResetsAt: &futureReset, Source: healthSourceCheck},
+			{Machine: "worker", Launcher: "agy", Agent: "agy", Channel: proto.NativeChannel("agy"), ChannelKind: proto.ChannelNative, State: healthFailing, Kind: errKindUsageLimit, Error: "RESOURCE_EXHAUSTED", CheckedAt: staleAt, Source: healthSourceCheck},
+			{Machine: "worker", Launcher: "claude", Agent: "claude", Channel: proto.NativeChannel("claude"), ChannelKind: proto.ChannelNative, State: healthNotLoggedIn, Kind: errKindNotLoggedIn, Error: "not logged in", CheckedAt: staleAt, Source: healthSourceCheck},
+			{Machine: "worker", Launcher: "codex", Agent: "codex", Channel: proto.NativeChannel("codex"), ChannelKind: proto.ChannelNative, State: healthOK, CheckedAt: staleAt, Source: healthSourceCheck},
+			{
+				Machine: "worker", Launcher: "multi", Agent: "claude", Channel: "multi", ChannelKind: proto.ChannelManaged,
+				State: healthFailing, Kind: errKindOther, Error: "old codex error", CheckedAt: freshAt, Source: healthSourceCheck,
+				Endpoints: []assistantwire.EndpointHealth{
+					{Protocol: proto.ProtocolAnthropicMessages, Launcher: "multi", Runtime: "claude", State: assistantwire.LauncherHealthOK, CheckedAt: freshAt},
+					{Protocol: proto.ProtocolOpenAIResponses, Launcher: "multi-codex", Runtime: "codex", State: assistantwire.LauncherHealthFailing, Kind: assistantwire.LauncherErrorOther, Error: "old codex error", CheckedAt: staleAt},
+				},
+			},
+		},
+	}
+	if err := st.PutSetting(ctx, launchersHealthKey, seed); err != nil {
+		t.Fatal(err)
+	}
+
+	s := newServiceOn(t, f, st)
+	recs := s.healthRecords(ctx, "", "")
+	byChannel := make(map[string]LauncherHealth, len(recs))
+	for _, r := range recs {
+		byChannel[r.Channel] = r
+	}
+
+	for _, omitted := range []string{"stale-fail", "stale-blocked", "expired-limit"} {
+		if _, exists := byChannel[omitted]; exists {
+			t.Fatalf("expired record %q should be omitted from read view: %+v", omitted, byChannel[omitted])
+		}
+	}
+	for _, kept := range []string{"fresh-fail", "active-limit", proto.NativeChannel("agy"), proto.NativeChannel("claude"), proto.NativeChannel("codex")} {
+		if _, exists := byChannel[kept]; !exists {
+			t.Fatalf("expected record %q to remain visible; got channels %v", kept, byChannel)
+		}
+	}
+	if multi, ok := byChannel["multi"]; !ok || multi.State != healthOK || len(multi.Endpoints) != 1 || multi.Endpoints[0].Protocol != proto.ProtocolAnthropicMessages {
+		t.Fatalf("multi-protocol channel should drop stale failing endpoint and re-aggregate to ok: %+v (ok=%v)", multi, ok)
+	}
+}
+
+func TestHealthRecordsFiltersUnexposedNativeChannelResidualsOnOnlineMachines(t *testing.T) {
+	st := &memStore{}
+	f := newFakeHub()
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	f.mu.Lock()
+	f.devices = []Device{
+		// Online Windows node without Claude Code installed (only codex in launcher snapshot).
+		{ID: "win-box", Name: "Win Box", Online: true, Reachable: true, ClaudeVersion: ""},
+		// Offline computer with missing ClaudeVersion: must NOT filter out native:claude.
+		{ID: "off-box", Name: "Off Box", Online: false, Reachable: false, ClaudeVersion: ""},
+	}
+	f.devicesFull = true
+	f.mu.Unlock()
+
+	if err := st.PutSetting(ctx, launchersZshrcKey, map[string][]proto.Launcher{
+		"win-box": {{Name: "codex", Source: "builtin", Agent: "codex"}},
+		"off-box": {{Name: "codex", Source: "builtin", Agent: "codex"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutSetting(ctx, launchersMetaKey, map[string]launcherMeta{
+		"win-box": {SyncedAt: now},
+		"off-box": {SyncedAt: now},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	seed := healthStore{
+		Records: []LauncherHealth{
+			{Machine: "win-box", Launcher: "claude", Agent: "claude", Channel: proto.NativeChannel("claude"), ChannelKind: proto.ChannelNative, State: healthBlocked, Kind: errKindNotInTerminal, Error: "bash: claude: command not found", CheckedAt: now.Add(-5 * time.Minute), Source: healthSourceStart, Fails: 1},
+			{Machine: "win-box", Launcher: "codex", Agent: "codex", Channel: proto.NativeChannel("codex"), ChannelKind: proto.ChannelNative, State: healthFailing, Kind: errKindTimeout, Error: "timed out", CheckedAt: now.Add(-5 * time.Minute), Source: healthSourceCheck, Fails: 1},
+			{Machine: "off-box", Launcher: "claude", Agent: "claude", Channel: proto.NativeChannel("claude"), ChannelKind: proto.ChannelNative, State: healthBlocked, Kind: errKindNotInTerminal, Error: "bash: claude: command not found", CheckedAt: now.Add(-5 * time.Minute), Source: healthSourceStart, Fails: 1},
+		},
+	}
+	if err := st.PutSetting(ctx, launchersHealthKey, seed); err != nil {
+		t.Fatal(err)
+	}
+
+	s := newServiceOn(t, f, st)
+	recs := s.healthRecords(ctx, "", "")
+	has := func(machine, channel string) bool {
+		return slices.ContainsFunc(recs, func(r LauncherHealth) bool {
+			return r.Machine == machine && r.Channel == channel
+		})
+	}
+	if has("win-box", proto.NativeChannel("claude")) {
+		t.Fatalf("unexposed native:claude residual on online win-box should be hidden: %+v", recs)
+	}
+	if !has("win-box", proto.NativeChannel("codex")) {
+		t.Fatalf("exposed native:codex on online win-box must stay visible: %+v", recs)
+	}
+	if !has("off-box", proto.NativeChannel("claude")) {
+		t.Fatalf("offline computer native:claude record must not be dropped while offline: %+v", recs)
+	}
 }

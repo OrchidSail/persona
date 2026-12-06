@@ -240,6 +240,7 @@ func (s *Service) recordTransientHealthMiss(ctx context.Context, machine, launch
 // to schedule the next wake.
 func (s *Service) healthRound(ctx context.Context, wait bool) time.Duration {
 	cfg := s.healthConfig(ctx)
+	s.pruneRemovedMachineHealthRecords(ctx)
 	devices := s.devices(ctx)
 	b := &s.health
 	var wg sync.WaitGroup
