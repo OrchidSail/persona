@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -441,8 +442,10 @@ func TestOnlyMarkedOrdinaryConversationsHandOff(t *testing.T) {
 	if err := e.s.setModelPick(ctx, "plain-chat", &modelPick{MachineID: "server", Launcher: "claude", Model: "opus"}); err != nil {
 		t.Fatal(err)
 	}
-	if r := request(e.s, "POST", "/api/v1/model-config/switch-all", `{"provider":"launcher.codex","clear_conversation_picks":true}`); r.Code != 200 {
-		t.Fatalf("switch all: %d %s", r.Code, r.Body.String())
+	// Switch all models with "Let all current conversations follow the defaults": its host takes the pick away.
+	unlock := []assistantwire.ModelConversationPickOverride{{SessionID: "plain-chat", MachineID: "server"}}
+	if err := (modelBulkHost{e.s}).ClearConversationPicks(ctx, unlock); err != nil {
+		t.Fatalf("switch all: %v", err)
 	}
 	if _, own := e.s.modelPickOf(ctx, "server", "plain-chat"); own {
 		t.Fatal("the pick was kept")
@@ -544,13 +547,15 @@ func TestFailedHandoffFallsBackWithoutLosingTheMessage(t *testing.T) {
 			t.Fatal("the message did not wait for the handoff")
 		}
 		c := e.conversation(t, "main-chat")
-		if err := e.d.PutConversationHandoff(ctx, "server", "main-chat", c.Switch.OperationID, json.RawMessage(`{"summary":"saved summary"}`)); err != nil {
+		operation := c.Switch.OperationID
+		if err := e.d.PutConversationHandoff(ctx, "server", "main-chat", operation, json.RawMessage(`{"summary":"saved summary"}`)); err != nil {
 			t.Fatal(err)
 		}
 		_ = e.s.advanceLogicalConversation(ctx, e.d, c)
 		c = e.conversation(t, "main-chat")
-		if c.Epoch != 1 || c.Switch == nil || c.Switch.Phase != "rejected" {
-			t.Fatalf("switch after refusal: epoch %d %+v", c.Epoch, c.Switch)
+		op, err := e.d.ConversationSwitch(ctx, "server", "main-chat", operation)
+		if err != nil || op == nil || op.Phase != "rejected" || c.Epoch != 1 {
+			t.Fatalf("switch after refusal: epoch %d %+v %v", c.Epoch, op, err)
 		}
 		if err := e.s.drainLogicalInput(ctx, e.d, c); err != nil {
 			t.Fatalf("drain to the source: %v", err)

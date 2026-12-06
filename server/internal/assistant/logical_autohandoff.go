@@ -37,8 +37,8 @@ func (s *Service) followedDefaults(ctx context.Context, machine, sid string) (la
 	return name, b.Model, b.Effort, true
 }
 
-// launcherKindOn is the kind of agent launcher runs on machine, "" when it can't be told.
-func (s *Service) launcherKindOn(ctx context.Context, machine, launcher string) string {
+// followLauncherKind is the kind of agent launcher runs on machine, "" when it can't be told.
+func (s *Service) followLauncherKind(ctx context.Context, machine, launcher string) string {
 	return assistantKind(s.launcherAgent(withUnhidden(ctx, launcher), machine, launcher))
 }
 
@@ -60,7 +60,7 @@ func (s *Service) handOffFirstSegment(ctx context.Context, machine, sid string) 
 	if !ok || own == "" {
 		return false
 	}
-	target := s.launcherKindOn(ctx, s.logicalExecutionMachine(ctx, machine, sid), launcher)
+	target := s.followLauncherKind(ctx, s.logicalExecutionMachine(ctx, machine, sid), launcher)
 	if target == "" || target == own {
 		return false
 	}
@@ -151,7 +151,7 @@ func (s *Service) followDefaultsSegment(ctx context.Context, machine, sid string
 	if !ok || l == a.Launcher || own == "" || strings.Contains(a.Engine, "|") {
 		return "", false
 	}
-	switch target := s.launcherKindOn(ctx, a.MachineID, l); {
+	switch target := s.followLauncherKind(ctx, a.MachineID, l); {
 	case target == "":
 		return "", false
 	case target == own:
