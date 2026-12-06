@@ -1193,7 +1193,7 @@ func (s *Service) toolScheduleFollowup(ctx context.Context, machine, sessionID s
 		Action:        recurringConsentCreate,
 		Candidate:     t,
 	}
-	if s.ownerExplicitlyRequestedRecurring(ctx, consentReq) {
+	if s.allowsDirectRecurring(ctx, consentReq) {
 		return commitNew(ctx, false)
 	}
 	return s.confirmRecurringTask(ctx, consentReq, func(applyCtx context.Context, _ proto.Resolution) (string, error) {
@@ -1473,7 +1473,7 @@ func (s *Service) scheduleOwn(ctx context.Context, machine, sessionID, title, ra
 		Candidate:     candidate,
 		Previous:      &prevCopy,
 	}
-	if s.ownerExplicitlyRequestedRecurring(ctx, consentReq) {
+	if s.allowsDirectRecurring(ctx, consentReq) {
 		reply, err := commitOwn(ctx, false)
 		return reply, true, err
 	}
@@ -2184,7 +2184,7 @@ func (s *Service) toolScheduleRoutine(ctx context.Context, machine, self string,
 		Previous:      prevCopy,
 		NewRunIf:      newRunIf,
 	}
-	if s.ownerExplicitlyRequestedRecurring(ctx, consentReq) {
+	if s.allowsDirectRecurring(ctx, consentReq) {
 		if newRunIf != nil {
 			approved, err := s.approveRoutineCheck(ctx, machine, self, runIf)
 			if err != nil {

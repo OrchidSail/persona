@@ -13,6 +13,7 @@ import (
 	approvalops "github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/assistant/externalbinding/externalbindingadapt"
 	"github.com/nwverse/persona/server/internal/assistant/externalsourcestore"
+	"github.com/nwverse/persona/server/internal/assistant/scheduleconsent"
 	w "github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
@@ -325,7 +326,7 @@ func ownerTextRequestsWatchCreate(text string) bool {
 }
 
 func ownerTextRequestsWatchResume(text, watchID, watchTitle string) bool {
-	if !ownerRecurringEditActionRe.MatchString(text) {
+	if !scheduleconsent.HasEditAction(text) {
 		return false
 	}
 	if ownerWatchTargetRe.MatchString(text) || ownerWatchCreateRe.MatchString(text) {
