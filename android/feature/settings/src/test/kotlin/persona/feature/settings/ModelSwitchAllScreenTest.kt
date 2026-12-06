@@ -169,7 +169,7 @@ class ModelSwitchAllScreenTest {
         rule.onNodeWithText("Information screening").assertIsDisplayed()
         rule.onNodeWithText("Requires an API provider.").assertIsDisplayed()
         // The conversations with a model of their own sit under a switch that starts off: a note, no list.
-        rule.onNodeWithText("Make all conversations follow the defaults").assertIsDisplayed()
+        rule.onNodeWithText("Make all follow the defaults").assertIsDisplayed()
         rule.onNodeWithTag("model-bulk-follow-off-note").assertIsDisplayed()
         rule.onNodeWithTag("model-bulk-pick-sess-42").assertDoesNotExist()
         // On: each one shows what it is, that it changes launcher, and who set its model.

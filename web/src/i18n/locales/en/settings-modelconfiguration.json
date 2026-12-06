@@ -219,7 +219,7 @@
   "bulk_reset_dialog_hint": "Clears the models set on single conversations or scheduled tasks you select, so they follow the defaults from their next turn.",
   "bulk_reset_none": "All conversations and scheduled tasks already follow your global defaults.",
   "bulk_reset_confirm_action": "Follow defaults",
-  "bulk_follow_toggle": "Make all conversations follow the defaults",
+  "bulk_follow_toggle": "Make all follow the defaults",
   "bulk_follow_toggle_on": "On: the {count} conversations below drop their own model and follow the new defaults from their next turn.",
   "bulk_follow_toggle_off": "Off: only the defaults change. Conversations with a model of their own keep it.",
   "bulk_follow_off_note": "Not changed: {count} conversations keep their own model and don't follow the new defaults.",

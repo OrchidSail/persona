@@ -187,7 +187,7 @@ describe("ModelSwitchAllCard", () => {
     const picksSection = document.body.querySelector('[data-testid="switch-all-preview-picks"]') as HTMLElement;
     const toggle = document.body.querySelector('[data-testid="switch-all-follow-toggle"]') as HTMLElement;
     const toggleInput = document.body.querySelector('[data-testid="switch-all-follow-toggle-input"]') as HTMLInputElement;
-    expect(toggle.textContent).toContain("Make all conversations follow the defaults");
+    expect(toggle.textContent).toContain("Make all follow the defaults");
     expect(picksSection.firstElementChild?.nextElementSibling).toBe(toggle);
     expect(toggleInput.checked).toBe(false);
     expect(document.body.querySelector('[data-testid="switch-all-follow-off"]')?.textContent).toContain(

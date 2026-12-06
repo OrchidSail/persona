@@ -55,7 +55,7 @@
     <string name="settings_model_bulk_reset_button">Follow defaults</string>
     <string name="settings_model_bulk_undo_banner">Switch applied. You can undo previous global settings and presets.</string>
     <string name="settings_model_bulk_undo_action">Undo</string>
-    <string name="settings_model_bulk_follow_title">Make all conversations follow the defaults</string>
+    <string name="settings_model_bulk_follow_title">Make all follow the defaults</string>
     <string name="settings_model_bulk_follow_on">On: the %1$d conversations below drop their own model and follow the new defaults from their next turn.</string>
     <string name="settings_model_bulk_follow_off">Off: only the defaults change. Conversations with a model of their own keep it.</string>
     <string name="settings_model_bulk_follow_off_note">Not changed: %1$d conversations keep their own model and don\'t follow the new defaults.</string>
