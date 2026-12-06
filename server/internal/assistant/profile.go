@@ -129,6 +129,11 @@ type Settings struct {
 	// escalating to needs_user (and the model_led rework ROI reminder threshold).
 	// Nil / <= 0 defaults to maxReworkRounds (2). Always bounded by [1, maxTotalReworkRounds].
 	MaxReworkRounds *int `json:"max_rework_rounds,omitempty"`
+	// SentinelRecovery enables bounded automatic resume nudges (default on) when a supervised task's turn ends on the
+	// runtime "No response requested." sentinel (#18675). An explicit false restores the historical sigUnjudged stop.
+	SentinelRecovery *bool `json:"sentinel_recovery,omitempty"`
+	// SentinelRecoveryMaxNudges caps the automatic resume nudges per recovery episode (default 2, clamped to [1,3]).
+	SentinelRecoveryMaxNudges *int `json:"sentinel_recovery_max_nudges,omitempty"`
 	// AutopullIdleDirections is opt-in (nil/false by default): only when
 	// orchestration_policy == "model_led" and this flag is true, Persona periodically
 	// scans active directions with open capacity and quietly wakes idle direction
@@ -358,6 +363,10 @@ type Settings struct {
 	// LoadAllTools: every Persona tool of an assistant conversation is loaded up front, as before #7317. nil is off
 	// (the default): only the frequently used ones are, the rest wait behind ToolSearch (tool_loading.go).
 	LoadAllTools *bool `json:"load_all_tools,omitempty"`
+	// ToolFolding is the ST1 MCP tool-folding switch (#23568); nil/false is off (default, legacy marks byte-identical).
+	ToolFolding *bool `json:"tool_folding,omitempty"`
+	// ToolFoldingSensitive selects S2 treatment at ST4: "exclude" (default) or "fold"; ST1 stores/validates only.
+	ToolFoldingSensitive string `json:"tool_folding_sensitive,omitempty"`
 	// NextSuggestions: chats that have no suggestion of their own (Persona's conversations, Codex and the other
 	// runtimes) get the next message suggested by the suggest.next model after a turn (#4644, suggest_next.go). nil is
 	// off (the default).
