@@ -105,6 +105,8 @@ export interface RunningOverview {
 export interface BuildRunningOverviewInput {
   running: readonly RunningItem[];
   shelved?: readonly RunningItem[];
+  /** The entries' Parked rows: a group whose top-level root is parked is not listed again here unless it works. */
+  parked?: readonly RunningItem[];
   todos: readonly Todo[];
   sessions: readonly Session[];
   plans?: Record<string, TaskPlan>;
@@ -542,7 +544,7 @@ export function partitionRunningDetails({ running, shelved, todos, sessions, pla
  * single-agent step progress, derives a sanitized one-line status/blocker summary, separates natively queued
  * work, and separates quiet / externally waiting initiatives into a collapsible group.
  */
-export function buildRunningOverview({ running, shelved, todos, sessions, plans, now }: BuildRunningOverviewInput): RunningOverview {
+export function buildRunningOverview({ running, shelved, parked, todos, sessions, plans, now }: BuildRunningOverviewInput): RunningOverview {
   const byId = new Map<string, Todo>();
   for (const td of todos) byId.set(td.id, td);
 
@@ -564,6 +566,7 @@ export function buildRunningOverview({ running, shelved, todos, sessions, plans,
   for (const item of shelved ?? []) {
     if (item.kind === "task") shelvedIds.add(item.todo.id);
   }
+  const parkedIds = new Set((parked ?? []).flatMap((item) => (item.kind === "task" ? [item.todo.id] : [])));
   const lookup = makeSessionLookup([...sessions]);
 
   const notStarted = taskItems.filter((item) => isNotStartedTask(item, byId, plans));
@@ -605,6 +608,8 @@ export function buildRunningOverview({ running, shelved, todos, sessions, plans,
     const activeChildren = openChildren.filter((td) => todoHasActiveAgent(td, runningByTodoId.get(td.id), lookup));
     const rootActive = todoHasActiveAgent(rootTodo, runningByTodoId.get(rootTodo.id), lookup);
     const hasActiveAgent = rootActive || activeChildren.length > 0;
+    // the tree waits under Parked: not a second time here as waiting or queued, until something in it works
+    if (parkedIds.has(rootId) && !hasActiveAgent) continue;
 
     // Progress: prefer real child task completion counts; fall back to single-agent step counts and checklist items.
     let progress: OverviewProgress | undefined;
