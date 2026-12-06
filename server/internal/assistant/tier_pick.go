@@ -57,9 +57,10 @@ type tierPick struct {
 	Active       bool      // the profile is the one in use (a trial's is not)
 	Name         string    // the tier's own name (an alias resolved)
 	description  string    // the tier's description, used for runbook/ops classification
-	Tier         ModelTier // the chosen candidate as a one-candidate tier, with the tier's description
-	Policy       string    // pace (the default) or ordered
-	Candidate    int       // its position, 0 the first
+	Tier        ModelTier // the chosen candidate as a one-candidate tier, with the tier's description
+	Policy      string    // pace (the default) or ordered
+	Balanced    bool      // cross-family fair headroom pacing pool
+	Candidate   int       // its position, 0 the first
 	Of           int       // how many the tier lists
 	Reason       string    // tierReasonOnly, tierReasonFirst, tierReasonUnavailable, or the ranker's
 	Checks       []tierCandidateCheck
@@ -98,6 +99,7 @@ type tierRankInput struct {
 	Description string
 	Machine     string
 	Policy      string
+	Balanced    bool
 	Exclude     int
 	List        []TierCandidate
 	Checks      []tierCandidateCheck
@@ -152,7 +154,7 @@ func (s *Service) pickTierCandidateKeeping(ctx context.Context, p *ModelProfile,
 		}
 	}
 	list := slices.Clone(configured)
-	pick := tierPick{Profile: p.ID, Active: active, Name: name, description: t.Description, Policy: t.Policy(), Of: len(list), Reason: tierReasonOnly}
+	pick := tierPick{Profile: p.ID, Active: active, Name: name, description: t.Description, Policy: t.Policy(), Balanced: t.Balanced, Of: len(list), Reason: tierReasonOnly}
 	if facts.Launcher != "" && facts.Launcher != list[0].Launcher {
 		pick.Candidate, pick.Bypass = -1, true
 		return pick, nil
@@ -247,7 +249,7 @@ func (s *Service) chooseTierCandidate(ctx context.Context, machine string, pick 
 		pick.Candidate, pick.Reason = usable, tierReasonUnavailable
 	}
 	in := tierRankInput{Profile: pick.Profile, Active: pick.Active, Tier: pick.Name, Description: pick.description,
-		Machine: machine, Policy: pick.Policy, Exclude: exclude, List: list, Checks: pick.Checks}
+		Machine: machine, Policy: pick.Policy, Balanced: pick.Balanced, Exclude: exclude, List: list, Checks: pick.Checks}
 	if s.tierRank == nil || pick.Policy == candidatePolicyOrdered {
 		choice := s.scoreTier(ctx, in)
 		pick.Scores = choice.Scores

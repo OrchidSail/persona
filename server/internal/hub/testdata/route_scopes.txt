@@ -116,6 +116,7 @@ inbox.write          DELETE /api/v1/inbox/policies/{id}
 -                    DELETE /api/v1/machines/{mid}/held-starts/{op}
 -                    DELETE /api/v1/machines/{mid}/launchers/{name}/models/custom
 -                    DELETE /api/v1/managers/{id}
+-                    DELETE /api/v1/model-config/direction-pins/{id}
 -                    DELETE /api/v1/model-profiles
 -                    DELETE /api/v1/model-profiles/{id}
 -                    DELETE /api/v1/modules/personal-todos/items/{id}
@@ -471,10 +472,13 @@ machines.read        GET /api/v1/machines/{mid}/stat
 -                    GET /api/v1/messaging/{source}/conversations/{id}/senders
 -                    GET /api/v1/metrics
 -                    GET /api/v1/model-config
+-                    GET /api/v1/model-config/direction-pins
 -                    GET /api/v1/model-config/health
 -                    GET /api/v1/model-config/overrides
 -                    GET /api/v1/model-config/providers/{id}/models
 -                    GET /api/v1/model-config/purposes/{id}
+-                    GET /api/v1/model-config/switch-batches/{id}
+-                    GET /api/v1/model-config/switch-sources
 -                    GET /api/v1/model-profiles
 -                    GET /api/v1/model-profiles/{id}/candidates
 -                    GET /api/v1/modules/personal-todos/calendar
@@ -1187,6 +1191,7 @@ kb.write             PUT /api/v1/kb/{kind}/{id}
 -                    PUT /api/v1/machines/{mid}/iphone
 -                    PUT /api/v1/machines/{mid}/omp-settings
 -                    PUT /api/v1/machines/{mid}/orca-chat-starts
+-                    PUT /api/v1/model-config/direction-pins/{id}
 -                    PUT /api/v1/model-config/purpose-fallbacks
 -                    PUT /api/v1/model-config/purposes/{id}
 -                    PUT /api/v1/model-profiles/{id}

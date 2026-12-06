@@ -493,6 +493,9 @@ func (s *Service) a2aAssistantWakeModel(ctx context.Context, machine, sid string
 	if !kept && proto.IsExternalLauncher(pick.Launcher) {
 		return i18n.Err("external-adapter.scope_required")
 	}
+	if pin, pinned := s.directionLeadPick(ctx, machine, sid); pinned {
+		return s.relayOnPick(ctx, machine, sid, params, pin)
+	}
 	if kept {
 		return s.relayOnPick(ctx, machine, sid, params, pick)
 	}

@@ -59,8 +59,11 @@ type ModelTier struct {
 	PermissionMode string `json:"permission_mode,omitempty"`
 	// CandidatePolicy is "ordered" to prefer this tier's candidates strictly in declared order while every
 	// applicable window remains above its reserve. The default pace policy is stored as "".
-	CandidatePolicy string          `json:"candidate_policy,omitempty"`
-	Host            *string         `json:"host,omitempty"` // tier-wide start host. A profile edit can omit it to keep it or send "" to clear it.
+	CandidatePolicy string `json:"candidate_policy,omitempty"`
+	// Balanced enables cross-family fair headroom routing under the pace policy (disabling replacement-order and
+	// Codex-fallback suppression and penalizing windowless pay-as-you-go candidates so they act as fallback).
+	Balanced    bool            `json:"balanced,omitempty"`
+	Host        *string         `json:"host,omitempty"` // tier-wide start host. A profile edit can omit it to keep it or send "" to clear it.
 	Description     string          `json:"description,omitempty"`
 	Candidates      []TierCandidate `json:"candidates,omitempty"`
 	Aliases         []string        `json:"aliases,omitempty"`
@@ -155,10 +158,10 @@ func (t *ModelTier) Normalize() {
 	t.Aliases = aliases
 }
 
-// Equal: the same candidates, policy, description and aliases.
+// Equal: the same candidates, policy, balanced mode, description and aliases.
 func (t ModelTier) Equal(o ModelTier) bool {
 	return t.First() == o.First() && t.StartHost() == o.StartHost() && t.Description == o.Description && slices.Equal(t.Candidates, o.Candidates) &&
-		slices.Equal(t.Aliases, o.Aliases) && t.CandidatePolicy == o.CandidatePolicy
+		slices.Equal(t.Aliases, o.Aliases) && t.CandidatePolicy == o.CandidatePolicy && t.Balanced == o.Balanced
 }
 
 // CanonicalCandidatePolicy is the stored spelling: "pace" and "" are the default and stored as "". Ordered is the

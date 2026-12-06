@@ -16,6 +16,11 @@ func TestModelBulkRoutesAreFullCredentialsOnly(t *testing.T) {
 	}
 	routes := [][2]string{
 		{http.MethodGet, "/api/v1/model-config/overrides"},
+		{http.MethodGet, "/api/v1/model-config/switch-sources"},
+		{http.MethodGet, "/api/v1/model-config/switch-batches/{id}"},
+		{http.MethodGet, "/api/v1/model-config/direction-pins"},
+		{http.MethodPut, "/api/v1/model-config/direction-pins/{id}"},
+		{http.MethodDelete, "/api/v1/model-config/direction-pins/{id}"},
 		{http.MethodPost, "/api/v1/model-config/switch-all"},
 		{http.MethodPost, "/api/v1/model-config/reset-overrides"},
 	}

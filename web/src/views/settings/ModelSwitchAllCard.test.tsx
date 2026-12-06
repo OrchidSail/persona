@@ -3,16 +3,191 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initI18n } from "../../i18n";
+import type { ModelSwitchSourcesResponse } from "../../lib/model-bulk";
 import type { ModelProvider } from "../../lib/model-config";
 import { ModelSwitchAllCard } from "./ModelSwitchAllCard";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const providers: ModelProvider[] = [
-  { id: "launcher.claude", name: "Claude Code", kind: "launcher", model: "claude-sonnet-4-6" },
+  { id: "launcher.claude", name: "Claude Code", kind: "launcher", agent: "claude", model: "claude-sonnet-4-6" },
   { id: "launcher.codex", name: "Codex", kind: "launcher", agent: "codex", model: "gpt-5.4" },
-  { id: "launcher.api", name: "OpenAI API", kind: "api", api: "responses", model: "gpt-4.1" },
+  { id: "launcher.agy", name: "Antigravity", kind: "launcher", agent: "agy" },
+  { id: "launcher.gw-claude", name: "Work Gateway (Claude)", kind: "launcher", agent: "claude", model: "claude-opus-4-6" },
+  { id: "launcher.gw-codex", name: "Work Gateway (Codex)", kind: "launcher", agent: "codex", model: "gpt-5.4" },
+  { id: "launcher.direct-anthropic", name: "Anthropic Direct", kind: "api", api: "messages", model: "claude-sonnet-4-6" },
+  { id: "launcher.openai-resp", name: "OpenAI Responses", kind: "api", api: "responses", model: "gpt-4.1" },
 ];
+
+const richSources: ModelSwitchSourcesResponse = {
+  active_profile_id: "work",
+  active_profile_name: "Work",
+  balanced_active: false,
+  groups: [
+    {
+      kind: "native",
+      label: "Local logins",
+      hint: "Official tools signed in on your computers",
+      sources: [
+        {
+          id: "native:claude",
+          group: "native",
+          label: "Claude Code",
+          provider_id: "launcher.claude",
+          runtime: "claude",
+          default_model: "claude-sonnet-4-6",
+          capability: "all_purposes",
+          supports_pin: true,
+          selectable: true,
+          current_default: true,
+          has_window_quota: true,
+          health: { state: "ok" },
+          machines: [{ machine_id: "m1", machine_name: "Studio Mac", online: true, health: { state: "ok" } }],
+          quota_windows: [
+            { label: "5h", used_percent: 22, remaining_percent: 78, resets_at: "2026-12-06T15:00:00Z" },
+            { label: "7d", used_percent: 38, remaining_percent: 62, resets_at: "2026-12-10T00:00:00Z" },
+          ],
+        },
+        {
+          id: "native:codex",
+          group: "native",
+          label: "Codex",
+          provider_id: "launcher.codex",
+          runtime: "codex",
+          default_model: "gpt-5.4",
+          capability: "all_purposes",
+          supports_pin: true,
+          selectable: true,
+          has_window_quota: true,
+          health: { state: "blocked", kind: "usage_limit", resets_at: "2026-12-06T16:30:00Z" },
+          machines: [
+            {
+              machine_id: "m1",
+              machine_name: "Studio Mac",
+              online: true,
+              health: { state: "blocked", kind: "usage_limit", resets_at: "2026-12-06T16:30:00Z" },
+            },
+          ],
+          quota_windows: [{ label: "5h", used_percent: 100, remaining_percent: 0, resets_at: "2026-12-06T16:30:00Z" }],
+        },
+        {
+          id: "native:agy",
+          group: "native",
+          label: "Antigravity",
+          provider_id: "launcher.agy",
+          runtime: "agy",
+          capability: "all_purposes",
+          supports_pin: true,
+          selectable: false,
+          has_window_quota: false,
+          disabled_reason: "Sign in on this computer before selecting it.",
+          health: { state: "not_logged_in", kind: "not_logged_in" },
+          machines: [
+            {
+              machine_id: "m1",
+              machine_name: "Studio Mac",
+              online: true,
+              health: { state: "not_logged_in", kind: "not_logged_in" },
+            },
+          ],
+        },
+      ],
+    },
+    {
+      kind: "managed",
+      label: "Managed gateways",
+      hint: "Channels and aliases managed in Persona",
+      sources: [
+        {
+          id: "managed:work-gw",
+          group: "managed",
+          label: "Work Gateway",
+          channel_name: "work-gw",
+          provider_id: "launcher.gw-claude",
+          default_model: "claude-opus-4-6",
+          capability: "all_purposes",
+          supports_pin: true,
+          selectable: true,
+          has_window_quota: true,
+          health: { state: "ok" },
+          extension_sync: { mode: "managed", extension_id: "ext.gw", health_state: "live" },
+          entries: [
+            {
+              provider_id: "launcher.gw-claude",
+              label: "Claude Code",
+              runtime: "claude",
+              default_model: "claude-opus-4-6",
+              capability: "all_purposes",
+              health: { state: "ok" },
+              supports_pin: true,
+              selectable: true,
+            },
+            {
+              provider_id: "launcher.gw-codex",
+              label: "Codex",
+              runtime: "codex",
+              default_model: "gpt-5.4",
+              capability: "all_purposes",
+              health: { state: "ok" },
+              supports_pin: true,
+              selectable: true,
+            },
+          ],
+        },
+      ],
+    },
+    {
+      kind: "direct",
+      label: "Direct API & extensions",
+      hint: "HTTP API endpoints and external providers",
+      sources: [
+        {
+          id: "direct:direct-anthropic",
+          group: "direct",
+          label: "Anthropic Direct",
+          provider_id: "launcher.direct-anthropic",
+          api: "messages",
+          default_model: "claude-sonnet-4-6",
+          capability: "all_purposes",
+          supports_pin: true,
+          selectable: true,
+          has_window_quota: false,
+          health: { state: "ok" },
+        },
+        {
+          id: "direct:openai-resp",
+          group: "direct",
+          label: "OpenAI Responses",
+          provider_id: "launcher.openai-resp",
+          api: "responses",
+          default_model: "gpt-4.1",
+          capability: "background_only",
+          supports_pin: false,
+          selectable: true,
+          has_window_quota: false,
+          health: { state: "ok" },
+        },
+      ],
+    },
+  ],
+  direction_pins: [
+    {
+      direction_id: "dir-infra",
+      name: "Core Infra",
+      project: "persona",
+      pinned: true,
+      pin: { provider: "launcher.claude", provider_name: "Claude Code", model: "claude-opus-4-6" },
+      current: { provider: "launcher.claude", provider_name: "Claude Code", model: "claude-opus-4-6" },
+    },
+    {
+      direction_id: "dir-mobile",
+      name: "Mobile App",
+      project: "persona",
+      pinned: false,
+      current: { provider: "launcher.claude", provider_name: "Claude Code", model: "claude-sonnet-4-6" },
+    },
+  ],
+};
 
 const json = (value: unknown, status = 200) =>
   new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json" } });
@@ -42,7 +217,7 @@ afterEach(() => {
 });
 
 describe("ModelSwitchAllCard", () => {
-  it("hides gracefully when an older hub returns 404 for /model-config/overrides", async () => {
+  it("hides gracefully when an older hub returns 404 for both overrides and switch-sources", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async () => json({ error: "not found" }, 404));
 
     await act(async () => {
@@ -53,8 +228,12 @@ describe("ModelSwitchAllCard", () => {
     expect(host.querySelector('[data-testid="model-switch-all-card"]')).toBeNull();
   });
 
-  it("treats an overrides answer without its lists as none instead of failing to draw", async () => {
-    vi.spyOn(globalThis, "fetch").mockImplementation(async () => json({}));
+  it("falls back to client grouping when /switch-sources returns 404 and overrides returns empty object", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/model-config/overrides")) return json({});
+      return json({ error: "not found" }, 404);
+    });
 
     await act(async () => {
       root.render(<ModelSwitchAllCard providers={providers} onChanged={vi.fn()} />);
@@ -62,26 +241,85 @@ describe("ModelSwitchAllCard", () => {
     await flush();
 
     expect(host.querySelector('[data-testid="model-switch-all-card"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="switch-group-native"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="switch-group-direct"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="reset-overrides-btn"]')?.textContent).toBe("Follow defaults again");
   });
 
-  it("previews changes, skipped incompatible items, and applies with rollback hint", async () => {
+  it("renders three groups with health, quota, not_logged_in disabled state, and background-only restrictions", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/model-config/switch-sources")) return json(richSources);
+      if (url.includes("/model-config/overrides")) return json({ conversation_picks: [], routine_overrides: [] });
+      if (url.includes("/models")) return json({ models: [] });
+      return json({ error: "not found" }, 404);
+    });
+
+    await act(async () => {
+      root.render(<ModelSwitchAllCard providers={providers} activeProfileName="Work" onChanged={vi.fn()} />);
+    });
+    await flush();
+
+    // All three groups present
+    expect(host.querySelector('[data-testid="switch-group-native"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="switch-group-managed"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="switch-group-direct"]')).not.toBeNull();
+
+    // Native Claude Code shows OK + 5h/7d quota + current default
+    const claudeCard = host.querySelector('[data-testid="switch-source-native:claude"]') as HTMLElement;
+    expect(claudeCard.textContent).toContain("Ready");
+    expect(claudeCard.textContent).toContain("5h 78% left");
+    expect(claudeCard.textContent).toContain("7d 62% left");
+    expect(claudeCard.textContent).toContain("Current");
+
+    // Native Codex shows usage_limit orange badge
+    const codexCard = host.querySelector('[data-testid="switch-source-native:codex"]') as HTMLElement;
+    expect(codexCard.textContent).toContain("Rate limited");
+
+    // Native Antigravity shows neutral gray Not signed in and is disabled (not red)
+    const agyCard = host.querySelector('[data-testid="switch-source-native:agy"]') as HTMLElement;
+    const agyInput = host.querySelector('[data-testid="switch-source-input-native:agy"]') as HTMLInputElement;
+    expect(agyCard.textContent).toContain("Not signed in");
+    expect(agyCard.textContent).toContain("Sign in on this computer before selecting it.");
+    expect(agyInput.disabled).toBe(true);
+    expect(agyCard.innerHTML).not.toContain("text-red");
+
+    // Managed gateway renders grouped runtime entry chips and live sync badge
+    const gwCard = host.querySelector('[data-testid="switch-source-managed:work-gw"]') as HTMLElement;
+    expect(gwCard.textContent).toContain("Extension synced");
+    expect(host.querySelector('[data-testid="switch-entry-launcher.gw-claude"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="switch-entry-launcher.gw-codex"]')).not.toBeNull();
+
+    // Direct API: Messages is All uses, Responses is Background text only
+    expect(host.querySelector('[data-testid="switch-source-direct:direct-anthropic"]')?.textContent).toContain("All uses");
+    expect(host.querySelector('[data-testid="switch-source-direct:openai-resp"]')?.textContent).toContain("Background text only");
+
+    // Direction pin select must exclude Responses (background_only) and include Messages & Launchers
+    const pinSelect = host.querySelector('[data-testid="direction-pin-select-dir-mobile"]') as HTMLSelectElement;
+    const optionValues = Array.from(pinSelect.options).map((o) => o.value);
+    expect(optionValues).toContain("launcher.claude");
+    expect(optionValues).toContain("launcher.direct-anthropic");
+    expect(optionValues).not.toContain("launcher.openai-resp");
+    expect(optionValues).not.toContain("launcher.agy");
+  });
+
+  it("previews smooth switch with unlocked auto-handoffs and pinned skips, applies, and supports one-click undo", async () => {
     const calls: { url: string; method: string; body?: Record<string, unknown> }[] = [];
     const onChanged = vi.fn();
+
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = String(input);
       const method = init?.method ?? "GET";
       const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : undefined;
       calls.push({ url, method, body });
 
+      if (url.includes("/model-config/switch-sources")) return json(richSources);
       if (url.includes("/model-config/overrides")) {
         return json({
           conversation_picks: [
             { session_id: "s1", title: "Release review", current: { provider: "launcher.claude", provider_name: "Claude Code", model: "claude-opus-4-6" } },
           ],
-          routine_overrides: [
-            { task_id: "rt1", title: "Morning brief", current: { provider: "launcher.claude", provider_name: "Claude Code", model: "claude-opus-4-6" } },
-          ],
+          routine_overrides: [],
         });
       }
       if (url.includes("/providers/") && url.includes("/models")) {
@@ -90,9 +328,10 @@ describe("ModelSwitchAllCard", () => {
       if (url.includes("/model-config/switch-all")) {
         const dryRun = Boolean(body?.dry_run);
         return json({
+          mode: body?.mode ?? "smooth",
           dry_run: dryRun,
           applied: !dryRun,
-          target: { provider: "launcher.codex", provider_name: "Codex", model: "gpt-5.4", effort: "high" },
+          target: { provider: "launcher.gw-codex", provider_name: "Work Gateway (Codex)", model: "gpt-5.4" },
           active_profile_id: "work",
           active_profile_name: "Work",
           purposes: [
@@ -100,14 +339,14 @@ describe("ModelSwitchAllCard", () => {
               purpose_id: "assistant",
               name: "Conversation defaults",
               before: { provider: "launcher.claude", provider_name: "Claude Code", model: "claude-sonnet-4-6" },
-              after: { provider: "launcher.codex", provider_name: "Codex", model: "gpt-5.4", effort: "high" },
+              after: { provider: "launcher.gw-codex", provider_name: "Work Gateway (Codex)", model: "gpt-5.4" },
             },
           ],
           tiers: [
             {
               tier: "core",
-              before: { provider: "launcher.claude", provider_name: "Claude Code", model: "claude-sonnet-4-6" },
-              after: { provider: "launcher.codex", provider_name: "Codex", model: "gpt-5.4", effort: "high" },
+              before: { provider: "launcher.claude", provider_name: "Claude Code" },
+              after: { provider: "launcher.gw-codex", provider_name: "Work Gateway (Codex)", model: "gpt-5.4" },
             },
           ],
           skipped: [
@@ -125,25 +364,39 @@ describe("ModelSwitchAllCard", () => {
                   session_id: "s1",
                   title: "Release review",
                   current: { provider: "launcher.claude", model: "claude-opus-4-6" },
-                  role: "main",
-                  source: "switch",
-                  picked_at: new Date(Date.now() - 2 * 3600_000).toISOString(),
-                  launcher_change: true,
-                },
-                {
-                  session_id: "s2",
-                  title: "Trip to Kyoto",
-                  current: { provider: "launcher.claude", model: "claude-opus-4-6" },
                   role: "supervisor",
-                  source: "app",
+                  source: "switch",
                   other_engine: true,
                 },
               ]
             : [],
+          auto_handoffs: [
+            {
+              session_id: "main-1",
+              machine_id: "m1",
+              title: "Main conversation",
+              role: "main",
+              current: { provider: "launcher.claude", provider_name: "Claude Code" },
+              target: { provider: "launcher.gw-codex", provider_name: "Work Gateway (Codex)" },
+              other_engine: true,
+              had_lock: false,
+              immediate: false,
+            },
+          ],
+          pinned_directions_skipped: [
+            {
+              direction_id: "dir-infra",
+              name: "Core Infra",
+              pin: { provider: "launcher.claude", provider_name: "Claude Code", model: "claude-opus-4-6" },
+            },
+          ],
           routine_overrides: [],
           rollback_available: true,
           rollback_id: dryRun ? "" : "rb-9",
         });
+      }
+      if (url.includes("/model-profiles/rollback")) {
+        return json({ profiles: [] });
       }
       return json({ error: "not found" }, 404);
     });
@@ -153,99 +406,69 @@ describe("ModelSwitchAllCard", () => {
     });
     await flush();
 
-    const card = host.querySelector('[data-testid="model-switch-all-card"]');
-    expect(card).not.toBeNull();
-    expect(host.querySelector('[data-testid="reset-overrides-btn"]')?.textContent).toContain("2");
-
-    // Pick Codex + high effort; clearing the conversations' own models is no longer a form option.
-    const providerSel = host.querySelector('[data-testid="switch-all-provider"]') as HTMLSelectElement;
-    const effortSel = host.querySelector('[data-testid="switch-all-effort"]') as HTMLSelectElement;
-    expect(host.querySelector('[data-testid="switch-all-opt-picks"]')).toBeNull();
+    // Select Managed Gateway -> Codex runtime entry chip
     await act(async () => {
-      providerSel.value = "launcher.codex";
-      providerSel.dispatchEvent(new Event("change", { bubbles: true }));
+      (host.querySelector('[data-testid="switch-entry-launcher.gw-codex"]') as HTMLButtonElement).click();
     });
     await flush();
-    await act(async () => {
-      effortSel.value = "high";
-      effortSel.dispatchEvent(new Event("change", { bubbles: true }));
-    });
 
     // Click preview
-    const previewBtn = host.querySelector('[data-testid="switch-all-preview-btn"]') as HTMLButtonElement;
     await act(async () => {
-      previewBtn.click();
+      (host.querySelector('[data-testid="switch-all-preview-btn"]') as HTMLButtonElement).click();
     });
     await flush();
 
-    expect(document.body.querySelector('[data-testid="switch-all-preview-purposes"]')?.textContent).toContain("Conversation defaults");
-    expect(document.body.querySelector('[data-testid="switch-all-preview-tiers"]')?.textContent).toContain("core");
-    expect(document.body.querySelector('[data-testid="switch-all-preview-skipped"]')?.textContent).toContain("Runs only on Claude Code.");
-    // The preview asks for the conversations with a model of their own; the switch above them starts off, so only a
-    // note says they keep it and the list stays folded away.
-    expect(calls.find((c) => c.url.includes("/model-config/switch-all") && c.body?.dry_run === true)?.body?.clear_conversation_picks).toBe(true);
-    const picksSection = document.body.querySelector('[data-testid="switch-all-preview-picks"]') as HTMLElement;
-    const toggle = document.body.querySelector('[data-testid="switch-all-follow-toggle"]') as HTMLElement;
-    const toggleInput = document.body.querySelector('[data-testid="switch-all-follow-toggle-input"]') as HTMLInputElement;
-    expect(toggle.textContent).toContain("Make all follow the defaults");
-    expect(picksSection.firstElementChild?.nextElementSibling).toBe(toggle);
-    expect(toggleInput.checked).toBe(false);
-    expect(document.body.querySelector('[data-testid="switch-all-follow-off"]')?.textContent).toContain(
-      "Not changed: 2 conversations keep their own model",
-    );
-    expect(document.body.querySelector('[data-testid="switch-all-pick-s1"]')).toBeNull();
-    expect(document.body.querySelector('[data-testid="switch-all-undo-scope"]')).toBeNull();
+    expect(host.querySelector('[data-testid="switch-all-preview-purposes"]')?.textContent).toContain("Conversation defaults");
+    expect(host.querySelector('[data-testid="switch-all-preview-tiers"]')?.textContent).toContain("core");
+    expect(host.querySelector('[data-testid="switch-all-preview-skipped"]')?.textContent).toContain("Runs only on Claude Code.");
 
-    // On: the list opens below the switch with what each conversation is, who set its model and when, and that it
-    // moves to another launcher through the usual handoff.
-    await act(async () => {
-      toggleInput.click();
-    });
-    expect(document.body.querySelector('[data-testid="switch-all-follow-toggle-hint"]')?.textContent).toContain(
-      "the 2 conversations below drop their own model",
-    );
-    expect(document.body.querySelector('[data-testid="switch-all-follow-off"]')).toBeNull();
-    const row = document.body.querySelector('[data-testid="switch-all-pick-s1"]') as HTMLElement;
-    expect(toggle.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(row.textContent).toContain("Release review");
-    expect(row.textContent).toContain("Main conversation");
-    expect(row.textContent).toContain("New launcher next turn");
-    expect(row.textContent).toContain("Set by a conversation switch · 2 hours ago");
-    expect(document.body.querySelector('[data-testid="switch-all-follow-launcher-hint"]')?.textContent).toContain("same kind of agent");
-    // One on another kind of agent than the target is handed off to it on its next message: it says so, and how.
-    const other = document.body.querySelector('[data-testid="switch-all-pick-s2"]') as HTMLElement;
-    expect(other.textContent).toContain("Supervisor");
-    expect(other.textContent).toContain("Hands off next turn");
-    expect(other.textContent).not.toContain("New launcher next turn");
-    expect(document.body.querySelector('[data-testid="switch-all-follow-engine-hint"]')?.textContent).toContain(
-      "hands a summary and the latest turns",
-    );
-    expect(document.body.querySelector('[data-testid="switch-all-undo-scope"]')?.textContent).toContain("handed back on their next turn");
+    // Originally unlocked main conversation auto-handoff is shown in preview
+    const handoffRow = host.querySelector('[data-testid="switch-all-handoff-main-1"]') as HTMLElement;
+    expect(handoffRow.textContent).toContain("Main conversation");
+    expect(handoffRow.textContent).toContain("Unlocked · auto handoff");
+
+    // Pinned direction lead skipped section is shown in preview
+    const pinnedSkipRow = host.querySelector('[data-testid="switch-all-pinned-skip-dir-infra"]') as HTMLElement;
+    expect(pinnedSkipRow.textContent).toContain("Core Infra");
+    expect(pinnedSkipRow.textContent).toContain("Claude Code");
 
     // Confirm apply
-    const confirmBtn = document.body.querySelector('[data-testid="switch-all-confirm-btn"]') as HTMLButtonElement;
     await act(async () => {
-      confirmBtn.click();
+      (host.querySelector('[data-testid="switch-all-confirm-btn"]') as HTMLButtonElement).click();
     });
     await flush();
 
     const applyCall = calls.find((c) => c.url.includes("/model-config/switch-all") && c.body?.dry_run === false);
-    expect(applyCall).toBeDefined();
-    expect(applyCall?.body?.provider).toBe("launcher.codex");
+    expect(applyCall?.body?.mode).toBe("smooth");
+    expect(applyCall?.body?.provider).toBe("launcher.gw-codex");
     expect(applyCall?.body?.clear_conversation_picks).toBe(true);
-    expect(applyCall?.body).not.toHaveProperty("include_conversations");
     expect(onChanged).toHaveBeenCalledTimes(1);
+
+    // One-click undo banner appears and triggers rollback with rollback_id
+    const undoBtn = host.querySelector('[data-testid="switch-all-undo-btn"]') as HTMLButtonElement;
+    expect(undoBtn).not.toBeNull();
+    await act(async () => {
+      undoBtn.click();
+    });
+    await flush();
+
+    const rollbackCall = calls.find((c) => c.url.includes("/model-profiles/rollback"));
+    expect(rollbackCall).toBeDefined();
+    expect(rollbackCall?.body).toEqual({ id: "rb-9" });
+    expect(host.querySelector('[data-testid="switch-all-undo-banner"]')).toBeNull();
   });
 
-  it("leaves the conversations' own models alone when the switch stays off", async () => {
-    const calls: { url: string; body?: Record<string, unknown> }[] = [];
+  it("supports immediate mode preview with busy deferral and displays batch status after apply", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = String(input);
       const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : undefined;
-      calls.push({ url, body });
+      if (url.includes("/model-config/switch-sources")) return json(richSources);
+      if (url.includes("/model-config/overrides")) return json({ conversation_picks: [], routine_overrides: [] });
+      if (url.includes("/models")) return json({ models: [] });
       if (url.includes("/model-config/switch-all")) {
         const dryRun = Boolean(body?.dry_run);
         return json({
+          mode: "immediate",
           dry_run: dryRun,
           applied: !dryRun,
           target: { provider: "launcher.codex", provider_name: "Codex" },
@@ -259,11 +482,133 @@ describe("ModelSwitchAllCard", () => {
           ],
           tiers: [],
           skipped: [],
-          conversation_picks: body?.clear_conversation_picks
-            ? [{ session_id: "s1", title: "Release review", current: { provider: "launcher.claude" } }]
-            : [],
+          conversation_picks: [],
+          auto_handoffs: [
+            {
+              session_id: "main-1",
+              title: "Main conversation",
+              role: "main",
+              current: { provider: "launcher.claude", provider_name: "Claude Code" },
+              target: { provider: "launcher.codex", provider_name: "Codex" },
+              other_engine: true,
+              had_lock: false,
+              immediate: true,
+              busy: false,
+            },
+            {
+              session_id: "lead-mobile",
+              title: "Mobile App",
+              role: "supervisor",
+              current: { provider: "launcher.claude", provider_name: "Claude Code" },
+              target: { provider: "launcher.codex", provider_name: "Codex" },
+              other_engine: true,
+              had_lock: false,
+              immediate: true,
+              busy: true,
+            },
+          ],
+          pinned_directions_skipped: [],
           routine_overrides: [],
           rollback_available: true,
+          batch_id: dryRun ? "" : "batch-1",
+          batch: dryRun
+            ? undefined
+            : {
+                batch_id: "batch-1",
+                mode: "immediate",
+                state: "partial",
+                total: 2,
+                done: 1,
+                deferred_busy: 1,
+                failed: 0,
+                items: [
+                  { session_id: "main-1", title: "Main conversation", role: "main", state: "handed_off" },
+                  { session_id: "lead-mobile", title: "Mobile App", role: "supervisor", state: "deferred_busy" },
+                ],
+              },
+        });
+      }
+      return json({ error: "not found" }, 404);
+    });
+
+    await act(async () => {
+      root.render(<ModelSwitchAllCard providers={providers} onChanged={vi.fn()} />);
+    });
+    await flush();
+
+    // Switch to Immediate mode
+    await act(async () => {
+      (host.querySelector('[data-testid="switch-mode-immediate"]') as HTMLButtonElement).click();
+    });
+    await flush();
+
+    // Preview
+    await act(async () => {
+      (host.querySelector('[data-testid="switch-all-preview-btn"]') as HTMLButtonElement).click();
+    });
+    await flush();
+
+    expect(host.querySelector('[data-testid="switch-all-handoff-main-1"]')?.textContent).toContain("Hands off now");
+    expect(host.querySelector('[data-testid="switch-all-handoff-lead-mobile"]')?.textContent).toContain("Busy");
+
+    // Confirm apply
+    await act(async () => {
+      (host.querySelector('[data-testid="switch-all-confirm-btn"]') as HTMLButtonElement).click();
+    });
+    await flush();
+
+    const batchCard = host.querySelector('[data-testid="switch-all-batch-status"]') as HTMLElement;
+    expect(batchCard).not.toBeNull();
+    expect(batchCard.textContent).toContain("Handed off");
+    expect(batchCard.textContent).toContain("Deferred (busy)");
+  });
+
+  it("enforces 2-3 source selection in balanced mode and shows auto-create profile preview", async () => {
+    const calls: { url: string; body?: Record<string, unknown> }[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : undefined;
+      calls.push({ url, body });
+      if (url.includes("/model-config/switch-sources")) {
+        return json({ ...richSources, active_profile_id: "", active_profile_name: "" });
+      }
+      if (url.includes("/model-config/overrides")) return json({ conversation_picks: [], routine_overrides: [] });
+      if (url.includes("/model-config/switch-all")) {
+        const dryRun = Boolean(body?.dry_run);
+        return json({
+          mode: "balanced",
+          dry_run: dryRun,
+          applied: !dryRun,
+          target: { provider: "launcher.claude", provider_name: "Claude Code" },
+          targets: [
+            { provider: "launcher.claude", provider_name: "Claude Code" },
+            { provider: "launcher.codex", provider_name: "Codex" },
+            { provider: "launcher.direct-anthropic", provider_name: "Anthropic Direct" },
+          ],
+          active_profile_name: "Balanced",
+          will_create_profile: true,
+          created_profile_id: dryRun ? "" : "balanced",
+          purposes: [],
+          tiers: [
+            {
+              tier: "core",
+              before: { provider: "launcher.claude", provider_name: "Claude Code" },
+              after: { provider: "launcher.claude", provider_name: "Claude Code" },
+              after_candidates: [
+                { provider: "launcher.claude", provider_name: "Claude Code" },
+                { provider: "launcher.codex", provider_name: "Codex" },
+              ],
+              candidate_policy: "pace",
+              balanced: true,
+            },
+          ],
+          skipped: [],
+          conversation_picks: [],
+          auto_handoffs: [],
+          pinned_directions_skipped: [],
+          routine_overrides: [],
+          rollback_available: true,
+          rollback_id: dryRun ? "" : "rb-bal",
         });
       }
       return json({ models: [] });
@@ -273,53 +618,78 @@ describe("ModelSwitchAllCard", () => {
       root.render(<ModelSwitchAllCard providers={providers} onChanged={vi.fn()} />);
     });
     await flush();
-    const providerSel = host.querySelector('[data-testid="switch-all-provider"]') as HTMLSelectElement;
+
+    // Switch to Balanced mode (pre-selects top 2 selectable sources: claude + codex)
     await act(async () => {
-      providerSel.value = "launcher.codex";
-      providerSel.dispatchEvent(new Event("change", { bubbles: true }));
+      (host.querySelector('[data-testid="switch-mode-balanced"]') as HTMLButtonElement).click();
     });
     await flush();
+
+    // Pay-as-you-go badge appears on windowless direct API in balanced mode
+    expect(host.querySelector('[data-testid="switch-source-direct:direct-anthropic"]')?.textContent).toContain("Pay-as-you-go fallback");
+
+    // Check 3rd source (Anthropic Direct)
+    const thirdInput = host.querySelector('[data-testid="switch-source-input-direct:direct-anthropic"]') as HTMLInputElement;
+    await act(async () => {
+      thirdInput.click();
+    });
+    await flush();
+
+    // 4th selectable source (Work Gateway) is now disabled because cap is 3
+    const fourthInput = host.querySelector('[data-testid="switch-source-input-managed:work-gw"]') as HTMLInputElement;
+    expect(fourthInput.disabled).toBe(true);
+
+    // Preview balanced switch
     await act(async () => {
       (host.querySelector('[data-testid="switch-all-preview-btn"]') as HTMLButtonElement).click();
     });
     await flush();
+
+    expect(host.querySelector('[data-testid="switch-all-preview-autocreate"]')?.textContent).toContain("Balanced");
+    expect(host.querySelector('[data-testid="switch-all-preview-tiers"]')?.textContent).toContain("Balanced pool");
+
+    // Confirm apply
     await act(async () => {
-      (document.body.querySelector('[data-testid="switch-all-confirm-btn"]') as HTMLButtonElement).click();
+      (host.querySelector('[data-testid="switch-all-confirm-btn"]') as HTMLButtonElement).click();
     });
     await flush();
 
     const applyCall = calls.find((c) => c.url.includes("/model-config/switch-all") && c.body?.dry_run === false);
-    expect(applyCall?.body?.clear_conversation_picks).toBe(false);
+    expect(applyCall?.body?.mode).toBe("balanced");
+    expect(Array.isArray(applyCall?.body?.sources)).toBe(true);
+    expect((applyCall?.body?.sources as unknown[]).length).toBe(3);
   });
 
-  it("opens standalone reset overrides dialog and confirms reset", async () => {
-    const calls: { url: string; body?: Record<string, unknown> }[] = [];
+  it("pins and unpins direction leads via dedicated direction-pins endpoints", async () => {
+    const calls: { url: string; method: string; body?: Record<string, unknown> }[] = [];
     const onChanged = vi.fn();
+
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = String(input);
+      const method = init?.method ?? "GET";
       const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : undefined;
-      calls.push({ url, body });
-      if (url.includes("/model-config/overrides")) {
+      calls.push({ url, method, body });
+
+      if (url.includes("/model-config/switch-sources")) return json(richSources);
+      if (url.includes("/model-config/overrides")) return json({ conversation_picks: [], routine_overrides: [] });
+      if (url.includes("/model-config/direction-pins/dir-mobile") && method === "PUT") {
         return json({
-          conversation_picks: [{ session_id: "s1", title: "Alpha chat", current: { provider_name: "Codex", model: "gpt-5.4" } }],
-          routine_overrides: [],
+          direction: {
+            direction_id: "dir-mobile",
+            name: "Mobile App",
+            pinned: true,
+            pin: { provider: "launcher.codex", provider_name: "Codex", model: "gpt-5.4" },
+          },
+          handoff_state: "handed_off",
         });
       }
-      if (url.includes("/model-config/reset-overrides")) {
-        const dryRun = Boolean(body?.dry_run);
+      if (url.includes("/model-config/direction-pins/dir-infra") && method === "DELETE") {
         return json({
-          dry_run: dryRun,
-          applied: !dryRun,
-          conversation_picks: [
-            {
-              session_id: "s1",
-              title: "Alpha chat",
-              current: { provider_name: "Codex", model: "gpt-5.4" },
-              role: "supervisor",
-              source: "app",
-            },
-          ],
-          routine_overrides: [],
+          direction: {
+            direction_id: "dir-infra",
+            name: "Core Infra",
+            pinned: false,
+          },
         });
       }
       return json({ models: [] });
@@ -330,26 +700,91 @@ describe("ModelSwitchAllCard", () => {
     });
     await flush();
 
-    const resetBtn = host.querySelector('[data-testid="reset-overrides-btn"]') as HTMLButtonElement;
+    // Pin Mobile App to Codex + gpt-5.4
+    const select = host.querySelector('[data-testid="direction-pin-select-dir-mobile"]') as HTMLSelectElement;
+    const modelInput = host.querySelector('[data-testid="direction-pin-model-dir-mobile"]') as HTMLInputElement;
     await act(async () => {
-      resetBtn.click();
+      select.value = "launcher.codex";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    const valueSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+    await act(async () => {
+      valueSetter?.call(modelInput, "gpt-5.4");
+      modelInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      (host.querySelector('[data-testid="direction-pin-save-dir-mobile"]') as HTMLButtonElement).click();
     });
     await flush();
 
-    expect(document.body.textContent).toContain("Follow defaults again");
-    const pick = document.body.querySelector('[data-testid="switch-all-pick-s1"]') as HTMLElement;
-    expect(pick.textContent).toContain("Alpha chat");
-    expect(pick.textContent).toContain("Supervisor");
-    expect(pick.textContent).toContain("Chosen in the conversation");
-    const confirmReset = document.body.querySelector('[data-testid="reset-overrides-confirm-btn"]') as HTMLButtonElement;
+    const putCall = calls.find((c) => c.method === "PUT" && c.url.includes("/direction-pins/dir-mobile"));
+    expect(putCall).toBeDefined();
+    expect(putCall?.body?.provider).toBe("launcher.codex");
+    expect(putCall?.body?.model).toBe("gpt-5.4");
+
+    // Unpin Core Infra
     await act(async () => {
-      confirmReset.click();
+      (host.querySelector('[data-testid="direction-unpin-dir-infra"]') as HTMLButtonElement).click();
     });
     await flush();
 
-    const resetApply = calls.find((c) => c.url.includes("/model-config/reset-overrides") && c.body?.dry_run === false);
-    expect(resetApply).toBeDefined();
-    expect(resetApply?.body?.clear_conversation_picks).toBe(true);
+    const delCall = calls.find((c) => c.method === "DELETE" && c.url.includes("/direction-pins/dir-infra"));
+    expect(delCall).toBeDefined();
+    expect(onChanged).toHaveBeenCalledTimes(2);
+  });
+
+  it("opens standalone reset overrides dialog and confirms reset", async () => {
+    const calls: { url: string; body?: Record<string, unknown> }[] = [];
+    const onChanged = vi.fn();
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : undefined;
+      calls.push({ url, body });
+
+      if (url.includes("/model-config/switch-sources")) return json(richSources);
+      if (url.includes("/model-config/overrides")) {
+        return json({
+          conversation_picks: [{ session_id: "s1", title: "Release review", current: { provider: "launcher.claude" } }],
+          routine_overrides: [{ task_id: "rt1", title: "Morning brief", current: { provider: "launcher.claude" } }],
+        });
+      }
+      if (url.includes("/model-config/reset-overrides")) {
+        return json({
+          dry_run: Boolean(body?.dry_run),
+          applied: !body?.dry_run,
+          conversation_picks: body?.clear_conversation_picks
+            ? [{ session_id: "s1", title: "Release review", current: { provider: "launcher.claude" } }]
+            : [],
+          routine_overrides: body?.clear_routine_overrides
+            ? [{ task_id: "rt1", title: "Morning brief", current: { provider: "launcher.claude" } }]
+            : [],
+        });
+      }
+      return json({ models: [] });
+    });
+
+    await act(async () => {
+      root.render(<ModelSwitchAllCard providers={providers} onChanged={onChanged} />);
+    });
+    await flush();
+
+    expect(host.querySelector('[data-testid="reset-overrides-btn"]')?.textContent).toContain("2");
+
+    await act(async () => {
+      (host.querySelector('[data-testid="reset-overrides-btn"]') as HTMLButtonElement).click();
+    });
+    await flush();
+
+    await act(async () => {
+      (document.body.querySelector('[data-testid="reset-overrides-confirm-btn"]') as HTMLButtonElement).click();
+    });
+    await flush();
+
+    const applyReset = calls.find((c) => c.url.includes("/model-config/reset-overrides") && c.body?.dry_run === false);
+    expect(applyReset).toBeDefined();
+    expect(applyReset?.body?.clear_conversation_picks).toBe(true);
+    expect(applyReset?.body?.clear_routine_overrides).toBe(true);
     expect(onChanged).toHaveBeenCalledTimes(1);
   });
 });

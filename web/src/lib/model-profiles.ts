@@ -244,8 +244,13 @@ export const clearModelProfiles = (revision?: number, manager?: string, context?
   });
 };
 
-export const rollbackModelProfile = (manager?: string, context?: RequestContext) =>
-  api<ModelProfiles>("/model-profiles/rollback", { ...context, method: "POST", headers: manager ? { [MANAGER_HEADER]: manager } : undefined });
+export const rollbackModelProfile = (manager?: string, context?: RequestContext, id?: string) =>
+  api<ModelProfiles>("/model-profiles/rollback", {
+    ...context,
+    method: "POST",
+    ...(id ? { json: { id } } : {}),
+    headers: manager ? { [MANAGER_HEADER]: manager } : undefined,
+  });
 
 /** Per-candidate headroom and recent efficiency stats; returns null on 404 (older hub without the route). */
 export async function modelProfileCandidates(

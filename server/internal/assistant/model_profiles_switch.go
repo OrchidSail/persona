@@ -11,6 +11,7 @@ import (
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/assistant/modelbulk"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
@@ -303,13 +304,20 @@ func (s *Service) modelProfileRollbackLocked(ctx context.Context, targetID strin
 	if changedLaunchers {
 		writes[launchersManagedKey] = persistedLaunchers(stored)
 	}
-	if len(prev.ProfileTiers) > 0 {
+	createdIDs := slices.Clone(prev.CreatedProfileIDs)
+	if prev.CreatedProfileID != "" && !slices.Contains(createdIDs, prev.CreatedProfileID) {
+		createdIDs = append(createdIDs, prev.CreatedProfileID)
+	}
+	if len(prev.ProfileTiers) > 0 || len(createdIDs) > 0 {
 		ps, err := s.modelProfilesLocked(ctx)
 		if err != nil {
 			return sw, false, err
 		}
 		changedProfiles := false
 		for _, pid := range slices.Sorted(maps.Keys(prev.ProfileTiers)) {
+			if slices.Contains(createdIDs, assistantwire.ModelProfileID(pid)) {
+				continue
+			}
 			pi := slices.IndexFunc(ps.Profiles, func(p ModelProfile) bool { return p.ID == pid })
 			if pi < 0 {
 				continue
@@ -340,10 +348,35 @@ func (s *Service) modelProfileRollbackLocked(ctx context.Context, targetID strin
 				ps.Profiles[pi].UpdatedAt = now
 			}
 		}
+		for _, cid := range createdIDs {
+			if pi := slices.IndexFunc(ps.Profiles, func(p ModelProfile) bool { return p.ID == string(cid) }); pi >= 0 {
+				ps.Profiles = slices.Delete(ps.Profiles, pi, pi+1)
+				sw.Changed = append(sw.Changed, "profile."+string(cid))
+				changedProfiles = true
+			}
+		}
 		if changedProfiles {
 			ps.Revision++
 			writes[modelProfilesKey] = ps
 		}
+	}
+	if prev.PurposeFallbacks != nil {
+		curFB := s.purposeFallbacks(ctx)
+		undoFB := modelbulk.ClonePurposeFallbacksMap(curFB)
+		undo.PurposeFallbacks = &undoFB
+		writes[purposeFallbacksKey] = modelbulk.ClonePurposeFallbacksMap(*prev.PurposeFallbacks)
+		sw.Changed = append(sw.Changed, "purpose_fallbacks")
+	}
+	var restoredPins *map[string]assistantwire.DirectionModelPin
+	if prev.DirectionPins != nil {
+		if curPins, derr := s.models.directionPins.All(ctx, s.store()); derr == nil {
+			undoPins := maps.Clone(curPins)
+			undo.DirectionPins = &undoPins
+		}
+		cp := maps.Clone(*prev.DirectionPins)
+		restoredPins = &cp
+		writes[modelbulk.DirectionPinsKey] = cp
+		sw.Changed = append(sw.Changed, "direction_pins")
 	}
 	if preview != nil {
 		preview.display = modelProfileApprovalDisplay("rollback", rollbackEntryID(stack[idx]), sw, undo, prev.Purposes, stored)
@@ -357,13 +390,16 @@ func (s *Service) modelProfileRollbackLocked(ctx context.Context, targetID strin
 		state.setRollbacks(remaining)
 	} else {
 		undo.Redo = !prev.Redo
-		undo.ID = state.nextRollbackID()
+		undo.ID = assistantwire.ModelRollbackID(state.nextRollbackID())
 		state.setRollbacks([]modelProfileImage{*undo})
 	}
 	state.record(ModelProfileEvent{At: now, Action: "rollback", From: sw.From, To: sw.To, By: by, Changed: sw.Changed})
 	writes[modelProfileStateKey] = state
 	if err := s.putModelProfileSettings(ctx, writes); err != nil {
 		return sw, false, err
+	}
+	if restoredPins != nil {
+		s.models.directionPins.SyncMemory(*restoredPins)
 	}
 	return sw, changedLaunchers, nil
 }

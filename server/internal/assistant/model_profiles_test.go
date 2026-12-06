@@ -1558,4 +1558,55 @@ func TestProfileSettingsRequireSavedProfiles(t *testing.T) {
 	}
 }
 
+func TestSwitchV4BalancedAutoCreateRollbackAndDirectionPin(t *testing.T) {
+	s, f, st := modelService(t)
+	ctx := context.Background()
+	sealed, _ := s.sealKey("k")
+	f.launcherList = []proto.Launcher{{Name: "claude"}, {Name: "codex"}}
+	putLaunchers(t, s,
+		storedLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "gw-a", Agent: "claude", BaseURL: "https://a.example", Model: "claude-sonnet-4-6"}},
+		storedLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "gw-b", Agent: "codex", BaseURL: "https://b.example", Model: "gpt-5.4"}},
+		storedLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "api-bg", Kind: "api", API: "responses", BaseURL: "https://api.example", Model: "gpt-5-mini"}, KeySealed: sealed},
+	)
+	_ = st.PutSetting(ctx, settingsKey, Settings{MachineID: "server", Main: "main-s", Leaders: []string{"lead-1"}})
+	if err := s.models.directionPins.Set(ctx, st, assistantwire.DirectionModelPin{DirectionID: "lead-1", Provider: "launcher.gw-a", Model: "claude-opus-4-6"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := (modelBulkHost{s}).ValidateDirectionPinTarget(ctx, "launcher.api-bg", "", ""); err == nil {
+		t.Fatal("expected background-only API pin to be rejected")
+	}
+	res := request(s, http.MethodPost, "/api/v1/model-config/switch-all",
+		`{"mode":"balanced","sources":[{"provider":"launcher.gw-a","model":"claude-sonnet-4-6"},{"provider":"launcher.gw-b","model":"gpt-5.4"},{"provider":"launcher.api-bg","model":"gpt-5-mini"}],"include_sub_purposes":true,"clear_conversation_picks":true,"dry_run":false}`)
+	if res.Code != http.StatusOK {
+		t.Fatalf("balanced switch = %d %s", res.Code, res.Body.String())
+	}
+	var out assistantwire.ModelSwitchAllResponse
+	if err := json.Unmarshal(res.Body.Bytes(), &out); err != nil || out.CreatedProfileID == "" || !out.RollbackAvailable {
+		t.Fatalf("balanced out=%+v err=%v", out, err)
+	}
+	resolved, _, err := s.resolveLaunch(ctx, launchResolveReq{
+		Draft: assistantwire.LaunchDraftInput{Machine: "server", Workdir: "/tmp", Preset: "dev"}, DirectionID: "lead-1",
+		SkipPresenceCheck: true, Caller: assistantwire.LaunchCallerInput{Ceiling: "full", Outbound: "allowed"},
+	})
+	if err != nil || resolved.LegacyLauncher != "gw-a" || resolved.EffectiveModel() != "claude-opus-4-6" {
+		t.Fatalf("direction pin launch = %+v err=%v", resolved, err)
+	}
+	explicit, _, err := s.resolveLaunch(ctx, launchResolveReq{
+		Draft: assistantwire.LaunchDraftInput{Machine: "server", Workdir: "/tmp", Launcher: "gw-b", Model: "gpt-5.4"}, DirectionID: "lead-1",
+		SkipPresenceCheck: true, Caller: assistantwire.LaunchCallerInput{Ceiling: "full", Outbound: "allowed"},
+	})
+	if err != nil || explicit.LegacyLauncher != "gw-b" {
+		t.Fatalf("explicit override = %+v err=%v", explicit, err)
+	}
+	if _, err := s.rollbackModelProfile(ctx, ProfileActor{Kind: "hub"}); err != nil {
+		t.Fatalf("rollback: %v", err)
+	}
+	if v := profilesOf(t, s); v.Active != "" || len(v.Profiles) != 0 || len(s.purposeFallbacks(ctx)) != 0 {
+		t.Fatalf("rollback left residue: active=%q profiles=%d fallbacks=%v", v.Active, len(v.Profiles), s.purposeFallbacks(ctx))
+	}
+	if pin, ok := s.directionModelPin(ctx, "lead-1"); !ok || pin.Provider != "launcher.gw-a" {
+		t.Fatalf("rollback altered untouched direction pin: %+v ok=%v", pin, ok)
+	}
+}
+
 // A rollback can put a profile deleted since back in use: the snapshot and a start on a tier say so.

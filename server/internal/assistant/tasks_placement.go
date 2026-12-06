@@ -167,7 +167,7 @@ func (s *Service) fitTaskLauncher(ctx context.Context, t *PlanTask, m Device, ow
 			Model: own.model, Effort: own.effort, Speed: own.speed, Capability: t.Capability,
 			LegacyPermissionMode: own.permission, ReadonlyWork: t.Readonly, Todo: t.TodoID,
 		},
-		DraftFn: launchadapt.DraftFromTaskPlan, Target: &m, OutAgent: &agent, SpaceDefaults: defs,
+		DraftFn: launchadapt.DraftFromTaskPlan, DirectionID: s.planTaskDirectionID(ctx, t, ""), Target: &m, OutAgent: &agent, SpaceDefaults: defs,
 		SkipModelDefaults: defs != nil || t.LauncherDefaultModel, RequireLauncher: t.Pool != "" || params["require_launcher"] == true,
 		Caller: assistantwire.LaunchCallerInput{Ceiling: "full", Outbound: "allowed"},
 	})

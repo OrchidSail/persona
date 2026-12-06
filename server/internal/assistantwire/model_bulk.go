@@ -44,14 +44,17 @@ type ModelBindingSummary struct {
 
 // ModelSwitchAllRequest is the payload for POST /api/v1/model-config/switch-all.
 type ModelSwitchAllRequest struct {
-	Provider               ModelProviderID `json:"provider"`
-	Model                  string          `json:"model,omitempty"`
-	Effort                 string          `json:"effort,omitempty"`
-	IncludeSubPurposes     bool            `json:"include_sub_purposes"`
-	IncludeTiers           bool            `json:"include_tiers"`
-	ClearConversationPicks bool            `json:"clear_conversation_picks"`
-	ClearRoutineOverrides  bool            `json:"clear_routine_overrides"`
-	DryRun                 bool            `json:"dry_run"`
+	Mode                   ModelSwitchMode           `json:"mode,omitempty"`
+	Provider               ModelProviderID           `json:"provider,omitempty"`
+	Model                  string                    `json:"model,omitempty"`
+	Effort                 string                    `json:"effort,omitempty"`
+	Sources                []ModelSwitchTarget       `json:"sources,omitempty"`
+	IncludeSubPurposes     bool                      `json:"include_sub_purposes"`
+	IncludeTiers           bool                      `json:"include_tiers"`
+	ClearConversationPicks bool                      `json:"clear_conversation_picks"`
+	ClearRoutineOverrides  bool                      `json:"clear_routine_overrides"`
+	DryRun                 bool                      `json:"dry_run"`
+	DirectionPinUpdates    []DirectionModelPinUpdate `json:"direction_pin_updates,omitempty"`
 }
 
 // ModelBulkPurposeChange describes one purpose whose configuration will change (or changed).
@@ -65,9 +68,12 @@ type ModelBulkPurposeChange struct {
 
 // ModelBulkTierChange describes one active-profile Agent preset tier that will change (or changed).
 type ModelBulkTierChange struct {
-	Tier   ModelTierName       `json:"tier"`
-	Before ModelBindingSummary `json:"before"`
-	After  ModelBindingSummary `json:"after"`
+	Tier            ModelTierName         `json:"tier"`
+	Before          ModelBindingSummary   `json:"before"`
+	After           ModelBindingSummary   `json:"after"`
+	AfterCandidates []ModelBindingSummary `json:"after_candidates,omitempty"`
+	CandidatePolicy string                `json:"candidate_policy,omitempty"`
+	Balanced        bool                  `json:"balanced,omitempty"`
 }
 
 // ModelBulkSkippedItem describes a purpose or tier skipped during bulk switch with a user-readable reason.
@@ -87,6 +93,7 @@ type ModelConversationRole string
 const (
 	ModelConversationMain       ModelConversationRole = "main"
 	ModelConversationSupervisor ModelConversationRole = "supervisor"
+	ModelConversationBackground ModelConversationRole = "background"
 )
 
 // ModelPickSource is how a conversation came to run on a model of its own instead of the defaults; "" is a pick
@@ -135,18 +142,26 @@ type ModelOverridesSummary struct {
 
 // ModelSwitchAllResponse is the response for POST /api/v1/model-config/switch-all (both preview and apply).
 type ModelSwitchAllResponse struct {
-	DryRun            bool                            `json:"dry_run"`
-	Applied           bool                            `json:"applied"`
-	Target            ModelBindingSummary             `json:"target"`
-	ActiveProfileID   ModelProfileID                  `json:"active_profile_id,omitempty"`
-	ActiveProfileName string                          `json:"active_profile_name,omitempty"`
-	Purposes          []ModelBulkPurposeChange        `json:"purposes"`
-	Tiers             []ModelBulkTierChange           `json:"tiers"`
-	Skipped           []ModelBulkSkippedItem          `json:"skipped"`
-	ConversationPicks []ModelConversationPickOverride `json:"conversation_picks"`
-	RoutineOverrides  []ModelRoutineOverride          `json:"routine_overrides"`
-	RollbackAvailable bool                            `json:"rollback_available"`
-	RollbackID        ModelRollbackID                 `json:"rollback_id,omitempty"`
+	Mode                    ModelSwitchMode                 `json:"mode,omitempty"`
+	DryRun                  bool                            `json:"dry_run"`
+	Applied                 bool                            `json:"applied"`
+	Target                  ModelBindingSummary             `json:"target"`
+	Targets                 []ModelBindingSummary           `json:"targets,omitempty"`
+	ActiveProfileID         ModelProfileID                  `json:"active_profile_id,omitempty"`
+	ActiveProfileName       string                          `json:"active_profile_name,omitempty"`
+	WillCreateProfile       bool                            `json:"will_create_profile,omitempty"`
+	CreatedProfileID        ModelProfileID                  `json:"created_profile_id,omitempty"`
+	Purposes                []ModelBulkPurposeChange        `json:"purposes"`
+	Tiers                   []ModelBulkTierChange           `json:"tiers"`
+	Skipped                 []ModelBulkSkippedItem          `json:"skipped"`
+	ConversationPicks       []ModelConversationPickOverride `json:"conversation_picks"`
+	AutoHandoffs            []ModelSwitchAutoHandoffItem    `json:"auto_handoffs,omitempty"`
+	PinnedDirectionsSkipped []PinnedDirectionSkipped        `json:"pinned_directions_skipped,omitempty"`
+	RoutineOverrides        []ModelRoutineOverride          `json:"routine_overrides"`
+	BatchID                 ModelSwitchBatchID              `json:"batch_id,omitempty"`
+	Batch                   *ModelSwitchBatchStatus         `json:"batch,omitempty"`
+	RollbackAvailable       bool                            `json:"rollback_available"`
+	RollbackID              ModelRollbackID                 `json:"rollback_id,omitempty"`
 }
 
 // ModelResetOverridesRequest is the payload for POST /api/v1/model-config/reset-overrides.
@@ -166,10 +181,13 @@ type ModelResetOverridesResponse struct {
 
 // ModelBulkTierSnapshot is a read-only summary of one tier in the active model profile used by modelbulk planning.
 type ModelBulkTierSnapshot struct {
-	Tier           ModelTierName       `json:"tier"`
-	Launcher       string              `json:"launcher"`
-	Current        ModelBindingSummary `json:"current"`
-	MultiCandidate bool                `json:"multi_candidate,omitempty"`
+	Tier            ModelTierName         `json:"tier"`
+	Launcher        string                `json:"launcher"`
+	Current         ModelBindingSummary   `json:"current"`
+	MultiCandidate  bool                  `json:"multi_candidate,omitempty"`
+	Balanced        bool                  `json:"balanced,omitempty"`
+	CandidatePolicy string                `json:"candidate_policy,omitempty"`
+	Candidates      []ModelBindingSummary `json:"candidates,omitempty"`
 }
 
 // ModelBulkPurposeWrite is one planned purpose mutation handed by modelbulk to the assistant store.
@@ -181,10 +199,20 @@ type ModelBulkPurposeWrite struct {
 	ClearOverride bool            `json:"clear_override,omitempty"`
 }
 
+// ModelBulkTierCandidateWrite is one candidate inside a planned multi-candidate tier write.
+type ModelBulkTierCandidateWrite struct {
+	Launcher string `json:"launcher"`
+	Model    string `json:"model,omitempty"`
+	Effort   string `json:"effort,omitempty"`
+}
+
 // ModelBulkTierWrite is one planned active-profile tier mutation handed by modelbulk to the assistant store.
 type ModelBulkTierWrite struct {
-	Tier     ModelTierName `json:"tier"`
-	Launcher string        `json:"launcher"`
-	Model    string        `json:"model,omitempty"`
-	Effort   string        `json:"effort,omitempty"`
+	Tier            ModelTierName                 `json:"tier"`
+	Launcher        string                        `json:"launcher"`
+	Model           string                        `json:"model,omitempty"`
+	Effort          string                        `json:"effort,omitempty"`
+	Candidates      []ModelBulkTierCandidateWrite `json:"candidates,omitempty"`
+	CandidatePolicy string                        `json:"candidate_policy,omitempty"`
+	Balanced        bool                          `json:"balanced,omitempty"`
 }

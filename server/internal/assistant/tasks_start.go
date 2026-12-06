@@ -177,7 +177,11 @@ func (s *Service) startPlanWithReleaseOptions(ctx context.Context, id string, ed
 			}
 			needPreResolve := proto.FasterSpeed(strings.TrimSpace(p.Tasks[i].Speed)) || strings.TrimSpace(p.Tasks[i].Tier) != "" || p.Tasks[i].Continues != ""
 			if needPreResolve && (p.Tasks[i].TodoID == "" || !s.taskStartOnWay(p.Tasks[i].TodoID)) {
-				resolved, _, _, _, rerr := s.resolvePlanTask(ctx, &preview, launchadapt.DraftFromTaskPlan, nil)
+				rctx := ctx
+				if s.isLeader(ctx, p.Conversation) {
+					rctx = withPlanDirection(ctx, p.Conversation)
+				}
+				resolved, _, _, _, rerr := s.resolvePlanTask(rctx, &preview, launchadapt.DraftFromTaskPlan, nil)
 				if rerr == nil {
 					preview.Launcher = cmp.Or(resolved.LegacyLauncher, resolved.Runtime)
 					p.Tasks[i].Resolved = preview.Resolved
@@ -1497,6 +1501,9 @@ func (s *Service) runPlanTaskStart(planID, conversation string, i int, t PlanTas
 	t.startSince = time.Now().UTC()
 	ctx, cancel := context.WithTimeout(context.Background(), t.planStartTimeout())
 	defer cancel()
+	if s.isLeader(ctx, conversation) {
+		ctx = withPlanDirection(ctx, conversation)
+	}
 	if t.RequestGate != "" {
 		queued := t.Queue
 		if !s.claimRequestStart(ctx, &t) {

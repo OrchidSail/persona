@@ -82,6 +82,9 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 		if lead, err = s.planSupervisor(ctx, sessionID, in.Supervisor); err != nil {
 			return "", err
 		}
+		if s.isLeader(ctx, sessionID) {
+			ctx = withPlanDirection(ctx, sessionID)
+		}
 		todosV2 := s.settings(ctx).todosV2On()
 		for i, t := range in.Tasks {
 			contract, err := t.validatedContract()
@@ -329,7 +332,7 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 			if _, df := kitoutcome.Unpack(launchadapt.DraftFromTaskPlan(draftIn)); df != nil {
 				return "", fmt.Errorf("task %d: %w", i+1, formatLaunchFailure(df, s.lang(ctx)))
 			}
-			if t.Tier != "" {
+			if t.Tier != "" && !(strings.TrimSpace(t.Launcher) == "" && strings.TrimSpace(t.Model) == "" && strings.TrimSpace(t.Runtime) == "" && strings.TrimSpace(t.Channel) == "" && s.planTaskDirectionPinned(ctx, t)) {
 				if _, err := s.pickTierCandidate(ctx, t.Tier, tierFacts{Launcher: t.Launcher, Model: t.Model, taskDispatch: true}); err != nil {
 					return "", fmt.Errorf("task %d: %w", i+1, err)
 				}

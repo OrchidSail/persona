@@ -697,7 +697,27 @@ func (s *Service) logicalSendModel(ctx context.Context, machine, session string,
 		return false, nil
 	}
 	launcher, _ := p["launcher"].(string)
-	if launcher == "" && a.Model == "" && a.Effort == "" && !strings.Contains(a.Engine, "|") && s.followsDefaultsOn(ctx, machine, session, a.ID) {
+	if pin, pinned := s.directionLeadPin(ctx, session); launcher == "" && pinned {
+		if pinL, ok := strings.CutPrefix(string(pin.Provider), "launcher."); ok && pinL != "" {
+			ownKind := proto.AssistantEngineKind(a.Engine)
+			pinKind := assistantKind(s.launcherAgent(withUnhidden(ctx, pinL), a.MachineID, pinL))
+			if ownKind != "" && pinKind != "" && ownKind != pinKind {
+				text, _ := p["text"].(string)
+				if hasOwnerMessageContent(text, p["images"]) && s.segmentsEnabled(ctx) {
+					_, _, _ = s.beginDirectionPinSwitch(ctx, machine, session, pinL, pin.Model, pin.Effort)
+				}
+			} else {
+				launcher = pinL
+				p["launcher"] = launcher
+				if model, _ := p["model"].(string); strings.TrimSpace(model) == "" && pin.Model != "" {
+					p["model"] = pin.Model
+				}
+				if effort, _ := p["effort"].(string); strings.TrimSpace(effort) == "" && pin.Effort != "" {
+					p["effort"] = pin.Effort
+				}
+			}
+		}
+	} else if launcher == "" && a.Model == "" && a.Effort == "" && !strings.Contains(a.Engine, "|") && s.followsDefaultsOn(ctx, machine, session, a.ID) {
 		// A segment that follows the defaults runs their launcher of its own kind, or is handed off to their other
 		// kind with this message, which then waits in the switch's queue.
 		text, _ := p["text"].(string)

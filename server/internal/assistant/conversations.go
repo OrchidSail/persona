@@ -1274,7 +1274,11 @@ func (s *Service) sendRelay(ctx context.Context, machine, to string, msg relayMs
 	if !kept && proto.IsExternalLauncher(pick.Launcher) {
 		return superviseRoundReply{}, false, i18n.Err("external-adapter.scope_required") // a kept choice on another machine is not a fallback on this one
 	}
-	if kept {
+	if pin, pinned := s.directionLeadPick(ctx, machine, to); pinned {
+		if err := s.relayOnPick(ctx, machine, to, params, pin); err != nil {
+			return superviseRoundReply{}, false, err
+		}
+	} else if kept {
 		if err := s.relayOnPick(ctx, machine, to, params, pick); err != nil {
 			return superviseRoundReply{}, false, err
 		}

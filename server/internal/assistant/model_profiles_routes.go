@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/modelbulk"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/wireids"
@@ -123,6 +124,15 @@ func rollbackUndoPreview(stack []modelProfileImage, targetIdx int) ModelProfileU
 		for _, tn := range slices.Sorted(maps.Keys(prev.ProfileTiers[pid])) {
 			changes = append(changes, "tiers."+tn)
 		}
+	}
+	if prev.CreatedProfileID != "" {
+		changes = append(changes, "profile."+string(prev.CreatedProfileID))
+	}
+	if prev.PurposeFallbacks != nil {
+		changes = append(changes, "purpose_fallbacks")
+	}
+	if prev.DirectionPins != nil {
+		changes = append(changes, "direction_pins")
 	}
 	return ModelProfileUndo{ID: rollbackEntryID(prev), To: prev.Profile, At: prev.At, Changes: changes, Redo: prev.Redo}
 }
@@ -524,7 +534,15 @@ func (h modelBulkHost) ActiveProfileTiers(ctx context.Context) (assistantwire.Mo
 	out := make([]assistantwire.ModelBulkTierSnapshot, 0, len(p.Tiers))
 	for _, name := range slices.Sorted(maps.Keys(p.Tiers)) {
 		t := p.Tiers[name]
-		out = append(out, assistantwire.ModelBulkTierSnapshot{Tier: assistantwire.ModelTierName(name), Launcher: t.Launcher, MultiCandidate: len(t.Candidates) > 1, Current: h.bindingSummary(ModelBinding{Provider: launcherProvider(t.Launcher), Model: t.Model, Effort: t.Effort}, providers)})
+		var cands []assistantwire.ModelBindingSummary
+		for _, c := range t.List() {
+			cands = append(cands, h.bindingSummary(ModelBinding{Provider: launcherProvider(c.Launcher), Model: c.Model, Effort: c.Effort}, providers))
+		}
+		out = append(out, assistantwire.ModelBulkTierSnapshot{
+			Tier: assistantwire.ModelTierName(name), Launcher: t.Launcher, MultiCandidate: len(t.Candidates) > 1,
+			Balanced: t.Balanced, CandidatePolicy: t.CandidatePolicy, Candidates: cands,
+			Current: h.bindingSummary(ModelBinding{Provider: launcherProvider(t.Launcher), Model: t.Model, Effort: t.Effort}, providers),
+		})
 	}
 	return assistantwire.ModelProfileID(p.ID), p.Name, out, true, nil
 }
@@ -612,17 +630,22 @@ func (h modelBulkHost) ListRoutineOverrides(ctx context.Context) ([]assistantwir
 	return out, nil
 }
 func (h modelBulkHost) ApplyBulkChanges(ctx context.Context, actorKind, actorName string, purposes []assistantwire.ModelBulkPurposeWrite, profileID assistantwire.ModelProfileID, tiers []assistantwire.ModelBulkTierWrite) (assistantwire.ModelRollbackID, error) {
+	res, err := h.ApplyBulkChangesV4(ctx, actorKind, actorName, modelbulk.BulkApplyOptions{Purposes: purposes, ProfileID: profileID, Tiers: tiers})
+	return res.RollbackID, err
+}
+
+func (h modelBulkHost) ApplyBulkChangesV4(ctx context.Context, actorKind, actorName string, opts modelbulk.BulkApplyOptions) (modelbulk.BulkApplyResult, error) {
 	state, err := h.readModelProfileState(ctx)
 	if err != nil {
-		return "", err
+		return modelbulk.BulkApplyResult{}, err
 	}
 	now, by, providers := time.Now().UTC(), ProfileActor{Kind: actorKind, Name: actorName}, h.modelProviders(ctx)
 	img, writes, changed := modelProfileImage{Profile: state.Active, At: now, Purposes: map[string]ModelBinding{}}, map[string]any{}, []string{}
-	for _, pw := range purposes {
+	for _, pw := range opts.Purposes {
 		id := string(pw.PurposeID)
 		p, err := h.modelPurpose(ctx, id, providers)
 		if err != nil {
-			return "", err
+			return modelbulk.BulkApplyResult{}, err
 		}
 		next := ModelBinding{ConfigDir: p.Override.ConfigDir, PermissionMode: p.Override.PermissionMode}
 		if !pw.ClearOverride {
@@ -637,52 +660,532 @@ func (h modelBulkHost) ApplyBulkChanges(ctx context.Context, actorKind, actorNam
 		writes[modelRecordKey(id)] = modelRecord{Revision: p.Revision + 1, Binding: next}
 		changed = append(changed, id)
 	}
-	if len(tiers) > 0 && profileID != "" {
+	var out modelbulk.BulkApplyResult
+	targetProfileID := opts.ProfileID
+	if opts.CreateProfile || (len(opts.Tiers) > 0 && targetProfileID != "") {
 		ps, err := h.modelProfilesLocked(ctx)
 		if err != nil {
-			return "", err
+			return modelbulk.BulkApplyResult{}, err
 		}
-		if pi := slices.IndexFunc(ps.Profiles, func(p ModelProfile) bool { return p.ID == string(profileID) }); pi >= 0 {
-			prevTiers, stored := map[string]ModelTier{}, []storedLauncher(nil)
-			stored, _ = h.readStoredLaunchers(ctx)
+		stored, _ := h.readStoredLaunchers(ctx)
+		changedProfiles := false
+		if opts.CreateProfile {
+			var existingIDs []string
+			for _, p := range ps.Profiles {
+				existingIDs = append(existingIDs, p.ID)
+			}
+			newID := modelbulk.UniqueProfileID(existingIDs, "balanced")
+			purps, launchers, tiers, err := h.captureModels(ctx)
+			if err != nil {
+				return modelbulk.BulkApplyResult{}, err
+			}
+			if tiers == nil {
+				tiers = map[string]ModelTier{}
+			}
+			for _, tn := range []string{"core", "dev"} {
+				if _, ok := tiers[tn]; !ok {
+					tiers[tn] = ModelTier{Launcher: "claude", Aliases: seededTierAliases(tn)}
+				}
+			}
+			ps.Profiles = append(ps.Profiles, ModelProfile{
+				ID: string(newID), Name: cmp.Or(opts.CreateProfileName, "Balanced"), Description: opts.CreateProfileDesc,
+				Purposes: purps, Launchers: launchers, Tiers: tiers, UpdatedAt: now,
+			})
+			targetProfileID, out.CreatedProfileID, out.ActiveProfileID = newID, newID, newID
+			img.CreatedProfileID = newID
+			state.Active, state.At, state.By = string(newID), now, by
+			changed = append(changed, "profile."+string(newID))
+			changedProfiles = true
+		}
+		if pi := slices.IndexFunc(ps.Profiles, func(p ModelProfile) bool { return p.ID == string(targetProfileID) }); pi >= 0 {
+			prevTiers := map[string]ModelTier{}
 			if ps.Profiles[pi].Tiers == nil {
 				ps.Profiles[pi].Tiers = map[string]ModelTier{}
 			}
-			for _, tw := range tiers {
+			for _, tw := range opts.Tiers {
 				tn := string(tw.Tier)
 				cur, ok := ps.Profiles[pi].Tiers[tn]
-				if !ok {
+				if !ok && !opts.CreateProfile {
 					continue
 				}
-				prevTiers[tn] = cloneModelProfile(ModelProfile{Tiers: map[string]ModelTier{tn: cur}}).Tiers[tn]
-				cand := TierCandidate{Launcher: tw.Launcher, Model: tw.Model, Effort: tw.Effort, Speed: cur.Speed, PermissionMode: cur.PermissionMode}
-				if cand.PermissionMode != "" && checkTierCandidate(tn, cand, stored) != nil {
-					cand.PermissionMode = ""
+				if ok && !opts.CreateProfile {
+					prevTiers[tn] = cloneModelProfile(ModelProfile{Tiers: map[string]ModelTier{tn: cur}}).Tiers[tn]
 				}
 				cur.Candidates, cur.Runtime, cur.Channel, cur.Orchestrator = nil, "", "", proto.OrchestratorConfig{}
-				cur.SetFirst(cand)
+				if len(tw.Candidates) > 1 {
+					cands := make([]TierCandidate, 0, len(tw.Candidates))
+					for _, cw := range tw.Candidates {
+						cand := TierCandidate{Launcher: cw.Launcher, Model: cw.Model, Effort: cw.Effort, Speed: cur.Speed, PermissionMode: cur.PermissionMode}
+						if cand.PermissionMode != "" && checkTierCandidate(tn, cand, stored) != nil {
+							cand.PermissionMode = ""
+						}
+						cands = append(cands, cand)
+					}
+					cur.Candidates = cands
+					cur.SetFirst(cands[0])
+					cur.CandidatePolicy = "" // pace
+					cur.Balanced = tw.Balanced
+				} else {
+					cand := TierCandidate{Launcher: tw.Launcher, Model: tw.Model, Effort: tw.Effort, Speed: cur.Speed, PermissionMode: cur.PermissionMode}
+					if cand.PermissionMode != "" && checkTierCandidate(tn, cand, stored) != nil {
+						cand.PermissionMode = ""
+					}
+					cur.SetFirst(cand)
+					cur.CandidatePolicy, cur.Balanced = "", false
+				}
 				cur.Normalize()
 				ps.Profiles[pi].Tiers[tn] = cur
 				changed = append(changed, "tiers."+tn)
+				changedProfiles = true
 			}
 			if len(prevTiers) > 0 {
-				img.ProfileTiers = map[string]map[string]ModelTier{string(profileID): prevTiers}
+				img.ProfileTiers = map[string]map[string]ModelTier{string(targetProfileID): prevTiers}
+			}
+			if changedProfiles {
 				ps.Revision++
 				ps.Profiles[pi].UpdatedAt = now
 				writes[modelProfilesKey] = ps
 			}
 		}
 	}
+	if opts.UpdatePurposeFallbacks {
+		prevFB := modelbulk.ClonePurposeFallbacksMap(h.purposeFallbacks(ctx))
+		img.PurposeFallbacks = &prevFB
+		nextFB := modelbulk.ClonePurposeFallbacksMap(prevFB)
+		maps.Copy(nextFB, opts.PurposeFallbacks)
+		writes[purposeFallbacksKey] = nextFB
+		changed = append(changed, "purpose_fallbacks")
+	}
+	if opts.UpdateDirectionPins {
+		prevPins, err := h.ReadDirectionPins(ctx)
+		if err != nil {
+			return modelbulk.BulkApplyResult{}, err
+		}
+		prevCopy := maps.Clone(prevPins)
+		img.DirectionPins = &prevCopy
+		writes[modelbulk.DirectionPinsKey] = maps.Clone(opts.DirectionPins)
+		changed = append(changed, "direction_pins")
+	}
 	state.pushRollback(img)
-	state.record(ModelProfileEvent{At: now, Action: "switch", From: state.Active, To: state.Active, By: by, Changed: changed})
+	state.record(ModelProfileEvent{At: now, Action: "switch", From: img.Profile, To: state.Active, By: by, Changed: changed})
 	writes[modelProfileStateKey] = state
 	if err := h.putModelProfileSettings(ctx, writes); err != nil {
-		return "", err
+		return modelbulk.BulkApplyResult{}, err
+	}
+	if opts.UpdateDirectionPins {
+		h.models.directionPins.SyncMemory(opts.DirectionPins)
 	}
 	if state.Previous != nil {
-		return assistantwire.ModelRollbackID(state.Previous.ID), nil
+		out.RollbackID = assistantwire.ModelRollbackID(state.Previous.ID)
 	}
-	return "", nil
+	out.ActiveProfileID = assistantwire.ModelProfileID(state.Active)
+	return out, nil
+}
+
+// ---- v4 SwitchV4Host & Direction Pin helpers ----
+
+type planDirectionKey struct{}
+
+func withPlanDirection(ctx context.Context, dirID string) context.Context {
+	return context.WithValue(ctx, planDirectionKey{}, strings.TrimSpace(dirID))
+}
+
+func planDirectionFrom(ctx context.Context) string {
+	v, _ := ctx.Value(planDirectionKey{}).(string)
+	return strings.TrimSpace(v)
+}
+
+func (s *Service) pinStore() modelbulk.SettingsStore {
+	if st := s.store(); st != nil {
+		return st
+	}
+	return nil
+}
+
+func (s *Service) directionModelPin(ctx context.Context, dirID string) (assistantwire.DirectionModelPin, bool) {
+	pin, ok, err := s.models.directionPins.Get(ctx, s.pinStore(), dirID)
+	return pin, err == nil && ok
+}
+
+func (s *Service) directionLeadPin(ctx context.Context, sid string) (assistantwire.DirectionModelPin, bool) {
+	if !s.isLeader(ctx, sid) {
+		return assistantwire.DirectionModelPin{}, false
+	}
+	return s.directionModelPin(ctx, sid)
+}
+
+func (s *Service) directionLeadPick(ctx context.Context, machine, sid string) (modelPick, bool) {
+	pin, ok := s.directionLeadPin(ctx, sid)
+	if !ok {
+		return modelPick{}, false
+	}
+	pinL, ok := strings.CutPrefix(string(pin.Provider), "launcher.")
+	if !ok || pinL == "" {
+		return modelPick{}, false
+	}
+	return modelPick{MachineID: machine, Launcher: pinL, Model: pin.Model, Effort: pin.Effort}, true
+}
+
+func (s *Service) callerDirectionID(ctx context.Context, self string) string {
+	if s.isLeader(ctx, self) {
+		return self
+	}
+	return ""
+}
+
+func (s *Service) planTaskDirectionID(ctx context.Context, t *PlanTask, fallback string) string {
+	if t != nil {
+		if id := strings.TrimSpace(t.DirectionID); id != "" {
+			return id
+		}
+		if s.isLeader(ctx, t.Supervisor) {
+			return t.Supervisor
+		}
+		for _, tid := range []string{t.TodoID, t.ReuseTodo} {
+			if todo, ok := s.todoNow(tid); ok {
+				if id := strings.TrimSpace(todo.DirectionID); id != "" {
+					return id
+				}
+				if todo.Supervision != nil && s.isLeader(ctx, todo.Supervision.Supervisor) {
+					return todo.Supervision.Supervisor
+				}
+			}
+		}
+	}
+	if id := planDirectionFrom(ctx); id != "" {
+		return id
+	}
+	if s.isLeader(ctx, fallback) {
+		return fallback
+	}
+	return ""
+}
+
+func (s *Service) planTaskDirectionPinned(ctx context.Context, t *PlanTask) bool {
+	_, ok := s.directionModelPin(ctx, s.planTaskDirectionID(ctx, t, ""))
+	return ok
+}
+
+func (s *Service) beginDirectionPinSwitch(ctx context.Context, machine, sid, launcher, model, effort string) (assistantwire.ModelSwitchOperationID, bool, error) {
+	epoch := int64(1)
+	if st, ok := s.store().(logicalConversationStore); ok {
+		if c, err := st.LogicalConversation(ctx, machine, sid); err != nil || (c != nil && c.Switch != nil) {
+			return "", err == nil, err
+		} else if c != nil {
+			epoch = c.Epoch
+		}
+	}
+	opID := "dir-pin-" + randomHex(12)
+	_, err := s.beginLogicalSwitch(ctx, machine, sid, logicalSwitchRequest{
+		OperationID: opID, ExpectedEpoch: epoch, MachineID: s.logicalExecutionMachine(ctx, machine, sid),
+		Launcher: launcher, Model: model, Effort: effort, FollowsDefault: false,
+	})
+	if err != nil {
+		return "", isLogicalRefusal(err, "busy") || errors.Is(err, db.ErrConversationSwitchBusy), err
+	}
+	return assistantwire.ModelSwitchOperationID(opID), false, nil
+}
+
+func (h modelBulkHost) SwitchSourcesSnapshot(ctx context.Context) (modelbulk.SwitchSourcesInput, error) {
+	providers, stored := h.modelProviders(ctx), h.storedLaunchers(ctx)
+	storedByName := make(map[string]storedLauncher, len(stored))
+	for _, sl := range stored {
+		storedByName[sl.Name] = sl
+	}
+	catalog, _ := h.channelCatalog(ctx)
+	caps := h.runtimeCaps(ctx)
+	cfg := h.settings(ctx)
+	out := modelbulk.SwitchSourcesInput{UsageAccounts: h.usageAccounts(ctx)}
+	if b, err := h.resolveModel(ctx, "assistant"); err == nil {
+		out.CurrentAssistantProvider = assistantwire.ModelProviderID(b.Provider)
+	}
+	h.models.mu.Lock()
+	if pid, pname, tiers, hasActive, err := h.ActiveProfileTiers(ctx); err == nil && hasActive {
+		out.ActiveProfileID, out.ActiveProfileName, out.ActiveTiers = pid, pname, tiers
+	}
+	h.models.mu.Unlock()
+	for _, d := range h.devices(ctx) {
+		out.Machines = append(out.Machines, modelbulk.SourceMachineInput{ID: wireids.MachineID(d.ID), Name: cmp.Or(d.Name, d.ID), Online: d.Online || d.Reachable})
+	}
+	for _, hr := range h.healthRecordsFor(ctx, "", "", "") {
+		var resets time.Time
+		if hr.ResetsAt != nil {
+			resets = *hr.ResetsAt
+		}
+		out.Health = append(out.Health, modelbulk.SourceHealthInput{
+			Machine: wireids.MachineID(hr.Machine), Launcher: hr.Launcher, Channel: hr.Channel, ChannelKind: hr.ChannelKind,
+			State: assistantwire.LauncherHealthState(hr.State), Kind: assistantwire.LauncherErrorKind(hr.Kind),
+			Error: assistantwire.LauncherErrorText(hr.Error), CheckedAt: hr.CheckedAt, ResetsAt: resets, Endpoints: hr.Endpoints,
+		})
+	}
+	for _, ch := range catalog {
+		ci := modelbulk.SourceChannelInput{Name: ch.Name, DisplayName: ch.DisplayName}
+		if ext := ch.Extension.wire(); ext != nil {
+			ci.ExtensionSync = &assistantwire.ModelSwitchExtensionSync{
+				ExtensionID: ext.ExtensionID, Mode: ext.Mode, HealthState: ext.HealthState, DegradedReason: ext.DegradedReason, LastSyncedAt: ext.LastSyncedAt,
+			}
+		}
+		if ch.Quota != nil {
+			ci.QuotaSource, ci.QuotaProvider = ch.Quota.Source, ch.Quota.Provider
+		}
+		for _, run := range ch.runs(caps) {
+			ci.Entries = append(ci.Entries, modelbulk.SourceChannelEntryInput{
+				ProviderID: assistantwire.ModelProviderID("launcher." + run.Name), Runtime: run.Runtime, API: run.API,
+				Protocol: run.protocol, DefaultModel: run.Model,
+			})
+		}
+		out.Channels = append(out.Channels, ci)
+	}
+	for _, p := range providers {
+		ln, _ := strings.CutPrefix(p.ID, "launcher.")
+		sl := storedByName[ln]
+		var mids []wireids.MachineID
+		for _, m := range p.Machines {
+			mids = append(mids, wireids.MachineID(m))
+		}
+		qSrc, qProv := "", ""
+		if ln != "" {
+			if pool, ok := h.gatewayPoolFor(ctx, cfg.MachineID, ln); ok {
+				qSrc, qProv = pool.Source, pool.Provider
+			}
+		}
+		out.Providers = append(out.Providers, modelbulk.SourceProviderInput{
+			ID: assistantwire.ModelProviderID(p.ID), Name: p.Name, Kind: assistantwire.ModelProviderKind(p.Kind), Source: p.Source, Agent: p.Agent,
+			API: p.API, Model: p.Model, Machines: mids, Hidden: p.Hidden, Models: p.Models,
+			ChannelAlias: sl.channelAlias, QuotaSource: qSrc, QuotaProv: qProv,
+		})
+	}
+	return out, nil
+}
+
+func (h modelBulkHost) ListDirectionLeadInfos(ctx context.Context) ([]modelbulk.DirectionLeadInfo, error) {
+	cfg, providers := h.settings(ctx), h.modelProviders(ctx)
+	var ids []string
+	for _, id := range cfg.Leaders {
+		if id == "" || id == cfg.Main {
+			continue
+		}
+		if d := h.directionOf(id); d != nil && d.Outside != nil {
+			continue
+		}
+		ids = append(ids, id)
+	}
+	names := h.leaderNames(ctx, ids)
+	out := make([]modelbulk.DirectionLeadInfo, 0, len(ids))
+	for _, id := range ids {
+		m := h.directionMachine(ctx, cfg, id)
+		proj := ""
+		if d := h.directionOf(id); d != nil {
+			proj = d.Project
+		}
+		var cur assistantwire.ModelBindingSummary
+		var eng string
+		var busy bool
+		if row, ok := h.session(ctx, m, id); ok {
+			cur = h.bindingSummary(ModelBinding{Provider: launcherProvider(row.Launcher), Model: row.Model, Effort: row.Effort}, providers)
+			eng = assistantKind(sessionEngineAgent(row))
+			busy = h.conversationSwitchBusy(m, id, row)
+		}
+		out = append(out, modelbulk.DirectionLeadInfo{
+			DirectionID: wireids.ConversationID(id), MachineID: wireids.MachineID(m),
+			Name: cmp.Or(names[id], h.conversationTitle(ctx, m, id), short(id)), Project: proj,
+			Current: cur, Engine: eng, Busy: busy,
+		})
+	}
+	return out, nil
+}
+
+func (h modelBulkHost) ReadDirectionPins(ctx context.Context) (map[string]assistantwire.DirectionModelPin, error) {
+	return h.models.directionPins.All(ctx, h.pinStore())
+}
+func (h modelBulkHost) SaveDirectionPin(ctx context.Context, pin assistantwire.DirectionModelPin) error {
+	return h.models.directionPins.Set(ctx, h.pinStore(), pin)
+}
+func (h modelBulkHost) DeleteDirectionPin(ctx context.Context, dirID wireids.ConversationID) error {
+	_, err := h.models.directionPins.Delete(ctx, h.pinStore(), string(dirID))
+	return err
+}
+
+func (h modelBulkHost) ValidateDirectionPinTarget(ctx context.Context, provider assistantwire.ModelProviderID, model, effort string) error {
+	if h.SourceNotLoggedIn(ctx, provider) {
+		return i18n.Err("assistant-model_bulk.err_source_not_logged_in")
+	}
+	providers := h.modelProviders(ctx)
+	pi := slices.IndexFunc(providers, func(p ModelProvider) bool { return p.ID == string(provider) })
+	if pi < 0 {
+		return i18n.Err("assistant-model_bulk.err_provider_missing")
+	}
+	p := providers[pi]
+	if p.Kind == "plugin" {
+		return i18n.Err("assistant-model_bulk.err_pin_unsupported")
+	}
+	if p.Kind == "api" && !messagesAPI(p.API) {
+		return i18n.Err("assistant-model_bulk.err_pin_background_only")
+	}
+	ln, ok := strings.CutPrefix(string(provider), "launcher.")
+	if !ok || ln == "" || proto.IsExternalLauncher(ln) || p.Source == "external" {
+		return i18n.Err("assistant-model_bulk.err_pin_unsupported")
+	}
+	for _, pid := range []assistantwire.ModelPurposeID{"assistant", "agent.new"} {
+		code, reason, err := h.ValidatePurposeTarget(ctx, pid, provider, model, effort)
+		if err != nil {
+			return err
+		}
+		if code != "" {
+			return errors.New(reason)
+		}
+	}
+	return nil
+}
+
+func (h modelBulkHost) HandoffDirectionPin(ctx context.Context, dirID wireids.ConversationID, machine wireids.MachineID, pin *assistantwire.DirectionModelPin) (assistantwire.DirectionPinHandoffState, assistantwire.ModelSwitchOperationID, error) {
+	sid, mid := string(dirID), string(machine)
+	_ = h.setModelPick(ctx, sid, nil)
+	if pin == nil {
+		_ = h.markFollowing(ctx, []assistantwire.ModelConversationPickOverride{{SessionID: wireids.SessionID(sid), MachineID: machine}})
+		return assistantwire.DirectionPinHandoffNone, "", nil
+	}
+	_ = h.logical.follow.Drop(ctx, followHost{h.Service}.Store(), sid)
+	pinL, ok := strings.CutPrefix(string(pin.Provider), "launcher.")
+	if !ok || pinL == "" {
+		return assistantwire.DirectionPinHandoffNone, "", nil
+	}
+	ownKind := h.ConversationEngine(ctx, mid, sid)
+	pinKind := h.ProviderEngine(ctx, pin.Provider)
+	if ownKind == "" || pinKind == "" || ownKind == pinKind || !h.segmentsEnabled(ctx) {
+		return assistantwire.DirectionPinHandoffNone, "", nil
+	}
+	opID, busy, err := h.beginDirectionPinSwitch(ctx, mid, sid, pinL, pin.Model, pin.Effort)
+	if busy {
+		return assistantwire.DirectionPinHandoffDeferredBusy, "", nil
+	}
+	if err != nil {
+		return assistantwire.DirectionPinHandoffDeferredBusy, "", err
+	}
+	return assistantwire.DirectionPinHandoffStarted, opID, nil
+}
+
+func (h modelBulkHost) ListResidentConversations(ctx context.Context) ([]modelbulk.ResidentConversationInfo, error) {
+	cfg, providers := h.settings(ctx), h.modelProviders(ctx)
+	var out []modelbulk.ResidentConversationInfo
+	add := func(mid, sid, title string, role assistantwire.ModelConversationRole, dirID string) {
+		if sid == "" {
+			return
+		}
+		var cur assistantwire.ModelBindingSummary
+		var eng string
+		var busy bool
+		if row, ok := h.session(ctx, mid, sid); ok {
+			cur = h.bindingSummary(ModelBinding{Provider: launcherProvider(row.Launcher), Model: row.Model, Effort: row.Effort}, providers)
+			eng = assistantKind(sessionEngineAgent(row))
+			busy = h.conversationSwitchBusy(mid, sid, row)
+		}
+		if !busy {
+			if st, ok := h.store().(logicalConversationStore); ok {
+				if c, err := st.LogicalConversation(ctx, mid, sid); err == nil && c != nil && c.Switch != nil {
+					busy = true
+				}
+			}
+		}
+		out = append(out, modelbulk.ResidentConversationInfo{
+			SessionID: wireids.SessionID(sid), MachineID: wireids.MachineID(mid), Title: cmp.Or(title, h.conversationTitle(ctx, mid, sid), short(sid)),
+			Role: role, DirectionID: wireids.ConversationID(dirID), Current: cur, Engine: eng, Busy: busy,
+		})
+	}
+	if cfg.Main != "" {
+		add(cfg.mainRouteMachine(), cfg.Main, "", assistantwire.ModelConversationMain, "")
+	}
+	if cfg.BackgroundSupervisor != "" && cfg.BackgroundSupervisor != cfg.Main {
+		add(cmp.Or(cfg.BackgroundSupervisorMachineID, cfg.MachineID), cfg.BackgroundSupervisor, "", assistantwire.ModelConversationBackground, "")
+	}
+	leads, err := h.ListDirectionLeadInfos(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, l := range leads {
+		out = append(out, modelbulk.ResidentConversationInfo{
+			SessionID: wireids.SessionID(l.DirectionID), MachineID: l.MachineID, Title: l.Name,
+			Role: assistantwire.ModelConversationSupervisor, DirectionID: l.DirectionID,
+			Current: l.Current, Engine: l.Engine, Busy: l.Busy,
+		})
+	}
+	return out, nil
+}
+
+func (h modelBulkHost) TriggerImmediateHandoff(ctx context.Context, machine wireids.MachineID, session wireids.SessionID, launcher, model, effort string) (assistantwire.ModelSwitchOperationID, bool, bool, error) {
+	mid, sid := string(machine), string(session)
+	epoch := int64(1)
+	if st, ok := h.store().(logicalConversationStore); ok {
+		if c, err := st.LogicalConversation(ctx, mid, sid); err != nil {
+			return "", false, false, err
+		} else if c != nil {
+			if c.Switch != nil {
+				return "", false, true, nil
+			}
+			epoch = c.Epoch
+		}
+	}
+	opID := "bulk-imm-" + randomHex(12)
+	_, err := h.beginLogicalSwitch(ctx, mid, sid, logicalSwitchRequest{
+		OperationID: opID, ExpectedEpoch: epoch, MachineID: h.logicalExecutionMachine(ctx, mid, sid),
+		Launcher: launcher, Model: model, Effort: effort, FollowsDefault: true,
+	})
+	if err != nil {
+		if isLogicalRefusal(err, "busy") || errors.Is(err, db.ErrConversationSwitchBusy) {
+			return "", false, true, nil
+		}
+		return "", false, false, err
+	}
+	return assistantwire.ModelSwitchOperationID(opID), false, false, nil
+}
+
+func (h modelBulkHost) SwitchOperationState(ctx context.Context, machine wireids.MachineID, session wireids.SessionID, opID assistantwire.ModelSwitchOperationID) (assistantwire.ModelSwitchBatchItemState, string) {
+	st, ok := h.store().(logicalSwitchStore)
+	if !ok {
+		return assistantwire.ModelSwitchBatchRunning, ""
+	}
+	op, err := st.ConversationSwitch(ctx, string(machine), string(session), string(opID))
+	if err != nil || op == nil {
+		return assistantwire.ModelSwitchBatchRunning, ""
+	}
+	switch op.Phase {
+	case "activated", "completed", "done":
+		return assistantwire.ModelSwitchBatchHandedOff, ""
+	case "rejected", "failed", "expired", "cancelled":
+		if op.Error == "busy" {
+			return assistantwire.ModelSwitchBatchDeferredBusy, op.Error
+		}
+		return assistantwire.ModelSwitchBatchFailed, op.Error
+	default:
+		return assistantwire.ModelSwitchBatchRunning, ""
+	}
+}
+
+func (h modelBulkHost) IsDirectAPIFallbackCallable(ctx context.Context, provider assistantwire.ModelProviderID, model, effort string) bool {
+	b := ModelBinding{Provider: string(provider), Model: model, Effort: effort}
+	if checkExternalPurpose(b) != nil {
+		return false
+	}
+	cfg, err := h.apiConfig(ctx, b)
+	return err == nil && cfg.Configured() && cfg.RunLauncher == ""
+}
+
+func (h modelBulkHost) SourceNotLoggedIn(ctx context.Context, provider assistantwire.ModelProviderID) bool {
+	ln, ok := strings.CutPrefix(string(provider), "launcher.")
+	if !ok || ln == "" {
+		return false
+	}
+	nativeCh := proto.NativeChannel(ln)
+	matched, nli := 0, 0
+	for _, hr := range h.healthRecordsFor(ctx, "", "", "") {
+		if hr.Channel == nativeCh || (hr.ChannelKind == proto.ChannelNative && hr.Launcher == ln) {
+			matched++
+			if hr.State == healthNotLoggedIn {
+				nli++
+			}
+		}
+	}
+	return matched > 0 && nli == matched
 }
 func (h modelBulkHost) ClearConversationPicks(ctx context.Context, picks []assistantwire.ModelConversationPickOverride) error {
 	st := h.store()

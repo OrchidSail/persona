@@ -145,6 +145,7 @@ type launchResolveReq struct {
 	Draft         assistantwire.LaunchDraftInput
 	DraftFn       func(assistantwire.LaunchDraftInput) kitoutcome.Of[launch.LaunchDraft, launch.Fail]
 	Space         string
+	DirectionID   string
 	SpaceDefaults *assistantwire.LaunchDefaultsInput
 	Caller        assistantwire.LaunchCallerInput
 	Keep          *tierKeep
@@ -412,6 +413,21 @@ func (s *Service) resolveLaunch(ctx context.Context, req launchResolveReq) (assi
 		spaceDefs = s.spaceDispatchDefaults(ctx, req.Space)
 	}
 	modelDefs := s.modelStartDefaults(ctx, req.SkipModelDefaults)
+
+	// Direction lead pinned model: higher priority than global default tier & balanced pacing pool,
+	// applied whenever the caller did not explicitly override launcher/model/runtime/channel.
+	if dirID := strings.TrimSpace(req.DirectionID); dirID != "" &&
+		strings.TrimSpace(draftIn.Launcher) == "" && strings.TrimSpace(draftIn.Model) == "" &&
+		strings.TrimSpace(draftIn.Runtime) == "" && strings.TrimSpace(draftIn.Channel) == "" {
+		if pin, ok := s.directionModelPin(ctx, dirID); ok {
+			if pinL, ok := strings.CutPrefix(string(pin.Provider), "launcher."); ok && pinL != "" {
+				draftIn.Preset = ""
+				spaceDefs.Launcher, spaceDefs.Model, spaceDefs.Effort = pinL, pin.Model, pin.Effort
+				modelDefs.Model, modelDefs.Effort = "", ""
+				req.RequireLauncher = true
+			}
+		}
+	}
 
 	var pick *tierPick
 	var presetInput *assistantwire.LaunchPresetInput
@@ -779,7 +795,7 @@ func (s *Service) resolvePlanTask(ctx context.Context, t *PlanTask, draftFn func
 			Launcher: launcher, Model: model, Effort: t.Effort, Speed: t.Speed, Capability: t.Capability,
 			LegacyPermissionMode: perm, ReadonlyWork: t.Readonly, Todo: t.TodoID,
 		},
-		DraftFn: draftFn, Space: space, Keep: keep, Target: tgt, SkipModelDefaults: t.LauncherDefaultModel,
+		DraftFn: draftFn, Space: space, DirectionID: s.planTaskDirectionID(ctx, t, ""), Keep: keep, Target: tgt, SkipModelDefaults: t.LauncherDefaultModel,
 		RequireLauncher: t.Pool != "", OutAgent: &agent,
 		Caller: assistantwire.LaunchCallerInput{Ceiling: "full", Outbound: "allowed"},
 	})

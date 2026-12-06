@@ -10,6 +10,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/assistant/launcherlist"
+	"github.com/nwverse/persona/server/internal/assistant/modelbulk"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -329,7 +330,8 @@ type modelsState struct {
 	ownMu sync.Mutex
 	own   map[string]ownSeen // machine + "/" + agent → its own service as the node said (models_launchers_scope.go)
 
-	launcherLists launcherlist.Cache // per-(machine, host) launchers.list cache (assistant/launcherlist; its Host: models_launchers_list.go)
+	launcherLists launcherlist.Cache        // per-(machine, host) launchers.list cache (assistant/launcherlist; its Host: models_launchers_list.go)
+	directionPins modelbulk.DirectionPinBook // independent direction lead pinned models (assistant.direction_model_pins)
 }
 
 func (s *Service) modelRecord(ctx context.Context, id string) (modelRecord, error) {

@@ -4,19 +4,22 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/kernel/seam"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/domainkit/defect"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 const (
-	maxBulkRequestBytes = 16 << 10
+	maxBulkRequestBytes = 32 << 10
 	maxBulkValueBytes   = 200
 )
 
@@ -62,10 +65,11 @@ type Host interface {
 	NotifyModelConfigChanged(ctx context.Context, publishSnapshot bool)
 }
 
-// Component owns bulk model switching and override reset HTTP orchestration.
+// Component owns bulk model switching, source aggregation, direction pinning, batch tracking, and override reset HTTP orchestration.
 type Component struct {
-	host   Host
-	kernel *seam.Kernel
+	host    Host
+	kernel  *seam.Kernel
+	batches BatchTracker
 }
 
 // New builds a bulk model switch Component backed by h. A nil h is a defect.
@@ -74,6 +78,11 @@ func New(h Host) *Component {
 		defect.Raise("modelbulk.New", "host is nil")
 	}
 	return &Component{host: h}
+}
+
+// WaitBatch blocks until all workers of immediate batch id have finished initiating handoffs (for deterministic tests).
+func (c *Component) WaitBatch(id assistantwire.ModelSwitchBatchID) {
+	c.batches.Wait(id)
 }
 
 func (c *Component) routes() {
@@ -89,6 +98,15 @@ func (c *Component) routes() {
 	c.route("GET /api/v1/model-config/overrides", full(c.handleOverrides))
 	c.route("POST /api/v1/model-config/switch-all", full(c.handleSwitchAll))
 	c.route("POST /api/v1/model-config/reset-overrides", full(c.handleResetOverrides))
+	if sh, ok := c.host.(SwitchSourcesHost); ok {
+		c.registerSwitchSourcesRoute(sh)
+	}
+	if dh, ok := c.host.(DirectionPinsHost); ok {
+		c.registerDirectionPinRoutes(dh)
+	}
+	if bh, ok := c.host.(BatchHost); ok {
+		c.registerBatchRoutes(bh)
+	}
 	if ph, ok := c.host.(ProfileRoutesHost); ok {
 		c.registerProfileRoutes(ph)
 	}
@@ -135,46 +153,69 @@ func (c *Component) handleResetOverrides(w http.ResponseWriter, r *http.Request)
 	apierr.WriteJSON(w, res)
 }
 
-// The uses a conversation follows once it has no model of its own: the main conversation Main chat's, which inherits
-// the conversation defaults until it has its own (docs/assistant/model-config.md "Main conversation settings"), and
-// any other assistant conversation the conversation defaults.
 const (
-	sharedPurpose   assistantwire.ModelPurposeID = "assistant"
-	mainChatPurpose assistantwire.ModelPurposeID = "assistant.main"
+	sharedPurpose    assistantwire.ModelPurposeID = "assistant"
+	mainChatPurpose  assistantwire.ModelPurposeID = "assistant.main"
+	supervisePurpose assistantwire.ModelPurposeID = "assistant.supervise"
 )
 
-// following says what a conversation of each role runs on once it follows the defaults, with the uses in changed
-// switched to target. A use that cannot be read gives an empty binding, and then no conversation is marked.
-func (c *Component) following(ctx context.Context, changed map[assistantwire.ModelPurposeID]bool, target assistantwire.ModelBindingSummary) func(assistantwire.ModelConversationRole) assistantwire.ModelBindingSummary {
-	shared, main := assistantwire.ModelBindingSummary{}, assistantwire.ModelBindingSummary{}
-	if changed[sharedPurpose] {
-		shared = target
+func (c *Component) following(
+	ctx context.Context,
+	changed map[assistantwire.ModelPurposeID]assistantwire.ModelBindingSummary,
+) func(assistantwire.ModelConversationRole) assistantwire.ModelBindingSummary {
+	shared, main, bg := assistantwire.ModelBindingSummary{}, assistantwire.ModelBindingSummary{}, assistantwire.ModelBindingSummary{}
+	if b, ok := changed[sharedPurpose]; ok {
+		shared = b
 	} else if _, _, _, _, effective, _, err := c.host.PurposeSnapshot(ctx, sharedPurpose); err == nil {
 		shared = effective
 	}
-	_, _, _, own, effective, _, err := c.host.PurposeSnapshot(ctx, mainChatPurpose)
-	switch {
-	case changed[mainChatPurpose], !own && changed[sharedPurpose]:
-		main = target
-	case err == nil:
-		main = effective
-	default:
+	if b, ok := changed[mainChatPurpose]; ok {
+		main = b
+	} else if _, _, _, own, effective, _, err := c.host.PurposeSnapshot(ctx, mainChatPurpose); err == nil {
+		if !own {
+			if b, ok := changed[sharedPurpose]; ok {
+				main = b
+			} else {
+				main = effective
+			}
+		} else {
+			main = effective
+		}
+	} else {
 		main = shared
 	}
-	return func(role assistantwire.ModelConversationRole) assistantwire.ModelBindingSummary {
-		if role == assistantwire.ModelConversationMain {
-			return main
+	if b, ok := changed[supervisePurpose]; ok {
+		bg = b
+	} else if _, _, _, own, effective, _, err := c.host.PurposeSnapshot(ctx, supervisePurpose); err == nil {
+		if !own {
+			if b, ok := changed[sharedPurpose]; ok {
+				bg = b
+			} else {
+				bg = effective
+			}
+		} else {
+			bg = effective
 		}
-		return shared
+	} else {
+		bg = shared
+	}
+	return func(role assistantwire.ModelConversationRole) assistantwire.ModelBindingSummary {
+		switch role {
+		case assistantwire.ModelConversationMain:
+			return main
+		case assistantwire.ModelConversationBackground:
+			return bg
+		default:
+			return shared
+		}
 	}
 }
 
-// markFollowing says of each pick what following the defaults does to its conversation. On another launcher of its
-// own kind of agent, it runs there from its next turn (LauncherChange). On a launcher of another kind (Claude Code and
-// Codex, say), it is handed off with its next message, through the conversation switch, and keeps following the
-// defaults there with no model of its own (OtherEngine; the assistant's followdefaults). A kind that can't be
-// told is not guessed: the conversation takes the launcher as the node would.
-func (c *Component) markFollowing(ctx context.Context, picks []assistantwire.ModelConversationPickOverride, after func(assistantwire.ModelConversationRole) assistantwire.ModelBindingSummary) []assistantwire.ModelConversationPickOverride {
+func (c *Component) markFollowing(
+	ctx context.Context,
+	picks []assistantwire.ModelConversationPickOverride,
+	after func(assistantwire.ModelConversationRole) assistantwire.ModelBindingSummary,
+) []assistantwire.ModelConversationPickOverride {
 	for i := range picks {
 		p, a := &picks[i], after(picks[i].Role)
 		p.LauncherChange, p.OtherEngine = false, false
@@ -191,12 +232,38 @@ func (c *Component) markFollowing(ctx context.Context, picks []assistantwire.Mod
 	return picks
 }
 
-// Overrides lists current conversation-level model picks and scheduled task model overrides.
+func filterPinnedPicks(picks []assistantwire.ModelConversationPickOverride, pins map[string]assistantwire.DirectionModelPin) []assistantwire.ModelConversationPickOverride {
+	if len(pins) == 0 || len(picks) == 0 {
+		return picks
+	}
+	out := make([]assistantwire.ModelConversationPickOverride, 0, len(picks))
+	for _, p := range picks {
+		if pin, ok := pins[string(p.SessionID)]; ok && pin.Provider != "" {
+			continue
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+func (c *Component) readCurrentPins(ctx context.Context) (map[string]assistantwire.DirectionModelPin, error) {
+	if dh, ok := c.host.(DirectionPinsHost); ok {
+		return dh.ReadDirectionPins(ctx)
+	}
+	return map[string]assistantwire.DirectionModelPin{}, nil
+}
+
+// Overrides lists current non-pinned conversation-level model picks and scheduled task model overrides.
 func (c *Component) Overrides(ctx context.Context) (assistantwire.ModelOverridesSummary, error) {
 	picks, err := c.host.ListConversationPicks(ctx)
 	if err != nil {
 		return assistantwire.ModelOverridesSummary{}, err
 	}
+	pins, err := c.readCurrentPins(ctx)
+	if err != nil {
+		return assistantwire.ModelOverridesSummary{}, err
+	}
+	picks = filterPinnedPicks(picks, pins)
 	unlock := c.host.LockModels()
 	routines, err := c.host.ListRoutineOverrides(ctx)
 	unlock()
@@ -210,12 +277,13 @@ func (c *Component) Overrides(ctx context.Context) (assistantwire.ModelOverrides
 		routines = []assistantwire.ModelRoutineOverride{}
 	}
 	return assistantwire.ModelOverridesSummary{
-		ConversationPicks: c.markFollowing(ctx, sortPicks(picks), c.following(ctx, nil, assistantwire.ModelBindingSummary{})),
+		ConversationPicks: c.markFollowing(ctx, sortPicks(picks), c.following(ctx, nil)),
 		RoutineOverrides:  sortRoutines(routines),
 	}, nil
 }
 
-// ResetOverrides previews or clears conversation model picks and/or scheduled routine overrides.
+// ResetOverrides previews or clears non-pinned conversation model picks and/or scheduled routine overrides.
+// Direction lead pinned models are independent and are never cleared here.
 func (c *Component) ResetOverrides(ctx context.Context, req assistantwire.ModelResetOverridesRequest) (assistantwire.ModelResetOverridesResponse, error) {
 	res := assistantwire.ModelResetOverridesResponse{
 		DryRun:            req.DryRun,
@@ -227,8 +295,13 @@ func (c *Component) ResetOverrides(ctx context.Context, req assistantwire.ModelR
 		if err != nil {
 			return res, err
 		}
+		pins, err := c.readCurrentPins(ctx)
+		if err != nil {
+			return res, err
+		}
+		picks = filterPinnedPicks(picks, pins)
 		if picks != nil {
-			res.ConversationPicks = c.markFollowing(ctx, sortPicks(picks), c.following(ctx, nil, assistantwire.ModelBindingSummary{}))
+			res.ConversationPicks = c.markFollowing(ctx, sortPicks(picks), c.following(ctx, nil))
 		}
 	}
 	unlock := c.host.LockModels()
@@ -276,28 +349,106 @@ func matchesEffective(effective assistantwire.ModelBindingSummary, provider assi
 	return effective.Model == wantModel
 }
 
-// SwitchAll previews (when req.DryRun) or atomically applies one provider/model/effort across all compatible purposes
-// and optional sub-purposes, active-profile Agent presets, and override resets.
+type resolvedSwitchTarget struct {
+	req          assistantwire.ModelSwitchTarget
+	summary      assistantwire.ModelBindingSummary
+	isLauncher   bool
+	launcherName string
+	defaultModel string
+}
+
+func matchesBalancedTier(tier assistantwire.ModelBulkTierSnapshot, want []assistantwire.ModelBulkTierCandidateWrite) bool {
+	if !tier.Balanced || tier.CandidatePolicy == assistantwire.CandidatePolicyOrdered || len(tier.Candidates) != len(want) {
+		return false
+	}
+	for i, w := range want {
+		cur := tier.Candidates[i]
+		if cur.Provider != assistantwire.ModelProviderID("launcher."+w.Launcher) || cur.Model != w.Model || cur.Effort != w.Effort {
+			return false
+		}
+	}
+	return true
+}
+
+func normalizeSwitchMode(raw assistantwire.ModelSwitchMode) (assistantwire.ModelSwitchMode, bool) {
+	switch assistantwire.ModelSwitchMode(strings.TrimSpace(string(raw))) {
+	case "", assistantwire.ModelSwitchModeSmooth:
+		return assistantwire.ModelSwitchModeSmooth, true
+	case assistantwire.ModelSwitchModeImmediate:
+		return assistantwire.ModelSwitchModeImmediate, true
+	case assistantwire.ModelSwitchModeBalanced:
+		return assistantwire.ModelSwitchModeBalanced, true
+	default:
+		return "", false
+	}
+}
+
+// SwitchAll previews (when req.DryRun) or atomically applies smooth, immediate, or balanced model switching while
+// obeying FollowsDefault: true (never writing ordinary single-conversation model locks) and automatically skipping
+// pinned direction leads.
 func (c *Component) SwitchAll(ctx context.Context, req assistantwire.ModelSwitchAllRequest, actorKind, actorName string) (assistantwire.ModelSwitchAllResponse, int, error) {
+	mode, okMode := normalizeSwitchMode(req.Mode)
+	if !okMode {
+		return assistantwire.ModelSwitchAllResponse{}, http.StatusBadRequest, i18n.Err("assistant-model_bulk.err_mode_invalid")
+	}
+
 	req.Provider = assistantwire.ModelProviderID(strings.TrimSpace(string(req.Provider)))
 	req.Model = strings.TrimSpace(req.Model)
 	req.Effort = strings.TrimSpace(req.Effort)
-	if req.Provider == "" {
-		return assistantwire.ModelSwitchAllResponse{}, http.StatusBadRequest, i18n.Err("assistant-model_bulk.err_provider_required")
-	}
-	if !validBulkText(string(req.Provider)) || !validBulkText(req.Model) || !validBulkText(req.Effort) {
-		return assistantwire.ModelSwitchAllResponse{}, http.StatusBadRequest, i18n.Err("assistant-model_bulk.err_invalid_input")
+
+	var rawTargets []assistantwire.ModelSwitchTarget
+	if mode == assistantwire.ModelSwitchModeBalanced {
+		if len(req.Sources) < 2 || len(req.Sources) > 3 {
+			return assistantwire.ModelSwitchAllResponse{}, http.StatusBadRequest, i18n.Err("assistant-model_bulk.err_balanced_sources_count")
+		}
+		rawTargets = make([]assistantwire.ModelSwitchTarget, len(req.Sources))
+		seenProv := map[assistantwire.ModelProviderID]bool{}
+		for i, src := range req.Sources {
+			src.Provider = assistantwire.ModelProviderID(strings.TrimSpace(string(src.Provider)))
+			src.Model = strings.TrimSpace(src.Model)
+			src.Effort = strings.TrimSpace(src.Effort)
+			if src.Provider == "" {
+				return assistantwire.ModelSwitchAllResponse{}, http.StatusBadRequest, i18n.Err("assistant-model_bulk.err_provider_required")
+			}
+			if !validBulkText(string(src.Provider)) || !validBulkText(src.Model) || !validBulkText(src.Effort) {
+				return assistantwire.ModelSwitchAllResponse{}, http.StatusBadRequest, i18n.Err("assistant-model_bulk.err_invalid_input")
+			}
+			if seenProv[src.Provider] {
+				return assistantwire.ModelSwitchAllResponse{}, http.StatusBadRequest, i18n.Err("assistant-model_bulk.err_balanced_duplicate")
+			}
+			seenProv[src.Provider] = true
+			rawTargets[i] = src
+		}
+	} else {
+		if req.Provider == "" && len(req.Sources) == 1 {
+			req.Provider = assistantwire.ModelProviderID(strings.TrimSpace(string(req.Sources[0].Provider)))
+			req.Model = strings.TrimSpace(req.Sources[0].Model)
+			req.Effort = strings.TrimSpace(req.Sources[0].Effort)
+		}
+		if req.Provider == "" {
+			return assistantwire.ModelSwitchAllResponse{}, http.StatusBadRequest, i18n.Err("assistant-model_bulk.err_provider_required")
+		}
+		if !validBulkText(string(req.Provider)) || !validBulkText(req.Model) || !validBulkText(req.Effort) {
+			return assistantwire.ModelSwitchAllResponse{}, http.StatusBadRequest, i18n.Err("assistant-model_bulk.err_invalid_input")
+		}
+		rawTargets = []assistantwire.ModelSwitchTarget{{Provider: req.Provider, Model: req.Model, Effort: req.Effort}}
 	}
 
 	lang := c.host.RequestCtxLang(ctx)
 	res := assistantwire.ModelSwitchAllResponse{
-		DryRun:            req.DryRun,
-		Purposes:          []assistantwire.ModelBulkPurposeChange{},
-		Tiers:             []assistantwire.ModelBulkTierChange{},
-		Skipped:           []assistantwire.ModelBulkSkippedItem{},
-		ConversationPicks: []assistantwire.ModelConversationPickOverride{},
-		RoutineOverrides:  []assistantwire.ModelRoutineOverride{},
+		Mode:                    mode,
+		DryRun:                  req.DryRun,
+		Purposes:                []assistantwire.ModelBulkPurposeChange{},
+		Tiers:                   []assistantwire.ModelBulkTierChange{},
+		Skipped:                 []assistantwire.ModelBulkSkippedItem{},
+		ConversationPicks:       []assistantwire.ModelConversationPickOverride{},
+		AutoHandoffs:            []assistantwire.ModelSwitchAutoHandoffItem{},
+		PinnedDirectionsSkipped: []assistantwire.PinnedDirectionSkipped{},
+		RoutineOverrides:        []assistantwire.ModelRoutineOverride{},
 	}
+
+	v4, hasV4 := c.host.(SwitchV4Host)
+	dh, hasDH := c.host.(DirectionPinsHost)
 
 	unlock := c.host.LockModels()
 	unlocked := false
@@ -309,20 +460,148 @@ func (c *Component) SwitchAll(ctx context.Context, req assistantwire.ModelSwitch
 	}
 	defer release()
 
-	providerName, isLauncher, defaultModel, ok := c.host.ModelProviderInfo(ctx, req.Provider)
-	if !ok {
-		return res, http.StatusBadRequest, i18n.Err("assistant-model_bulk.err_provider_missing")
+	// Resolve and validate all selected targets.
+	targets := make([]resolvedSwitchTarget, 0, len(rawTargets))
+	for _, rt := range rawTargets {
+		if hasV4 && v4.SourceNotLoggedIn(ctx, rt.Provider) {
+			return res, http.StatusBadRequest, i18n.Err("assistant-model_bulk.err_source_not_logged_in")
+		}
+		providerName, isLauncher, defaultModel, ok := c.host.ModelProviderInfo(ctx, rt.Provider)
+		if !ok {
+			return res, http.StatusBadRequest, i18n.Err("assistant-model_bulk.err_provider_missing")
+		}
+		launcherName, hasPrefix := strings.CutPrefix(string(rt.Provider), "launcher.")
+		if !isLauncher || !hasPrefix {
+			launcherName = ""
+		}
+		summary := assistantwire.ModelBindingSummary{
+			Provider:     rt.Provider,
+			ProviderName: cmp.Or(providerName, string(rt.Provider)),
+			Model:        cmp.Or(rt.Model, defaultModel),
+			Effort:       rt.Effort,
+		}
+		targets = append(targets, resolvedSwitchTarget{
+			req:          rt,
+			summary:      summary,
+			isLauncher:   isLauncher && launcherName != "",
+			launcherName: launcherName,
+			defaultModel: defaultModel,
+		})
 	}
-	target := assistantwire.ModelBindingSummary{
-		Provider:     req.Provider,
-		ProviderName: cmp.Or(providerName, string(req.Provider)),
-		Model:        cmp.Or(req.Model, defaultModel),
-		Effort:       req.Effort,
+	primary := targets[0]
+	res.Target = primary.summary
+	if len(targets) > 1 {
+		res.Targets = make([]assistantwire.ModelBindingSummary, len(targets))
+		for i, t := range targets {
+			res.Targets[i] = t.summary
+		}
 	}
-	res.Target = target
 
-	parentMatches := map[assistantwire.ModelPurposeID]bool{}
+	// Validate optional inline direction pin updates (for symmetric undo when bundled in the same request).
+	currentPins := map[string]assistantwire.DirectionModelPin{}
+	if hasDH {
+		var err error
+		currentPins, err = dh.ReadDirectionPins(ctx)
+		if err != nil {
+			return res, http.StatusInternalServerError, err
+		}
+	}
+	effectivePins := maps.Clone(currentPins)
+	updateDirectionPins := false
+	leadMachines := map[wireids.ConversationID]wireids.MachineID{}
+	if len(req.DirectionPinUpdates) > 0 && hasDH {
+		leads, err := dh.ListDirectionLeadInfos(ctx)
+		if err != nil {
+			return res, http.StatusInternalServerError, err
+		}
+		leadSet := map[wireids.ConversationID]bool{}
+		for _, l := range leads {
+			leadSet[l.DirectionID] = true
+			leadMachines[l.DirectionID] = l.MachineID
+		}
+		now := time.Now().UTC()
+		for _, upd := range req.DirectionPinUpdates {
+			dirID := wireids.ConversationID(strings.TrimSpace(string(upd.DirectionID)))
+			if dirID == "" || !leadSet[dirID] {
+				return res, http.StatusBadRequest, i18n.Err("assistant-model_bulk.err_pin_not_direction")
+			}
+			if upd.Clear {
+				if _, had := effectivePins[string(dirID)]; had {
+					delete(effectivePins, string(dirID))
+					updateDirectionPins = true
+				}
+				continue
+			}
+			prov := assistantwire.ModelProviderID(strings.TrimSpace(string(upd.Provider)))
+			model := strings.TrimSpace(upd.Model)
+			effort := strings.TrimSpace(upd.Effort)
+			if prov == "" || !validBulkText(string(prov)) || !validBulkText(model) || !validBulkText(effort) {
+				return res, http.StatusBadRequest, i18n.Err("assistant-model_bulk.err_invalid_input")
+			}
+			if err := dh.ValidateDirectionPinTarget(ctx, prov, model, effort); err != nil {
+				return res, http.StatusBadRequest, err
+			}
+			prev, had := effectivePins[string(dirID)]
+			nextPin := assistantwire.DirectionModelPin{
+				DirectionID: dirID,
+				Provider:    prov,
+				Model:       model,
+				Effort:      effort,
+				UpdatedAt:   now,
+			}
+			if !had || prev.Provider != nextPin.Provider || prev.Model != nextPin.Model || prev.Effort != nextPin.Effort {
+				effectivePins[string(dirID)] = nextPin
+				updateDirectionPins = true
+			}
+		}
+	}
+
+	// Pick the first compatible target for purpose id (in smooth/immediate there is only 1 target; in balanced mode
+	// if source 0 is e.g. background-only or incompatible, fallback to the first compatible selected source).
+	pickPurposeTarget := func(id assistantwire.ModelPurposeID) (resolvedSwitchTarget, assistantwire.ModelBulkSkipCode, string, error) {
+		var firstCode assistantwire.ModelBulkSkipCode
+		var firstReason string
+		for _, cand := range targets {
+			code, reason, err := c.host.ValidatePurposeTarget(ctx, id, cand.req.Provider, cand.req.Model, cand.req.Effort)
+			if err != nil {
+				return resolvedSwitchTarget{}, "", "", err
+			}
+			if code == "" {
+				return cand, "", "", nil
+			}
+			if firstCode == "" {
+				firstCode, firstReason = code, reason
+			}
+		}
+		return resolvedSwitchTarget{}, firstCode, firstReason, nil
+	}
+
+	parentTarget := map[assistantwire.ModelPurposeID]resolvedSwitchTarget{}
+	changedPurposeTargets := map[assistantwire.ModelPurposeID]assistantwire.ModelBindingSummary{}
 	var purposeWrites []assistantwire.ModelBulkPurposeWrite
+	balancedFallbacks := map[string][]assistantwire.PurposeFallbackBinding{}
+
+	recordBalancedFallbacks := func(id assistantwire.ModelPurposeID, chosen resolvedSwitchTarget) {
+		if mode != assistantwire.ModelSwitchModeBalanced || !hasV4 {
+			return
+		}
+		var list []assistantwire.PurposeFallbackBinding
+		for _, cand := range targets {
+			if cand.req.Provider == chosen.req.Provider {
+				continue
+			}
+			if v4.IsDirectAPIFallbackCallable(ctx, cand.req.Provider, cand.req.Model, cand.req.Effort) {
+				list = append(list, assistantwire.PurposeFallbackBinding{
+					Provider: string(cand.req.Provider),
+					Model:    cand.req.Model,
+					Effort:   cand.req.Effort,
+				})
+			}
+		}
+		if len(list) > 0 {
+			balancedFallbacks[string(id)] = list
+		}
+	}
 
 	for _, id := range c.host.CategoryPurposeIDs() {
 		name, _, editable, _, effective, _, err := c.host.PurposeSnapshot(ctx, id)
@@ -338,17 +617,7 @@ func (c *Component) SwitchAll(ctx context.Context, req assistantwire.ModelSwitch
 			})
 			continue
 		}
-		if matchesEffective(effective, req.Provider, req.Model, defaultModel, req.Effort) {
-			parentMatches[id] = true
-			res.Skipped = append(res.Skipped, assistantwire.ModelBulkSkippedItem{
-				PurposeID: id,
-				Name:      name,
-				Code:      assistantwire.ModelBulkSkipAlreadyMatches,
-				Reason:    i18n.T(lang, "assistant-model_bulk.skip_already_matches"),
-			})
-			continue
-		}
-		skipCode, reason, err := c.host.ValidatePurposeTarget(ctx, id, req.Provider, req.Model, req.Effort)
+		chosen, skipCode, reason, err := pickPurposeTarget(id)
 		if err != nil {
 			return res, http.StatusInternalServerError, err
 		}
@@ -361,18 +630,29 @@ func (c *Component) SwitchAll(ctx context.Context, req assistantwire.ModelSwitch
 			})
 			continue
 		}
-		parentMatches[id] = true
+		parentTarget[id] = chosen
+		recordBalancedFallbacks(id, chosen)
+		if matchesEffective(effective, chosen.req.Provider, chosen.req.Model, chosen.defaultModel, chosen.req.Effort) {
+			res.Skipped = append(res.Skipped, assistantwire.ModelBulkSkippedItem{
+				PurposeID: id,
+				Name:      name,
+				Code:      assistantwire.ModelBulkSkipAlreadyMatches,
+				Reason:    i18n.T(lang, "assistant-model_bulk.skip_already_matches"),
+			})
+			continue
+		}
 		res.Purposes = append(res.Purposes, assistantwire.ModelBulkPurposeChange{
 			PurposeID: id,
 			Name:      name,
 			Before:    effective,
-			After:     target,
+			After:     chosen.summary,
 		})
+		changedPurposeTargets[id] = chosen.summary
 		purposeWrites = append(purposeWrites, assistantwire.ModelBulkPurposeWrite{
 			PurposeID: id,
-			Provider:  req.Provider,
-			Model:     req.Model,
-			Effort:    req.Effort,
+			Provider:  chosen.req.Provider,
+			Model:     chosen.req.Model,
+			Effort:    chosen.req.Effort,
 		})
 	}
 
@@ -392,7 +672,7 @@ func (c *Component) SwitchAll(ctx context.Context, req assistantwire.ModelSwitch
 				})
 				continue
 			}
-			skipCode, reason, err := c.host.ValidatePurposeTarget(ctx, id, req.Provider, req.Model, req.Effort)
+			chosen, skipCode, reason, err := pickPurposeTarget(id)
 			if err != nil {
 				return res, http.StatusInternalServerError, err
 			}
@@ -406,7 +686,7 @@ func (c *Component) SwitchAll(ctx context.Context, req assistantwire.ModelSwitch
 				})
 				continue
 			}
-			if matchesEffective(effective, req.Provider, req.Model, defaultModel, req.Effort) {
+			if matchesEffective(effective, chosen.req.Provider, chosen.req.Model, chosen.defaultModel, chosen.req.Effort) {
 				if hasOverride {
 					res.Skipped = append(res.Skipped, assistantwire.ModelBulkSkippedItem{
 						PurposeID:  id,
@@ -418,15 +698,18 @@ func (c *Component) SwitchAll(ctx context.Context, req assistantwire.ModelSwitch
 				}
 				continue
 			}
+			pt, parentMatched := parentTarget[parent]
+			sameAsParent := parentMatched && pt.req.Provider == chosen.req.Provider && pt.req.Model == chosen.req.Model && pt.req.Effort == chosen.req.Effort
 			if hasOverride {
 				res.Purposes = append(res.Purposes, assistantwire.ModelBulkPurposeChange{
 					PurposeID:  id,
 					Name:       name,
 					SubPurpose: true,
 					Before:     effective,
-					After:      target,
+					After:      chosen.summary,
 				})
-				if parentMatches[parent] {
+				changedPurposeTargets[id] = chosen.summary
+				if sameAsParent {
 					purposeWrites = append(purposeWrites, assistantwire.ModelBulkPurposeWrite{
 						PurposeID:     id,
 						ClearOverride: true,
@@ -434,32 +717,39 @@ func (c *Component) SwitchAll(ctx context.Context, req assistantwire.ModelSwitch
 				} else {
 					purposeWrites = append(purposeWrites, assistantwire.ModelBulkPurposeWrite{
 						PurposeID: id,
-						Provider:  req.Provider,
-						Model:     req.Model,
-						Effort:    req.Effort,
+						Provider:  chosen.req.Provider,
+						Model:     chosen.req.Model,
+						Effort:    chosen.req.Effort,
 					})
 				}
-			} else if !parentMatches[parent] {
+			} else if !sameAsParent {
 				res.Purposes = append(res.Purposes, assistantwire.ModelBulkPurposeChange{
 					PurposeID:  id,
 					Name:       name,
 					SubPurpose: true,
 					Before:     effective,
-					After:      target,
+					After:      chosen.summary,
 				})
+				changedPurposeTargets[id] = chosen.summary
 				purposeWrites = append(purposeWrites, assistantwire.ModelBulkPurposeWrite{
 					PurposeID: id,
-					Provider:  req.Provider,
-					Model:     req.Model,
-					Effort:    req.Effort,
+					Provider:  chosen.req.Provider,
+					Model:     chosen.req.Model,
+					Effort:    chosen.req.Effort,
 				})
 			}
 		}
 	}
 
+	// Agent preset tiers (and auto-created "平衡使用" profile in balanced mode when no profile is active).
 	var tierWrites []assistantwire.ModelBulkTierWrite
 	var activeProfileID assistantwire.ModelProfileID
-	if req.IncludeTiers {
+	willCreateProfile := false
+	createProfileName := i18n.T(lang, "assistant-model_bulk.balanced_profile_name")
+	createProfileDesc := i18n.T(lang, "assistant-model_bulk.balanced_profile_desc")
+	includeTiers := req.IncludeTiers || mode == assistantwire.ModelSwitchModeBalanced
+
+	if includeTiers {
 		profileID, profileName, tiers, hasActive, err := c.host.ActiveProfileTiers(ctx)
 		if err != nil {
 			return res, http.StatusInternalServerError, err
@@ -467,6 +757,21 @@ func (c *Component) SwitchAll(ctx context.Context, req assistantwire.ModelSwitch
 		activeProfileID = profileID
 		res.ActiveProfileID = profileID
 		res.ActiveProfileName = profileName
+
+		if !hasActive && mode == assistantwire.ModelSwitchModeBalanced {
+			willCreateProfile = true
+			res.WillCreateProfile = true
+			res.ActiveProfileName = createProfileName
+			// Preview seeded core & dev tiers that the auto-created profile will carry.
+			_, _, _, _, assistantEff, _, _ := c.host.PurposeSnapshot(ctx, sharedPurpose)
+			_, _, _, _, agentEff, _, _ := c.host.PurposeSnapshot(ctx, "agent.new")
+			tiers = []assistantwire.ModelBulkTierSnapshot{
+				{Tier: "core", Current: assistantEff},
+				{Tier: "dev", Current: agentEff},
+			}
+			hasActive = true
+		}
+
 		if !hasActive {
 			res.Skipped = append(res.Skipped, assistantwire.ModelBulkSkippedItem{
 				Name:   i18n.T(lang, "assistant-model_bulk.tiers_label"),
@@ -474,8 +779,70 @@ func (c *Component) SwitchAll(ctx context.Context, req assistantwire.ModelSwitch
 				Reason: i18n.T(lang, "assistant-model_bulk.skip_no_active_profile"),
 			})
 		} else if len(tiers) > 0 {
-			launcherName, hasLauncherPrefix := strings.CutPrefix(string(req.Provider), "launcher.")
-			if !isLauncher || !hasLauncherPrefix || launcherName == "" {
+			if mode == assistantwire.ModelSwitchModeBalanced {
+				for _, tier := range tiers {
+					var cands []assistantwire.ModelBulkTierCandidateWrite
+					var candSummaries []assistantwire.ModelBindingSummary
+					var lastCode assistantwire.ModelBulkSkipCode
+					var lastReason string
+					for _, t := range targets {
+						if !t.isLauncher {
+							lastCode = assistantwire.ModelBulkSkipLauncherRequired
+							lastReason = i18n.T(lang, "assistant-model_bulk.skip_launcher_required")
+							continue
+						}
+						skipCode, reason, err := c.host.ValidateTierTarget(ctx, tier.Tier, t.launcherName, t.req.Model, t.req.Effort)
+						if err != nil {
+							return res, http.StatusInternalServerError, err
+						}
+						if skipCode != "" {
+							lastCode, lastReason = skipCode, reason
+							continue
+						}
+						cands = append(cands, assistantwire.ModelBulkTierCandidateWrite{
+							Launcher: t.launcherName,
+							Model:    t.req.Model,
+							Effort:   t.req.Effort,
+						})
+						candSummaries = append(candSummaries, t.summary)
+					}
+					if len(cands) == 0 {
+						res.Skipped = append(res.Skipped, assistantwire.ModelBulkSkippedItem{
+							Tier:   tier.Tier,
+							Name:   string(tier.Tier),
+							Code:   cmp.Or(lastCode, assistantwire.ModelBulkSkipLauncherRequired),
+							Reason: cmp.Or(lastReason, i18n.T(lang, "assistant-model_bulk.skip_launcher_required")),
+						})
+						continue
+					}
+					if !willCreateProfile && matchesBalancedTier(tier, cands) {
+						res.Skipped = append(res.Skipped, assistantwire.ModelBulkSkippedItem{
+							Tier:   tier.Tier,
+							Name:   string(tier.Tier),
+							Code:   assistantwire.ModelBulkSkipAlreadyMatches,
+							Reason: i18n.T(lang, "assistant-model_bulk.skip_already_matches"),
+						})
+						continue
+					}
+					res.Tiers = append(res.Tiers, assistantwire.ModelBulkTierChange{
+						Tier:            tier.Tier,
+						Before:          tier.Current,
+						After:           candSummaries[0],
+						AfterCandidates: candSummaries,
+						CandidatePolicy: assistantwire.CandidatePolicyPace,
+						Balanced:        len(cands) > 1,
+					})
+					tierWrites = append(tierWrites, assistantwire.ModelBulkTierWrite{
+						Tier:            tier.Tier,
+						Launcher:        cands[0].Launcher,
+						Model:           cands[0].Model,
+						Effort:          cands[0].Effort,
+						Candidates:      cands,
+						CandidatePolicy: assistantwire.CandidatePolicyPace,
+						Balanced:        len(cands) > 1,
+					})
+				}
+			} else if !primary.isLauncher {
 				for _, tier := range tiers {
 					res.Skipped = append(res.Skipped, assistantwire.ModelBulkSkippedItem{
 						Tier:   tier.Tier,
@@ -486,7 +853,7 @@ func (c *Component) SwitchAll(ctx context.Context, req assistantwire.ModelSwitch
 				}
 			} else {
 				for _, tier := range tiers {
-					if !tier.MultiCandidate && tier.Launcher == launcherName && tier.Current.Model == req.Model && tier.Current.Effort == req.Effort {
+					if !tier.MultiCandidate && !tier.Balanced && tier.Launcher == primary.launcherName && tier.Current.Model == primary.req.Model && tier.Current.Effort == primary.req.Effort {
 						res.Skipped = append(res.Skipped, assistantwire.ModelBulkSkippedItem{
 							Tier:   tier.Tier,
 							Name:   string(tier.Tier),
@@ -495,7 +862,7 @@ func (c *Component) SwitchAll(ctx context.Context, req assistantwire.ModelSwitch
 						})
 						continue
 					}
-					skipCode, reason, err := c.host.ValidateTierTarget(ctx, tier.Tier, launcherName, req.Model, req.Effort)
+					skipCode, reason, err := c.host.ValidateTierTarget(ctx, tier.Tier, primary.launcherName, primary.req.Model, primary.req.Effort)
 					if err != nil {
 						return res, http.StatusInternalServerError, err
 					}
@@ -511,13 +878,13 @@ func (c *Component) SwitchAll(ctx context.Context, req assistantwire.ModelSwitch
 					res.Tiers = append(res.Tiers, assistantwire.ModelBulkTierChange{
 						Tier:   tier.Tier,
 						Before: tier.Current,
-						After:  target,
+						After:  primary.summary,
 					})
 					tierWrites = append(tierWrites, assistantwire.ModelBulkTierWrite{
 						Tier:     tier.Tier,
-						Launcher: launcherName,
-						Model:    req.Model,
-						Effort:   req.Effort,
+						Launcher: primary.launcherName,
+						Model:    primary.req.Model,
+						Effort:   primary.req.Effort,
 					})
 				}
 			}
@@ -534,40 +901,145 @@ func (c *Component) SwitchAll(ctx context.Context, req assistantwire.ModelSwitch
 		}
 	}
 
-	// What the conversations that follow the defaults again run on from their next turn, once the switch is applied.
-	changedUses := map[assistantwire.ModelPurposeID]bool{}
-	for _, w := range purposeWrites {
-		changedUses[w.PurposeID] = true
-	}
-	after := c.following(ctx, changedUses, target)
-	if req.DryRun {
-		release()
-		if req.ClearConversationPicks {
-			picks, err := c.host.ListConversationPicks(ctx)
+	after := c.following(ctx, changedPurposeTargets)
+	updateFallbacks := mode == assistantwire.ModelSwitchModeBalanced && len(balancedFallbacks) > 0
+
+	// Build resident conversation auto-handoff preview + pinned direction skipped list.
+	collectConversationPlan := func() ([]assistantwire.ModelConversationPickOverride, []assistantwire.ModelSwitchAutoHandoffItem, []assistantwire.PinnedDirectionSkipped, error) {
+		var picks []assistantwire.ModelConversationPickOverride
+		pickSet := map[string]bool{}
+		if req.ClearConversationPicks || hasV4 {
+			rawPicks, err := c.host.ListConversationPicks(ctx)
 			if err != nil {
-				return res, http.StatusInternalServerError, err
+				return nil, nil, nil, err
 			}
-			if picks != nil {
-				res.ConversationPicks = c.markFollowing(ctx, sortPicks(picks), after)
+			filtered := filterPinnedPicks(rawPicks, effectivePins)
+			if req.ClearConversationPicks {
+				picks = c.markFollowing(ctx, sortPicks(filtered), after)
+			}
+			for _, p := range filtered {
+				pickSet[string(p.SessionID)] = true
 			}
 		}
-		res.RollbackAvailable = len(purposeWrites) > 0 || len(tierWrites) > 0
+		var autoHandoffs []assistantwire.ModelSwitchAutoHandoffItem
+		var pinnedSkipped []assistantwire.PinnedDirectionSkipped
+		if hasV4 {
+			residents, err := v4.ListResidentConversations(ctx)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+			for _, rc := range residents {
+				if rc.DirectionID != "" {
+					if pin, pinned := effectivePins[string(rc.DirectionID)]; pinned && pin.Provider != "" {
+						name, _, defModel, _ := c.host.ModelProviderInfo(ctx, pin.Provider)
+						pinnedSkipped = append(pinnedSkipped, assistantwire.PinnedDirectionSkipped{
+							DirectionID: rc.DirectionID,
+							Name:        rc.Title,
+							Pin: assistantwire.ModelBindingSummary{
+								Provider:     pin.Provider,
+								ProviderName: cmp.Or(name, strings.TrimPrefix(string(pin.Provider), "launcher.")),
+								Model:        cmp.Or(pin.Model, defModel),
+								Effort:       pin.Effort,
+							},
+						})
+						continue
+					}
+				}
+				hadLock := pickSet[string(rc.SessionID)]
+				if hadLock && !req.ClearConversationPicks {
+					continue // keeping its own lock: will not follow defaults
+				}
+				afterBinding := after(rc.Role)
+				if afterBinding.Provider == "" {
+					continue
+				}
+				ownEngine := cmp.Or(rc.Engine, c.host.ConversationEngine(ctx, string(rc.MachineID), string(rc.SessionID)))
+				nextEngine := c.host.ProviderEngine(ctx, afterBinding.Provider)
+				if ownEngine != "" && nextEngine != "" && ownEngine != nextEngine {
+					autoHandoffs = append(autoHandoffs, assistantwire.ModelSwitchAutoHandoffItem{
+						SessionID:   rc.SessionID,
+						MachineID:   rc.MachineID,
+						Title:       rc.Title,
+						Role:        rc.Role,
+						Current:     rc.Current,
+						Target:      afterBinding,
+						OtherEngine: true,
+						HadLock:     hadLock,
+						Immediate:   mode == assistantwire.ModelSwitchModeImmediate,
+						Busy:        rc.Busy,
+					})
+				}
+			}
+		}
+		if picks == nil {
+			picks = []assistantwire.ModelConversationPickOverride{}
+		}
+		if autoHandoffs == nil {
+			autoHandoffs = []assistantwire.ModelSwitchAutoHandoffItem{}
+		}
+		if pinnedSkipped == nil {
+			pinnedSkipped = []assistantwire.PinnedDirectionSkipped{}
+		}
+		return picks, autoHandoffs, pinnedSkipped, nil
+	}
+
+	if req.DryRun {
+		release()
+		picks, autoHandoffs, pinnedSkipped, err := collectConversationPlan()
+		if err != nil {
+			return res, http.StatusInternalServerError, err
+		}
+		res.ConversationPicks = picks
+		res.AutoHandoffs = autoHandoffs
+		res.PinnedDirectionsSkipped = pinnedSkipped
+		res.RollbackAvailable = len(purposeWrites) > 0 || len(tierWrites) > 0 || willCreateProfile || updateFallbacks || updateDirectionPins
 		return res, http.StatusOK, nil
 	}
 
-	changedGlobal := len(purposeWrites) > 0 || len(tierWrites) > 0
+	changedGlobal := len(purposeWrites) > 0 || len(tierWrites) > 0 || willCreateProfile || updateFallbacks || updateDirectionPins
 	if changedGlobal {
-		rollbackID, err := c.host.ApplyBulkChanges(ctx, actorKind, actorName, purposeWrites, activeProfileID, tierWrites)
-		if err != nil {
-			status := http.StatusInternalServerError
-			var m *i18n.Message
-			if errors.As(err, &m) && strings.HasPrefix(m.Key, "assistant-model") {
-				status = http.StatusBadRequest
+		if hasV4 {
+			applyRes, err := v4.ApplyBulkChangesV4(ctx, actorKind, actorName, BulkApplyOptions{
+				Purposes:               purposeWrites,
+				ProfileID:              activeProfileID,
+				CreateProfile:          willCreateProfile,
+				CreateProfileName:      createProfileName,
+				CreateProfileDesc:      createProfileDesc,
+				Tiers:                  tierWrites,
+				UpdatePurposeFallbacks: updateFallbacks,
+				PurposeFallbacks:       balancedFallbacks,
+				UpdateDirectionPins:    updateDirectionPins,
+				DirectionPins:          effectivePins,
+			})
+			if err != nil {
+				status := http.StatusInternalServerError
+				var m *i18n.Message
+				if errors.As(err, &m) && strings.HasPrefix(m.Key, "assistant-model") {
+					status = http.StatusBadRequest
+				}
+				return res, status, err
 			}
-			return res, status, err
+			res.RollbackAvailable = applyRes.RollbackID != ""
+			res.RollbackID = applyRes.RollbackID
+			if applyRes.ActiveProfileID != "" {
+				res.ActiveProfileID = applyRes.ActiveProfileID
+			}
+			if applyRes.CreatedProfileID != "" {
+				res.CreatedProfileID = applyRes.CreatedProfileID
+			}
+		} else {
+			rollbackID, err := c.host.ApplyBulkChanges(ctx, actorKind, actorName, purposeWrites, activeProfileID, tierWrites)
+			if err != nil {
+				status := http.StatusInternalServerError
+				var m *i18n.Message
+				if errors.As(err, &m) && strings.HasPrefix(m.Key, "assistant-model") {
+					status = http.StatusBadRequest
+				}
+				return res, status, err
+			}
+			res.RollbackAvailable = rollbackID != ""
+			res.RollbackID = rollbackID
 		}
-		res.RollbackAvailable = rollbackID != ""
-		res.RollbackID = rollbackID
 	}
 	if req.ClearRoutineOverrides && len(res.RoutineOverrides) > 0 {
 		if err := c.host.ClearRoutineOverrides(ctx, res.RoutineOverrides); err != nil {
@@ -576,26 +1048,59 @@ func (c *Component) SwitchAll(ctx context.Context, req assistantwire.ModelSwitch
 	}
 	release()
 
-	if req.ClearConversationPicks {
-		picks, err := c.host.ListConversationPicks(ctx)
-		if err != nil {
+	picks, autoHandoffs, pinnedSkipped, err := collectConversationPlan()
+	if err != nil {
+		return res, http.StatusInternalServerError, err
+	}
+	res.ConversationPicks = picks
+	res.AutoHandoffs = autoHandoffs
+	res.PinnedDirectionsSkipped = pinnedSkipped
+
+	if req.ClearConversationPicks && len(res.ConversationPicks) > 0 {
+		if err := c.host.ClearConversationPicks(ctx, res.ConversationPicks); err != nil {
 			return res, http.StatusInternalServerError, err
 		}
-		if picks != nil {
-			res.ConversationPicks = c.markFollowing(ctx, sortPicks(picks), after)
+	}
+
+	if updateDirectionPins && hasDH {
+		for _, upd := range req.DirectionPinUpdates {
+			dirID := wireids.ConversationID(strings.TrimSpace(string(upd.DirectionID)))
+			if dirID == "" {
+				continue
+			}
+			var pin *assistantwire.DirectionModelPin
+			if p, ok := effectivePins[string(dirID)]; ok {
+				cp := p
+				pin = &cp
+			}
+			_, _, _ = dh.HandoffDirectionPin(ctx, dirID, leadMachines[dirID], pin)
 		}
-		if len(res.ConversationPicks) > 0 {
-			if err := c.host.ClearConversationPicks(ctx, res.ConversationPicks); err != nil {
-				return res, http.StatusInternalServerError, err
+	}
+
+	// Mode="immediate": launch immediate safe handoffs ONLY for main + unpinned leads/background (never ordinary conversations).
+	startedBatch := false
+	if mode == assistantwire.ModelSwitchModeImmediate && len(res.AutoHandoffs) > 0 {
+		if bh, ok := c.host.(BatchHost); ok && primary.isLauncher {
+			var immediateTargets []assistantwire.ModelSwitchAutoHandoffItem
+			for _, item := range res.AutoHandoffs {
+				if item.Immediate && item.OtherEngine {
+					immediateTargets = append(immediateTargets, item)
+				}
+			}
+			if len(immediateTargets) > 0 {
+				batchStatus := c.batches.Start(ctx, bh, mode, primary.summary, primary.launcherName, primary.req.Model, primary.req.Effort, immediateTargets)
+				res.BatchID = batchStatus.BatchID
+				res.Batch = &batchStatus
+				startedBatch = true
 			}
 		}
 	}
 
 	changedOverrides := (req.ClearConversationPicks && len(res.ConversationPicks) > 0) ||
 		(req.ClearRoutineOverrides && len(res.RoutineOverrides) > 0)
-	res.Applied = changedGlobal || changedOverrides
+	res.Applied = changedGlobal || changedOverrides || startedBatch
 	if res.Applied {
-		c.host.NotifyModelConfigChanged(ctx, changedOverrides)
+		c.host.NotifyModelConfigChanged(ctx, changedOverrides || updateDirectionPins)
 	}
 	return res, http.StatusOK, nil
 }

@@ -109,26 +109,13 @@ type modelProfileState struct {
 }
 
 // modelProfileImage is what a switch replaced: the categories' and launcher fields' values before it, and the profile
-// that was in use.
-type modelProfileImage struct {
-	ID           string                          `json:"id,omitempty"`
-	Profile      string                          `json:"profile,omitempty"`
-	At           time.Time                       `json:"at"`
-	Purposes     map[string]ModelBinding         `json:"purposes,omitempty"`
-	Launchers    map[string]LauncherModels       `json:"launchers,omitempty"`
-	ProfileTiers map[string]map[string]ModelTier `json:"profile_tiers,omitempty"`
-	Redo         bool                            `json:"redo,omitempty"` // true when this single entry redoes a rollback
-}
+// that was in use (plus v4 balanced/pin rollback metadata in modelbulk.ProfileImage).
+type modelProfileImage = modelbulk.ProfileImage
 
-func cloneLauncherModels(m LauncherModels) LauncherModels {
-	var out LauncherModels
-	dst := launcherModelFields(&out, nil)
-	for i, f := range launcherModelFields(&m, nil) {
-		if *f.set != nil {
-			*dst[i].set = profileValue(**f.set)
-		}
-	}
-	return out
+func cloneLauncherModels(m LauncherModels) LauncherModels { return modelbulk.CloneLauncherModels(m) }
+func cloneModelProfile(p ModelProfile) ModelProfile       { return modelbulk.CloneModelProfile(p) }
+func cloneProfileImage(img modelProfileImage) modelProfileImage {
+	return modelbulk.CloneProfileImage(img)
 }
 
 func cloneModelProfiles(ps modelProfiles) modelProfiles {
@@ -139,53 +126,6 @@ func cloneModelProfiles(ps modelProfiles) modelProfiles {
 	return out
 }
 
-// cloneModelProfile detaches every mutable map, pointer and slice before a managed edit or an exact before/after check.
-func cloneModelProfile(p ModelProfile) ModelProfile {
-	p.Purposes = maps.Clone(p.Purposes)
-	if p.Launchers != nil {
-		launchers := make(map[string]LauncherModels, len(p.Launchers))
-		for name, fields := range p.Launchers {
-			launchers[name] = cloneLauncherModels(fields)
-		}
-		p.Launchers = launchers
-	}
-	if p.Tiers != nil {
-		tiers := make(map[string]ModelTier, len(p.Tiers))
-		for name, tier := range p.Tiers {
-			if tier.Host != nil {
-				tier.Host = new(*tier.Host)
-			}
-			tier.Candidates = slices.Clone(tier.Candidates)
-			tier.Aliases = slices.Clone(tier.Aliases)
-			tiers[name] = tier
-		}
-		p.Tiers = tiers
-	}
-	return p
-}
-
-func cloneProfileImage(img modelProfileImage) modelProfileImage {
-	out := img
-	if img.Purposes != nil {
-		out.Purposes = maps.Clone(img.Purposes)
-	}
-	if img.Launchers != nil {
-		out.Launchers = make(map[string]LauncherModels, len(img.Launchers))
-		for name, m := range img.Launchers {
-			out.Launchers[name] = cloneLauncherModels(m)
-		}
-	}
-	if img.ProfileTiers != nil {
-		out.ProfileTiers = make(map[string]map[string]ModelTier, len(img.ProfileTiers))
-		for pid, tiers := range img.ProfileTiers {
-			out.ProfileTiers[pid] = cloneModelProfile(ModelProfile{Tiers: tiers}).Tiers
-		}
-	}
-	return out
-}
-
-// rollbackStack returns the ordered rollback points (oldest first, newest last), reading legacy single-slot Previous
-// when Rollbacks is empty.
 func (st *modelProfileState) rollbackStack() []modelProfileImage {
 	if len(st.Rollbacks) > 0 {
 		out := make([]modelProfileImage, len(st.Rollbacks))
@@ -210,15 +150,14 @@ func (st *modelProfileState) setRollbacks(stack []modelProfileImage) {
 		stack = slices.Delete(stack, 0, n)
 	}
 	if len(stack) == 0 {
-		st.Rollbacks = nil
-		st.Previous = nil
+		st.Rollbacks, st.Previous = nil, nil
 		return
 	}
 	out := make([]modelProfileImage, len(stack))
 	for i, img := range stack {
 		img = cloneProfileImage(img)
 		if img.ID == "" {
-			img.ID = st.nextRollbackID()
+			img.ID = assistantwire.ModelRollbackID(st.nextRollbackID())
 		}
 		out[i] = img
 	}
@@ -227,77 +166,23 @@ func (st *modelProfileState) setRollbacks(stack []modelProfileImage) {
 	st.Previous = &top
 }
 
-// pushRollback appends a new switch's before-image to the bounded rollback stack, clearing any redo entry so undo
-// history stays strictly chronological across quick round-trip switches.
 func (st *modelProfileState) pushRollback(img modelProfileImage) {
-	stack := st.rollbackStack()
-	stack = slices.DeleteFunc(stack, func(entry modelProfileImage) bool { return entry.Redo })
+	stack := slices.DeleteFunc(st.rollbackStack(), func(entry modelProfileImage) bool { return entry.Redo })
 	img = cloneProfileImage(img)
-	img.Redo = false
-	img.ID = st.nextRollbackID()
-	stack = append(stack, img)
-	st.setRollbacks(stack)
+	img.Redo, img.ID = false, assistantwire.ModelRollbackID(st.nextRollbackID())
+	st.setRollbacks(append(stack, img))
 }
 
-// composeRollbackImage folds the delta images from the top of stack down to targetIdx into one atomic restore image
-// matching the exact configuration before stack[targetIdx]'s switch.
 func composeRollbackImage(stack []modelProfileImage, targetIdx int) modelProfileImage {
-	target := stack[targetIdx]
-	out := modelProfileImage{
-		ID:        target.ID,
-		Profile:   target.Profile,
-		At:        target.At,
-		Purposes:  map[string]ModelBinding{},
-		Launchers: map[string]LauncherModels{},
-		Redo:      target.Redo,
-	}
-	for i := len(stack) - 1; i >= targetIdx; i-- {
-		for cat, b := range stack[i].Purposes {
-			out.Purposes[cat] = b
-		}
-		for name, m := range stack[i].Launchers {
-			cur := out.Launchers[name]
-			dst := launcherModelFields(&cur, nil)
-			for k, f := range launcherModelFields(&m, nil) {
-				if *f.set != nil {
-					*dst[k].set = profileValue(**f.set)
-				}
-			}
-			out.Launchers[name] = cur
-		}
-		for pid, tiers := range stack[i].ProfileTiers {
-			if out.ProfileTiers == nil {
-				out.ProfileTiers = map[string]map[string]ModelTier{}
-			}
-			if out.ProfileTiers[pid] == nil {
-				out.ProfileTiers[pid] = map[string]ModelTier{}
-			}
-			maps.Copy(out.ProfileTiers[pid], cloneModelProfile(ModelProfile{Tiers: tiers}).Tiers)
-		}
-	}
-	return out
+	return modelbulk.ComposeRollbackImage(stack, targetIdx)
 }
 
 func rollbackEntryID(img modelProfileImage) string {
-	if img.ID != "" {
-		return img.ID
-	}
-	return legacyRollbackID
+	return cmp.Or(string(img.ID), legacyRollbackID)
 }
 
 func findRollbackIndex(stack []modelProfileImage, id string) int {
-	if len(stack) == 0 {
-		return -1
-	}
-	if id == "" {
-		return len(stack) - 1
-	}
-	for i := len(stack) - 1; i >= 0; i-- {
-		if rollbackEntryID(stack[i]) == id {
-			return i
-		}
-	}
-	return -1
+	return modelbulk.FindRollbackIndex(stack, id, legacyRollbackID)
 }
 
 // migratableProvider returns provider when it names a configured provider suitable for pinning a legacy model-only

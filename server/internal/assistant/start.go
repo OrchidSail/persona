@@ -1907,6 +1907,25 @@ func (s *Service) sendModel(ctx context.Context, machine, sid string, p map[stri
 			return err // another agent kind can't resume this conversation: refused, not swapped on the node
 		}
 	}
+	if !asked && !picked && s.isLeader(ctx, sid) {
+		if pin, ok := s.directionModelPin(ctx, sid); ok {
+			if pinL, ok := strings.CutPrefix(string(pin.Provider), "launcher."); ok && pinL != "" {
+				if row, known := s.session(ctx, machine, sid); known && row.SourceKind != proto.SourceRuntime && !proto.IsExternalLauncher(row.Launcher) {
+					ownKind := assistantKind(sessionEngineAgent(row))
+					pinKind := assistantKind(s.launcherAgent(withUnhidden(ctx, pinL), s.logicalExecutionMachine(ctx, machine, sid), pinL))
+					text, _ := p["text"].(string)
+					if ownKind != "" && pinKind != "" && ownKind != pinKind && hasOwnerMessageContent(text, p["images"]) && s.segmentsEnabled(ctx) {
+						_, _, _ = s.beginDirectionPinSwitch(ctx, machine, sid, pinL, pin.Model, pin.Effort)
+					} else if ownKind == "" || pinKind == "" || ownKind == pinKind {
+						return s.sendOnPick(ctx, machine, sid, p, modelPick{MachineID: machine, Launcher: pinL, Model: pin.Model, Effort: pin.Effort}, lang)
+					}
+				} else {
+					return s.sendOnPick(ctx, machine, sid, p, modelPick{MachineID: machine, Launcher: pinL, Model: pin.Model, Effort: pin.Effort}, lang)
+				}
+				followsSetting = false
+			}
+		}
+	}
 	if !asked {
 		pick, ok, err := s.readModelPick(ctx, machine, sid)
 		if err != nil {
