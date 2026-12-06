@@ -5,12 +5,19 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"maps"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // The node lists a native Claude Code conversation without an agent. Its first explicit switch adopts it as a
@@ -239,5 +246,345 @@ func TestLogicalHandoffIncludesToolOutcomesAndPreviousExecution(t *testing.T) {
 	renderedJA := renderLogicalHandoff("ja", mainHandoff{FromLauncher: launcher, FromModel: model, Summary: "Created todo_1234."}, "Continue")
 	if !strings.Contains(renderedJA, "直前の実行環境：ランチャー primary-launcher、モデル model-alpha。") {
 		t.Fatalf("ja handoff missing previous execution: %s", renderedJA)
+	}
+}
+
+// autoHandoffFixture: the defaults run Codex ("codex", model gpt-5) while the main conversation, a resident supervisor
+// and an ordinary conversation run Claude Code. The node prepares each target as target-<n>; nodeSends collects what
+// reaches the node as assistant.send.
+type autoHandoffEnv struct {
+	s        *Service
+	f        *fakeHub
+	d        *db.DB
+	checks   int
+	prepares int
+	refuse   bool
+	sends    []map[string]any
+	rows     map[string]proto.Session
+}
+
+func newAutoHandoffEnv(t *testing.T) *autoHandoffEnv {
+	t.Helper()
+	s, f, d, _ := historyFixture(t, func(string, ...any) {})
+	e := &autoHandoffEnv{s: s, f: f, d: d, rows: map[string]proto.Session{}}
+	f.mu.Lock()
+	f.known["plain-chat"] = true
+	f.mu.Unlock()
+	for _, id := range []string{"main-chat", "lead-chat", "plain-chat"} {
+		e.rows[id] = proto.Session{SessionID: id, Assistant: true, Agent: "claude", Launcher: "claude", Rev: 100}
+	}
+	e.publishRows()
+	for _, method := range []string{"assistant.segment.restore", "assistant.segment.retire"} {
+		f.answerNode(method, func(string, json.RawMessage) (any, error) { return map[string]bool{"ok": true}, nil })
+	}
+	f.answerNode("assistant.segment.check", func(_ string, raw json.RawMessage) (any, error) {
+		e.checks++
+		var p struct {
+			Launcher string `json:"launcher"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		return segmentTarget{Registered: true, Engine: p.Launcher, SupervisionPolicy: true, Prepare: true}, nil
+	})
+	f.answerNode("assistant.segment.prepare", func(string, json.RawMessage) (any, error) {
+		if e.refuse {
+			return nil, &rpc.Error{Code: "prepare_refused", Message: "no Codex here", Data: json.RawMessage(`{"delivered":"none"}`)}
+		}
+		e.prepares++
+		return map[string]any{"session_id": "target-" + strconv.Itoa(e.prepares), "prepared": true}, nil
+	})
+	f.answerNode(DeviceAssistantSend, func(_ string, raw json.RawMessage) (any, error) {
+		var p map[string]any
+		_ = json.Unmarshal(raw, &p)
+		e.sends = append(e.sends, p)
+		return map[string]any{"session_id": p["session_id"]}, nil
+	})
+	setModel(t, s, "assistant", ModelBinding{Provider: "launcher.codex", Model: "gpt-5"})
+	return e
+}
+
+func (e *autoHandoffEnv) publishRows() {
+	var list []proto.Session
+	for _, id := range slices.Sorted(maps.Keys(e.rows)) {
+		list = append(list, e.rows[id])
+	}
+	e.f.setSessions("server", list...)
+	e.s.logicalChanged()
+}
+
+// send is a message to sid as the app sends it: its params, then the delivery through the logical boundary. It
+// returns the params and whether the delivery waits in a switch's queue.
+func (e *autoHandoffEnv) send(t *testing.T, sid, text string) (map[string]any, bool) {
+	t.Helper()
+	ctx := t.Context()
+	p, err := e.s.SendParams(ctx, SendParams{MachineID: "server", SessionID: sid, Params: map[string]any{"text": text, "client_msg_id": text}})
+	if err != nil {
+		t.Fatalf("send %q to %s refused: %v", text, sid, err)
+	}
+	p["session_id"] = sid
+	raw, _ := json.Marshal(p)
+	out, handled, err := e.s.logicalCall(ctx, "server", DeviceAssistantSend, raw)
+	if err != nil {
+		t.Fatalf("deliver %q to %s: %v", text, sid, err)
+	}
+	if !handled {
+		e.sends = append(e.sends, p) // the ordinary device path: straight to the node
+		return p, false
+	}
+	var reply logicalQueuedReply
+	_ = json.Unmarshal(out, &reply)
+	return p, reply.Queued
+}
+
+func (e *autoHandoffEnv) conversation(t *testing.T, sid string) *db.LogicalConversation {
+	t.Helper()
+	c, err := e.d.LogicalConversation(t.Context(), "server", sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+// takeOver runs sid's switch to its end, as the sweep does: the saved summary, preparation, activation, and the queued
+// message delivered to the new segment.
+func (e *autoHandoffEnv) takeOver(t *testing.T, sid string) *db.LogicalConversation {
+	t.Helper()
+	ctx := t.Context()
+	c := e.conversation(t, sid)
+	if c == nil || c.Switch == nil {
+		t.Fatalf("%s: no switch under way: %+v", sid, c)
+	}
+	if err := e.d.PutConversationHandoff(ctx, "server", sid, c.Switch.OperationID, json.RawMessage(`{"summary":"saved summary"}`)); err != nil {
+		t.Fatal(err)
+	}
+	target := "target-" + strconv.Itoa(e.prepares+1)
+	e.rows[target] = proto.Session{SessionID: target, Assistant: true, Agent: "codex", Launcher: "codex", Rev: 100}
+	e.publishRows()
+	for range 3 {
+		if err := e.s.advanceLogicalConversation(ctx, e.d, e.conversation(t, sid)); err != nil {
+			t.Fatalf("%s: advance: %v", sid, err)
+		}
+	}
+	return e.conversation(t, sid)
+}
+
+func autoHandoffRequest(t *testing.T, c *db.LogicalConversation) logicalSwitchRequest {
+	t.Helper()
+	p, ok := followDefaultsRequest(c.Switch)
+	if !ok {
+		t.Fatalf("not a handoff for the defaults: %+v", c.Switch)
+	}
+	return p
+}
+
+// The main conversation and a resident supervisor follow the defaults: once those run another kind of agent, their
+// next message hands them off through the conversation switch and waits in its queue as the new agent's first turn.
+// The new segment has no model of its own and follows the defaults from then on.
+func TestFollowingConversationHandsOffOnItsNextMessage(t *testing.T) {
+	for _, sid := range []string{"main-chat", "lead-chat"} {
+		t.Run(sid, func(t *testing.T) {
+			e := newAutoHandoffEnv(t)
+			ctx := t.Context()
+			if _, queued := e.send(t, sid, "first"); !queued {
+				t.Fatal("the message did not wait for the handoff")
+			}
+			c := e.conversation(t, sid)
+			p := autoHandoffRequest(t, c)
+			if p.Launcher != "codex" || p.Model != "gpt-5" {
+				t.Fatalf("handoff target: %+v", p)
+			}
+			c = e.takeOver(t, sid)
+			a, _ := c.Active()
+			if c.Epoch != 2 || a.Engine != "codex" || a.Launcher != "codex" {
+				t.Fatalf("not handed off: epoch %d, active %+v", c.Epoch, a)
+			}
+			if a.Model != "" || a.Effort != "" {
+				t.Fatalf("the new segment has a model of its own: %+v", a)
+			}
+			if !e.s.followsDefaultsOn(ctx, "server", sid, a.ID) {
+				t.Fatal("the new segment is not marked as following the defaults")
+			}
+			picks, ok := e.s.modelPicksSet()
+			if _, own := picks[sid]; !ok || own {
+				t.Fatalf("the conversation shows a model of its own: %+v", picks[sid])
+			}
+			if len(e.sends) != 1 || e.sends[0]["session_id"] != a.SessionID || e.sends[0]["launcher"] != "codex" || e.sends[0]["model"] != "gpt-5" {
+				t.Fatalf("first turn on the new agent: %+v", e.sends)
+			}
+			if text, _ := e.sends[0]["text"].(string); !strings.Contains(text, "first") || !strings.Contains(text, "saved summary") {
+				t.Fatalf("first turn lost the message or the summary: %q", text)
+			}
+			// Its next message runs on the defaults as they are, with no handoff.
+			setModel(t, e.s, "assistant", ModelBinding{Provider: "launcher.codex", Model: "gpt-5-mini"})
+			p2, queued := e.send(t, sid, "second")
+			if queued || p2["launcher"] != "codex" || p2["model"] != "gpt-5-mini" {
+				t.Fatalf("second message: queued=%v %v/%v", queued, p2["launcher"], p2["model"])
+			}
+			if e.conversation(t, sid).Switch != nil && e.conversation(t, sid).Switch.Phase != "active" {
+				t.Fatal("a second handoff began on the same kind of agent")
+			}
+		})
+	}
+}
+
+// An ordinary conversation keeps what it runs: it is not handed off unless Switch all models unlocked it, which marks
+// it as following the defaults.
+func TestOnlyMarkedOrdinaryConversationsHandOff(t *testing.T) {
+	e := newAutoHandoffEnv(t)
+	ctx := t.Context()
+	p, queued := e.send(t, "plain-chat", "unmarked")
+	if queued || e.conversation(t, "plain-chat") != nil {
+		t.Fatal("an unmarked ordinary conversation was handed off")
+	}
+	if p["launcher"] != "claude" {
+		t.Fatalf("an unmarked ordinary conversation left its launcher: %v", p["launcher"])
+	}
+	if err := e.s.setModelPick(ctx, "plain-chat", &modelPick{MachineID: "server", Launcher: "claude", Model: "opus"}); err != nil {
+		t.Fatal(err)
+	}
+	if r := request(e.s, "POST", "/api/v1/model-config/switch-all", `{"provider":"launcher.codex","clear_conversation_picks":true}`); r.Code != 200 {
+		t.Fatalf("switch all: %d %s", r.Code, r.Body.String())
+	}
+	if _, own := e.s.modelPickOf(ctx, "server", "plain-chat"); own {
+		t.Fatal("the pick was kept")
+	}
+	if !e.s.followsDefaultsOn(ctx, "server", "plain-chat", "") {
+		t.Fatal("the unlocked conversation is not marked as following the defaults")
+	}
+	if _, queued := e.send(t, "plain-chat", "marked"); !queued {
+		t.Fatal("the unlocked conversation was not handed off")
+	}
+	c := e.takeOver(t, "plain-chat")
+	if a, _ := c.Active(); a.Engine != "codex" || a.Model != "" || !e.s.followsDefaultsOn(ctx, "server", "plain-chat", a.ID) {
+		t.Fatalf("handed off segment: %+v", a)
+	}
+}
+
+// Undoing the switch puts the defaults back on the first kind of agent: the handed-off conversation goes back the same
+// way on its next message, again with no model of its own. A conversation switched by hand keeps its pick.
+func TestUndoHandsOffBackSymmetrically(t *testing.T) {
+	e := newAutoHandoffEnv(t)
+	ctx := t.Context()
+	e.send(t, "main-chat", "over")
+	e.takeOver(t, "main-chat")
+	setModel(t, e.s, "assistant", ModelBinding{Provider: "launcher.claude"})
+	if _, queued := e.send(t, "main-chat", "back"); !queued {
+		t.Fatal("the undo did not hand the conversation back")
+	}
+	c := e.conversation(t, "main-chat")
+	if p := autoHandoffRequest(t, c); p.Launcher != "claude" || p.ExpectedEpoch != 2 {
+		t.Fatalf("handoff back: %+v", p)
+	}
+	if err := e.d.PutConversationHandoff(ctx, "server", "main-chat", c.Switch.OperationID, json.RawMessage(`{"summary":"saved summary"}`)); err != nil {
+		t.Fatal(err)
+	}
+	e.rows["target-2"] = proto.Session{SessionID: "target-2", Assistant: true, Agent: "claude", Launcher: "claude", Rev: 100}
+	e.publishRows()
+	for range 3 {
+		if err := e.s.advanceLogicalConversation(ctx, e.d, e.conversation(t, "main-chat")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c = e.conversation(t, "main-chat")
+	a, _ := c.Active()
+	if c.Epoch != 3 || a.Engine != "claude" || a.Model != "" || !e.s.followsDefaultsOn(ctx, "server", "main-chat", a.ID) {
+		t.Fatalf("handed back: epoch %d %+v", c.Epoch, a)
+	}
+	// A segment the mark does not name (a switch by hand) keeps its launcher whatever the defaults say.
+	if err := e.s.logical.follow.Drop(ctx, e.s.followStore(), "main-chat"); err != nil {
+		t.Fatal(err)
+	}
+	setModel(t, e.s, "assistant", ModelBinding{Provider: "launcher.codex"})
+	if p, queued := e.send(t, "main-chat", "pinned"); queued || p["launcher"] != "claude" {
+		t.Fatalf("a segment switched by hand followed the defaults: queued=%v %v", queued, p["launcher"])
+	}
+}
+
+// A handoff that can't begin, or that is refused while it prepares, leaves the conversation on its agent: the message
+// is delivered there, nothing is lost, the reason is logged, and the same target is not tried on every message.
+func TestFailedHandoffFallsBackWithoutLosingTheMessage(t *testing.T) {
+	t.Run("refused at once", func(t *testing.T) {
+		e := newAutoHandoffEnv(t)
+		var mu sync.Mutex
+		var logs []string
+		e.s.logf = func(format string, args ...any) {
+			mu.Lock()
+			logs = append(logs, fmt.Sprintf(format, args...))
+			mu.Unlock()
+		}
+		e.f.answerNode("assistant.segment.check", func(string, json.RawMessage) (any, error) {
+			e.checks++
+			return segmentTarget{Registered: true, Engine: "", Prepare: true}, nil
+		})
+		if _, queued := e.send(t, "main-chat", "kept"); queued || e.conversation(t, "main-chat") != nil {
+			t.Fatal("a refused handoff held the message")
+		}
+		if len(e.sends) != 1 || e.sends[0]["text"] == nil {
+			t.Fatalf("the message was not delivered: %+v", e.sends)
+		}
+		mu.Lock()
+		logged := slices.ContainsFunc(logs, func(l string) bool { return strings.Contains(l, "keeps its agent") })
+		mu.Unlock()
+		if !logged {
+			t.Fatal("no reason logged")
+		}
+		checks := e.checks
+		e.send(t, "main-chat", "again")
+		if e.checks != checks {
+			t.Fatal("the failed target was tried again at once")
+		}
+		if len(e.sends) != 2 {
+			t.Fatalf("second message: %+v", e.sends)
+		}
+	})
+	t.Run("refused while preparing", func(t *testing.T) {
+		e := newAutoHandoffEnv(t)
+		ctx := t.Context()
+		e.refuse = true
+		if _, queued := e.send(t, "main-chat", "waiting"); !queued {
+			t.Fatal("the message did not wait for the handoff")
+		}
+		c := e.conversation(t, "main-chat")
+		if err := e.d.PutConversationHandoff(ctx, "server", "main-chat", c.Switch.OperationID, json.RawMessage(`{"summary":"saved summary"}`)); err != nil {
+			t.Fatal(err)
+		}
+		_ = e.s.advanceLogicalConversation(ctx, e.d, c)
+		c = e.conversation(t, "main-chat")
+		if c.Epoch != 1 || c.Switch == nil || c.Switch.Phase != "rejected" {
+			t.Fatalf("switch after refusal: epoch %d %+v", c.Epoch, c.Switch)
+		}
+		if err := e.s.drainLogicalInput(ctx, e.d, c); err != nil {
+			t.Fatalf("drain to the source: %v", err)
+		}
+		if len(e.sends) != 1 || e.sends[0]["session_id"] != "main-chat" || e.sends[0]["text"] != "waiting" {
+			t.Fatalf("the queued message did not reach the conversation's own agent: %+v", e.sends)
+		}
+		if !e.s.logical.follow.Held("main-chat", "codex", time.Now()) {
+			t.Fatal("the refusal was not recorded")
+		}
+	})
+}
+
+// A turn under way is never interrupted: the message goes to the conversation's agent as before, and the next message
+// after the turn hands it off.
+func TestHandoffWaitsForTheTurnUnderWay(t *testing.T) {
+	e := newAutoHandoffEnv(t)
+	row := e.rows["main-chat"]
+	row.Status = proto.StatusWorking
+	e.rows["main-chat"] = row
+	e.publishRows()
+	if _, queued := e.send(t, "main-chat", "during"); queued || e.conversation(t, "main-chat") != nil && e.conversation(t, "main-chat").Switch != nil {
+		t.Fatal("a busy conversation was switched")
+	}
+	if len(e.sends) != 1 {
+		t.Fatalf("the message was not delivered: %+v", e.sends)
+	}
+	if e.s.logical.follow.Held("main-chat", "codex", time.Now()) {
+		t.Fatal("a busy conversation was held back as a failure")
+	}
+	row.Status = proto.StatusIdle
+	e.rows["main-chat"] = row
+	e.publishRows()
+	if _, queued := e.send(t, "main-chat", "after"); !queued {
+		t.Fatal("the next message after the turn did not hand off")
 	}
 }

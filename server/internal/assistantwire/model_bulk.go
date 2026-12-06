@@ -105,8 +105,8 @@ const (
 // ModelConversationPickOverride is a conversation that currently pins its own model override. Clearing it makes the
 // conversation follow the defaults from its next turn (Main chat's for the main conversation, the conversation
 // defaults' for any other). LauncherChange: that turn runs on another launcher of the same kind of agent.
-// OtherEngine: the defaults run another kind of agent (Claude Code and Codex, say), which an existing conversation
-// can't continue on: it keeps running on its own agent until it is switched in the conversation.
+// OtherEngine: the defaults run another kind of agent (Claude Code and Codex, say): the conversation is handed off to
+// it with its next message, through the conversation switch, still with no model of its own.
 type ModelConversationPickOverride struct {
 	SessionID      wireids.SessionID     `json:"session_id"`
 	MachineID      wireids.MachineID     `json:"machine_id,omitempty"`

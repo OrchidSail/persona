@@ -217,14 +217,14 @@
   "bulk_reset_dialog_hint": "清掉选中会话或定时任务上单独设的模型，它们下一轮起跟随全局默认。",
   "bulk_reset_none": "当前所有对话和定时任务均已跟随全局默认。",
   "bulk_reset_confirm_action": "恢复跟随默认",
-  "bulk_follow_toggle": "让当前所有会话改为跟随全局默认",
+  "bulk_follow_toggle": "所有会话改为跟随默认",
   "bulk_follow_toggle_on": "打开：下方 {count} 个会话解除单独模型，下一轮起跟随新的默认。",
   "bulk_follow_toggle_off": "关闭：只改全局默认，单独设了模型的会话保持原样。",
   "bulk_follow_off_note": "不改：{count} 个会话保留单独模型，不跟随新的默认。",
   "bulk_follow_none": "当前所有会话都已跟随全局默认。",
-  "bulk_follow_launcher_badge": "将换启动器",
-  "bulk_follow_launcher_hint": "「将换启动器」：下一轮起改用新默认的启动器，是同一种 Agent，对话直接接着跑；不会给任何会话单独设模型。",
-  "bulk_follow_undo_scope": "撤销只恢复全局默认，已改为跟随默认的会话不会恢复单独模型。",
+  "bulk_follow_launcher_badge": "下一轮换启动器",
+  "bulk_follow_launcher_hint": "「下一轮换启动器」：解锁后它改为跟随默认，下一轮起用新默认的启动器接着跑，是同一种 Agent；不会给它单独设模型。",
+  "bulk_follow_undo_scope": "撤销只恢复全局默认，已改为跟随默认的会话不会恢复单独模型；已交接到新 Agent 的会话，下一轮会再交接回原来那种 Agent。",
   "bulk_role_main": "主对话",
   "bulk_role_supervisor": "主管",
   "bulk_pick_source_app": "在对话里选的",
@@ -234,6 +234,6 @@
   "bulk_pick_source_chat": "聊天命令设置的",
   "bulk_pick_source_last_good": "恢复到上次可用设置",
   "bulk_pick_meta": "{source} · {time}",
-  "bulk_follow_engine_badge": "仍用原 Agent",
-  "bulk_follow_engine_hint": "「仍用原 Agent」：它跑的 Agent 和新默认不是一种（比如 Claude Code 和 Codex），已有对话没法换一种 Agent 接着跑。解锁后它仍在原来的 Agent 上运行；要换过去，需要在那个对话里单独切换。"
+  "bulk_follow_engine_badge": "下一轮自动交接",
+  "bulk_follow_engine_hint": "「下一轮自动交接」：它跑的 Agent 和新默认不是一种（比如 Claude Code 和 Codex）。解锁后它改为跟随默认：下一次有消息时，Persona 会把对话摘要和最近几轮交给新默认的 Agent，在同一个对话里接着跑，每个会多一次摘要调用。原 Agent 的工具细节和缓存带不过去；正在进行的一轮不会被打断；不会给它单独设模型。"
 }

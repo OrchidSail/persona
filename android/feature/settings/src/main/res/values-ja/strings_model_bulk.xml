@@ -55,14 +55,14 @@
     <string name="settings_model_bulk_reset_button">デフォルトに戻す</string>
     <string name="settings_model_bulk_undo_banner">一括切替を適用しました。いつでも元の設定に戻せます。</string>
     <string name="settings_model_bulk_undo_action">元に戻す</string>
-    <string name="settings_model_bulk_follow_title">現在のすべての会話をデフォルトに従わせる</string>
+    <string name="settings_model_bulk_follow_title">すべての会話をデフォルトに従わせる</string>
     <string name="settings_model_bulk_follow_on">オン：下の %1$d 件の会話は個別のモデルを外し、次のターンから新しいデフォルトに従います。</string>
     <string name="settings_model_bulk_follow_off">オフ：デフォルトだけを変更します。個別にモデルを設定した会話はそのままです。</string>
     <string name="settings_model_bulk_follow_off_note">変更しません：%1$d 件の会話は個別のモデルのままで、新しいデフォルトには従いません。</string>
     <string name="settings_model_bulk_follow_none">現在の会話はすべてデフォルトに従っています。</string>
-    <string name="settings_model_bulk_follow_launcher_badge">ランチャーが変わります</string>
-    <string name="settings_model_bulk_follow_launcher_hint">「ランチャーが変わります」：次のターンから新しいデフォルトのランチャーで動きます。同じ種類のエージェントなので、そのまま続きます。どの会話にも個別のモデルは設定しません。</string>
-    <string name="settings_model_bulk_follow_undo_scope">元に戻すとデフォルトだけが戻ります。デフォルトに従うようになった会話に個別のモデルは戻りません。</string>
+    <string name="settings_model_bulk_follow_launcher_badge">次のターンでランチャー変更</string>
+    <string name="settings_model_bulk_follow_launcher_hint">「次のターンでランチャー変更」：解除後はデフォルトに従い、次のターンから新しいデフォルトのランチャーで動きます。同じ種類のエージェントなので、そのまま続きます。個別のモデルは設定しません。</string>
+    <string name="settings_model_bulk_follow_undo_scope">元に戻すとデフォルトだけが戻ります。デフォルトに従うようになった会話に個別のモデルは戻りません。新しいエージェントへ引き継いだ会話は、次のターンで元の種類のエージェントへ引き継ぎ直します。</string>
     <string name="settings_model_bulk_role_main">メイン会話</string>
     <string name="settings_model_bulk_role_supervisor">スーパーバイザー</string>
     <string name="settings_model_bulk_pick_source_app">会話で選択</string>
@@ -72,6 +72,6 @@
     <string name="settings_model_bulk_pick_source_chat">チャットコマンドで設定</string>
     <string name="settings_model_bulk_pick_source_last_good">最後に動いた設定に戻した</string>
     <string name="settings_model_bulk_pick_meta">%1$s · %2$s</string>
-    <string name="settings_model_bulk_follow_engine_badge">元のエージェントのまま</string>
-    <string name="settings_model_bulk_follow_engine_hint">「元のエージェントのまま」：新しいデフォルトとは別の種類のエージェント（Claude Code と Codex など）で動いており、既存の会話は別の種類では続けられません。解除後も元のエージェントで動きます。移すには、その会話で個別に切り替えてください。</string>
+    <string name="settings_model_bulk_follow_engine_badge">次のターンで自動引き継ぎ</string>
+    <string name="settings_model_bulk_follow_engine_hint">「次のターンで自動引き継ぎ」：新しいデフォルトとは別の種類のエージェント（Claude Code と Codex など）で動いています。解除後はデフォルトに従い、次にメッセージが来たとき、Persona が会話の要約と直近のやり取りを新しいデフォルトのエージェントに渡し、同じ会話のまま続けます。会話ごとに要約の呼び出しが 1 回増えます。元のエージェントのツールの詳細やキャッシュは引き継がれません。進行中のターンは中断しません。個別のモデルは設定しません。</string>
 </resources>

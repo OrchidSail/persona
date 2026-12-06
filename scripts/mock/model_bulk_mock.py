@@ -79,7 +79,7 @@ def engine(provider):
 
 def marked(picks, followed):
     """picks, each saying what following `followed` does: another launcher of its own kind of agent (the hub's
-    launcher_change), or another kind it can't continue on (other_engine)."""
+    launcher_change), or another kind it is handed off to on its next message (other_engine)."""
     out = []
     for p in picks:
         row = copy.deepcopy(p)

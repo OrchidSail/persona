@@ -690,10 +690,10 @@ func (h modelBulkHost) ClearConversationPicks(ctx context.Context, picks []assis
 		return i18n.Err("assistant-models.err_no_database")
 	}
 	var plain []string
-	for _, p := range picks {
+	for i, p := range picks {
 		if p.Logical {
 			if err := h.setModelPick(ctx, string(p.SessionID), nil); err != nil {
-				return err
+				return errors.Join(err, h.markFollowing(ctx, picks[:i]))
 			}
 		} else {
 			plain = append(plain, string(p.SessionID))
@@ -721,7 +721,8 @@ func (h modelBulkHost) ClearConversationPicks(ctx context.Context, picks []assis
 		h.modelPicks.mu.Unlock()
 		h.modelPicks.write.Unlock()
 	}
-	return nil
+	// Unlocked, each follows the defaults: onto another kind of agent too (logical_autohandoff.go).
+	return h.markFollowing(ctx, picks)
 }
 func (h modelBulkHost) ClearRoutineOverrides(ctx context.Context, routines []assistantwire.ModelRoutineOverride) error {
 	for _, rt := range routines {

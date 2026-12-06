@@ -69,7 +69,7 @@ export interface ModelConversationPickOverride {
   picked_at?: string;
   /** Following the defaults moves it to another launcher of the same kind of agent at its next turn. */
   launcher_change?: boolean;
-  /** The defaults run another kind of agent: it keeps running on its own until switched in the conversation. */
+  /** The defaults run another kind of agent: its next message hands it off there, with no model of its own. */
   other_engine?: boolean;
 }
 

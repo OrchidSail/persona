@@ -42,6 +42,9 @@ type logicalSwitchRequest struct {
 	PermissionMode     string `json:"permission_mode,omitempty"`
 	ConfigDir          string `json:"config_dir,omitempty"`
 	AllowOfflineSource bool   `json:"allow_offline_source,omitempty"`
+	// FollowsDefault: the manager's own handoff for the defaults a conversation follows (logical_autohandoff.go).
+	// Model and Effort only prepare the target: its segment keeps none of its own, and is marked as following them.
+	FollowsDefault bool `json:"follows_default,omitempty"`
 }
 type logicalInput struct {
 	Method    string               `json:"method"`
@@ -194,7 +197,7 @@ func (s *Service) logicalSwitchRoutes() {
 			apierr.Write(w, 400, err)
 			return
 		}
-		p.AllowOfflineSource = false
+		p.AllowOfflineSource, p.FollowsDefault = false, false
 		op, err := s.beginLogicalSwitch(r.Context(), p.SourceMachine, r.PathValue("id"), p.logicalSwitchRequest)
 		if err != nil {
 			apierr.Call(w, err)
@@ -597,6 +600,7 @@ func (s *Service) expireLogicalSwitch(ctx context.Context, st logicalSwitchStore
 		return true
 	}
 	s.logf("assistant: switch %s of %s/%s ended: %s", op.OperationID, c.MachineID, short(c.SessionID), reason)
+	s.followDefaultsEnded(c, op, reason)
 	s.afterLogicalSwitchCancel(ctx, st, c.MachineID, c.SessionID)
 	if clearIntent(op) != nil {
 		s.resumeDirectionClearDeliveries(c.MachineID, c.SessionID)
@@ -702,6 +706,7 @@ func (s *Service) rejectLogicalSwitchPreparation(ctx context.Context, st logical
 			}
 		}
 		s.logicalSwitchRejectedNotice(ctx, c, op, detail)
+		s.followDefaultsEnded(c, op, detail)
 	}
 	s.logicalChanged()
 	s.publishSoon()
@@ -970,6 +975,9 @@ func (s *Service) advanceLogicalSwitch(ctx context.Context, st logicalSwitchStor
 		prepared.Launcher = p.Launcher
 		prepared.Model = p.Model
 		prepared.Effort = p.Effort
+		if p.FollowsDefault {
+			prepared.Model, prepared.Effort = "", "" // it follows the defaults, with no model of its own
+		}
 		prepared.PermissionMode = p.PermissionMode
 		if err = st.PrepareConversationSegment(ctx, c.MachineID, c.SessionID, op.OperationID, prepared, db.SegmentRoute{Runtime: p.Runtime, Channel: p.Channel}, tailSeq); err != nil {
 			return err
@@ -1026,6 +1034,9 @@ func (s *Service) advanceLogicalSwitch(ctx context.Context, st logicalSwitchStor
 		}
 		if hadSource && c != nil {
 			s.sealLogicalSource(ctx, source, retiredEpoch+1)
+		}
+		if clear == nil {
+			s.followDefaultsActivated(ctx, c, op)
 		}
 		s.logicalRebind(ctx, c)
 		if clear != nil && c != nil {
@@ -1239,9 +1250,10 @@ func (s *Service) drainLogicalInput(ctx context.Context, st logicalSwitchStore, 
 		for _, key := range []string{"launcher", "model", "effort", "permission_mode", "config_dir", "model_fingerprint", "proc_fingerprint", "runtime", "external", "exec"} {
 			delete(queued.Params, key)
 		}
-		queued.Params["launcher"], queued.Params["model"], queued.Params["effort"], queued.Params["permission_mode"] = a.Launcher, a.Model, a.Effort, a.PermissionMode
+		model, effort := s.followedSegmentModel(ctx, c.MachineID, c.SessionID, a) // the defaults' for a segment that follows them
+		queued.Params["launcher"], queued.Params["model"], queued.Params["effort"], queued.Params["permission_mode"] = a.Launcher, model, effort, a.PermissionMode
 		route := c.Route(a.ID)
-		s.withSwitchExec(ctx, queued.Params, logicalSwitchRequest{Runtime: route.Runtime, Channel: route.Channel, Model: a.Model, Effort: a.Effort})
+		s.withSwitchExec(ctx, queued.Params, logicalSwitchRequest{Runtime: route.Runtime, Channel: route.Channel, Model: model, Effort: effort})
 		// Fingerprinted like the preparation and a direct send: a choice that no longer checks goes on as before
 		// rather than holding the queue.
 		if err := s.fingerprintSegmentTurn(ctx, queued.Params); err != nil {

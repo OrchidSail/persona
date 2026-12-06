@@ -86,7 +86,7 @@ data class ModelConversationPickOverride(
     @SerialName("picked_at") val pickedAt: String? = null,
     /** Following the defaults moves it to another launcher of the same kind of agent at its next turn. */
     @SerialName("launcher_change") val launcherChange: Boolean = false,
-    /** The defaults run another kind of agent: it keeps running on its own until switched in the conversation. */
+    /** The defaults run another kind of agent: its next message hands it off there, with no model of its own. */
     @SerialName("other_engine") val otherEngine: Boolean = false,
 )
 

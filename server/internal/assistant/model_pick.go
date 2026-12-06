@@ -112,6 +112,9 @@ func (s *Service) modelPicksSet() (map[string]modelPick, bool) {
 		}
 		for _, c := range rows {
 			if a, ok := c.Active(); ok && a.Ordinal > 1 {
+				if a.Model == "" && a.Effort == "" && s.followsDefaultsOn(context.Background(), c.MachineID, c.SessionID, a.ID) {
+					continue // it follows the defaults (logical_autohandoff.go): no model of its own
+				}
 				out[c.SessionID] = modelPick{MachineID: c.MachineID, Launcher: a.Launcher, Model: a.Model, Effort: a.Effort}
 			}
 		}

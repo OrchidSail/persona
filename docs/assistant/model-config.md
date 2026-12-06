@@ -577,6 +577,36 @@ The model panel of a Persona chat switches that conversation to another launcher
 - **What can't, and why**: `?purpose=assistant` also answers `unavailable`, so the panel shows these disabled with the reason rather than hiding them: the computer's launchers that can't run assistant chats (`not_main_chat`: a Paseo provider, a runtime without the assistant capability), then the Model providers that can't run here: Responses / Chat Completions direct APIs (`api_protocol`), an agent that can't (`not_main_chat`), out of the computer's device scope (`launcher_out_of_scope`) or skipping it for its own sign-in (`launcher_own_service`). Reasons come in the request's language; hidden launchers stay out entirely. A launcher that an assistant runtime on the same computer declares it runs the assistant for (`assistant_for`, [runtimes.md](../integrations/runtimes.md) "Assistant") also has `instead`, that runtime's launcher, and its reason names it ("For assistant chats, choose Grok"); a pick or a message on it is refused with the same pointer. Only that declaration counts, never a likeness of names or agents, and nothing ever runs on one in the other's place: the user chooses it.
 - **Typed IDs**: the hub remembers a typed model (`models.used`, "Typing a model ID") when a message carried it. A pick's model is not sent with the messages, so a typed model kept only as a pick is not offered again under "Typed before" until a message carries it.
 
+## Following the defaults onto another kind of agent
+
+An existing conversation keeps the kind of agent it started on (Claude Code can't resume a Codex thread, nor Codex a
+Claude transcript), so the conversations that follow the defaults used to stay on their agent when the defaults moved
+to another kind; the node put the conversation's own launcher back in place of the default's (`assistantResumeLauncher`,
+kept as the backstop). Now they are handed off instead (`server/internal/assistant/logical_autohandoff.go`,
+`server/internal/assistant/followdefaults`):
+
+- **Who follows the defaults**: the main conversation, the resident and background supervisors and the conversations a
+  scheduled task started (`sendModel`), and an ordinary conversation that Switch all models unlocked with "Let all
+  current conversations follow the defaults" (#22934): taking its own model away marks it in the manager's settings
+  `assistant.follow_defaults`. Other ordinary conversations keep what they run, as before.
+- **When**: on the conversation's next message, the hub's own (supervision, digests) included, not when the defaults
+  change: only conversations still in use pay for a summary. The message goes through the conversation switch
+  (`beginLogicalSwitch`): a summary and the latest turns, a new segment on the defaults' launcher, and the message waits in
+  the switch's queue as the new agent's first turn, the queued bubble showing as for a switch by hand.
+- **No model of its own**: the switch prepares the target with the defaults' model and effort, but its segment keeps
+  none (`follows_default` on the switch request; a switch by hand can't set it) and is marked as following the defaults
+  by its segment id. The conversation stays off the list of conversations with a model of their own, its later messages
+  run the defaults as they change, and a later switch by hand is a segment the mark does not name, so it keeps its pick.
+- **Undo**: undoing Switch all models restores only the defaults. A handed-off conversation finds the other kind again
+  on its next message and is handed back the same way, to a new segment (a retired segment is sealed and can't come
+  back).
+- **Never interrupted, never lost**: a conversation in a turn, with a pending card, a queue or a compaction is not
+  switched; its message runs on its agent and the next message tries again. A handoff that can't begin (refused, a
+  supervisor on an agent that can't keep the policy, a runtime's or an external adapter's conversation, which are never
+  tried) or that is refused or runs out of time while it prepares leaves the conversation on its agent, where the
+  message is delivered, and logs why; the same target is not tried again for 30 minutes, and a move of the defaults to
+  another launcher is tried at once.
+
 ## Importing providers from shell aliases (#2455, #5024)
 
 `GET /api/v1/launchers/import?machine=` previews; `POST` confirms (see `docs/protocol/protocol.md`, “Model providers and per-purpose configuration” for the API). The manager calls that machine's node `launchers.zshrc` (`assistant/models_import.go`), which reads `~/.zshrc` (`$ZDOTDIR` first), `~/.bashrc` and `~/.bash_aliases` in the login shell's order (zsh: `~/.zshrc`, `~/.bashrc`, `~/.bash_aliases`; bash: `~/.bashrc`, `~/.bash_aliases`, `~/.zshrc`). Each alias says which file it came from; a name defined in two files is read from the first of them in that order (inside one file the last definition counts, as in the shell). The manager then merges them with the pure function `mergeZshrcAliases` (same file):

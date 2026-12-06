@@ -219,14 +219,14 @@
   "bulk_reset_dialog_hint": "Clears the models set on single conversations or scheduled tasks you select, so they follow the defaults from their next turn.",
   "bulk_reset_none": "All conversations and scheduled tasks already follow your global defaults.",
   "bulk_reset_confirm_action": "Follow defaults",
-  "bulk_follow_toggle": "Make all current conversations follow the defaults",
+  "bulk_follow_toggle": "Make all conversations follow the defaults",
   "bulk_follow_toggle_on": "On: the {count} conversations below drop their own model and follow the new defaults from their next turn.",
   "bulk_follow_toggle_off": "Off: only the defaults change. Conversations with a model of their own keep it.",
   "bulk_follow_off_note": "Not changed: {count} conversations keep their own model and don't follow the new defaults.",
   "bulk_follow_none": "Every current conversation already follows the defaults.",
-  "bulk_follow_launcher_badge": "Changes launcher",
-  "bulk_follow_launcher_hint": "“Changes launcher”: from its next turn it runs on the new default's launcher, the same kind of agent, so it carries on. Nothing is given a model of its own.",
-  "bulk_follow_undo_scope": "Undo restores the defaults only: conversations that now follow them don't get their own model back.",
+  "bulk_follow_launcher_badge": "New launcher next turn",
+  "bulk_follow_launcher_hint": "“New launcher next turn”: once unlocked it follows the defaults, and from its next turn it runs on the new default's launcher, the same kind of agent, so it carries on. It isn't given a model of its own.",
+  "bulk_follow_undo_scope": "Undo restores the defaults only: conversations that now follow them don't get their own model back, and those handed off to another agent are handed back on their next turn.",
   "bulk_role_main": "Main conversation",
   "bulk_role_supervisor": "Supervisor",
   "bulk_pick_source_app": "Chosen in the conversation",
@@ -236,6 +236,6 @@
   "bulk_pick_source_chat": "Set by a chat command",
   "bulk_pick_source_last_good": "Put back on the last working setting",
   "bulk_pick_meta": "{source} · {time}",
-  "bulk_follow_engine_badge": "Keeps its agent",
-  "bulk_follow_engine_hint": "“Keeps its agent”: it runs another kind of agent than the new default (Claude Code and Codex, say), and an existing conversation can't continue on another kind. Once unlocked it keeps running on its own agent; to move it, switch it in that conversation."
+  "bulk_follow_engine_badge": "Hands off next turn",
+  "bulk_follow_engine_hint": "“Hands off next turn”: it runs another kind of agent than the new default (Claude Code and Codex, say). Once unlocked it follows the defaults: with its next message, Persona hands a summary and the latest turns to the new default's agent, which carries on in the same conversation, at the cost of one more summary call each. The old agent's tool details and cache don't carry over, a turn under way isn't interrupted, and it isn't given a model of its own."
 }

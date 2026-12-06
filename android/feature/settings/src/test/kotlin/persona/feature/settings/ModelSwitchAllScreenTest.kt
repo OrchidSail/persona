@@ -169,7 +169,7 @@ class ModelSwitchAllScreenTest {
         rule.onNodeWithText("Information screening").assertIsDisplayed()
         rule.onNodeWithText("Requires an API provider.").assertIsDisplayed()
         // The conversations with a model of their own sit under a switch that starts off: a note, no list.
-        rule.onNodeWithText("Make all current conversations follow the defaults").assertIsDisplayed()
+        rule.onNodeWithText("Make all conversations follow the defaults").assertIsDisplayed()
         rule.onNodeWithTag("model-bulk-follow-off-note").assertIsDisplayed()
         rule.onNodeWithTag("model-bulk-pick-sess-42").assertDoesNotExist()
         // On: each one shows what it is, that it changes launcher, and who set its model.
@@ -178,10 +178,10 @@ class ModelSwitchAllScreenTest {
         rule.onNodeWithTag("model-bulk-follow-off-note").assertDoesNotExist()
         rule.onNodeWithText("Refactor thread").assertIsDisplayed()
         rule.onNodeWithText("Main conversation").assertIsDisplayed()
-        rule.onNodeWithText("Changes launcher").assertIsDisplayed()
+        rule.onNodeWithText("New launcher next turn").assertIsDisplayed()
         rule.onNodeWithText("Set by a conversation switch", substring = true).assertIsDisplayed()
-        // One on another kind of agent says it keeps its agent, and the note below says why.
-        rule.onNodeWithText("Keeps its agent").assertIsDisplayed()
+        // One on another kind of agent says it is handed off on its next message, and the note below says how.
+        rule.onNodeWithText("Hands off next turn").assertIsDisplayed()
         rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("model-bulk-follow-engine-hint"))
         rule.onNodeWithTag("model-bulk-follow-engine-hint").assertIsDisplayed()
         rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("model-bulk-apply-button"))

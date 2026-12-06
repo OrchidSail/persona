@@ -1879,8 +1879,9 @@ func (s *Service) sendModel(ctx context.Context, machine, sid string, p map[stri
 	// A leader conversation and the background supervisor follow it too: the hub's own messages (supervision, digests)
 	// drive them and pick nothing, so a model a failed turn's recovery moved one to (node/assistant_recovery.go: Opus
 	// down to Haiku on a run of 429s) was carried over as what it runs, for good.
+	// So does an ordinary conversation Switch all models unlocked (followdefaults).
 	followsSetting := cfg.Main != "" && cfg.Main == sid && cfg.mainRouteMachine() == machine || s.isTaskConversation(ctx, machine, sid) ||
-		s.startedByTask(sid) || s.isLeader(ctx, sid) || s.isBackground(ctx, sid)
+		s.startedByTask(sid) || s.isLeader(ctx, sid) || s.isBackground(ctx, sid) || s.followsDefaultsOn(ctx, machine, sid, "")
 	// The owner-visible recovery rule (#7824) covers the main conversation and the leader/background supervisors, but
 	// not worker Agent task conversations, whose cheaper-tier behavior stays unchanged. The node marks the protected
 	// ones so it can publish and persist the model-recovery marker only for them.
@@ -1921,6 +1922,12 @@ func (s *Service) sendModel(ctx context.Context, machine, sid string, p map[stri
 				return s.sendOnPick(ctx, machine, sid, p, pick, lang)
 			}
 		}
+	}
+	if l == "" && !picked && followsSetting && messageHasContent(p) && s.handOffFirstSegment(ctx, machine, sid) {
+		// Handed off to the defaults' other kind of agent (logical_autohandoff.go): the message waits in the switch's
+		// queue. It keeps what the conversation runs, as one that does not follow the setting, should the switch end
+		// without taking over and the message go to its own agent after all.
+		followsSetting = false
 	}
 	if l == "" {
 		c, known := s.session(ctx, machine, sid)

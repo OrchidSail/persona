@@ -187,7 +187,7 @@ describe("ModelSwitchAllCard", () => {
     const picksSection = document.body.querySelector('[data-testid="switch-all-preview-picks"]') as HTMLElement;
     const toggle = document.body.querySelector('[data-testid="switch-all-follow-toggle"]') as HTMLElement;
     const toggleInput = document.body.querySelector('[data-testid="switch-all-follow-toggle-input"]') as HTMLInputElement;
-    expect(toggle.textContent).toContain("Make all current conversations follow the defaults");
+    expect(toggle.textContent).toContain("Make all conversations follow the defaults");
     expect(picksSection.firstElementChild?.nextElementSibling).toBe(toggle);
     expect(toggleInput.checked).toBe(false);
     expect(document.body.querySelector('[data-testid="switch-all-follow-off"]')?.textContent).toContain(
@@ -209,18 +209,18 @@ describe("ModelSwitchAllCard", () => {
     expect(toggle.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(row.textContent).toContain("Release review");
     expect(row.textContent).toContain("Main conversation");
-    expect(row.textContent).toContain("Changes launcher");
+    expect(row.textContent).toContain("New launcher next turn");
     expect(row.textContent).toContain("Set by a conversation switch · 2 hours ago");
     expect(document.body.querySelector('[data-testid="switch-all-follow-launcher-hint"]')?.textContent).toContain("same kind of agent");
-    // One on another kind of agent than the target can't follow it across: it says it keeps its agent, and why.
+    // One on another kind of agent than the target is handed off to it on its next message: it says so, and how.
     const other = document.body.querySelector('[data-testid="switch-all-pick-s2"]') as HTMLElement;
     expect(other.textContent).toContain("Supervisor");
-    expect(other.textContent).toContain("Keeps its agent");
-    expect(other.textContent).not.toContain("Changes launcher");
+    expect(other.textContent).toContain("Hands off next turn");
+    expect(other.textContent).not.toContain("New launcher next turn");
     expect(document.body.querySelector('[data-testid="switch-all-follow-engine-hint"]')?.textContent).toContain(
-      "switch it in that conversation",
+      "hands a summary and the latest turns",
     );
-    expect(document.body.querySelector('[data-testid="switch-all-undo-scope"]')?.textContent).toContain("Undo restores the defaults only");
+    expect(document.body.querySelector('[data-testid="switch-all-undo-scope"]')?.textContent).toContain("handed back on their next turn");
 
     // Confirm apply
     const confirmBtn = document.body.querySelector('[data-testid="switch-all-confirm-btn"]') as HTMLButtonElement;

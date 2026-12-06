@@ -696,6 +696,14 @@ func (s *Service) logicalSendModel(ctx context.Context, machine, session string,
 		return false, nil
 	}
 	launcher, _ := p["launcher"].(string)
+	if launcher == "" {
+		// A segment that follows the defaults (logical_autohandoff.go) runs their launcher of its own kind, or is
+		// handed off to their other kind with this message, which then waits in the switch's queue.
+		launcher, _ = s.followDefaultsSegment(ctx, machine, session, a, p)
+		if launcher != "" {
+			p["launcher"] = launcher
+		}
+	}
 	if launcher != "" {
 		target, err := s.logicalTarget(ctx, a.MachineID, launcher)
 		if err != nil {

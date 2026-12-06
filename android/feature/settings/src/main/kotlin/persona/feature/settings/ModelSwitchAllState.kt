@@ -35,7 +35,7 @@ internal data class ModelSwitchAllUiState(
     val includeTiers: Boolean = true,
     val includeTiersTouched: Boolean = false,
     /**
-     * "Make all current conversations follow the defaults", the switch above the preview's list of conversations with
+     * "Make all conversations follow the defaults", the switch above the preview's list of conversations with
      * a model of their own. Off by default and on each new preview: the switch changes the defaults, and dropping a
      * conversation's own model is the person's call, made where those conversations are listed.
      */

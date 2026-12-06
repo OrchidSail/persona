@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/followdefaults"
 	"github.com/nwverse/persona/server/internal/conversationlog"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devices"
@@ -77,6 +78,8 @@ type logicalDeviceState struct {
 	running    map[[2]string]bool
 	sweepAfter [2]string
 	watches    map[[2]string]json.RawMessage
+	// follow is which conversations follow the defaults onto another kind of agent (logical_autohandoff.go).
+	follow followdefaults.Book
 }
 
 // Reads may use a short-lived projection index. Authority and execution never do:
