@@ -529,46 +529,19 @@ export function ModelSwitchAllCard({ manager, providers, activeProfileName, onCh
         title={t("settings-modelconfiguration.bulk_preview_title")}
         width={520}
         footer={
-          <div className="flex min-w-0 flex-1 flex-col gap-2">
-            {showConversationToggle && (
-              <label
-                data-testid="switch-all-conversations-toggle"
-                className="flex cursor-pointer items-start gap-2 rounded-control border border-line bg-surface px-3 py-2"
-              >
-                <input
-                  type="checkbox"
-                  className="mt-0.5"
-                  data-testid="switch-all-conversations-toggle-input"
-                  checked={switchConversations}
-                  disabled={applyBusy}
-                  onChange={(e) => setSwitchConversations(e.target.checked)}
-                />
-                <span className="min-w-0">
-                  <span className="block text-label font-medium text-ink">
-                    {t("settings-modelconfiguration.bulk_conversations_toggle")}
-                  </span>
-                  <span className="block text-submeta text-ink-3" data-testid="switch-all-conversations-toggle-hint">
-                    {switchConversations
-                      ? t("settings-modelconfiguration.bulk_conversations_toggle_on", { count: selectedConversations })
-                      : t("settings-modelconfiguration.bulk_conversations_toggle_off")}
-                  </span>
-                </span>
-              </label>
-            )}
-            <div className="flex items-center justify-end gap-2">
-              <Button tone="quiet" disabled={applyBusy} onClick={() => setPreview(null)}>
-                {t("settings-modelconfiguration.bulk_cancel")}
-              </Button>
-              <Button
-                tone="primary"
-                testId="switch-all-confirm-btn"
-                busy={applyBusy}
-                disabled={applyBusy || previewChangeCount === 0}
-                onClick={() => void confirmSwitch()}
-              >
-                {t("settings-modelconfiguration.bulk_confirm_action")}
-              </Button>
-            </div>
+          <div className="flex items-center justify-end gap-2">
+            <Button tone="quiet" disabled={applyBusy} onClick={() => setPreview(null)}>
+              {t("settings-modelconfiguration.bulk_cancel")}
+            </Button>
+            <Button
+              tone="primary"
+              testId="switch-all-confirm-btn"
+              busy={applyBusy}
+              disabled={applyBusy || previewChangeCount === 0}
+              onClick={() => void confirmSwitch()}
+            >
+              {t("settings-modelconfiguration.bulk_confirm_action")}
+            </Button>
           </div>
         }
       >
@@ -666,6 +639,32 @@ export function ModelSwitchAllCard({ manager, providers, activeProfileName, onCh
                 <div className="mb-1 text-submeta font-semibold text-ink-2">
                   {t("settings-modelconfiguration.bulk_section_conversations", { count: previewConversations.length })}
                 </div>
+                {/* The master switch sits right under the heading: off folds the list away, on opens it below. */}
+                {showConversationToggle && (
+                  <label
+                    data-testid="switch-all-conversations-toggle"
+                    className="mb-1.5 flex cursor-pointer items-start gap-2 rounded-control border border-line bg-surface px-3 py-2"
+                  >
+                    <input
+                      type="checkbox"
+                      className="mt-0.5"
+                      data-testid="switch-all-conversations-toggle-input"
+                      checked={switchConversations}
+                      disabled={applyBusy}
+                      onChange={(e) => setSwitchConversations(e.target.checked)}
+                    />
+                    <span className="min-w-0">
+                      <span className="block text-label font-medium text-ink">
+                        {t("settings-modelconfiguration.bulk_conversations_toggle")}
+                      </span>
+                      <span className="block text-submeta text-ink-3" data-testid="switch-all-conversations-toggle-hint">
+                        {switchConversations
+                          ? t("settings-modelconfiguration.bulk_conversations_toggle_on", { count: selectedConversations })
+                          : t("settings-modelconfiguration.bulk_conversations_toggle_off")}
+                      </span>
+                    </span>
+                  </label>
+                )}
                 {showConversationToggle && !switchConversations ? (
                   <p className="text-submeta text-ink-2" data-testid="switch-all-conversations-off">
                     {t("settings-modelconfiguration.bulk_conversations_off_note", { count: selectableConversations.length })}

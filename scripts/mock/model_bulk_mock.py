@@ -6,6 +6,7 @@ Agents at work. The preview lists the conversations; an apply switches only thos
 (include_conversations, minus exclude_conversations) and reports each, and the batch can be switched back.
 Nothing here reaches a real conversation. Without the switch the endpoints answer 404, as on an older hub.
 """
+import json
 import os
 import threading
 
@@ -19,6 +20,23 @@ CONVERSATIONS = [
     {"machine_id": "m1", "session_id": "lead-travel", "role": "supervisor", "title": "Trip to Kyoto"},
     {"machine_id": "m2", "session_id": "lead-home", "role": "supervisor", "title": "Home renovation"},
 ]
+
+
+# The hub names a built-in use in the request's language (assistant-models name_<id>, server/internal/i18n): read the
+# same files so the mock never shows a name the hub would not.
+LOCALES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "server", "internal", "i18n", "locales")
+
+
+def lang_of(accept):
+    """The hub language an Accept-Language header asks for: en, ja, else zh-Hans."""
+    first = (accept or "").split(",")[0].strip().lower()
+    return "en" if first.startswith("en") else "ja" if first.startswith("ja") else "zh-Hans"
+
+
+def purpose_name(lang, purpose_id):
+    """A built-in use's name as the hub gives it in lang."""
+    with open(os.path.join(LOCALES, lang, "assistant-models.json"), encoding="utf-8") as f:
+        return json.load(f)["name_" + purpose_id.replace(".", "_")]
 
 
 def target_of(body):
@@ -70,7 +88,7 @@ class Bulk:
         target = target_of(body)
         rows = self.plan(target)
         res = {"dry_run": dry, "applied": not dry, "target": target,
-               "purposes": [{"purpose_id": "assistant", "name": "Main chat", "before": dict(BEFORE), "after": dict(target)}],
+               "purposes": [{"purpose_id": "assistant", "name": purpose_name(lang_of(h.headers.get("Accept-Language")), "assistant"), "before": dict(BEFORE), "after": dict(target)}],
                "tiers": [], "skipped": [], "conversation_picks": [], "routine_overrides": [],
                "rollback_available": not dry, "conversations_supported": True, "active_agents": 2, "conversations": rows}
         if dry or not body.get("include_conversations"):

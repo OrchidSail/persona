@@ -77,9 +77,9 @@
     <string name="settings_model_bulk_conv_outcome_skipped">Skipped</string>
     <string name="settings_model_bulk_conv_started_notice">Switching the conversations</string>
     <string name="settings_model_bulk_conv_toggle_title">Also switch all current conversations (main and resident supervisors)</string>
-    <string name="settings_model_bulk_conv_toggle_on">On: the conversations listed above (%1$d) switch to the new model too.</string>
+    <string name="settings_model_bulk_conv_toggle_on">On: the conversations listed below (%1$d) switch to the new model too.</string>
     <string name="settings_model_bulk_conv_toggle_off">Off: only the model settings change. Current conversations keep their models.</string>
-    <string name="settings_model_bulk_conv_off_note">Not switched: %1$d current conversations keep running on their models. Turn on “Also switch all current conversations” below to switch them too.</string>
+    <string name="settings_model_bulk_conv_off_note">Not switched: %1$d current conversations keep running on their models. Turn on “Also switch all current conversations” above to switch them too.</string>
     <string name="settings_model_bulk_result_title">Conversation switch results</string>
     <string name="settings_model_bulk_result_pending">Some conversations are still switching. Refresh to see where they stand.</string>
     <string name="settings_model_bulk_result_refresh">Refresh</string>

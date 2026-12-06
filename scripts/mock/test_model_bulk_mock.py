@@ -6,8 +6,9 @@ import model_bulk_mock
 
 
 class Reply:
-    def __init__(self):
+    def __init__(self, lang="zh-Hans"):
         self.body, self.status = None, None
+        self.headers = {"Accept-Language": lang}
 
     def send_json(self, body, status=200):
         self.body, self.status = body, status
@@ -22,8 +23,8 @@ class Req:
         return self._body
 
 
-def call(handler, body=None, match=None):
-    out = Reply()
+def call(handler, body=None, match=None, lang="zh-Hans"):
+    out = Reply(lang)
     handler(out, Req(body, match))
     return out
 
@@ -38,6 +39,12 @@ class ModelBulkMockTests(unittest.TestCase):
         applied = call(bulk.switch, {"provider": "launcher.codex", "dry_run": False}).body
         self.assertEqual(applied["conversations"], [])
         self.assertNotIn("conversation_batch_id", applied)
+
+    def test_the_purpose_is_named_in_the_request_language_as_the_hub_names_it(self):
+        bulk = model_bulk_mock.Bulk()
+        names = {lang: call(bulk.switch, {"provider": "launcher.codex", "dry_run": True}, lang=lang).body["purposes"][0]["name"]
+                 for lang in ("zh-Hans", "en", "ja")}
+        self.assertEqual(names, {"zh-Hans": "对话默认值", "en": "Conversation defaults", "ja": "会話の既定値"})  # i18n-ignore
 
     def test_apply_with_conversations_honours_exclusions_and_restores(self):
         bulk = model_bulk_mock.Bulk()

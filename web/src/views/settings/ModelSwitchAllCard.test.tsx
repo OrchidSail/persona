@@ -244,9 +244,16 @@ describe("ModelSwitchAllCard", () => {
     });
     await flush();
 
-    // The master switch sits by the confirm button and starts off: only the model settings would change.
+    // The master switch sits right under the conversations heading, not by the confirm button, and starts off:
+    // only the model settings would change and the list stays folded away.
     const master = document.body.querySelector('[data-testid="switch-all-conversations-toggle-input"]') as HTMLInputElement;
     expect(master.checked).toBe(false);
+    const conversations = document.body.querySelector('[data-testid="switch-all-preview-conversations"]') as HTMLElement;
+    const masterRow = document.body.querySelector('[data-testid="switch-all-conversations-toggle"]') as HTMLElement;
+    expect(conversations.contains(masterRow)).toBe(true);
+    expect(conversations.firstElementChild?.nextElementSibling).toBe(masterRow);
+    const confirmRow = (document.body.querySelector('[data-testid="switch-all-confirm-btn"]') as HTMLElement).parentElement as HTMLElement;
+    expect(confirmRow.contains(masterRow)).toBe(false);
     expect(document.body.querySelector('[data-testid="switch-all-conversations-toggle"]')?.textContent).toContain(
       "Also switch all current conversations (main and resident supervisors)",
     );
@@ -263,9 +270,12 @@ describe("ModelSwitchAllCard", () => {
       master.click();
     });
     expect(document.body.querySelector('[data-testid="switch-all-conversations-toggle-hint"]')?.textContent).toContain(
-      "the conversations listed above (2)",
+      "the conversations listed below (2)",
     );
     expect(document.body.querySelector('[data-testid="switch-all-conversations-off"]')).toBeNull();
+    // On, the list opens below the switch.
+    const firstRow = document.body.querySelector('[data-testid="switch-all-conversation-toggle-main-1"]') as HTMLElement;
+    expect(masterRow.compareDocumentPosition(firstRow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
     const section = document.body.querySelector('[data-testid="switch-all-preview-conversations"]');
     expect(section?.textContent).toContain("Main conversation and resident supervisors (3)");

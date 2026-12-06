@@ -3,6 +3,7 @@ package persona.feature.settings
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -169,7 +170,7 @@ class ModelSwitchAllScreenTest {
         assertTrue(appliedReset?.clearConversationPicks == true)
     }
 
-    @Test fun theConversationsMasterSwitchSitsByApplyAndStartsOff() {
+    @Test fun theConversationsMasterSwitchSitsUnderTheHeadingAndStartsOff() {
         val before = ModelBindingSummary(provider = "launcher.codex", providerName = "Codex", model = "gpt-5.4")
         val after = ModelBindingSummary(provider = "launcher.claude", providerName = "Claude Code", model = "sonnet")
         val applied = mutableListOf<ModelSwitchAllRequest>()
@@ -208,17 +209,22 @@ class ModelSwitchAllScreenTest {
         rule.onNodeWithTag("model-bulk-preview-button").performClick()
         rule.waitForIdle()
 
-        // Off: the preview says the current conversations stay as they are, and an apply leaves them alone.
-        rule.onNodeWithTag("model-bulk-conversations-off").performScrollTo().assertIsDisplayed()
+        // Off: the switch sits right under the conversations heading with the note below it, the list folded away.
         rule.onNodeWithTag("model-bulk-conversations-toggle").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithTag("model-bulk-conversations-off").assertIsDisplayed()
+        val toggleTop = rule.onNodeWithTag("model-bulk-conversations-toggle").getUnclippedBoundsInRoot().top
+        assertTrue(toggleTop < rule.onNodeWithTag("model-bulk-conversations-off").getUnclippedBoundsInRoot().top)
         rule.onNodeWithText("Also switch all current conversations (main and resident supervisors)").assertIsDisplayed()
         rule.onNodeWithText("Off: only the model settings change. Current conversations keep their models.").assertIsDisplayed()
 
         // On: the note goes and the conversations are listed instead, each with its current and target model.
         rule.onNodeWithTag("model-bulk-conversations-toggle").performClick()
         rule.waitForIdle()
-        rule.onNodeWithText("On: the conversations listed above (1) switch to the new model too.").assertIsDisplayed()
+        rule.onNodeWithText("On: the conversations listed below (1) switch to the new model too.").assertIsDisplayed()
         rule.onNodeWithTag("model-bulk-conversations-off").assertDoesNotExist()
+        // On: the list opens below the switch.
+        val firstRowTop = rule.onNodeWithTag("model-bulk-conversation-main-1").performScrollTo().getUnclippedBoundsInRoot().top
+        assertTrue(rule.onNodeWithTag("model-bulk-conversations-toggle").getUnclippedBoundsInRoot().top < firstRowTop)
         rule.onNodeWithTag("model-bulk-apply-button").performScrollTo().performClick()
         rule.waitForIdle()
         assertTrue(applied.single().includeConversations)

@@ -77,9 +77,9 @@
     <string name="settings_model_bulk_conv_outcome_skipped">已跳过</string>
     <string name="settings_model_bulk_conv_started_notice">正在切换对话</string>
     <string name="settings_model_bulk_conv_toggle_title">同时切换当前所有会话（主对话和常驻主管）</string>
-    <string name="settings_model_bulk_conv_toggle_on">打开：上方列出的 %1$d 个会话会一起切到新模型。</string>
+    <string name="settings_model_bulk_conv_toggle_on">打开：下方列出的 %1$d 个会话会一起切到新模型。</string>
     <string name="settings_model_bulk_conv_toggle_off">关闭：只改模型设置，不动现有会话。</string>
-    <string name="settings_model_bulk_conv_off_note">不切换：当前 %1$d 个会话保持原模型。打开下方「同时切换当前所有会话」才会一起切换。</string>
+    <string name="settings_model_bulk_conv_off_note">不切换：当前 %1$d 个会话保持原模型。打开上方「同时切换当前所有会话」才会一起切换。</string>
     <string name="settings_model_bulk_result_title">对话切换结果</string>
     <string name="settings_model_bulk_result_pending">部分对话仍在切换中，点「刷新」查看最新状态。</string>
     <string name="settings_model_bulk_result_refresh">刷新</string>
