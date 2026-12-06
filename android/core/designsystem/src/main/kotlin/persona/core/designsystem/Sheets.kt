@@ -101,13 +101,13 @@ fun JSheet(
                 modifier.fillMaxWidth().heightIn(max = height * 0.9f).clip(PersonaTheme.shapes.sheetShape).background(container)
                     .layerSurface()
                     .then(if (scrollable) Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()) else Modifier)
-                    .padding(horizontal = contentPadding ?: pagePadding).padding(top = Tokens.Space.l, bottom = bottomPadding ?: 16.dp.dense),
+                    .padding(horizontal = contentPadding ?: pagePadding).padding(top = Tokens.Space.l, bottom = bottomPadding ?: Tokens.Space.l),
             ) {
                 InterfaceContent {
-                    androidx.compose.runtime.CompositionLocalProvider(LocalReadingInset provides 0.dp, LocalGlassSource provides null) {
+                    androidx.compose.runtime.CompositionLocalProvider(LocalReadingInset provides Tokens.Space.flush, LocalGlassSource provides null) {
                         title?.let {
                             Text(it, style = PersonaTheme.type.title, color = palette.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            Spacer(Modifier.height(12.dp.dense))
+                            Spacer(Modifier.height(Tokens.Space.m))
                         }
                         content()
                     }
@@ -318,7 +318,7 @@ fun JDialog(
     if (inWindowLayer {
         InWindowScrim(dismissRequest, Alignment.Center, tag = "in-window-dialog") {
             Column(
-                Modifier.padding(horizontal = Tokens.Space.l).widthIn(max = 560.dp).fillMaxWidth()
+                Modifier.padding(horizontal = Tokens.Space.l).widthIn(max = Tokens.Size.readable).fillMaxWidth()
                     .clip(PersonaTheme.shapes.panelShape).background(palette.surfaceOpaque).layerSurface()
                     .padding(Tokens.Space.l),
                 verticalArrangement = Arrangement.spacedBy(Tokens.Space.m),
