@@ -88,5 +88,10 @@
     <string name="shortcuts_safe_pause_widget_subtitle_normal">タップで一時停止</string>
     <string name="shortcuts_safe_pause_widget_paused_title">安全一時停止中</string>
     <string name="shortcuts_safe_pause_widget_paused_subtitle">タップで復元</string>
-    <string name="shortcuts_safe_pause_widget_off_subtitle">タップで復元</string>
+    <string name="shortcuts_safe_pause_widget_off_subtitle">ユーザー補助オフ</string>
+    <string name="shortcuts_safe_pause_widget_paused_short">停止中</string>
+    <string name="shortcuts_safe_pause_widget_off_short">オフ</string>
+    <string name="shortcuts_safe_pause_widget_action_pause">停止</string>
+    <string name="shortcuts_safe_pause_widget_action_restore">復元</string>
+    <string name="shortcuts_safe_pause_widget_action_turn_on">オンにする</string>
 </resources>

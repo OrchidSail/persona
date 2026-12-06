@@ -15,5 +15,16 @@
             android:excludeFromRecents="true"
             android:taskAffinity=""
             android:theme="@style/Theme.Persona.WidgetPreview" />
+        <!-- Debug builds only: the Safe Pause widget in a fixed state for WidgetPreviewActivity (SafePausePreviewWidget.kt). -->
+        <receiver
+            android:name="persona.platform.shortcuts.SafePausePreviewWidgetReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/safe_pause_preview_widget_info" />
+        </receiver>
     </application>
 </manifest>
