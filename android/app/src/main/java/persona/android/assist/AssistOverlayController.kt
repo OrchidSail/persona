@@ -1790,9 +1790,17 @@ internal data class StrippedWireMessage(
 
 private val ATTACHED_IMAGES_REGEX = Regex("<attached_images>[\\s\\S]*?</attached_images>\\s*")
 
+/**
+ * The tag the hub ends a card's answer with (docs/assistant/assistant-views.md "Persistent submission"), an HTML
+ * card's `html: true` payload included: machine text the chat never shows (`ContentPresentation.kt` "From card").
+ */
+private val CARD_ANSWER_TAG_REGEX =
+    Regex("""\n?<persona-action view="[^"<>]*" action="[^"<>]*">\{[^<>]*\}</persona-action>\s*\z""")
+
 internal fun stripOverlayWireTags(raw: String): StrippedWireMessage {
     val hasImage = ATTACHED_IMAGES_REGEX.containsMatchIn(raw)
     val cleaned = ProtocolCompatibility.stripContextBlocks(raw, "", trimTrailingWhitespace = true)
+        .replace(CARD_ANSWER_TAG_REGEX, "")
         .replace(ProtocolCompatibility.fileTag, "\n")
         .replace(ATTACHED_IMAGES_REGEX, "")
         .trim()

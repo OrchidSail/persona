@@ -96,6 +96,22 @@ class AssistOverlayCardsProjectionTest {
     }
 
     @Test
+    fun cardAnswerShowsItsWordsWithoutTheHubsActionTag() {
+        val answer = "Checklist confirmed.\nPassport: true\n" +
+            "<persona-action view=\"6@abc#1/0\" action=\"confirm\">{\"values\":{\"passport\":\"true\"}}</persona-action>"
+        assertEquals("Checklist confirmed.\nPassport: true", stripOverlayWireTags(answer).text)
+        val htmlAnswer = "Picked\n<persona-action view=\"v/0\" action=\"pick\">{\"values\":{},\"html\":true}</persona-action>"
+        assertEquals("Picked", stripOverlayWireTags(htmlAnswer).text)
+        // Only the hub's tag at the very end is machine text; the same words elsewhere are what the user wrote.
+        val quoted = "<persona-action view=\"v/0\" action=\"a\">{\"values\":{}}</persona-action> is the tag"
+        assertEquals(quoted, stripOverlayWireTags(quoted).text)
+
+        val tagged = Item("u-2", seq = 4, role = "user", kind = "text", text = answer, ts = "2026-12-06T10:01:00Z")
+        val projection = projectOverlayTurns(hub(listOf(user, reply, tagged)), sent, baselineItemIds = emptySet())
+        assertEquals("Checklist confirmed.\nPassport: true", projection.turns.single { it.id == "u-2" }.text)
+    }
+
+    @Test
     fun feedViewsKeepOnlyLiveCardsOnce() {
         val feed = listOf(
             FeedItem("f-1", kind = "view", ref = "card-1"),
