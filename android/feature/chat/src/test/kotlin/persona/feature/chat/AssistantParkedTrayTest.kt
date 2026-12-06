@@ -349,8 +349,10 @@ class AssistantParkedTrayTest {
         rule.onNodeWithText("Waiting on Legal to reply", substring = true, useUnmergedTree = true).assertIsDisplayed()
         rule.onNodeWithTag("assistant-parked-row-p-grandchild").assertIsDisplayed()
         rule.onNodeWithText("Waiting on Play Store", substring = true, useUnmergedTree = true).assertIsDisplayed()
-        // the idle milestone between them waits with its parked parent, not as an In progress row
+        // the idle milestone between them waits with its parked parent, not as an In progress row (no wait start: last)
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("assistant-parked-row-p-mid"))
         rule.onNodeWithTag("assistant-parked-row-p-mid").assertIsDisplayed()
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("assistant-parked-row-p-child"))
 
         // Tapping a nested subtask opens that task
         rule.onNodeWithText("Wait on legal sign-off", useUnmergedTree = true).performClick()
