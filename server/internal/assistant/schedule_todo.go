@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/stallpolicy"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -99,18 +101,16 @@ func (s *Service) validateScheduleTodo(ctx context.Context, self string, id *str
 	return nil
 }
 
-func bindScheduleTodo(t *Task, id *string) error {
-	if id == nil {
-		return nil
+func bindScheduleTodo(t *Task, id, stall *string) (err error) {
+	if id != nil {
+		if value := strings.TrimSpace(*id); value != "" && t.Repeat == repeatOnce {
+			return errors.New("todo_id progress tracking requires a recurring schedule")
+		} else if t.TodoID != value {
+			t.TodoID, t.TodoProgress, t.StallPolicy = value, nil, "" // a stall policy is for the to-do it named
+		}
 	}
-	value := strings.TrimSpace(*id)
-	if value != "" && t.Repeat == repeatOnce {
-		return errors.New("todo_id progress tracking requires a recurring schedule")
-	}
-	if t.TodoID != value {
-		t.TodoID, t.TodoProgress = value, nil
-	}
-	return nil
+	t.StallPolicy, err = stallpolicy.Apply(t.StallPolicy, stall, t.TodoID != "" && t.Repeat != repeatOnce)
+	return err
 }
 
 func scheduledTodoOpen(t Todo) bool {
@@ -507,13 +507,8 @@ func (s *Service) escalateScheduledTodo(ctx context.Context, task Task, run Sche
 	detail := i18n.T(lang, "assistant-schedule.todo_stalled", i18n.Args{
 		"name": task.labelIn(lang), "count": result.NoProgress, "reason": result.Reason,
 	})
-	// How long nothing new came: from the streak's baseline to this run's own read of the evidence. A run sent while
-	// the one before it was still being read (each in a new chat) starts before that baseline was read.
-	quiet := time.Duration(0)
-	if seen := cmp.Or(progress.Snapshot.At, run.At); !progress.Since.IsZero() && seen.After(progress.Since) {
-		quiet = seen.Sub(progress.Since)
-	}
-	if !progress.Signaled {
+	quiet := stallpolicy.Quiet(progress.Since, cmp.Or(progress.Snapshot.At, run.At))
+	if hold := stallpolicy.Holds(task.StallPolicy, t.WaitingKind == db.WaitingKindExternal, quiet); !progress.Signaled && !hold {
 		// The hub's check, about the task's Agent: its computer and session, not those of the conversation the run
 		// went to, and never worded as the Agent's own report (#11587).
 		g := superviseSignal{Todo: t.ID, Kind: sigCheck, Report: checkNoProgressReport, Key: run.ID, At: run.At,
@@ -533,7 +528,7 @@ func (s *Service) escalateScheduledTodo(ctx context.Context, task Task, run Sche
 	}
 	// Never overwrite another question already waiting for the owner, and ask only once the task went without progress
 	// for as long as the no_progress signal waits (scheduleAskAfter): two short windows are no reason on a long task.
-	due := quiet > 0 && quiet >= s.scheduleAskAfter(t)
+	due := quiet > 0 && quiet >= s.scheduleAskAfter(t) && !stallpolicy.Holds(task.StallPolicy, t.WaitingKind == db.WaitingKindExternal, quiet)
 	if result.NoProgress >= 2 && due && !progress.Escalated && t.Supervision.State != reviewNeedsUser {
 		change := i18n.T(lang, "assistant-schedule.todo_change")
 		wait := i18n.T(lang, "assistant-schedule.todo_wait")
