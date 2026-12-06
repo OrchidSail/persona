@@ -36,6 +36,13 @@ import { Pill, settingsInputClass } from "./SettingsParts";
 
 const CUSTOM_MODEL_SENTINEL = "__custom__";
 
+interface PinEditorState {
+  mode: "add" | "edit";
+  directionId: string;
+  provider: string;
+  model: string;
+}
+
 export interface ModelSwitchAllCardProps {
   manager?: string;
   providers: ModelProvider[];
@@ -131,8 +138,8 @@ export function ModelSwitchAllCard({ manager, providers, activeProfileName, onCh
   const [activeBatch, setActiveBatch] = useState<ModelSwitchBatchStatus | null>(null);
 
   // Direction lead pinned model editing state
-  const [pinDraftProvider, setPinDraftProvider] = useState<Record<string, string>>({});
-  const [pinDraftModel, setPinDraftModel] = useState<Record<string, string>>({});
+  // One inline editor at a time: "add" picks an unpinned direction, "edit" locks the direction it was opened on.
+  const [pinEditor, setPinEditor] = useState<PinEditorState | null>(null);
   const [pinBusyId, setPinBusyId] = useState<string | null>(null);
 
   const [resetPreview, setResetPreview] = useState<ModelResetOverridesResponse | null>(null);
@@ -331,7 +338,9 @@ export function ModelSwitchAllCard({ manager, providers, activeProfileName, onCh
   const effortOptions = activeProviderObj?.kind === "api" ? ["off", ...ALL_EFFORTS] : ALL_EFFORTS;
   const totalOverrides = overrides.conversation_picks.length + overrides.routine_overrides.length;
   const directionPins = effectiveSources.direction_pins ?? [];
-  const pinnedCount = directionPins.filter((d) => d.pinned).length;
+  const pinnedDirections = directionPins.filter((d) => d.pinned);
+  const pinnedCount = pinnedDirections.length;
+  const unpinnedDirections = directionPins.filter((d) => !d.pinned);
   const profileLabel = activeProfileName || effectiveSources.active_profile_name;
 
   const canPreview =
@@ -464,18 +473,41 @@ export function ModelSwitchAllCard({ manager, providers, activeProfileName, onCh
     }
   };
 
-  const saveDirectionPin = async (dir: DirectionModelPinView) => {
-    const prov = pinDraftProvider[dir.direction_id] || dir.pin?.provider || pinnableOptions[0]?.provider_id || "";
-    if (!prov || pinBusyId) return;
-    const model = (pinDraftModel[dir.direction_id] ?? dir.pin?.model ?? "").trim();
+  const firstPinnableProvider = (preferred?: string) =>
+    preferred && pinnableOptions.some((o) => o.provider_id === preferred)
+      ? preferred
+      : pinnableOptions[0]?.provider_id ?? "";
+
+  const openAddPin = () => {
+    const first = directionPins.find((d) => !d.pinned);
+    if (!first) return;
+    setPinEditor({ mode: "add", directionId: first.direction_id, provider: firstPinnableProvider(), model: "" });
+  };
+
+  const openEditPin = (dir: DirectionModelPinView) => {
+    setPinEditor({
+      mode: "edit",
+      directionId: dir.direction_id,
+      provider: firstPinnableProvider(dir.pin?.provider),
+      model: dir.pin?.model ?? "",
+    });
+  };
+
+  const saveDirectionPin = async () => {
+    const draft = pinEditor;
+    if (!draft || !draft.provider || !draft.directionId || pinBusyId) return;
+    const dir = directionPins.find((d) => d.direction_id === draft.directionId);
+    if (!dir) return;
+    const model = draft.model.trim();
     setPinBusyId(dir.direction_id);
     setError("");
     try {
       const res = await putDirectionModelPin(
         dir.direction_id,
-        { provider: prov, model: model || undefined },
+        { provider: draft.provider, model: model || undefined },
         manager,
       );
+      setPinEditor(null);
       setPreview(null);
       onChanged();
       void loadAll();
@@ -498,6 +530,7 @@ export function ModelSwitchAllCard({ manager, providers, activeProfileName, onCh
     setPinBusyId(dir.direction_id);
     try {
       await deleteDirectionModelPin(dir.direction_id, manager);
+      setPinEditor((cur) => (cur?.directionId === dir.direction_id ? null : cur));
       setPreview(null);
       onChanged();
       void loadAll();
@@ -550,6 +583,84 @@ export function ModelSwitchAllCard({ manager, providers, activeProfileName, onCh
 
   const fmt = (b?: { provider?: string; provider_name?: string; model?: string; effort?: string }) =>
     formatBindingSummary(b, effortTitle, t("settings-modelconfiguration.provider_default"));
+
+  const renderPinEditor = (draft: PinEditorState) => {
+    const busy = pinBusyId === draft.directionId;
+    const dir = directionPins.find((d) => d.direction_id === draft.directionId);
+    const update = (patch: Partial<PinEditorState>) => setPinEditor((cur) => (cur ? { ...cur, ...patch } : cur));
+    return (
+      <div key={`pin-editor-${draft.mode}`} data-testid="direction-pin-editor" className="flex flex-col gap-1.5 px-3 py-2">
+        <div className="grid grid-cols-1 items-center gap-2 sm:grid-cols-[minmax(0,0.9fr)_minmax(0,1.2fr)_minmax(0,1fr)_auto]">
+          {draft.mode === "add" ? (
+            <select
+              aria-label={t("settings-modelconfiguration.bulk_direction_pin_direction")}
+              data-testid="direction-pin-direction-select"
+              value={draft.directionId}
+              disabled={busy}
+              onChange={(e) => update({ directionId: e.target.value })}
+              className={settingsInputClass}
+            >
+              {unpinnedDirections.map((d) => (
+                <option key={d.direction_id} value={d.direction_id}>
+                  {d.name}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <span className="truncate text-label font-medium text-ink" data-testid="direction-pin-editor-name">
+              {dir?.name}
+            </span>
+          )}
+          <select
+            aria-label={t("settings-modelconfiguration.model_provider")}
+            data-testid="direction-pin-source-select"
+            value={draft.provider}
+            disabled={busy || pinnableOptions.length === 0}
+            onChange={(e) => update({ provider: e.target.value })}
+            className={settingsInputClass}
+          >
+            {pinnableOptions.map((opt) => (
+              <option key={opt.provider_id} value={opt.provider_id}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+          <input
+            type="text"
+            aria-label={t("settings-modelconfiguration.specific_model")}
+            data-testid="direction-pin-model-input"
+            value={draft.model}
+            disabled={busy}
+            placeholder={t("settings-modelconfiguration.bulk_direction_pin_model_placeholder")}
+            onChange={(e) => update({ model: e.target.value })}
+            className={settingsInputClass}
+          />
+          <div className="flex items-center justify-end gap-1">
+            <Button
+              tone="quiet"
+              size="sm"
+              testId="direction-pin-cancel"
+              disabled={busy}
+              onClick={() => setPinEditor(null)}
+            >
+              {t("common.cancel")}
+            </Button>
+            <Button
+              tone="secondary"
+              size="sm"
+              testId="direction-pin-save"
+              busy={busy}
+              disabled={!draft.provider || !draft.directionId || Boolean(pinBusyId)}
+              onClick={() => void saveDirectionPin()}
+            >
+              {t("common.save")}
+            </Button>
+          </div>
+        </div>
+        <p className="text-submeta text-ink-3">{t("settings-modelconfiguration.bulk_direction_pin_bg_note")}</p>
+      </div>
+    );
+  };
 
   const previewPicks = preview?.conversation_picks ?? [];
   const previewAutoHandoffs = preview?.auto_handoffs ?? [];
@@ -1069,122 +1180,92 @@ export function ModelSwitchAllCard({ manager, providers, activeProfileName, onCh
           </label>
         </div>
 
-        {/* Direction Lead Pinned Models Section */}
+        {/* Direction lead pinned models: a header line, then only the pinned directions, one line each.
+            Unpinned directions are never listed; "Add pin" opens one inline editor on demand. */}
         <div
           data-testid="direction-pins-section"
-          className="mb-3 rounded-control border border-line bg-inset p-3"
+          className="mb-3 rounded-control border border-line bg-inset px-3 py-2"
         >
-          <div className="mb-2 flex flex-wrap items-start justify-between gap-2">
-            <div>
+          <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
               <h4 className="text-label font-semibold text-ink">
                 {t("settings-modelconfiguration.bulk_direction_pins_title")}
               </h4>
-              <p className="mt-0.5 text-submeta leading-snug text-ink-3">
-                {t("settings-modelconfiguration.bulk_direction_pins_desc")}
-              </p>
+              {directionPins.length > 0 && (
+                <span data-testid="direction-pins-status">
+                  {pinnedCount > 0 ? (
+                    <Pill tone="accent">
+                      {t("settings-modelconfiguration.bulk_direction_pinned_count", { count: pinnedCount })}
+                    </Pill>
+                  ) : (
+                    <Pill>{t("settings-modelconfiguration.bulk_direction_all_follow_global")}</Pill>
+                  )}
+                </span>
+              )}
             </div>
-            {pinnedCount > 0 && (
-              <Pill tone="accent">
-                {t("settings-modelconfiguration.bulk_direction_pinned_badge")} · {pinnedCount}
-              </Pill>
+            {unpinnedDirections.length > 0 && (
+              <Button
+                tone="quiet"
+                size="sm"
+                icon="plus"
+                testId="direction-pins-add"
+                disabled={Boolean(pinBusyId) || pinEditor !== null || pinnableOptions.length === 0}
+                onClick={openAddPin}
+              >
+                {t("settings-modelconfiguration.bulk_direction_add_pin")}
+              </Button>
             )}
           </div>
+          <p className="mt-0.5 text-submeta leading-snug text-ink-3" data-testid={directionPins.length === 0 ? "direction-pins-empty" : undefined}>
+            {directionPins.length === 0
+              ? t("settings-modelconfiguration.bulk_direction_pins_empty")
+              : t("settings-modelconfiguration.bulk_direction_pins_desc")}
+          </p>
 
-          {directionPins.length === 0 ? (
-            <p className="text-submeta text-ink-3" data-testid="direction-pins-empty">
-              {t("settings-modelconfiguration.bulk_direction_pins_empty")}
-            </p>
-          ) : (
-            <div className="divide-y divide-line rounded-control border border-line bg-surface">
-              {directionPins.map((dir) => {
-                const draftProv =
-                  pinDraftProvider[dir.direction_id] ??
-                  dir.pin?.provider ??
-                  pinnableOptions[0]?.provider_id ??
-                  "";
-                const draftModel = pinDraftModel[dir.direction_id] ?? dir.pin?.model ?? "";
-                const rowBusy = pinBusyId === dir.direction_id;
-
-                return (
+          {(pinnedCount > 0 || pinEditor) && (
+            <div className="mt-2 divide-y divide-line rounded-control border border-line bg-surface">
+              {pinnedDirections.map((dir) =>
+                pinEditor?.mode === "edit" && pinEditor.directionId === dir.direction_id ? (
+                  renderPinEditor(pinEditor)
+                ) : (
                   <div
                     key={dir.direction_id}
                     data-testid={`direction-pin-row-${dir.direction_id}`}
-                    className="flex flex-col gap-2 px-3 py-2.5"
+                    className="flex min-h-9 flex-wrap items-center justify-between gap-x-2 gap-y-1 px-3 py-1"
                   >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                        <span className="text-label font-medium text-ink">{dir.name}</span>
-                        {dir.project && <Pill size="sm">{dir.project}</Pill>}
-                        {dir.pinned ? (
-                          <Pill size="sm" tone="accent">
-                            {t("settings-modelconfiguration.bulk_direction_pinned_badge")} · {fmt(dir.pin)}
-                          </Pill>
-                        ) : (
-                          <Pill size="sm">{t("settings-modelconfiguration.bulk_direction_follow_global")}</Pill>
-                        )}
-                      </div>
-                      {dir.pinned && (
-                        <Button
-                          tone="quiet"
-                          size="sm"
-                          testId={`direction-unpin-${dir.direction_id}`}
-                          busy={rowBusy}
-                          disabled={Boolean(pinBusyId)}
-                          onClick={() => void clearDirectionPin(dir)}
-                        >
-                          {t("settings-modelconfiguration.bulk_direction_unpin_action")}
-                        </Button>
-                      )}
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <span className="truncate text-label font-medium text-ink" title={dir.project || undefined}>
+                        {dir.name}
+                      </span>
+                      <Pill size="sm" tone="accent">{fmt(dir.pin)}</Pill>
                     </div>
-
-                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
-                      <select
-                        aria-label={`${dir.name} ${t("settings-modelconfiguration.model_provider")}`}
-                        data-testid={`direction-pin-select-${dir.direction_id}`}
-                        value={draftProv}
-                        disabled={rowBusy || pinnableOptions.length === 0}
-                        onChange={(e) =>
-                          setPinDraftProvider((prev) => ({ ...prev, [dir.direction_id]: e.target.value }))
-                        }
-                        className={settingsInputClass}
-                      >
-                        {pinnableOptions.map((opt) => (
-                          <option key={opt.provider_id} value={opt.provider_id}>
-                            {opt.label}
-                          </option>
-                        ))}
-                      </select>
-                      <input
-                        type="text"
-                        aria-label={`${dir.name} ${t("settings-modelconfiguration.specific_model")}`}
-                        data-testid={`direction-pin-model-${dir.direction_id}`}
-                        value={draftModel}
-                        disabled={rowBusy}
-                        placeholder={t("settings-modelconfiguration.bulk_direction_pin_model_placeholder")}
-                        onChange={(e) =>
-                          setPinDraftModel((prev) => ({ ...prev, [dir.direction_id]: e.target.value }))
-                        }
-                        className={settingsInputClass}
-                      />
+                    <div className="flex shrink-0 items-center gap-1">
                       <Button
                         tone="quiet"
                         size="sm"
-                        testId={`direction-pin-save-${dir.direction_id}`}
-                        busy={rowBusy}
-                        disabled={!draftProv || Boolean(pinBusyId)}
-                        onClick={() => void saveDirectionPin(dir)}
+                        testId={`direction-pin-edit-${dir.direction_id}`}
+                        disabled={Boolean(pinBusyId) || pinEditor !== null}
+                        onClick={() => openEditPin(dir)}
                       >
-                        {t("settings-modelconfiguration.bulk_direction_pin_action")}
+                        {t("settings-modelconfiguration.bulk_direction_edit_pin")}
+                      </Button>
+                      <Button
+                        tone="quiet"
+                        size="sm"
+                        testId={`direction-unpin-${dir.direction_id}`}
+                        busy={pinBusyId === dir.direction_id}
+                        disabled={Boolean(pinBusyId)}
+                        onClick={() => void clearDirectionPin(dir)}
+                      >
+                        {t("settings-modelconfiguration.bulk_direction_unpin_action")}
                       </Button>
                     </div>
                   </div>
-                );
-              })}
+                ),
+              )}
+              {pinEditor?.mode === "add" && renderPinEditor(pinEditor)}
             </div>
           )}
-          <p className="mt-2 text-submeta text-ink-3">
-            {t("settings-modelconfiguration.bulk_direction_pin_bg_note")}
-          </p>
         </div>
 
         {error && (

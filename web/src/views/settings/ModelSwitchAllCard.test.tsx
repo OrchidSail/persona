@@ -294,8 +294,11 @@ describe("ModelSwitchAllCard", () => {
     expect(host.querySelector('[data-testid="switch-source-direct:direct-anthropic"]')?.textContent).toContain("All uses");
     expect(host.querySelector('[data-testid="switch-source-direct:openai-resp"]')?.textContent).toContain("Background text only");
 
-    // Direction pin select must exclude Responses (background_only) and include Messages & Launchers
-    const pinSelect = host.querySelector('[data-testid="direction-pin-select-dir-mobile"]') as HTMLSelectElement;
+    // Direction pin source select (opened on demand) must exclude Responses (background_only) and include Messages & Launchers
+    await act(async () => {
+      (host.querySelector('[data-testid="direction-pins-add"]') as HTMLButtonElement).click();
+    });
+    const pinSelect = host.querySelector('[data-testid="direction-pin-source-select"]') as HTMLSelectElement;
     const optionValues = Array.from(pinSelect.options).map((o) => o.value);
     expect(optionValues).toContain("launcher.claude");
     expect(optionValues).toContain("launcher.direct-anthropic");
@@ -660,52 +663,89 @@ describe("ModelSwitchAllCard", () => {
     expect((applyCall?.body?.sources as unknown[]).length).toBe(3);
   });
 
-  it("pins and unpins direction leads via dedicated direction-pins endpoints", async () => {
+  const sixDirections = (pinned: Record<string, { provider: string; provider_name: string; model?: string }>) =>
+    ["Core Infra", "Mobile App", "Web", "Hub", "Docs", "Ops"].map((name, i) => {
+      const id = `dir-${i}`;
+      const pin = pinned[id];
+      return {
+        direction_id: id,
+        name,
+        pinned: Boolean(pin),
+        pin,
+        current: pin ?? { provider: "launcher.claude", provider_name: "Claude Code" },
+      };
+    });
+
+  const renderWithPins = async (directionPins: ModelSwitchSourcesResponse["direction_pins"], extra?: (url: string, method: string) => Response | undefined) => {
     const calls: { url: string; method: string; body?: Record<string, unknown> }[] = [];
     const onChanged = vi.fn();
-
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = String(input);
       const method = init?.method ?? "GET";
       const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : undefined;
       calls.push({ url, method, body });
-
-      if (url.includes("/model-config/switch-sources")) return json(richSources);
+      const hit = extra?.(url, method);
+      if (hit) return hit;
+      if (url.includes("/model-config/switch-sources")) return json({ ...richSources, direction_pins: directionPins });
       if (url.includes("/model-config/overrides")) return json({ conversation_picks: [], routine_overrides: [] });
-      if (url.includes("/model-config/direction-pins/dir-mobile") && method === "PUT") {
-        return json({
-          direction: {
-            direction_id: "dir-mobile",
-            name: "Mobile App",
-            pinned: true,
-            pin: { provider: "launcher.codex", provider_name: "Codex", model: "gpt-5.4" },
-          },
-          handoff_state: "handed_off",
-        });
-      }
-      if (url.includes("/model-config/direction-pins/dir-infra") && method === "DELETE") {
-        return json({
-          direction: {
-            direction_id: "dir-infra",
-            name: "Core Infra",
-            pinned: false,
-          },
-        });
-      }
       return json({ models: [] });
     });
-
     await act(async () => {
       root.render(<ModelSwitchAllCard providers={providers} onChanged={onChanged} />);
     });
     await flush();
+    return { calls, onChanged };
+  };
 
-    // Pin Mobile App to Codex + gpt-5.4
-    const select = host.querySelector('[data-testid="direction-pin-select-dir-mobile"]') as HTMLSelectElement;
-    const modelInput = host.querySelector('[data-testid="direction-pin-model-dir-mobile"]') as HTMLInputElement;
+  const section = () => host.querySelector('[data-testid="direction-pins-section"]') as HTMLElement;
+
+  it("collapses the direction pins section to a header and one line when nothing is pinned", async () => {
+    await renderWithPins(sixDirections({}));
+
+    expect(section().textContent).toContain("Direction lead pinned models");
+    expect(host.querySelector('[data-testid="direction-pins-status"]')?.textContent).toBe("All follow global");
+    expect(section().textContent).toContain("one-click switches skip them");
+    // No unpinned direction is listed and no editor field is rendered until "Add pin" is pressed.
+    expect(section().querySelectorAll("select, input").length).toBe(0);
+    expect(section().querySelector('[data-testid^="direction-pin-row-"]')).toBeNull();
+    expect(section().textContent).not.toContain("Mobile App");
+    const add = host.querySelector('[data-testid="direction-pins-add"]') as HTMLButtonElement;
+    expect(add.textContent).toContain("Add pin");
+    expect(add.disabled).toBe(false);
+  });
+
+  it("opens one inline add row, saves the pin and collapses again", async () => {
+    const { calls, onChanged } = await renderWithPins(sixDirections({}), (url, method) =>
+      url.includes("/model-config/direction-pins/dir-1") && method === "PUT"
+        ? json({
+            direction: {
+              direction_id: "dir-1",
+              name: "Mobile App",
+              pinned: true,
+              pin: { provider: "launcher.codex", provider_name: "Codex", model: "gpt-5.4" },
+            },
+            handoff_state: "handed_off",
+          })
+        : undefined,
+    );
+
     await act(async () => {
-      select.value = "launcher.codex";
-      select.dispatchEvent(new Event("change", { bubbles: true }));
+      (host.querySelector('[data-testid="direction-pins-add"]') as HTMLButtonElement).click();
+    });
+    expect(section().querySelectorAll('[data-testid="direction-pin-editor"]').length).toBe(1);
+    const dirSelect = host.querySelector('[data-testid="direction-pin-direction-select"]') as HTMLSelectElement;
+    expect(dirSelect.options.length).toBe(6);
+    expect((host.querySelector('[data-testid="direction-pins-add"]') as HTMLButtonElement).disabled).toBe(true);
+
+    const sourceSelect = host.querySelector('[data-testid="direction-pin-source-select"]') as HTMLSelectElement;
+    const modelInput = host.querySelector('[data-testid="direction-pin-model-input"]') as HTMLInputElement;
+    await act(async () => {
+      dirSelect.value = "dir-1";
+      dirSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await act(async () => {
+      sourceSelect.value = "launcher.codex";
+      sourceSelect.dispatchEvent(new Event("change", { bubbles: true }));
     });
     const valueSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
     await act(async () => {
@@ -713,24 +753,114 @@ describe("ModelSwitchAllCard", () => {
       modelInput.dispatchEvent(new Event("input", { bubbles: true }));
     });
     await act(async () => {
-      (host.querySelector('[data-testid="direction-pin-save-dir-mobile"]') as HTMLButtonElement).click();
+      (host.querySelector('[data-testid="direction-pin-save"]') as HTMLButtonElement).click();
     });
     await flush();
 
-    const putCall = calls.find((c) => c.method === "PUT" && c.url.includes("/direction-pins/dir-mobile"));
-    expect(putCall).toBeDefined();
+    const putCall = calls.find((c) => c.method === "PUT" && c.url.includes("/direction-pins/dir-1"));
     expect(putCall?.body?.provider).toBe("launcher.codex");
     expect(putCall?.body?.model).toBe("gpt-5.4");
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    expect(host.querySelector('[data-testid="direction-pin-editor"]')).toBeNull();
+  });
 
-    // Unpin Core Infra
+  it("cancels the inline add row without calling the hub", async () => {
+    const { calls } = await renderWithPins(sixDirections({}));
     await act(async () => {
-      (host.querySelector('[data-testid="direction-unpin-dir-infra"]') as HTMLButtonElement).click();
+      (host.querySelector('[data-testid="direction-pins-add"]') as HTMLButtonElement).click();
+    });
+    await act(async () => {
+      (host.querySelector('[data-testid="direction-pin-cancel"]') as HTMLButtonElement).click();
+    });
+    expect(host.querySelector('[data-testid="direction-pin-editor"]')).toBeNull();
+    expect(section().querySelectorAll("select, input").length).toBe(0);
+    expect(calls.some((c) => c.url.includes("/direction-pins"))).toBe(false);
+  });
+
+  it("lists only pinned directions as single compact rows, edits one in place and restores follow-global", async () => {
+    const { calls, onChanged } = await renderWithPins(
+      sixDirections({
+        "dir-0": { provider: "launcher.claude", provider_name: "Claude Code", model: "claude-opus-4-6" },
+        "dir-3": { provider: "launcher.codex", provider_name: "Codex", model: "gpt-5.4" },
+      }),
+      (url, method) => {
+        if (url.includes("/model-config/direction-pins/dir-0") && method === "PUT") {
+          return json({
+            direction: {
+              direction_id: "dir-0",
+              name: "Core Infra",
+              pinned: true,
+              pin: { provider: "launcher.direct-anthropic", provider_name: "Anthropic Direct" },
+            },
+            handoff_state: "deferred_busy",
+          });
+        }
+        if (url.includes("/model-config/direction-pins/dir-3") && method === "DELETE") {
+          return json({ direction: { direction_id: "dir-3", name: "Hub", pinned: false } });
+        }
+        return undefined;
+      },
+    );
+
+    expect(host.querySelector('[data-testid="direction-pins-status"]')?.textContent).toBe("2 pinned");
+    const rows = section().querySelectorAll('[data-testid^="direction-pin-row-"]');
+    expect(rows.length).toBe(2);
+    const infra = host.querySelector('[data-testid="direction-pin-row-dir-0"]') as HTMLElement;
+    expect(infra.textContent).toContain("Core Infra");
+    expect(infra.textContent).toContain("Claude Code");
+    expect(infra.textContent).toContain("claude-opus-4-6");
+    expect(infra.querySelector("select, input")).toBeNull();
+    expect(section().textContent).not.toContain("Mobile App");
+
+    // Edit: only that direction opens, with its name locked and its current pin prefilled.
+    await act(async () => {
+      (host.querySelector('[data-testid="direction-pin-edit-dir-0"]') as HTMLButtonElement).click();
+    });
+    expect(section().querySelectorAll('[data-testid="direction-pin-editor"]').length).toBe(1);
+    expect(host.querySelector('[data-testid="direction-pin-direction-select"]')).toBeNull();
+    expect(host.querySelector('[data-testid="direction-pin-editor-name"]')?.textContent).toBe("Core Infra");
+    const sourceSelect = host.querySelector('[data-testid="direction-pin-source-select"]') as HTMLSelectElement;
+    const modelInput = host.querySelector('[data-testid="direction-pin-model-input"]') as HTMLInputElement;
+    expect(sourceSelect.value).toBe("launcher.claude");
+    expect(modelInput.value).toBe("claude-opus-4-6");
+    expect(host.querySelector('[data-testid="direction-pin-row-dir-0"]')).toBeNull();
+    expect(host.querySelector('[data-testid="direction-pin-row-dir-3"]')).not.toBeNull();
+
+    await act(async () => {
+      sourceSelect.value = "launcher.direct-anthropic";
+      sourceSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    const valueSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+    await act(async () => {
+      valueSetter?.call(modelInput, "");
+      modelInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      (host.querySelector('[data-testid="direction-pin-save"]') as HTMLButtonElement).click();
     });
     await flush();
+    const putCall = calls.find((c) => c.method === "PUT" && c.url.includes("/direction-pins/dir-0"));
+    expect(putCall?.body?.provider).toBe("launcher.direct-anthropic");
+    expect(putCall?.body?.model).toBeUndefined();
+    expect(host.querySelector('[data-testid="direction-pin-editor"]')).toBeNull();
 
-    const delCall = calls.find((c) => c.method === "DELETE" && c.url.includes("/direction-pins/dir-infra"));
-    expect(delCall).toBeDefined();
+    // Restore follow-global on Hub.
+    await act(async () => {
+      (host.querySelector('[data-testid="direction-unpin-dir-3"]') as HTMLButtonElement).click();
+    });
+    await flush();
+    expect(calls.find((c) => c.method === "DELETE" && c.url.includes("/direction-pins/dir-3"))).toBeDefined();
     expect(onChanged).toHaveBeenCalledTimes(2);
+  });
+
+  it("hides the add button once every direction is pinned", async () => {
+    const pin = { provider: "launcher.claude", provider_name: "Claude Code" };
+    await renderWithPins(
+      sixDirections(Object.fromEntries(Array.from({ length: 6 }, (_, i) => [`dir-${i}`, pin]))),
+    );
+    expect(host.querySelector('[data-testid="direction-pins-status"]')?.textContent).toBe("6 pinned");
+    expect(host.querySelector('[data-testid="direction-pins-add"]')).toBeNull();
+    expect(section().querySelectorAll('[data-testid^="direction-pin-row-"]').length).toBe(6);
   });
 
   it("opens standalone reset overrides dialog and confirms reset", async () => {
