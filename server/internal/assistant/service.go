@@ -29,7 +29,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/kernel"
 	"github.com/nwverse/persona/server/internal/assistant/kernel/seam"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
-	"github.com/nwverse/persona/server/internal/assistant/modelbulk"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/ownerwords/source"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
@@ -724,7 +723,7 @@ func New(o Options) *Service {
 	reg.Register(newInboxModule(s)) // the Inbox's routes, bus methods, hooks and snapshot part (inbox_module.go)
 	s.models().ModelConfigRoutes()
 	s.models().PurposeHealthRoutes()
-	reg.Register(modelbulk.NewModule(modelbulk.New(modelBulkHost{s}))) // Switch all models (#22934)
+	reg.Register(s.models().BulkModule(s.isLeader, s.conversationTitle, s.publish)) // Switch all models (#22934)
 	s.models().ModelProfileRoutes()
 	s.models().LauncherRoutes()
 	s.models().MachineLauncherRoutes()
