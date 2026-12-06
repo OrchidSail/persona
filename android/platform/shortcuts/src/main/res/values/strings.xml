@@ -92,5 +92,10 @@
     <string name="shortcuts_safe_pause_widget_subtitle_normal">Tap to pause</string>
     <string name="shortcuts_safe_pause_widget_paused_title">Safe Paused</string>
     <string name="shortcuts_safe_pause_widget_paused_subtitle">Tap to restore</string>
-    <string name="shortcuts_safe_pause_widget_off_subtitle">Tap to restore</string>
+    <string name="shortcuts_safe_pause_widget_off_subtitle">Accessibility off</string>
+    <string name="shortcuts_safe_pause_widget_paused_short">Paused</string>
+    <string name="shortcuts_safe_pause_widget_off_short">Off</string>
+    <string name="shortcuts_safe_pause_widget_action_pause">Pause</string>
+    <string name="shortcuts_safe_pause_widget_action_restore">Restore</string>
+    <string name="shortcuts_safe_pause_widget_action_turn_on">Turn on</string>
 </resources>

@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Compact Banking Safe Pause home-screen widget (SafePauseWidget.kt): 1x1 or 2x1 beside banking apps. -->
+<!-- Banking Safe Pause home-screen widget (SafePauseWidget.kt): one cell beside banking apps by default, resizable to a
+     row (2x1, 4x1) with an action chip or a 2x2 block. -->
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools"
     android:description="@string/shortcuts_safe_pause_widget_description"
