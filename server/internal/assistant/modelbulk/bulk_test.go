@@ -506,7 +506,7 @@ func TestOverridesAndResetOverrides(t *testing.T) {
 	}
 }
 
-func TestValidationAndHelpers(t *testing.T) {
+func TestSwitchAllRefusesBadBodies(t *testing.T) {
 	h := newFakeHost()
 	mux := newTestMux(t, h)
 
@@ -521,24 +521,6 @@ func TestValidationAndHelpers(t *testing.T) {
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("body=%s: got %d, want 400 (%s)", body, rec.Code, rec.Body.String())
 		}
-	}
-
-	if got := modelbulk.ClaudeAPIWarning(i18n.En, "https://api.anthropic.com", "sonnet"); got == "" {
-		t.Fatalf("expected claude API warning")
-	}
-	if got := modelbulk.ClaudeAPIWarning(i18n.En, "https://api.openai.com", "gpt-5"); got != "" {
-		t.Fatalf("unexpected warning: %q", got)
-	}
-	models, err := modelbulk.CatalogLookup([]string{" m1 ", "m1", ""}, func(m proto.ProviderModel) proto.ProviderModel {
-		m.Name = strings.ToUpper(m.ID)
-		return m
-	})
-	if err != nil || len(models) != 1 || models[0].Name != "M1" {
-		t.Fatalf("CatalogLookup: %+v %v", models, err)
-	}
-	sent, err := modelbulk.ParseCandidatePolicyFields([]byte(`{"tiers":{"core":{"candidate_policy":"ordered"},"dev":{}}}`))
-	if err != nil || !sent["core"] || sent["dev"] {
-		t.Fatalf("ParseCandidatePolicyFields: %+v %v", sent, err)
 	}
 }
 

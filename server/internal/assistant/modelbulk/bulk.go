@@ -84,12 +84,6 @@ func (c *Component) routes() {
 	c.route("GET /api/v1/model-config/overrides", full(c.handleOverrides))
 	c.route("POST /api/v1/model-config/switch-all", full(c.handleSwitchAll))
 	c.route("POST /api/v1/model-config/reset-overrides", full(c.handleResetOverrides))
-	if ph, ok := c.host.(ProfileRoutesHost); ok {
-		c.registerProfileRoutes(ph)
-	}
-	if ch, ok := c.host.(ConfigRoutesHost); ok {
-		c.registerConfigRoutes(ch)
-	}
 }
 
 func (c *Component) handleOverrides(w http.ResponseWriter, r *http.Request) {
