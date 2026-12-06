@@ -43,6 +43,11 @@ type Host interface {
 	ValidateTierTarget(ctx context.Context, tier assistantwire.ModelTierName, launcher, model, effort string) (assistantwire.ModelBulkSkipCode, string, error)
 
 	ListConversationPicks(ctx context.Context) ([]assistantwire.ModelConversationPickOverride, error)
+	// ConversationEngine is the kind of agent conversation session on machine runs ("claude", "codex", …), "" when
+	// it can't be told.
+	ConversationEngine(ctx context.Context, machine, session string) string
+	// ProviderEngine is the kind of agent provider runs as a conversation's launcher, "" when it can't be told.
+	ProviderEngine(ctx context.Context, provider assistantwire.ModelProviderID) string
 	ListRoutineOverrides(ctx context.Context) ([]assistantwire.ModelRoutineOverride, error)
 
 	ApplyBulkChanges(
@@ -124,25 +129,58 @@ func (c *Component) handleResetOverrides(w http.ResponseWriter, r *http.Request)
 	apierr.WriteJSON(w, res)
 }
 
-// mainPurpose is the use the main conversation and the resident supervisors run on once they follow the defaults.
-const mainPurpose assistantwire.ModelPurposeID = "assistant"
+// The uses a conversation follows once it has no model of its own: the main conversation Main chat's, which inherits
+// the conversation defaults until it has its own (docs/assistant/model-config.md "Main conversation settings"), and
+// any other assistant conversation the conversation defaults.
+const (
+	sharedPurpose   assistantwire.ModelPurposeID = "assistant"
+	mainChatPurpose assistantwire.ModelPurposeID = "assistant.main"
+)
 
-// followed is what a conversation that follows the defaults runs on now: the main conversation's use. Empty when it
-// cannot be read, and then no conversation is said to change launcher.
-func (c *Component) followed(ctx context.Context) assistantwire.ModelBindingSummary {
-	_, _, _, _, effective, _, err := c.host.PurposeSnapshot(ctx, mainPurpose)
-	if err != nil {
-		return assistantwire.ModelBindingSummary{}
+// following says what a conversation of each role runs on once it follows the defaults, with the uses in changed
+// switched to target. A use that cannot be read gives an empty binding, and then no conversation is marked.
+func (c *Component) following(ctx context.Context, changed map[assistantwire.ModelPurposeID]bool, target assistantwire.ModelBindingSummary) func(assistantwire.ModelConversationRole) assistantwire.ModelBindingSummary {
+	shared, main := assistantwire.ModelBindingSummary{}, assistantwire.ModelBindingSummary{}
+	if changed[sharedPurpose] {
+		shared = target
+	} else if _, _, _, _, effective, _, err := c.host.PurposeSnapshot(ctx, sharedPurpose); err == nil {
+		shared = effective
 	}
-	return effective
+	_, _, _, own, effective, _, err := c.host.PurposeSnapshot(ctx, mainChatPurpose)
+	switch {
+	case changed[mainChatPurpose], !own && changed[sharedPurpose]:
+		main = target
+	case err == nil:
+		main = effective
+	default:
+		main = shared
+	}
+	return func(role assistantwire.ModelConversationRole) assistantwire.ModelBindingSummary {
+		if role == assistantwire.ModelConversationMain {
+			return main
+		}
+		return shared
+	}
 }
 
-// markLauncherChanges says of each pick whether following after moves the conversation to another launcher: its next
-// turn then runs on after's launcher through the usual handoff, as any conversation that follows the defaults does.
-func markLauncherChanges(picks []assistantwire.ModelConversationPickOverride, after assistantwire.ModelBindingSummary) []assistantwire.ModelConversationPickOverride {
+// markFollowing says of each pick what following the defaults does to its conversation. On another launcher of its
+// own kind of agent, it runs there from its next turn (LauncherChange). On a launcher of another kind (Claude Code and
+// Codex, say), it can't: an existing conversation keeps the agent it started on, so it runs on its own launcher
+// (node/assistant_agent.go assistantResumeLauncher) until it is switched in the conversation (OtherEngine). A kind
+// that can't be told is not guessed: the conversation takes the launcher as the node would.
+func (c *Component) markFollowing(ctx context.Context, picks []assistantwire.ModelConversationPickOverride, after func(assistantwire.ModelConversationRole) assistantwire.ModelBindingSummary) []assistantwire.ModelConversationPickOverride {
 	for i := range picks {
-		cur := picks[i].Current.Provider
-		picks[i].LauncherChange = cur != "" && after.Provider != "" && cur != after.Provider
+		p, a := &picks[i], after(picks[i].Role)
+		p.LauncherChange, p.OtherEngine = false, false
+		if p.Current.Provider == "" || a.Provider == "" || p.Current.Provider == a.Provider {
+			continue
+		}
+		own, next := c.host.ConversationEngine(ctx, string(p.MachineID), string(p.SessionID)), c.host.ProviderEngine(ctx, a.Provider)
+		if own != "" && next != "" && own != next {
+			p.OtherEngine = true
+		} else {
+			p.LauncherChange = true
+		}
 	}
 	return picks
 }
@@ -166,7 +204,7 @@ func (c *Component) Overrides(ctx context.Context) (assistantwire.ModelOverrides
 		routines = []assistantwire.ModelRoutineOverride{}
 	}
 	return assistantwire.ModelOverridesSummary{
-		ConversationPicks: markLauncherChanges(sortPicks(picks), c.followed(ctx)),
+		ConversationPicks: c.markFollowing(ctx, sortPicks(picks), c.following(ctx, nil, assistantwire.ModelBindingSummary{})),
 		RoutineOverrides:  sortRoutines(routines),
 	}, nil
 }
@@ -184,7 +222,7 @@ func (c *Component) ResetOverrides(ctx context.Context, req assistantwire.ModelR
 			return res, err
 		}
 		if picks != nil {
-			res.ConversationPicks = markLauncherChanges(sortPicks(picks), c.followed(ctx))
+			res.ConversationPicks = c.markFollowing(ctx, sortPicks(picks), c.following(ctx, nil, assistantwire.ModelBindingSummary{}))
 		}
 	}
 	unlock := c.host.LockModels()
@@ -490,14 +528,12 @@ func (c *Component) SwitchAll(ctx context.Context, req assistantwire.ModelSwitch
 		}
 	}
 
-	// What the main conversation's use runs on once the switch is applied: the conversations that follow the defaults
-	// again run on it from their next turn.
-	mainAfter := c.followed(ctx)
+	// What the conversations that follow the defaults again run on from their next turn, once the switch is applied.
+	changedUses := map[assistantwire.ModelPurposeID]bool{}
 	for _, w := range purposeWrites {
-		if w.PurposeID == mainPurpose {
-			mainAfter = target
-		}
+		changedUses[w.PurposeID] = true
 	}
+	after := c.following(ctx, changedUses, target)
 	if req.DryRun {
 		release()
 		if req.ClearConversationPicks {
@@ -506,7 +542,7 @@ func (c *Component) SwitchAll(ctx context.Context, req assistantwire.ModelSwitch
 				return res, http.StatusInternalServerError, err
 			}
 			if picks != nil {
-				res.ConversationPicks = markLauncherChanges(sortPicks(picks), mainAfter)
+				res.ConversationPicks = c.markFollowing(ctx, sortPicks(picks), after)
 			}
 		}
 		res.RollbackAvailable = len(purposeWrites) > 0 || len(tierWrites) > 0
@@ -540,7 +576,7 @@ func (c *Component) SwitchAll(ctx context.Context, req assistantwire.ModelSwitch
 			return res, http.StatusInternalServerError, err
 		}
 		if picks != nil {
-			res.ConversationPicks = markLauncherChanges(sortPicks(picks), mainAfter)
+			res.ConversationPicks = c.markFollowing(ctx, sortPicks(picks), after)
 		}
 		if len(res.ConversationPicks) > 0 {
 			if err := c.host.ClearConversationPicks(ctx, res.ConversationPicks); err != nil {

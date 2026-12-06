@@ -5,6 +5,7 @@ import (
 	"context"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/nwverse/persona/server/internal/assistant/modelbulk"
 	"github.com/nwverse/persona/server/internal/assistant/models"
@@ -108,6 +109,26 @@ func (h modelBulkHost) ListConversationPicks(ctx context.Context) ([]assistantwi
 		}
 	}
 	return out, nil
+}
+
+// ConversationEngine is the kind of agent the conversation runs, as the node tells it; "" when the conversation isn't
+// listed or its kind is unknown.
+func (h modelBulkHost) ConversationEngine(ctx context.Context, machine, session string) string {
+	c, ok := h.session(ctx, machine, session)
+	if !ok {
+		return ""
+	}
+	return models.AssistantKind(c.Agent)
+}
+
+// ProviderEngine is the kind of agent a launcher provider runs on the assistant's computer; "" for another provider or
+// when it can't be told.
+func (h modelBulkHost) ProviderEngine(ctx context.Context, provider assistantwire.ModelProviderID) string {
+	name, ok := strings.CutPrefix(string(provider), "launcher.")
+	if !ok {
+		return ""
+	}
+	return models.AssistantKind(h.models().LauncherAgent(ctx, h.settings(ctx).MachineID, name))
 }
 
 func (h modelBulkHost) ListRoutineOverrides(ctx context.Context) ([]assistantwire.ModelRoutineOverride, error) {

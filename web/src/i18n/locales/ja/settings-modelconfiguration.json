@@ -223,7 +223,7 @@
   "bulk_follow_off_note": "変更しません：{count} 件の会話は個別のモデルのままで、新しいデフォルトには従いません。",
   "bulk_follow_none": "現在の会話はすべてデフォルトに従っています。",
   "bulk_follow_launcher_badge": "ランチャーが変わります",
-  "bulk_follow_launcher_hint": "ランチャーが変わる会話は、次のターンで通常の引き継ぎにより新しいランチャーに移ります。どの会話にも個別のモデルは設定しません。",
+  "bulk_follow_launcher_hint": "「ランチャーが変わります」：次のターンから新しいデフォルトのランチャーで動きます。同じ種類のエージェントなので、そのまま続きます。どの会話にも個別のモデルは設定しません。",
   "bulk_follow_undo_scope": "元に戻すとデフォルトだけが戻ります。デフォルトに従うようになった会話に個別のモデルは戻りません。",
   "bulk_role_main": "メイン会話",
   "bulk_role_supervisor": "スーパーバイザー",
@@ -233,5 +233,7 @@
   "bulk_pick_source_switch": "会話の切り替えで設定",
   "bulk_pick_source_chat": "チャットコマンドで設定",
   "bulk_pick_source_last_good": "最後に動いた設定に戻した",
-  "bulk_pick_meta": "{source} · {time}"
+  "bulk_pick_meta": "{source} · {time}",
+  "bulk_follow_engine_badge": "元のエージェントのまま",
+  "bulk_follow_engine_hint": "「元のエージェントのまま」：新しいデフォルトとは別の種類のエージェント（Claude Code と Codex など）で動いており、既存の会話は別の種類では続けられません。解除後も元のエージェントで動きます。移すには、その会話で個別に切り替えてください。"
 }

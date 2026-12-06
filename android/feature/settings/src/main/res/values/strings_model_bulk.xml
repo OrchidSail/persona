@@ -61,7 +61,7 @@
     <string name="settings_model_bulk_follow_off_note">Not changed: %1$d conversations keep their own model and don\'t follow the new defaults.</string>
     <string name="settings_model_bulk_follow_none">Every current conversation already follows the defaults.</string>
     <string name="settings_model_bulk_follow_launcher_badge">Changes launcher</string>
-    <string name="settings_model_bulk_follow_launcher_hint">A conversation that changes launcher moves to the new one at its next turn, through the usual handoff. Nothing is given a model of its own.</string>
+    <string name="settings_model_bulk_follow_launcher_hint">“Changes launcher”: from its next turn it runs on the new default\'s launcher, the same kind of agent, so it carries on. Nothing is given a model of its own.</string>
     <string name="settings_model_bulk_follow_undo_scope">Undo restores the defaults only: conversations that now follow them don\'t get their own model back.</string>
     <string name="settings_model_bulk_role_main">Main conversation</string>
     <string name="settings_model_bulk_role_supervisor">Supervisor</string>
@@ -72,4 +72,6 @@
     <string name="settings_model_bulk_pick_source_chat">Set by a chat command</string>
     <string name="settings_model_bulk_pick_source_last_good">Put back on the last working setting</string>
     <string name="settings_model_bulk_pick_meta">%1$s · %2$s</string>
+    <string name="settings_model_bulk_follow_engine_badge">Keeps its agent</string>
+    <string name="settings_model_bulk_follow_engine_hint">“Keeps its agent”: it runs another kind of agent than the new default (Claude Code and Codex, say), and an existing conversation can\'t continue on another kind. Once unlocked it keeps running on its own agent; to move it, switch it in that conversation.</string>
 </resources>

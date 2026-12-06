@@ -84,8 +84,10 @@ data class ModelConversationPickOverride(
     @SerialName("source") val source: String? = null,
     /** RFC 3339; null for a pick saved before the hub recorded it. */
     @SerialName("picked_at") val pickedAt: String? = null,
-    /** Following the defaults moves it to another launcher at its next turn (the usual handoff). */
+    /** Following the defaults moves it to another launcher of the same kind of agent at its next turn. */
     @SerialName("launcher_change") val launcherChange: Boolean = false,
+    /** The defaults run another kind of agent: it keeps running on its own until switched in the conversation. */
+    @SerialName("other_engine") val otherEngine: Boolean = false,
 )
 
 @KeepGeneratedSerializer

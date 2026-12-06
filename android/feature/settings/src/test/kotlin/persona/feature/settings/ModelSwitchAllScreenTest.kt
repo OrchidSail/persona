@@ -6,9 +6,10 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.assertDoesNotExist
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.hasScrollToNodeAction
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.performScrollToNode
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -101,6 +102,14 @@ class ModelSwitchAllScreenTest {
             source = "switch",
             launcherChange = true,
         )
+        val otherKind = ModelConversationPickOverride(
+            sessionId = "sess-43",
+            title = "Trip to Kyoto",
+            current = ModelBindingSummary(provider = "launcher.codex", providerName = "Codex", model = "gpt-5.4"),
+            role = "supervisor",
+            source = "app",
+            otherEngine = true,
+        )
         val api = object : ModelConfiguration {
             override suspend fun catalog() = catalog
             override suspend fun purpose(id: String): ModelPurposeDetail = throw ModelPurposeNotFound(id)
@@ -129,7 +138,7 @@ class ModelSwitchAllScreenTest {
                             reason = "Requires an API provider.",
                         ),
                     ),
-                    conversationPicks = if (request.clearConversationPicks) listOf(pick) else emptyList(),
+                    conversationPicks = if (request.clearConversationPicks) listOf(pick, otherKind) else emptyList(),
                     rollbackId = if (!request.dryRun) "rb-1" else null,
                 )
             }
@@ -171,7 +180,12 @@ class ModelSwitchAllScreenTest {
         rule.onNodeWithText("Main conversation").assertIsDisplayed()
         rule.onNodeWithText("Changes launcher").assertIsDisplayed()
         rule.onNodeWithText("Set by a conversation switch", substring = true).assertIsDisplayed()
-        rule.onNodeWithTag("model-bulk-apply-button").performScrollTo().assertIsDisplayed().performClick()
+        // One on another kind of agent says it keeps its agent, and the note below says why.
+        rule.onNodeWithText("Keeps its agent").assertIsDisplayed()
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("model-bulk-follow-engine-hint"))
+        rule.onNodeWithTag("model-bulk-follow-engine-hint").assertIsDisplayed()
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("model-bulk-apply-button"))
+        rule.onNodeWithTag("model-bulk-apply-button").assertIsDisplayed().performClick()
         rule.waitForIdle()
         assertEquals("launcher.claude", appliedSwitch?.provider)
         assertTrue(appliedSwitch?.clearConversationPicks == true)

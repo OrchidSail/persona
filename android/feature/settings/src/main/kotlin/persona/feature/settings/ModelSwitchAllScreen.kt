@@ -464,14 +464,7 @@ private fun ModelSwitchAllPreviewPage(
                 itemsIndexed(picks, key = { _, item -> "bulk-c-${item.sessionId}" }) { idx, pick ->
                     ModelPickRow(pick, GroupPosition.of(idx, picks.size), if (idx == 0) Modifier.padding(top = Tokens.Space.s) else Modifier)
                 }
-                if (picks.any { it.launcherChange }) {
-                    item("follow-launcher-hint") {
-                        SettingsCaption(
-                            stringResource(R.string.settings_model_bulk_follow_launcher_hint),
-                            Modifier.padding(top = Tokens.Space.s).testTag("model-bulk-follow-launcher-hint"),
-                        )
-                    }
-                }
+                pickNotes(picks)
             } else {
                 item("follow-off-note") {
                     SettingsCaption(
@@ -607,6 +600,7 @@ internal fun ModelResetOverridesPage(
                 itemsIndexed(preview.conversationPicks, key = { _, item -> "rp-${item.sessionId}" }) { idx, pick ->
                     ModelPickRow(pick, GroupPosition.of(idx, preview.conversationPicks.size))
                 }
+                pickNotes(preview.conversationPicks)
             }
             if (preview.routineOverrides.isNotEmpty()) {
                 item("routines-toggle") {
@@ -667,12 +661,36 @@ private fun ModelPickRow(pick: ModelConversationPickOverride, position: GroupPos
             chevron = false,
             modifier = Modifier.testTag("model-bulk-pick-${pick.sessionId}"),
             titleAccessory = pick.role?.let { role -> pickRoleText(res, role) }?.let { text -> { JTag(text) } },
-            trailing = if (pick.launcherChange) {
-                { JTag(stringResource(R.string.settings_model_bulk_follow_launcher_badge), status = Status.NeedsYou) }
-            } else {
-                null
+            trailing = when {
+                pick.otherEngine -> {
+                    { JTag(stringResource(R.string.settings_model_bulk_follow_engine_badge), status = Status.NeedsYou) }
+                }
+                pick.launcherChange -> {
+                    { JTag(stringResource(R.string.settings_model_bulk_follow_launcher_badge)) }
+                }
+                else -> null
             },
         )
+    }
+}
+
+/** What the tags in a list of conversations mean, for the tags the list shows. */
+private fun LazyListScope.pickNotes(picks: List<ModelConversationPickOverride>) {
+    if (picks.any { it.launcherChange }) {
+        item("follow-launcher-hint") {
+            SettingsCaption(
+                stringResource(R.string.settings_model_bulk_follow_launcher_hint),
+                Modifier.padding(top = Tokens.Space.s).testTag("model-bulk-follow-launcher-hint"),
+            )
+        }
+    }
+    if (picks.any { it.otherEngine }) {
+        item("follow-engine-hint") {
+            SettingsCaption(
+                stringResource(R.string.settings_model_bulk_follow_engine_hint),
+                Modifier.padding(top = Tokens.Space.s).testTag("model-bulk-follow-engine-hint"),
+            )
+        }
     }
 }
 

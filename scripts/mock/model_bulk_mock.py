@@ -17,13 +17,13 @@ HELP = ("MOCK_SWITCH_ALL=1  Settings › Model configuration › Switch all mode
         "conversations with a model of their own and a scheduled task, and Follow defaults again")
 
 BEFORE = {"provider": "launcher.claude", "provider_name": "Claude Code", "model": "claude-sonnet-4-6"}
-CODEX = {"provider": "launcher.codex", "provider_name": "Codex", "model": "gpt-5.4"}
+CODEX_WORK = {"provider": "launcher.codex-work", "provider_name": "Codex (work)", "model": "gpt-5.4"}
 
 # (session, machine, title, role, source, hours ago, current)
 PICKS = [
     ("main-1", "m1", "Persona", "main", "switch", 3, BEFORE),
     ("lead-travel", "m1", "Trip to Kyoto", "supervisor", "switch", 26, BEFORE),
-    ("lead-home", "m2", "Home renovation", "supervisor", "app", 50, CODEX),
+    ("lead-home", "m2", "Home renovation", "supervisor", "app", 50, CODEX_WORK),
     ("side-notes", "m1", "Reading notes", "", "chat", 5, BEFORE),
 ]
 
@@ -72,14 +72,20 @@ def fresh_picks(now=None):
     return out
 
 
+def engine(provider):
+    """The kind of agent a launcher runs: launcher.codex-work is Codex."""
+    return provider.removeprefix("launcher.").split("-")[0]
+
+
 def marked(picks, followed):
-    """picks, each saying whether following `followed` moves it to another launcher (the hub's launcher_change)."""
+    """picks, each saying what following `followed` does: another launcher of its own kind of agent (the hub's
+    launcher_change), or another kind it can't continue on (other_engine)."""
     out = []
     for p in picks:
         row = copy.deepcopy(p)
-        cur = row["current"].get("provider", "")
-        if cur and followed.get("provider") and cur != followed["provider"]:
-            row["launcher_change"] = True
+        cur, nxt = row["current"].get("provider", ""), followed.get("provider", "")
+        if cur and nxt and cur != nxt:
+            row["other_engine" if engine(cur) != engine(nxt) else "launcher_change"] = True
         out.append(row)
     return out
 

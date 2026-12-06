@@ -1210,6 +1210,7 @@ func TestModelPickPublishesOutsideTheWriteLock(t *testing.T) {
 		}
 	}
 }
+
 // A conversation's own model says, in Settings › Model configuration, which conversation it is to the assistant, how
 // it came to have it and when: a pick from the app is the main conversation's "app" pick, with its time.
 func TestLockedConversationsSayWhoLockedThemAndWhen(t *testing.T) {

@@ -39,8 +39,9 @@ class ModelBulkMockTests(unittest.TestCase):
         self.assertNotIn("role", picks["side-notes"])
         self.assertEqual(picks["main-1"]["source"], "switch")
         self.assertTrue(picks["main-1"]["picked_at"].endswith("Z"))
-        self.assertTrue(picks["main-1"]["launcher_change"])
-        self.assertNotIn("launcher_change", picks["lead-home"])  # already on Codex
+        self.assertTrue(picks["main-1"]["other_engine"])  # Claude Code can't continue on Codex
+        self.assertNotIn("launcher_change", picks["main-1"])
+        self.assertTrue(picks["lead-home"]["launcher_change"])  # another Codex launcher
 
     def test_switching_without_the_flag_keeps_the_locks(self):
         bulk = model_bulk_mock.Bulk()
@@ -49,7 +50,7 @@ class ModelBulkMockTests(unittest.TestCase):
         self.assertEqual(len(call(bulk.overrides)["conversation_picks"]), 4)
         # Following the new default, a conversation still on Claude Code would change launcher.
         after = {p["session_id"]: p for p in call(bulk.overrides)["conversation_picks"]}
-        self.assertTrue(after["main-1"]["launcher_change"])
+        self.assertTrue(after["main-1"]["other_engine"])
         self.assertEqual(call(bulk.switch, {"provider": "launcher.codex", "dry_run": True})["purposes"], [])
 
     def test_switching_with_the_flag_and_reset_clear_them(self):

@@ -79,4 +79,3 @@ func RequestActor(r *http.Request) (kind, name string) {
 	}
 	return "hub", ""
 }
-

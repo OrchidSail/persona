@@ -554,11 +554,7 @@ export function ModelSwitchAllCard({ manager, providers, activeProfileName, onCh
                   {followDefaults ? (
                     <>
                       <PickList picks={previewPicks} fmt={fmt} />
-                      {previewPicks.some((p) => p.launcher_change) && (
-                        <p className="mt-1.5 text-submeta text-ink-3" data-testid="switch-all-follow-launcher-hint">
-                          {t("settings-modelconfiguration.bulk_follow_launcher_hint")}
-                        </p>
-                      )}
+                      <PickNotes picks={previewPicks} />
                     </>
                   ) : (
                     <p className="text-submeta text-ink-2" data-testid="switch-all-follow-off">
@@ -671,6 +667,7 @@ export function ModelSwitchAllCard({ manager, providers, activeProfileName, onCh
                     </label>
                     <div className="mt-1.5">
                       <PickList picks={resetPreview.conversation_picks} fmt={fmt} plain />
+                      <PickNotes picks={resetPreview.conversation_picks} />
                     </div>
                   </div>
                 )}
@@ -758,7 +755,8 @@ function PickList({
                   )}
                 </Pill>
               )}
-              {item.launcher_change && <Pill tone="orange">{t("settings-modelconfiguration.bulk_follow_launcher_badge")}</Pill>}
+              {item.launcher_change && <Pill>{t("settings-modelconfiguration.bulk_follow_launcher_badge")}</Pill>}
+              {item.other_engine && <Pill tone="orange">{t("settings-modelconfiguration.bulk_follow_engine_badge")}</Pill>}
             </div>
             <div className="text-submeta text-ink-3">{fmt(item.current)}</div>
             {meta && <div className="text-submeta text-ink-3">{meta}</div>}
@@ -766,5 +764,23 @@ function PickList({
         );
       })}
     </div>
+  );
+}
+
+/** What the badges in a list of conversations mean, for the badges the list shows. */
+function PickNotes({ picks }: { picks: ModelConversationPickOverride[] }) {
+  return (
+    <>
+      {picks.some((p) => p.launcher_change) && (
+        <p className="mt-1.5 text-submeta text-ink-3" data-testid="switch-all-follow-launcher-hint">
+          {t("settings-modelconfiguration.bulk_follow_launcher_hint")}
+        </p>
+      )}
+      {picks.some((p) => p.other_engine) && (
+        <p className="mt-1.5 text-submeta text-orange" data-testid="switch-all-follow-engine-hint">
+          {t("settings-modelconfiguration.bulk_follow_engine_hint")}
+        </p>
+      )}
+    </>
   );
 }

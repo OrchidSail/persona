@@ -130,6 +130,14 @@ describe("ModelSwitchAllCard", () => {
                   picked_at: new Date(Date.now() - 2 * 3600_000).toISOString(),
                   launcher_change: true,
                 },
+                {
+                  session_id: "s2",
+                  title: "Trip to Kyoto",
+                  current: { provider: "launcher.claude", model: "claude-opus-4-6" },
+                  role: "supervisor",
+                  source: "app",
+                  other_engine: true,
+                },
               ]
             : [],
           routine_overrides: [],
@@ -183,7 +191,7 @@ describe("ModelSwitchAllCard", () => {
     expect(picksSection.firstElementChild?.nextElementSibling).toBe(toggle);
     expect(toggleInput.checked).toBe(false);
     expect(document.body.querySelector('[data-testid="switch-all-follow-off"]')?.textContent).toContain(
-      "Not changed: 1 conversations keep their own model",
+      "Not changed: 2 conversations keep their own model",
     );
     expect(document.body.querySelector('[data-testid="switch-all-pick-s1"]')).toBeNull();
     expect(document.body.querySelector('[data-testid="switch-all-undo-scope"]')).toBeNull();
@@ -194,7 +202,7 @@ describe("ModelSwitchAllCard", () => {
       toggleInput.click();
     });
     expect(document.body.querySelector('[data-testid="switch-all-follow-toggle-hint"]')?.textContent).toContain(
-      "the 1 conversations below drop their own model",
+      "the 2 conversations below drop their own model",
     );
     expect(document.body.querySelector('[data-testid="switch-all-follow-off"]')).toBeNull();
     const row = document.body.querySelector('[data-testid="switch-all-pick-s1"]') as HTMLElement;
@@ -203,7 +211,15 @@ describe("ModelSwitchAllCard", () => {
     expect(row.textContent).toContain("Main conversation");
     expect(row.textContent).toContain("Changes launcher");
     expect(row.textContent).toContain("Set by a conversation switch · 2 hours ago");
-    expect(document.body.querySelector('[data-testid="switch-all-follow-launcher-hint"]')?.textContent).toContain("usual handoff");
+    expect(document.body.querySelector('[data-testid="switch-all-follow-launcher-hint"]')?.textContent).toContain("same kind of agent");
+    // One on another kind of agent than the target can't follow it across: it says it keeps its agent, and why.
+    const other = document.body.querySelector('[data-testid="switch-all-pick-s2"]') as HTMLElement;
+    expect(other.textContent).toContain("Supervisor");
+    expect(other.textContent).toContain("Keeps its agent");
+    expect(other.textContent).not.toContain("Changes launcher");
+    expect(document.body.querySelector('[data-testid="switch-all-follow-engine-hint"]')?.textContent).toContain(
+      "switch it in that conversation",
+    );
     expect(document.body.querySelector('[data-testid="switch-all-undo-scope"]')?.textContent).toContain("Undo restores the defaults only");
 
     // Confirm apply

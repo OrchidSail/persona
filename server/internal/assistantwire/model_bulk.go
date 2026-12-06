@@ -103,9 +103,10 @@ const (
 )
 
 // ModelConversationPickOverride is a conversation that currently pins its own model override. Clearing it makes the
-// conversation follow the defaults from its next turn; LauncherChange says that turn then runs on another launcher
-// than the pinned one (the main conversation's default, the one the main conversation and the supervisors follow),
-// which goes through the usual handoff to the new launcher.
+// conversation follow the defaults from its next turn (Main chat's for the main conversation, the conversation
+// defaults' for any other). LauncherChange: that turn runs on another launcher of the same kind of agent.
+// OtherEngine: the defaults run another kind of agent (Claude Code and Codex, say), which an existing conversation
+// can't continue on: it keeps running on its own agent until it is switched in the conversation.
 type ModelConversationPickOverride struct {
 	SessionID      wireids.SessionID     `json:"session_id"`
 	MachineID      wireids.MachineID     `json:"machine_id,omitempty"`
@@ -116,6 +117,7 @@ type ModelConversationPickOverride struct {
 	Source         ModelPickSource       `json:"source,omitempty"`
 	PickedAt       time.Time             `json:"picked_at,omitzero"`
 	LauncherChange bool                  `json:"launcher_change,omitempty"`
+	OtherEngine    bool                  `json:"other_engine,omitempty"`
 }
 
 // ModelRoutineOverride is a scheduled task that currently pins its own model override.

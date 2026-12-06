@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -47,6 +48,8 @@ type fakeHost struct {
 	tierSkip        map[assistantwire.ModelTierName]assistantwire.ModelBulkSkipCode
 	picks           []assistantwire.ModelConversationPickOverride
 	routines        []assistantwire.ModelRoutineOverride
+	engines         map[string]string                        // the kind of agent each conversation runs, by session
+	providerEngines map[assistantwire.ModelProviderID]string // the kind of agent each launcher runs
 
 	applyCalls        int
 	lastActorKind     string
@@ -156,6 +159,9 @@ func (f *fakeHost) CategoryPurposeIDs() []assistantwire.ModelPurposeID { return 
 func (f *fakeHost) SubPurposeIDs() []assistantwire.ModelPurposeID      { return f.subPurposes }
 func (f *fakeHost) PurposeSnapshot(_ context.Context, id assistantwire.ModelPurposeID) (string, assistantwire.ModelPurposeID, bool, bool, assistantwire.ModelBindingSummary, assistantwire.ModelBindingSummary, error) {
 	p := f.purposes[id]
+	if p == nil {
+		return "", "", false, false, assistantwire.ModelBindingSummary{}, assistantwire.ModelBindingSummary{}, errors.New("no such purpose")
+	}
 	return p.name, p.parent, p.editable, p.hasOverride, p.effective, p.override, nil
 }
 func (f *fakeHost) ValidatePurposeTarget(_ context.Context, id assistantwire.ModelPurposeID, provider assistantwire.ModelProviderID, model, effort string) (assistantwire.ModelBulkSkipCode, string, error) {
@@ -186,6 +192,12 @@ func (f *fakeHost) ValidateTierTarget(_ context.Context, tier assistantwire.Mode
 }
 func (f *fakeHost) ListConversationPicks(context.Context) ([]assistantwire.ModelConversationPickOverride, error) {
 	return slices.Clone(f.picks), nil
+}
+func (f *fakeHost) ConversationEngine(_ context.Context, _, session string) string {
+	return f.engines[session]
+}
+func (f *fakeHost) ProviderEngine(_ context.Context, provider assistantwire.ModelProviderID) string {
+	return f.providerEngines[provider]
 }
 func (f *fakeHost) ListRoutineOverrides(context.Context) ([]assistantwire.ModelRoutineOverride, error) {
 	return slices.Clone(f.routines), nil
@@ -575,5 +587,59 @@ func TestLocksSayWhichFollowAnotherLauncher(t *testing.T) {
 		`{"provider":"launcher.codex","dry_run":false}`)
 	if rec.Code != http.StatusOK || len(h2.clearedPicks) != 0 || len(h2.picks) != 2 {
 		t.Fatalf("apply without the switch: %d cleared=%+v left=%d", rec.Code, h2.clearedPicks, len(h2.picks))
+	}
+}
+
+// A conversation running another kind of agent than the defaults (a Claude Code one, the defaults on Codex) can't
+// continue on it: following the defaults it stays on its own agent, and the lock says so instead of a launcher
+// change. The main conversation is measured against Main chat's use, which has its own setting here.
+func TestLocksOnAnotherEngineStayOnTheirOwn(t *testing.T) {
+	h := newFakeHost()
+	h.engines = map[string]string{"sess-b": "claude", "sess-a": "codex"}
+	h.providerEngines = map[assistantwire.ModelProviderID]string{"launcher.claude": "claude", "launcher.claude-work": "claude", "launcher.codex": "codex"}
+	h.providers["launcher.claude-work"] = fakeProvider{name: "Claude Code (work)", isLauncher: true}
+	mux := newTestMux(t, h)
+	marks := func(picks []assistantwire.ModelConversationPickOverride) map[wireids.SessionID][2]bool {
+		out := map[wireids.SessionID][2]bool{}
+		for _, p := range picks {
+			out[p.SessionID] = [2]bool{p.LauncherChange, p.OtherEngine}
+		}
+		return out
+	}
+
+	rec := doJSON(t, mux, http.MethodPost, "/api/v1/model-config/switch-all", "full", "Phone",
+		`{"provider":"launcher.codex","clear_conversation_picks":true,"dry_run":true}`)
+	var preview assistantwire.ModelSwitchAllResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &preview); err != nil || rec.Code != http.StatusOK {
+		t.Fatalf("preview: %d %s", rec.Code, rec.Body.String())
+	}
+	if got := marks(preview.ConversationPicks); got["sess-b"] != [2]bool{false, true} || got["sess-a"] != [2]bool{} {
+		t.Fatalf("to Codex = %v, want sess-b on another engine only", got)
+	}
+
+	// Another launcher of the same kind is a plain launcher change.
+	rec = doJSON(t, mux, http.MethodPost, "/api/v1/model-config/switch-all", "full", "Phone",
+		`{"provider":"launcher.claude-work","clear_conversation_picks":true,"dry_run":true}`)
+	preview = assistantwire.ModelSwitchAllResponse{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &preview); err != nil || rec.Code != http.StatusOK {
+		t.Fatalf("preview: %d %s", rec.Code, rec.Body.String())
+	}
+	if got := marks(preview.ConversationPicks); got["sess-b"] != [2]bool{true, false} || got["sess-a"] != [2]bool{false, true} {
+		t.Fatalf("to Claude Code (work) = %v", got)
+	}
+
+	// The main conversation follows Main chat's own setting (Codex), the others the conversation defaults (Claude).
+	h.picks[0].Role = assistantwire.ModelConversationMain // sess-b, on Claude Code
+	h.purposes["assistant.main"] = &fakePurpose{name: "Main chat", parent: "assistant", editable: true, hasOverride: true,
+		effective: assistantwire.ModelBindingSummary{Provider: "launcher.codex", ProviderName: "Codex"},
+		override:  assistantwire.ModelBindingSummary{Provider: "launcher.codex", ProviderName: "Codex"}}
+	rec = doJSON(t, mux, http.MethodPost, "/api/v1/model-config/reset-overrides", "full", "",
+		`{"clear_conversation_picks":true,"dry_run":true}`)
+	var reset assistantwire.ModelResetOverridesResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &reset); err != nil || rec.Code != http.StatusOK {
+		t.Fatalf("reset preview: %d %s", rec.Code, rec.Body.String())
+	}
+	if got := marks(reset.ConversationPicks); got["sess-b"] != [2]bool{false, true} || got["sess-a"] != [2]bool{false, true} {
+		t.Fatalf("against Main chat's own setting = %v", got)
 	}
 }

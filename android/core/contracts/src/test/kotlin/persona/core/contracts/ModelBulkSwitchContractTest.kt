@@ -66,7 +66,8 @@ class ModelBulkSwitchContractTest {
                   "role": "supervisor",
                   "source": "switch",
                   "picked_at": "2026-12-01T08:00:00Z",
-                  "launcher_change": true
+                  "launcher_change": true,
+                  "other_engine": true
                 }
               ],
               "routine_overrides": [
@@ -98,6 +99,7 @@ class ModelBulkSwitchContractTest {
         assertEquals("switch", resp.conversationPicks.first().source)
         assertEquals("2026-12-01T08:00:00Z", resp.conversationPicks.first().pickedAt)
         assertTrue(resp.conversationPicks.first().launcherChange)
+        assertTrue(resp.conversationPicks.first().otherEngine)
         assertEquals(1, resp.routineOverrides.size)
         assertEquals("task-1", resp.routineOverrides.first().taskId)
         assertEquals("rb-42", resp.rollbackId)

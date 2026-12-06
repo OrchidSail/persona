@@ -67,8 +67,10 @@ export interface ModelConversationPickOverride {
   source?: ModelPickSource;
   /** RFC 3339; absent for a pick saved before the hub recorded it. */
   picked_at?: string;
-  /** Following the defaults moves it to another launcher at its next turn (the usual handoff). */
+  /** Following the defaults moves it to another launcher of the same kind of agent at its next turn. */
   launcher_change?: boolean;
+  /** The defaults run another kind of agent: it keeps running on its own until switched in the conversation. */
+  other_engine?: boolean;
 }
 
 export interface ModelRoutineOverride {
