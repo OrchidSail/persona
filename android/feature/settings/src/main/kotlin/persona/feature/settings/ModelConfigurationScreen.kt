@@ -122,10 +122,10 @@ private fun ModelConfigurationDetails(models: ModelConfiguration?, onBack: () ->
             bulkModel = bulkModel,
             providers = requireNotNull(state.catalog).providers,
             activeProfile = activeProfile,
+            rollbackUndo = profilesView?.rollback,
             onBack = { bulkModel.clearPreview(); bulkSubpage = null },
             onApplied = { result ->
-                bulkSubpage = null
-                val changed = result.purposes.size + result.tiers.size
+                val changed = result.purposes.size + result.tiers.size + (if (!result.createdProfileId.isNullOrBlank()) 1 else 0)
                 val cleared = result.conversationPicks.size + result.routineOverrides.size
                 val noticeText = when {
                     changed > 0 && cleared > 0 -> res.getString(R.string.settings_model_bulk_applied_with_overrides_notice, changed, cleared)
@@ -136,7 +136,22 @@ private fun ModelConfigurationDetails(models: ModelConfiguration?, onBack: () ->
                 scope.launch {
                     launch { model.load() }
                     launch { profilesModel.load() }
-                    launch { bulkModel.loadOverrides() }
+                    launch { bulkModel.loadAll() }
+                }
+            },
+            onUndone = {
+                feedback?.notice(res.getString(R.string.settings_model_bulk_undo_done))
+                scope.launch {
+                    launch { model.load() }
+                    launch { profilesModel.load() }
+                    launch { bulkModel.loadAll() }
+                }
+            },
+            onDirectionPinChanged = { message ->
+                feedback?.notice(message)
+                scope.launch {
+                    launch { model.load() }
+                    launch { profilesModel.load() }
                 }
             },
         )
