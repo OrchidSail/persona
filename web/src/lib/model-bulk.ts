@@ -26,46 +26,6 @@ export interface ModelSwitchAllRequest {
   clear_conversation_picks: boolean;
   clear_routine_overrides: boolean;
   dry_run: boolean;
-  /** Sent only to a hub whose preview said conversations_supported: an older hub rejects unknown fields. */
-  include_conversations?: boolean;
-  exclude_conversations?: ModelBulkConversationRef[];
-}
-
-export type ModelBulkConversationRole = "main" | "supervisor";
-
-export type ModelBulkConversationOutcome =
-  | "ready"
-  | "queued"
-  | "switching"
-  | "switched"
-  | "refused"
-  | "unchanged"
-  | "excluded"
-  | "skipped";
-
-export type ModelSwitchLevel = "live" | "resume" | "handoff";
-
-export interface ModelBulkConversationRef {
-  machine_id: string;
-  session_id: string;
-}
-
-export interface ModelBulkConversationChange extends ModelBulkConversationRef {
-  role: ModelBulkConversationRole;
-  title: string;
-  before: ModelBindingSummary;
-  after: ModelBindingSummary;
-  launcher_change?: boolean;
-  level?: ModelSwitchLevel;
-  outcome: ModelBulkConversationOutcome;
-  reason?: string;
-}
-
-export interface ModelBulkConversationsReport {
-  batch_id?: string;
-  restore_of?: string;
-  settled: boolean;
-  conversations: ModelBulkConversationChange[];
 }
 
 export interface ModelBulkPurposeChange {
@@ -123,12 +83,6 @@ export interface ModelSwitchAllResponse {
   routine_overrides: ModelRoutineOverride[];
   rollback_available: boolean;
   rollback_id?: string;
-  /** Absent on an older hub: it neither lists nor switches conversations. */
-  conversations_supported?: boolean;
-  conversations?: ModelBulkConversationChange[];
-  active_agents?: number;
-  conversation_batch_id?: string;
-  conversations_settled?: boolean;
 }
 
 export interface ModelResetOverridesRequest {
@@ -164,31 +118,6 @@ export function switchAllModels(req: ModelSwitchAllRequest, manager?: string): P
   return api<ModelSwitchAllResponse>("/model-config/switch-all", {
     method: "POST",
     body: JSON.stringify(req),
-    headers: managerHeaders(manager),
-  });
-}
-
-/** A conversation the preview would switch: the person may untick it. */
-export function conversationSelectable(c: ModelBulkConversationChange): boolean {
-  return c.outcome === "ready" || c.outcome === "queued" || c.outcome === "excluded";
-}
-
-export function conversationKey(c: ModelBulkConversationRef): string {
-  return `${c.machine_id}\u0000${c.session_id}`;
-}
-
-export function bulkConversationBatch(batch: string, manager?: string): Promise<ModelBulkConversationsReport> {
-  return api<ModelBulkConversationsReport>(`/model-config/switch-all/conversations/${encodeURIComponent(batch)}`, {
-    headers: managerHeaders(manager),
-    dedupe: false,
-  });
-}
-
-/** Switches a bulk switch's conversations back to what they ran before it. */
-export function restoreBulkConversations(batch: string, manager?: string): Promise<ModelBulkConversationsReport> {
-  return api<ModelBulkConversationsReport>("/model-config/switch-all/restore-conversations", {
-    method: "POST",
-    body: JSON.stringify({ batch_id: batch }),
     headers: managerHeaders(manager),
   });
 }

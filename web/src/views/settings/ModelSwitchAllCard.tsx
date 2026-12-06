@@ -3,19 +3,12 @@ import { t } from "../../i18n";
 import { ApiError, errorText } from "../../lib/api";
 import { ALL_EFFORTS, providerModels, type AgentModel } from "../../lib/launcher-models";
 import {
-  bulkConversationBatch,
-  conversationKey,
-  conversationSelectable,
   formatBindingSummary,
   modelOverrides,
   resetModelOverrides,
-  restoreBulkConversations,
   switchAllModels,
-  type ModelBulkConversationChange,
-  type ModelBulkConversationsReport,
   type ModelOverridesSummary,
   type ModelResetOverridesResponse,
-  type ModelSwitchAllRequest,
   type ModelSwitchAllResponse,
 } from "../../lib/model-bulk";
 import { modelProviderTitle, type ModelProvider } from "../../lib/model-config";
@@ -58,14 +51,6 @@ export function ModelSwitchAllCard({ manager, providers, activeProfileName, onCh
   const [previewBusy, setPreviewBusy] = useState(false);
   const [applyBusy, setApplyBusy] = useState(false);
   const [error, setError] = useState("");
-  // Conversations the person unticked in the preview, by conversationKey.
-  const [excluded, setExcluded] = useState<ReadonlySet<string>>(new Set());
-  // The master switch for the main and resident supervisor conversations. Off by default: switching a live
-  // conversation can hand it over to a new launcher, a heavier step the person turns on themselves.
-  const [switchConversations, setSwitchConversations] = useState(false);
-  const [result, setResult] = useState<ModelBulkConversationsReport | null>(null);
-  const [resultBusy, setResultBusy] = useState(false);
-  const [resultError, setResultError] = useState("");
 
   const [resetPreview, setResetPreview] = useState<ModelResetOverridesResponse | null>(null);
   const [resetBusy, setResetBusy] = useState(false);
@@ -162,27 +147,16 @@ export function ModelSwitchAllCard({ manager, providers, activeProfileName, onCh
   const effortOptions = selectedProvider?.kind === "api" ? ["off", ...ALL_EFFORTS] : ALL_EFFORTS;
   const totalOverrides = overrides.conversation_picks.length + overrides.routine_overrides.length;
 
-  const buildRequest = (dryRun: boolean): ModelSwitchAllRequest => {
-    const req: ModelSwitchAllRequest = {
-      provider: providerId,
-      model: chosenModel || undefined,
-      effort: effort || undefined,
-      include_sub_purposes: includeSubPurposes,
-      include_tiers: includeTiers,
-      clear_conversation_picks: clearPicks,
-      clear_routine_overrides: clearRoutines,
-      dry_run: dryRun,
-    };
-    // Only a hub whose preview listed conversations is told about them: an older one rejects unknown fields.
-    if (!dryRun && preview?.conversations_supported && switchConversations) {
-      req.include_conversations = true;
-      const out = (preview.conversations ?? []).filter((c) => excluded.has(conversationKey(c)));
-      if (out.length > 0) {
-        req.exclude_conversations = out.map((c) => ({ machine_id: c.machine_id, session_id: c.session_id }));
-      }
-    }
-    return req;
-  };
+  const buildRequest = (dryRun: boolean) => ({
+    provider: providerId,
+    model: chosenModel || undefined,
+    effort: effort || undefined,
+    include_sub_purposes: includeSubPurposes,
+    include_tiers: includeTiers,
+    clear_conversation_picks: clearPicks,
+    clear_routine_overrides: clearRoutines,
+    dry_run: dryRun,
+  });
 
   const openPreview = async () => {
     if (!providerId || previewBusy) return;
@@ -190,8 +164,6 @@ export function ModelSwitchAllCard({ manager, providers, activeProfileName, onCh
     setError("");
     try {
       const res = await switchAllModels(buildRequest(true), manager);
-      setExcluded(new Set());
-      setSwitchConversations(false);
       setPreview(res);
     } catch (e) {
       setError(errorText(e));
@@ -209,20 +181,10 @@ export function ModelSwitchAllCard({ manager, providers, activeProfileName, onCh
       setPreview(null);
       onChanged();
       void loadOverrides();
-      if (res.conversation_batch_id) {
-        setResultError("");
-        setResult({
-          batch_id: res.conversation_batch_id,
-          settled: Boolean(res.conversations_settled),
-          conversations: (res.conversations ?? []).filter((c) => c.outcome !== "unchanged"),
-        });
-      }
       const changedTotal = res.purposes.length + res.tiers.length;
       const clearedTotal = res.conversation_picks.length + res.routine_overrides.length;
       const message =
-        changedTotal === 0 && clearedTotal === 0 && res.conversation_batch_id
-          ? t("settings-modelconfiguration.bulk_conversations_started")
-          : changedTotal > 0 && clearedTotal > 0
+        changedTotal > 0 && clearedTotal > 0
           ? t("settings-modelconfiguration.bulk_applied_with_overrides", { changed: changedTotal, cleared: clearedTotal })
           : changedTotal > 0
             ? t("settings-modelconfiguration.bulk_applied", { count: changedTotal })
@@ -297,54 +259,9 @@ export function ModelSwitchAllCard({ manager, providers, activeProfileName, onCh
     }
   };
 
-  const previewConversations = preview?.conversations ?? [];
-  const selectableConversations = previewConversations.filter(conversationSelectable);
-  const selectedConversations = switchConversations
-    ? selectableConversations.filter((c) => !excluded.has(conversationKey(c))).length
-    : 0;
-  const showConversationToggle = Boolean(preview?.conversations_supported) && selectableConversations.length > 0;
   const previewChangeCount = preview
-    ? preview.purposes.length +
-      preview.tiers.length +
-      preview.conversation_picks.length +
-      preview.routine_overrides.length +
-      selectedConversations
+    ? preview.purposes.length + preview.tiers.length + preview.conversation_picks.length + preview.routine_overrides.length
     : 0;
-  const toggleConversation = (c: ModelBulkConversationChange, on: boolean) => {
-    setExcluded((prev) => {
-      const next = new Set(prev);
-      if (on) next.delete(conversationKey(c));
-      else next.add(conversationKey(c));
-      return next;
-    });
-  };
-  const refreshResult = async () => {
-    if (!result?.batch_id || resultBusy) return;
-    setResultBusy(true);
-    setResultError("");
-    try {
-      const next = await bulkConversationBatch(result.batch_id, manager);
-      setResult(mergeConversationReport(result, next));
-    } catch (e) {
-      setResultError(errorText(e));
-    } finally {
-      setResultBusy(false);
-    }
-  };
-  const restoreResult = async () => {
-    if (!result?.batch_id || resultBusy) return;
-    setResultBusy(true);
-    setResultError("");
-    try {
-      const next = await restoreBulkConversations(result.batch_id, manager);
-      setResult(mergeConversationReport(result, next));
-      toast(t("settings-modelconfiguration.bulk_result_restoring"), "ok");
-    } catch (e) {
-      setResultError(errorText(e));
-    } finally {
-      setResultBusy(false);
-    }
-  };
   const resetSelectedCount =
     (resetPicks ? resetPreview?.conversation_picks.length ?? 0 : 0) +
     (resetRoutines ? resetPreview?.routine_overrides.length ?? 0 : 0);
@@ -529,7 +446,7 @@ export function ModelSwitchAllCard({ manager, providers, activeProfileName, onCh
         title={t("settings-modelconfiguration.bulk_preview_title")}
         width={520}
         footer={
-          <div className="flex items-center justify-end gap-2">
+          <>
             <Button tone="quiet" disabled={applyBusy} onClick={() => setPreview(null)}>
               {t("settings-modelconfiguration.bulk_cancel")}
             </Button>
@@ -542,7 +459,7 @@ export function ModelSwitchAllCard({ manager, providers, activeProfileName, onCh
             >
               {t("settings-modelconfiguration.bulk_confirm_action")}
             </Button>
-          </div>
+          </>
         }
       >
         {preview && (
@@ -634,65 +551,6 @@ export function ModelSwitchAllCard({ manager, providers, activeProfileName, onCh
               </div>
             )}
 
-            {preview.conversations_supported && (
-              <div data-testid="switch-all-preview-conversations">
-                <div className="mb-1 text-submeta font-semibold text-ink-2">
-                  {t("settings-modelconfiguration.bulk_section_conversations", { count: previewConversations.length })}
-                </div>
-                {/* The master switch sits right under the heading: off folds the list away, on opens it below. */}
-                {showConversationToggle && (
-                  <label
-                    data-testid="switch-all-conversations-toggle"
-                    className="mb-1.5 flex cursor-pointer items-start gap-2 rounded-control border border-line bg-surface px-3 py-2"
-                  >
-                    <input
-                      type="checkbox"
-                      className="mt-0.5"
-                      data-testid="switch-all-conversations-toggle-input"
-                      checked={switchConversations}
-                      disabled={applyBusy}
-                      onChange={(e) => setSwitchConversations(e.target.checked)}
-                    />
-                    <span className="min-w-0">
-                      <span className="block text-label font-medium text-ink">
-                        {t("settings-modelconfiguration.bulk_conversations_toggle")}
-                      </span>
-                      <span className="block text-submeta text-ink-3" data-testid="switch-all-conversations-toggle-hint">
-                        {switchConversations
-                          ? t("settings-modelconfiguration.bulk_conversations_toggle_on", { count: selectedConversations })
-                          : t("settings-modelconfiguration.bulk_conversations_toggle_off")}
-                      </span>
-                    </span>
-                  </label>
-                )}
-                {showConversationToggle && !switchConversations ? (
-                  <p className="text-submeta text-ink-2" data-testid="switch-all-conversations-off">
-                    {t("settings-modelconfiguration.bulk_conversations_off_note", { count: selectableConversations.length })}
-                  </p>
-                ) : previewConversations.length > 0 ? (
-                  <>
-                    <p className="mb-1.5 text-submeta text-ink-3">{t("settings-modelconfiguration.bulk_conversations_hint")}</p>
-                    <div className="divide-y divide-line rounded-control bg-inset px-3">
-                      {previewConversations.map((item) => (
-                        <ConversationRow
-                          key={conversationKey(item)}
-                          item={item}
-                          fmt={fmt}
-                          checked={conversationSelectable(item) ? !excluded.has(conversationKey(item)) : undefined}
-                          onToggle={(on) => toggleConversation(item, on)}
-                        />
-                      ))}
-                    </div>
-                  </>
-                ) : (
-                  <p className="text-submeta text-ink-3">{t("settings-modelconfiguration.bulk_conversations_none")}</p>
-                )}
-                <p className="mt-1.5 text-submeta text-ink-3" data-testid="switch-all-agents-untouched">
-                  {t("settings-modelconfiguration.bulk_conversations_agents_untouched", { count: preview.active_agents ?? 0 })}
-                </p>
-              </div>
-            )}
-
             {preview.skipped.length > 0 && (
               <div data-testid="switch-all-preview-skipped">
                 <div className="mb-1 text-submeta font-semibold text-ink-2">
@@ -721,63 +579,6 @@ export function ModelSwitchAllCard({ manager, providers, activeProfileName, onCh
 
             {preview.rollback_available && (
               <p className="text-submeta text-ink-3">{t("settings-modelconfiguration.bulk_rollback_hint")}</p>
-            )}
-            {selectedConversations > 0 && (
-              <p className="text-submeta text-ink-3" data-testid="switch-all-undo-scope">
-                {t("settings-modelconfiguration.bulk_conversations_undo_scope")}
-              </p>
-            )}
-          </div>
-        )}
-      </Dialog>
-
-      <Dialog
-        open={Boolean(result)}
-        onClose={() => !resultBusy && setResult(null)}
-        title={t("settings-modelconfiguration.bulk_result_title")}
-        width={520}
-        footer={
-          <>
-            <Button
-              tone="quiet"
-              testId="switch-all-result-restore"
-              busy={resultBusy}
-              disabled={resultBusy || !result?.batch_id || Boolean(result?.restore_of)}
-              onClick={() => void restoreResult()}
-            >
-              {t("settings-modelconfiguration.bulk_result_restore")}
-            </Button>
-            {!result?.settled && (
-              <Button tone="quiet" testId="switch-all-result-refresh" disabled={resultBusy} onClick={() => void refreshResult()}>
-                {t("settings-modelconfiguration.bulk_result_refresh")}
-              </Button>
-            )}
-            <Button tone="primary" disabled={resultBusy} onClick={() => setResult(null)}>
-              {t("settings-modelconfiguration.bulk_result_close")}
-            </Button>
-          </>
-        }
-      >
-        {result && (
-          <div className="flex flex-col gap-3 text-label" data-testid="switch-all-result">
-            {result.restore_of && (
-              <p className="text-submeta text-ink-2">{t("settings-modelconfiguration.bulk_result_restoring")}</p>
-            )}
-            <div className="divide-y divide-line rounded-control bg-inset px-3">
-              {result.conversations.map((item) => (
-                <ConversationRow key={conversationKey(item)} item={item} fmt={fmt} />
-              ))}
-            </div>
-            {!result.settled && (
-              <p className="text-submeta text-ink-3">{t("settings-modelconfiguration.bulk_result_pending")}</p>
-            )}
-            <p className="text-submeta text-ink-3" data-testid="switch-all-result-undo-scope">
-              {t("settings-modelconfiguration.bulk_conversations_undo_scope")}
-            </p>
-            {resultError && (
-              <p role="alert" className="text-submeta text-red">
-                {resultError}
-              </p>
             )}
           </div>
         )}
@@ -874,99 +675,6 @@ export function ModelSwitchAllCard({ manager, providers, activeProfileName, onCh
           </div>
         )}
       </Dialog>
-    </div>
-  );
-}
-
-/** next keeps each conversation's role and title from prev: a batch report names conversations it carried. */
-function mergeConversationReport(
-  prev: ModelBulkConversationsReport,
-  next: ModelBulkConversationsReport,
-): ModelBulkConversationsReport {
-  const known = new Map(prev.conversations.map((c) => [conversationKey(c), c]));
-  return {
-    ...next,
-    // A status poll of a restore keeps saying which batch it restores.
-    restore_of: next.restore_of || prev.restore_of,
-    conversations: next.conversations.map((c) => {
-      const was = known.get(conversationKey(c));
-      return was ? { ...c, role: c.role || was.role, title: c.title || was.title } : c;
-    }),
-  };
-}
-
-const OUTCOME_KEYS: Record<ModelBulkConversationChange["outcome"], string> = {
-  ready: "settings-modelconfiguration.bulk_conv_outcome_ready",
-  queued: "settings-modelconfiguration.bulk_conv_outcome_queued",
-  switching: "settings-modelconfiguration.bulk_conv_outcome_switching",
-  switched: "settings-modelconfiguration.bulk_conv_outcome_switched",
-  refused: "settings-modelconfiguration.bulk_conv_outcome_refused",
-  unchanged: "settings-modelconfiguration.bulk_conv_outcome_unchanged",
-  excluded: "settings-modelconfiguration.bulk_conv_outcome_excluded",
-  skipped: "settings-modelconfiguration.bulk_conv_outcome_skipped",
-};
-
-function levelHint(item: ModelBulkConversationChange): string {
-  if (item.level === "handoff") {
-    return item.launcher_change
-      ? t("settings-modelconfiguration.bulk_conv_handoff_launcher")
-      : t("settings-modelconfiguration.bulk_conv_handoff");
-  }
-  if (item.level === "resume") return t("settings-modelconfiguration.bulk_conv_resume");
-  if (item.level === "live") return t("settings-modelconfiguration.bulk_conv_live");
-  return "";
-}
-
-/** One main or supervisor conversation: current → target, how it switches, and its outcome or reason. */
-function ConversationRow({
-  item,
-  fmt,
-  checked,
-  onToggle,
-}: {
-  item: ModelBulkConversationChange;
-  fmt: (b?: ModelBulkConversationChange["before"]) => string;
-  checked?: boolean;
-  onToggle?: (on: boolean) => void;
-}) {
-  const warn = item.outcome === "refused" || item.outcome === "skipped";
-  const outcome = item.outcome === "excluded" && checked ? "ready" : item.outcome;
-  const moving = outcome !== "unchanged" && outcome !== "skipped" && outcome !== "excluded";
-  const hint = moving && outcome !== "refused" ? levelHint(item) : "";
-  const role =
-    item.role === "main"
-      ? t("settings-modelconfiguration.bulk_role_main")
-      : t("settings-modelconfiguration.bulk_role_supervisor");
-  return (
-    <div className="py-2" data-testid={`switch-all-conversation-${item.session_id}`}>
-      <div className="flex items-center justify-between gap-2">
-        <label className="flex min-w-0 cursor-pointer items-center gap-2 font-medium text-ink">
-          {checked !== undefined && (
-            <input
-              type="checkbox"
-              aria-label={item.title}
-              data-testid={`switch-all-conversation-toggle-${item.session_id}`}
-              checked={checked}
-              onChange={(e) => onToggle?.(e.target.checked)}
-            />
-          )}
-          <span className="truncate">{item.title}</span>
-          <Pill>{role}</Pill>
-          {moving && item.launcher_change && <Pill tone="orange">{t("settings-modelconfiguration.bulk_conv_launcher_badge")}</Pill>}
-        </label>
-        <Pill tone={warn ? "orange" : undefined}>{t(OUTCOME_KEYS[outcome])}</Pill>
-      </div>
-      <div className="mt-0.5 text-submeta text-ink-3">
-        {moving ? (
-          <>
-            {fmt(item.before)} → <span className="text-ink">{fmt(item.after)}</span>
-          </>
-        ) : (
-          fmt(item.before)
-        )}
-      </div>
-      {hint && <div className="mt-0.5 text-submeta text-ink-3">{hint}</div>}
-      {item.reason && <div className={`mt-0.5 text-submeta ${warn ? "text-orange" : "text-ink-3"}`}>{item.reason}</div>}
     </div>
   );
 }

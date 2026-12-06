@@ -8,7 +8,5 @@
   "skip_no_active_profile": "No model profile is active, so Agent presets were not changed.",
   "skip_launcher_required": "Agent presets require a launcher provider, not a direct API connection.",
   "skip_triage_in_use": "Required by enabled inbox plugins; cannot switch to an incompatible model.",
-  "tiers_label": "Agent presets",
-  "skip_conversation_launcher_required": "Conversations run on a launcher, so a direct API connection cannot switch them.",
-  "err_batch_required": "Name the conversation switch to restore."
+  "tiers_label": "Agent presets"
 }

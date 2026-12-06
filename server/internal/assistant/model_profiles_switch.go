@@ -314,14 +314,30 @@ func (s *Service) modelProfileRollbackLocked(ctx context.Context, targetID strin
 			if pi < 0 {
 				continue
 			}
-			tiers, replaced, changed := modelbulk.RestoreTiers(ps.Profiles[pi].Tiers, prev.ProfileTiers[pid])
-			if len(changed) == 0 {
-				continue
+			if ps.Profiles[pi].Tiers == nil {
+				ps.Profiles[pi].Tiers = map[string]ModelTier{}
 			}
-			undo.ProfileTiers = modelbulk.MergeProfileTiers(undo.ProfileTiers, map[string]map[string]ModelTier{pid: replaced})
-			ps.Profiles[pi].Tiers, ps.Profiles[pi].UpdatedAt, changedProfiles = tiers, now, true
-			for _, tn := range changed {
+			for _, tn := range slices.Sorted(maps.Keys(prev.ProfileTiers[pid])) {
+				saved, cur := prev.ProfileTiers[pid][tn], ps.Profiles[pi].Tiers[tn]
+				_, had := ps.Profiles[pi].Tiers[tn]
+				if had && cur.Equal(saved) {
+					continue
+				}
+				if undo.ProfileTiers == nil {
+					undo.ProfileTiers = map[string]map[string]ModelTier{}
+				}
+				if undo.ProfileTiers[pid] == nil {
+					undo.ProfileTiers[pid] = map[string]ModelTier{}
+				}
+				if had {
+					undo.ProfileTiers[pid][tn] = cloneModelProfile(ModelProfile{Tiers: map[string]ModelTier{tn: cur}}).Tiers[tn]
+				}
+				ps.Profiles[pi].Tiers[tn] = saved
 				sw.Changed = append(sw.Changed, "tiers."+tn)
+				changedProfiles = true
+			}
+			if changedProfiles {
+				ps.Profiles[pi].UpdatedAt = now
 			}
 		}
 		if changedProfiles {

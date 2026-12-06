@@ -8,7 +8,5 @@
   "skip_no_active_profile": "当前未启用模型方案，未修改 Agent 预设。",
   "skip_launcher_required": "Agent 预设仅支持启动器接入，不支持直连 API。",
   "skip_triage_in_use": "已启用的收件箱插件依赖此用途，无法切换到不兼容模型。",
-  "tiers_label": "Agent 预设",
-  "skip_conversation_launcher_required": "对话需要运行在启动器上，直连 API 无法切换对话。",
-  "err_batch_required": "请指定要撤销的对话切换批次。"
+  "tiers_label": "Agent 预设"
 }

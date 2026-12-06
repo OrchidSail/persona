@@ -90,7 +90,6 @@ func (c *Component) routes() {
 	if ch, ok := c.host.(ConfigRoutesHost); ok {
 		c.registerConfigRoutes(ch)
 	}
-	c.conversationRoutes(full)
 }
 
 func (c *Component) handleOverrides(w http.ResponseWriter, r *http.Request) {
@@ -237,18 +236,6 @@ func (c *Component) SwitchAll(ctx context.Context, req assistantwire.ModelSwitch
 		Skipped:           []assistantwire.ModelBulkSkippedItem{},
 		ConversationPicks: []assistantwire.ModelConversationPickOverride{},
 		RoutineOverrides:  []assistantwire.ModelRoutineOverride{},
-	}
-
-	// The main and resident supervisor conversations are planned before the models lock is taken: a conversation
-	// switch reads the launcher declarations and the conversation switch batches, never the model records, and its
-	// own lock is never taken under the models lock. A plan that cannot be made refuses each conversation with why.
-	convHost, hasConversations := c.conversationHost()
-	convTarget, convOK := assistantwire.ModelBulkConversationTarget{}, false
-	var convRun []assistantwire.ModelBulkConversationRef
-	if hasConversations {
-		_, launcher, _, known := c.host.ModelProviderInfo(ctx, req.Provider)
-		convTarget, convOK = conversationTargetFor(req.Provider, known && launcher, req.Model, req.Effort)
-		convRun = c.planConversations(ctx, convHost, req, convTarget, convOK, &res)
 	}
 
 	unlock := c.host.LockModels()
@@ -537,17 +524,9 @@ func (c *Component) SwitchAll(ctx context.Context, req assistantwire.ModelSwitch
 		}
 	}
 
-	// Conversations switch last, once the configuration they follow is saved: a refusal there (a conversation busy
-	// with a switch of its own, say) is reported on that conversation and leaves everything else applied.
-	if hasConversations && req.IncludeConversations && convOK {
-		if err := c.applyConversations(ctx, convHost, convTarget, convRun, &res); err != nil {
-			return res, switchStatus(err), err
-		}
-	}
-
 	changedOverrides := (req.ClearConversationPicks && len(res.ConversationPicks) > 0) ||
 		(req.ClearRoutineOverrides && len(res.RoutineOverrides) > 0)
-	res.Applied = changedGlobal || changedOverrides || res.ConversationBatchID != ""
+	res.Applied = changedGlobal || changedOverrides
 	if res.Applied {
 		c.host.NotifyModelConfigChanged(ctx, changedOverrides)
 	}

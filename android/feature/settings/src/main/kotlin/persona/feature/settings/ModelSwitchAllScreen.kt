@@ -20,8 +20,6 @@ import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import kotlinx.coroutines.launch
-import persona.core.contracts.api.ModelBulkConversationChange
-import persona.core.contracts.api.ModelBulkConversationsReport
 import persona.core.contracts.api.ModelProfile
 import persona.core.contracts.api.ModelProvider
 import persona.core.contracts.api.ModelResetOverridesResponse
@@ -107,31 +105,12 @@ internal fun ModelSwitchAllPage(
         bulkModel.loadModelsForProvider(selectedProvider)
     }
 
-    val conversationResult = state.conversationResult
-    if (conversationResult != null) {
-        ModelSwitchAllResultPage(
-            report = conversationResult,
-            busy = state.resultBusy,
-            error = state.resultError?.resolve(res),
-            onRefresh = { scope.launch { bulkModel.refreshConversationResult() } },
-            onRestore = { scope.launch { bulkModel.restoreConversations() } },
-            onDone = {
-                bulkModel.dismissConversationResult()
-                onBack()
-            },
-        )
-        return
-    }
-
     val preview = state.preview
     if (preview != null) {
         ModelSwitchAllPreviewPage(
             preview = preview,
-            state = state,
             applying = state.applyBusy,
             error = state.error?.resolve(res),
-            onToggleConversation = { change, on -> bulkModel.setConversationIncluded(change, on) },
-            onSwitchConversations = { bulkModel.setSwitchConversations(it) },
             onBack = { bulkModel.clearPreview() },
             onConfirm = {
                 scope.launch {
@@ -401,11 +380,8 @@ private fun ModelBulkPickerSheets(
 @Composable
 private fun ModelSwitchAllPreviewPage(
     preview: ModelSwitchAllResponse,
-    state: ModelSwitchAllUiState,
     applying: Boolean,
     error: String?,
-    onToggleConversation: (ModelBulkConversationChange, Boolean) -> Unit,
-    onSwitchConversations: (Boolean) -> Unit,
     onBack: () -> Unit,
     onConfirm: () -> Unit,
 ) {
@@ -418,7 +394,7 @@ private fun ModelSwitchAllPreviewPage(
                 Modifier.padding(top = Tokens.Space.s).testTag("model-bulk-preview-target"),
             )
         }
-        if (state.previewChangeCount == 0) {
+        if (preview.totalChangeCount == 0) {
             item("nothing") {
                 JNotice(
                     stringResource(R.string.settings_model_bulk_preview_nothing),
@@ -476,63 +452,6 @@ private fun ModelSwitchAllPreviewPage(
                 }
             }
         }
-        if (preview.conversationsSupported) {
-            item("conversations-header") {
-                JSectionHeader(stringResource(R.string.settings_model_bulk_conv_section, preview.conversations.size))
-            }
-            // The master switch sits right under the heading: off folds the list away, on opens it below.
-            if (state.conversationSwitchOffered) {
-                item("conversations-toggle") {
-                    JGroupItem(GroupPosition(first = true, last = true)) {
-                        JSwitchRow(
-                            title = stringResource(R.string.settings_model_bulk_conv_toggle_title),
-                            subtitle = if (state.switchConversations) {
-                                stringResource(R.string.settings_model_bulk_conv_toggle_on, state.selectedConversationCount)
-                            } else {
-                                stringResource(R.string.settings_model_bulk_conv_toggle_off)
-                            },
-                            checked = state.switchConversations,
-                            onCheckedChange = onSwitchConversations,
-                            enabled = !applying,
-                            titleLines = 3,
-                            subtitleLines = 3,
-                            modifier = Modifier.testTag("model-bulk-conversations-toggle"),
-                        )
-                    }
-                }
-            }
-            if (preview.conversations.isEmpty()) {
-                item("conversations-none") {
-                    SettingsCaption(stringResource(R.string.settings_model_bulk_conv_none))
-                }
-            } else if (state.conversationSwitchOffered && !state.switchConversations) {
-                item("conversations-off") {
-                    SettingsCaption(
-                        stringResource(R.string.settings_model_bulk_conv_off_note, state.switchableConversationCount),
-                        Modifier.testTag("model-bulk-conversations-off"),
-                    )
-                }
-            } else {
-                item("conversations-hint") {
-                    SettingsCaption(stringResource(R.string.settings_model_bulk_conv_hint))
-                }
-                itemsIndexed(preview.conversations, key = { _, item -> "bulk-conv-${item.ref.key}" }) { idx, change ->
-                    JGroupItem(GroupPosition.of(idx, preview.conversations.size)) {
-                        BulkConversationRow(
-                            change = change,
-                            included = if (change.selectable) state.conversationIncluded(change) else null,
-                            onToggle = { on -> onToggleConversation(change, on) },
-                        )
-                    }
-                }
-            }
-            item("conversations-agents") {
-                SettingsCaption(
-                    stringResource(R.string.settings_model_bulk_conv_agents_untouched, preview.activeAgents),
-                    Modifier.padding(top = Tokens.Space.xs).testTag("model-bulk-agents-untouched"),
-                )
-            }
-        }
         if (preview.skipped.isNotEmpty()) {
             item("skipped-header") {
                 JSectionHeader(stringResource(R.string.settings_model_bulk_preview_skipped, preview.skipped.size))
@@ -563,14 +482,6 @@ private fun ModelSwitchAllPreviewPage(
                 SettingsCaption(stringResource(R.string.settings_model_bulk_rollback_note), Modifier.padding(top = Tokens.Space.s))
             }
         }
-        if (state.selectedConversationCount > 0) {
-            item("conversations-undo-scope") {
-                SettingsCaption(
-                    stringResource(R.string.settings_model_bulk_conv_undo_scope),
-                    Modifier.padding(top = Tokens.Space.s).testTag("model-bulk-undo-scope"),
-                )
-            }
-        }
         if (!error.isNullOrBlank()) {
             item("apply-error") {
                 JNotice(error, Modifier.padding(top = Tokens.Space.m), status = Status.NeedsYou)
@@ -585,7 +496,7 @@ private fun ModelSwitchAllPreviewPage(
                     text = stringResource(R.string.settings_model_bulk_apply_button),
                     onClick = onConfirm,
                     loading = applying,
-                    enabled = !applying && state.previewChangeCount > 0,
+                    enabled = !applying && preview.totalChangeCount > 0,
                     modifier = Modifier.fillMaxWidth().testTag("model-bulk-apply-button"),
                 )
                 JButton(
@@ -598,142 +509,6 @@ private fun ModelSwitchAllPreviewPage(
             }
         }
     }
-}
-
-/** The conversation switch an apply started (or its restore): each conversation's outcome and reason. */
-@Composable
-private fun ModelSwitchAllResultPage(
-    report: ModelBulkConversationsReport,
-    busy: Boolean,
-    error: String?,
-    onRefresh: () -> Unit,
-    onRestore: () -> Unit,
-    onDone: () -> Unit,
-) {
-    JListPage(title = stringResource(R.string.settings_model_bulk_result_title), onBack = onDone) {
-        if (report.restoreOf != null) {
-            item("restoring") {
-                JNotice(stringResource(R.string.settings_model_bulk_result_restoring), Modifier.padding(top = Tokens.Space.s))
-            }
-        }
-        itemsIndexed(report.conversations, key = { _, item -> "bulk-result-${item.ref.key}" }) { idx, change ->
-            JGroupItem(GroupPosition.of(idx, report.conversations.size)) {
-                BulkConversationRow(change = change, included = null, onToggle = {})
-            }
-        }
-        if (!report.settled) {
-            item("pending") {
-                SettingsCaption(stringResource(R.string.settings_model_bulk_result_pending), Modifier.padding(top = Tokens.Space.s))
-            }
-        }
-        item("undo-scope") {
-            SettingsCaption(
-                stringResource(R.string.settings_model_bulk_conv_undo_scope),
-                Modifier.padding(top = Tokens.Space.s).testTag("model-bulk-result-undo-scope"),
-            )
-        }
-        if (!error.isNullOrBlank()) {
-            item("result-error") {
-                JNotice(error, Modifier.padding(top = Tokens.Space.m), status = Status.NeedsYou)
-            }
-        }
-        item("result-actions") {
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(top = Tokens.Space.l),
-                verticalArrangement = Arrangement.spacedBy(Tokens.Space.s),
-            ) {
-                if (!report.settled) {
-                    JButton(
-                        text = stringResource(R.string.settings_model_bulk_result_refresh),
-                        onClick = onRefresh,
-                        kind = JButtonKind.Secondary,
-                        enabled = !busy,
-                        modifier = Modifier.fillMaxWidth().testTag("model-bulk-result-refresh"),
-                    )
-                }
-                JButton(
-                    text = stringResource(R.string.settings_model_bulk_result_restore),
-                    onClick = onRestore,
-                    kind = JButtonKind.Secondary,
-                    loading = busy,
-                    enabled = !busy && report.restoreOf == null && !report.batchId.isNullOrBlank(),
-                    modifier = Modifier.fillMaxWidth().testTag("model-bulk-result-restore"),
-                )
-                JButton(
-                    text = stringResource(R.string.settings_model_bulk_result_done),
-                    onClick = onDone,
-                    enabled = !busy,
-                    modifier = Modifier.fillMaxWidth().testTag("model-bulk-result-done"),
-                )
-            }
-        }
-    }
-}
-
-private fun bulkConversationOutcomeLabel(outcome: String): Int = when (outcome) {
-    ModelBulkConversationChange.OUTCOME_READY -> R.string.settings_model_bulk_conv_outcome_ready
-    ModelBulkConversationChange.OUTCOME_QUEUED -> R.string.settings_model_bulk_conv_outcome_queued
-    ModelBulkConversationChange.OUTCOME_SWITCHING -> R.string.settings_model_bulk_conv_outcome_switching
-    ModelBulkConversationChange.OUTCOME_SWITCHED -> R.string.settings_model_bulk_conv_outcome_switched
-    ModelBulkConversationChange.OUTCOME_UNCHANGED -> R.string.settings_model_bulk_conv_outcome_unchanged
-    ModelBulkConversationChange.OUTCOME_EXCLUDED -> R.string.settings_model_bulk_conv_outcome_excluded
-    ModelBulkConversationChange.OUTCOME_SKIPPED -> R.string.settings_model_bulk_conv_outcome_skipped
-    else -> R.string.settings_model_bulk_conv_outcome_refused
-}
-
-/** What [change] says in a row: current → target (or as it runs), how it switches, and why it did not. */
-internal fun bulkConversationSubtitle(res: Resources, change: ModelBulkConversationChange, included: Boolean?): String {
-    val outcome = if (included == true) ModelBulkConversationChange.OUTCOME_READY else change.outcome
-    val moving = outcome != ModelBulkConversationChange.OUTCOME_UNCHANGED && outcome != ModelBulkConversationChange.OUTCOME_SKIPPED &&
-        outcome != ModelBulkConversationChange.OUTCOME_EXCLUDED
-    val binding = if (moving) {
-        res.getString(R.string.settings_model_bulk_change_arrow, formatBulkBinding(res, change.before), formatBulkBinding(res, change.after))
-    } else {
-        formatBulkBinding(res, change.before)
-    }
-    val hint = if (!moving || outcome == ModelBulkConversationChange.OUTCOME_REFUSED) null else when (change.level) {
-        ModelBulkConversationChange.LEVEL_HANDOFF -> res.getString(
-            if (change.launcherChange) R.string.settings_model_bulk_conv_handoff_launcher else R.string.settings_model_bulk_conv_handoff,
-        )
-        ModelBulkConversationChange.LEVEL_RESUME -> res.getString(R.string.settings_model_bulk_conv_resume)
-        ModelBulkConversationChange.LEVEL_LIVE -> res.getString(R.string.settings_model_bulk_conv_live)
-        else -> null
-    }
-    return listOfNotNull(binding, hint, change.reason?.takeIf(String::isNotBlank)).joinToString("\n")
-}
-
-@Composable
-private fun BulkConversationRow(change: ModelBulkConversationChange, included: Boolean?, onToggle: (Boolean) -> Unit) {
-    val res = LocalResources.current
-    val role = stringResource(
-        if (change.isMain) R.string.settings_model_bulk_conv_role_main else R.string.settings_model_bulk_conv_role_supervisor,
-    )
-    val title = "${change.title} · $role"
-    val subtitle = bulkConversationSubtitle(res, change, included)
-    if (included != null) {
-        JSwitchRow(
-            title = title,
-            subtitle = subtitle,
-            subtitleLines = Int.MAX_VALUE,
-            checked = included,
-            onCheckedChange = onToggle,
-            modifier = Modifier.testTag("model-bulk-conversation-${change.sessionId}"),
-        )
-        return
-    }
-    JRow(
-        title = title,
-        subtitle = subtitle,
-        subtitleLines = Int.MAX_VALUE,
-        chevron = false,
-        modifier = Modifier.testTag("model-bulk-conversation-${change.sessionId}"),
-        trailing = {
-            JTag(
-                text = stringResource(bulkConversationOutcomeLabel(change.outcome)),
-                status = if (change.failed) Status.NeedsYou else null,
-            )
-        },
-    )
 }
 
 @Composable

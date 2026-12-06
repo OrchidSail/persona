@@ -124,13 +124,10 @@ private fun ModelConfigurationDetails(models: ModelConfiguration?, onBack: () ->
             activeProfile = activeProfile,
             onBack = { bulkModel.clearPreview(); bulkSubpage = null },
             onApplied = { result ->
-                // A conversation switch stays on the page to show each conversation's outcome.
-                if (result.conversationBatchId.isNullOrBlank()) bulkSubpage = null
+                bulkSubpage = null
                 val changed = result.purposes.size + result.tiers.size
                 val cleared = result.conversationPicks.size + result.routineOverrides.size
                 val noticeText = when {
-                    changed == 0 && cleared == 0 && !result.conversationBatchId.isNullOrBlank() ->
-                        res.getString(R.string.settings_model_bulk_conv_started_notice)
                     changed > 0 && cleared > 0 -> res.getString(R.string.settings_model_bulk_applied_with_overrides_notice, changed, cleared)
                     changed > 0 -> res.getString(R.string.settings_model_bulk_applied_notice, changed)
                     else -> res.getString(R.string.settings_model_bulk_overrides_cleared_notice, cleared)

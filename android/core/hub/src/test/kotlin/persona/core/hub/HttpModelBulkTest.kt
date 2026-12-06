@@ -94,45 +94,4 @@ class HttpModelBulkTest {
         }
         assertTrue(unsupportedReset)
     }
-    @Test fun conversationBatchStatusAndRestore() = withModelHub { server, api ->
-        server.enqueue(
-            MockResponse().setBody(
-                """{"batch_id":"b 1","settled":true,"conversations":[{"machine_id":"m1","session_id":"main-1","role":"main","title":"Persona","outcome":"refused","reason":"busy"}]}""",
-            ),
-        )
-        val status = api.bulkConversationBatch("b 1")
-        assertEquals("refused", status.conversations.single().outcome)
-        assertEquals("busy", status.conversations.single().reason)
-        val get = server.takeRequest()
-        assertEquals("GET", get.method)
-        assertEquals("/api/v1/model-config/switch-all/conversations/b%201", get.path)
-
-        server.enqueue(MockResponse().setBody("""{"batch_id":"b2","restore_of":"b1","settled":false,"conversations":[]}"""))
-        val restore = api.restoreBulkConversations("b1")
-        assertEquals("b1", restore.restoreOf)
-        val post = server.takeRequest()
-        assertEquals("POST", post.method)
-        assertEquals("/api/v1/model-config/switch-all/restore-conversations", post.path)
-        assertEquals("b1", JsonCodec.parseToJsonElement(post.body.readUtf8()).jsonObject["batch_id"]?.jsonPrimitive?.content)
-
-        // A batch the hub does not know is an error to show; a hub without the route is an older hub.
-        server.enqueue(MockResponse().setResponseCode(404).setBody("""{"error":"conversation switch batch not found"}"""))
-        var missing: Throwable? = null
-        try {
-            api.restoreBulkConversations("gone")
-        } catch (failure: Throwable) {
-            missing = failure
-        }
-        assertTrue(missing != null && missing !is ModelConfigurationUnsupported)
-        server.takeRequest()
-
-        server.enqueue(MockResponse().setResponseCode(404))
-        var unsupported = false
-        try {
-            api.bulkConversationBatch("b1")
-        } catch (_: ModelConfigurationUnsupported) {
-            unsupported = true
-        }
-        assertTrue(unsupported)
-    }
 }

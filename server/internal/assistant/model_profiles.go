@@ -149,7 +149,18 @@ func cloneModelProfile(p ModelProfile) ModelProfile {
 		}
 		p.Launchers = launchers
 	}
-	p.Tiers = modelbulk.CloneTiers(p.Tiers)
+	if p.Tiers != nil {
+		tiers := make(map[string]ModelTier, len(p.Tiers))
+		for name, tier := range p.Tiers {
+			if tier.Host != nil {
+				tier.Host = new(*tier.Host)
+			}
+			tier.Candidates = slices.Clone(tier.Candidates)
+			tier.Aliases = slices.Clone(tier.Aliases)
+			tiers[name] = tier
+		}
+		p.Tiers = tiers
+	}
 	return p
 }
 
@@ -164,7 +175,12 @@ func cloneProfileImage(img modelProfileImage) modelProfileImage {
 			out.Launchers[name] = cloneLauncherModels(m)
 		}
 	}
-	out.ProfileTiers = modelbulk.MergeProfileTiers(nil, img.ProfileTiers)
+	if img.ProfileTiers != nil {
+		out.ProfileTiers = make(map[string]map[string]ModelTier, len(img.ProfileTiers))
+		for pid, tiers := range img.ProfileTiers {
+			out.ProfileTiers[pid] = cloneModelProfile(ModelProfile{Tiers: tiers}).Tiers
+		}
+	}
 	return out
 }
 
@@ -249,7 +265,15 @@ func composeRollbackImage(stack []modelProfileImage, targetIdx int) modelProfile
 			}
 			out.Launchers[name] = cur
 		}
-		out.ProfileTiers = modelbulk.MergeProfileTiers(out.ProfileTiers, stack[i].ProfileTiers)
+		for pid, tiers := range stack[i].ProfileTiers {
+			if out.ProfileTiers == nil {
+				out.ProfileTiers = map[string]map[string]ModelTier{}
+			}
+			if out.ProfileTiers[pid] == nil {
+				out.ProfileTiers[pid] = map[string]ModelTier{}
+			}
+			maps.Copy(out.ProfileTiers[pid], cloneModelProfile(ModelProfile{Tiers: tiers}).Tiers)
+		}
 	}
 	return out
 }

@@ -3,8 +3,6 @@ package persona.feature.settings
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.getUnclippedBoundsInRoot
-import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -12,7 +10,6 @@ import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -24,7 +21,6 @@ import persona.core.contracts.api.HubManager
 import persona.core.contracts.api.ManagerRoster
 import persona.core.contracts.api.ModelBinding
 import persona.core.contracts.api.ModelBindingSummary
-import persona.core.contracts.api.ModelBulkConversationChange
 import persona.core.contracts.api.ModelBulkPurposeChange
 import persona.core.contracts.api.ModelBulkSkippedItem
 import persona.core.contracts.api.ModelCatalog
@@ -168,66 +164,5 @@ class ModelSwitchAllScreenTest {
         rule.onNodeWithTag("model-bulk-reset-confirm-button").assertIsDisplayed().performClick()
         rule.waitForIdle()
         assertTrue(appliedReset?.clearConversationPicks == true)
-    }
-
-    @Test fun theConversationsMasterSwitchSitsUnderTheHeadingAndStartsOff() {
-        val before = ModelBindingSummary(provider = "launcher.codex", providerName = "Codex", model = "gpt-5.4")
-        val after = ModelBindingSummary(provider = "launcher.claude", providerName = "Claude Code", model = "sonnet")
-        val applied = mutableListOf<ModelSwitchAllRequest>()
-        val api = object : ModelConfiguration {
-            override suspend fun catalog() = catalog
-            override suspend fun purpose(id: String): ModelPurposeDetail = throw ModelPurposeNotFound(id)
-            override suspend fun save(purpose: ModelPurpose, draft: ModelConfigurationDraft) = ModelPurposeSave.Conflict
-            override suspend fun providerModels(provider: String, refresh: Boolean, machine: String?): ProviderModels? = null
-            override suspend fun modelOverrides() = ModelOverridesSummary()
-            override suspend fun switchAllModels(request: ModelSwitchAllRequest): ModelSwitchAllResponse {
-                if (!request.dryRun) applied += request
-                return ModelSwitchAllResponse(
-                    dryRun = request.dryRun,
-                    applied = !request.dryRun,
-                    target = after,
-                    purposes = listOf(ModelBulkPurposeChange(purposeId = "assistant", name = "Main chat", before = before, after = after)),
-                    conversationsSupported = true,
-                    conversations = listOf(
-                        ModelBulkConversationChange(machineId = "m1", sessionId = "main-1", role = "main", title = "Persona",
-                            before = before, after = after, launcherChange = true, level = "handoff", outcome = "ready"),
-                    ),
-                )
-            }
-        }
-
-        rule.setContent {
-            CompositionLocalProvider(LocalManagerRoster provides roster) {
-                PersonaTheme(darkTheme = false, reduceMotion = true, style = AppStyle.Glass) {
-                    ModelConfigurationPage(api, onBack = {}, onPurpose = { _, _ -> })
-                }
-            }
-        }
-        rule.waitForIdle()
-        rule.onNodeWithTag("model-switch-all-entry").performClick()
-        rule.waitForIdle()
-        rule.onNodeWithTag("model-bulk-preview-button").performClick()
-        rule.waitForIdle()
-
-        // Off: the switch sits right under the conversations heading with the note below it, the list folded away.
-        rule.onNodeWithTag("model-bulk-conversations-toggle").performScrollTo().assertIsDisplayed()
-        rule.onNodeWithTag("model-bulk-conversations-off").assertIsDisplayed()
-        val toggleTop = rule.onNodeWithTag("model-bulk-conversations-toggle").getUnclippedBoundsInRoot().top
-        assertTrue(toggleTop < rule.onNodeWithTag("model-bulk-conversations-off").getUnclippedBoundsInRoot().top)
-        rule.onNodeWithText("Also switch all current conversations (main and resident supervisors)").assertIsDisplayed()
-        rule.onNodeWithText("Off: only the model settings change. Current conversations keep their models.").assertIsDisplayed()
-
-        // On: the note goes and the conversations are listed instead, each with its current and target model.
-        rule.onNodeWithTag("model-bulk-conversations-toggle").performClick()
-        rule.waitForIdle()
-        rule.onNodeWithText("On: the conversations listed below (1) switch to the new model too.").assertIsDisplayed()
-        rule.onNodeWithTag("model-bulk-conversations-off").assertDoesNotExist()
-        // On: the list opens below the switch.
-        val firstRowTop = rule.onNodeWithTag("model-bulk-conversation-main-1").performScrollTo().getUnclippedBoundsInRoot().top
-        assertTrue(rule.onNodeWithTag("model-bulk-conversations-toggle").getUnclippedBoundsInRoot().top < firstRowTop)
-        rule.onNodeWithTag("model-bulk-apply-button").performScrollTo().performClick()
-        rule.waitForIdle()
-        assertTrue(applied.single().includeConversations)
-        assertFalse(applied.single().excludeConversations.isNotEmpty())
     }
 }

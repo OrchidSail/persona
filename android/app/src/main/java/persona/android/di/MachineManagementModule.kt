@@ -149,8 +149,6 @@ object MachineManagementModule {
         override suspend fun modelOverrides() = api().modelOverrides()
         override suspend fun switchAllModels(request: ModelSwitchAllRequest) = api().switchAllModels(request)
         override suspend fun resetModelOverrides(request: ModelResetOverridesRequest) = api().resetModelOverrides(request)
-        override suspend fun bulkConversationBatch(batchId: String) = api().bulkConversationBatch(batchId)
-        override suspend fun restoreBulkConversations(batchId: String) = api().restoreBulkConversations(batchId)
     }
 
     @Provides @Singleton fun execution(runtime: ConnectionRuntime): ExecutionConfig = object : ExecutionConfig {
