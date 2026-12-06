@@ -38,7 +38,7 @@ import java.util.Locale
  * as it does in the app, and the banner opens that very row.
  */
 @RunWith(AndroidJUnit4::class)
-@Config(sdk = [35])
+@Config(sdk = [35], qualifiers = "en")
 class MainChatWidgetTrayTest {
     private val context: Context get() = ApplicationProvider.getApplicationContext()
     private val at = "2026-11-10T08:00:00Z"
