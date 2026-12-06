@@ -8,6 +8,7 @@ import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -161,6 +162,58 @@ class AssistOverlayCardsUiTest {
         assertEquals("conv-1", conversation)
         assertEquals("$canonicalId/0", key)
         assertEquals("ship", input.action)
+    }
+
+    @Test
+    fun cardConfirmationOpensInTheOverlayAndSystemBackClosesOnlyIt() {
+        val api = FakeTasksApi()
+        val tasks = TasksStore(api, FakeConnection(), scope)
+        val canonicalId = "segment:reply-43#0"
+        tasks.cards.block("conv-1", "$canonicalId/0")
+        val confirmMarkdown = cardMarkdown.replace(""""reply":"Ship release now"}""", """"reply":"Ship release now","confirm":"Publish to every user?"}""")
+        val ui = AssistOverlayUiState(
+            hubStatus = AssistHubStatus.Ready,
+            turns = listOf(
+                AssistOverlayTurn(id = "u-1", fromUser = true, text = "What next?"),
+                AssistOverlayTurn(id = "realtime-delta:a-2", fromUser = false, text = confirmMarkdown, canonicalId = canonicalId),
+            ),
+            cardsHost = AssistantCardsHost("conv-1", tasks.cards, tasks.cardActions, interactive = true),
+        )
+        var overlayClosed = 0
+        var dispatcher: androidx.activity.OnBackPressedDispatcher? = null
+        rule.setContent {
+            // As AssistActivity (and the voice session's fallback) do: back with no layer open ends the overlay.
+            androidx.activity.compose.BackHandler { overlayClosed++ }
+            dispatcher = androidx.activity.compose.LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+            AssistOverlayEnvironment(onOpenExternalUri = {}, cardsHost = ui.cardsHost, visualSettings = ui.visualSettings) {
+                AssistOverlaySheet(
+                    ui = ui, onDraftChange = {}, onDictationHeard = {}, onNotice = {}, onAttachScreen = {}, onRemoveScreen = {},
+                    onSend = {}, onOpenInPersona = {}, onDismiss = { overlayClosed++ },
+                )
+            }
+        }
+        fun roots() = rule.onAllNodes(androidx.compose.ui.test.isRoot()).fetchSemanticsNodes().size
+        val rootsBefore = roots()
+
+        rule.onNodeWithText("Ship release").performClick()
+        rule.waitForIdle()
+        // The confirmation draws in the overlay's own window: a platform Dialog has no token there and closed the session.
+        rule.onNodeWithTag("in-window-dialog").assertIsDisplayed()
+        rule.onNodeWithText("Publish to every user?", substring = true).assertIsDisplayed()
+        assertEquals(rootsBefore, roots())
+
+        // System back closes the confirmation, not the overlay, and sends nothing.
+        rule.runOnIdle { dispatcher!!.onBackPressed() }
+        rule.waitForIdle()
+        assertEquals(0, rule.onAllNodesWithTag("in-window-dialog").fetchSemanticsNodes().size)
+        assertEquals(0, overlayClosed)
+        assertTrue(api.sent.isEmpty())
+        rule.onNodeWithText("Ship release").assertIsDisplayed()
+
+        // With no layer open, back reaches the overlay again.
+        rule.runOnIdle { dispatcher!!.onBackPressed() }
+        rule.waitForIdle()
+        assertEquals(1, overlayClosed)
     }
 
     @Test
