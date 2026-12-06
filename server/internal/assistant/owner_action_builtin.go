@@ -7,8 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-
-	"github.com/nwverse/persona/server/internal/i18n"
 )
 
 // ownerBuiltinWrite is the closed set of built-in writes owner_action_prepare
@@ -117,13 +115,7 @@ func (s *Service) prepareOwnerBuiltin(ctx context.Context, machine, session, too
 		digest := change.effectiveDigest(a.Key, a.Action, proposal)
 		display := proposal
 		if isSensitiveSettingKey(a.Key) || (change.preview != nil && change.preview.redacted) {
-			title := setting.Title
-			if setting.cardTitle != nil {
-				title = setting.cardTitle(s.lang(ctx))
-			} else if k, ok := settingTitles[setting.Key]; ok {
-				title = i18n.T(s.lang(ctx), "assistant-settings_tool."+k)
-			}
-			display = redactSensitiveSummary(title, a.Action)
+			display = redactSensitiveSummary(settingCardTitle(setting, s.lang(ctx)), a.Action)
 		}
 		return ownerBuiltinPreparation{display: display, digest: digest, revision: change.revision,
 			modelProfileWrite: change.modelProfileWrite, profileAfter: change.profileAfter}, nil
