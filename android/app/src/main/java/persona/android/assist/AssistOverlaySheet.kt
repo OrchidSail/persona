@@ -140,6 +140,9 @@ import persona.core.designsystem.Tokens
 import persona.core.designsystem.icons.PersonaIcons
 import persona.core.designsystem.icons.PhIcon
 import persona.core.designsystem.AssistantVisualSettings
+import persona.core.designsystem.InWindowLayerHost
+import persona.core.designsystem.InWindowLayers
+import persona.core.designsystem.LocalInWindowLayers
 import persona.core.designsystem.LocalAssistantCards
 import persona.core.designsystem.LocalAssistantVisualSettings
 import persona.core.designsystem.LocalViewBlocks
@@ -173,6 +176,9 @@ internal fun AssistOverlayEnvironment(
     val pack = app?.personas?.current?.collectAsState()?.value
     val openExternal by rememberUpdatedState(onOpenExternalUri)
     val openInApp by rememberUpdatedState(onOpenInApp)
+    // The session's window has no activity token: a card's confirmation, choices or date picker draw in it as layers
+    // (a platform Dialog there throws BadTokenException and closes the overlay).
+    val layers = remember { InWindowLayers() }
     val failedMessage = stringResource(R.string.app_error_failed)
     val feedback = remember(context, failedMessage) {
         object : AppFeedback {
@@ -213,8 +219,14 @@ internal fun AssistOverlayEnvironment(
             add(LocalViewBlocks provides PersonaViewBlocks.blocks)
             add(LocalAssistantVisualSettings provides visualSettings)
             add(LocalAssistantCards provides cardsHost)
+            add(LocalInWindowLayers provides layers)
         }
-        CompositionLocalProvider(*providers.toTypedArray(), content = content)
+        CompositionLocalProvider(*providers.toTypedArray()) {
+            Box(Modifier.fillMaxSize()) {
+                content()
+                InWindowLayerHost(layers)
+            }
+        }
     }
 }
 
