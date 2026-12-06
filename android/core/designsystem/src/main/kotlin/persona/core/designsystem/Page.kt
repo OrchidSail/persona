@@ -416,6 +416,7 @@ fun JFullScreen(onDismiss: () -> Unit, content: @Composable () -> Unit) {
     val densities = currentTextDensities()
     // A window without an activity token (the assistant overlay) draws it in place (InWindowLayers.kt).
     if (inWindowLayer {
+        InWindowBack(onDismiss)
         Box(Modifier.fillMaxSize().background(PersonaTheme.palette.background).layerSurface().testTag("in-window-full-screen")) {
             CompositionLocalProvider(LocalSplitDetail provides null) { content() }
         }
