@@ -140,35 +140,7 @@ func (s NodeSession) startedAtUnknown() bool {
 	return s.StartedAt.IsZero() && len(s.UltracodeProcess) > 0
 }
 
-func (d *DB) PutNodeSession(ctx context.Context, machine, id string, s NodeSession) error {
-	ctx = Background(ctx) // the node state writer's: the background pool (#18578)
-	// The table needs a timestamp for retention, but a row stored without a start time
-	// next to an ultracode observation returns without one: the node tells the rows
-	// #3782 wrote for sessions the user started by that (node.observationOnly).
-	unknownStart := s.startedAtUnknown()
-	var startedAt *time.Time
-	if !s.StartedAt.IsZero() {
-		startedAt = &s.StartedAt
-	}
-	tasks := s.Tasks
-	if tasks == nil {
-		tasks = []string{}
-	}
-	guest, err := json.Marshal(s.Guest) // null for none
-	if err != nil {
-		return err
-	}
-	// SQL NULL for none: the key holds a JSON null.
-	pendingSwitch, engineHistory, pendingHandoff := jsonOrNil(s.PendingSwitch), jsonOrNil(s.EngineHistory), jsonOrNil(s.PendingHandoff)
-	modelRecovery := jsonOrNil(s.ModelRecovery)
-	var segmentInputs json.RawMessage
-	if norm := normalizeSegmentInputs(s.SegmentInputs); len(norm) > 0 {
-		segmentInputs, err = json.Marshal(norm)
-		if err != nil {
-			return err
-		}
-	}
-	_, err = d.pool.Exec(ctx, `WITH saved AS (
+const putNodeSessionSQL = `WITH saved AS (
 		INSERT INTO node_sessions (machine_id, session_id, pane, launcher, cwd, started_at, tasks, updated_at, creation_id, incarnation)
 		VALUES ($1, $2, $3, $4, $5, COALESCE($6::timestamptz, now()), $7, now(), $15, $16)
 		ON CONFLICT (machine_id, session_id) DO UPDATE SET pane = EXCLUDED.pane,
@@ -217,8 +189,8 @@ func (d *DB) PutNodeSession(ctx context.Context, machine, id string, s NodeSessi
 				'parent_machine_id', COALESCE(NULLIF(settings.value->>'parent_machine_id', ''), $49::text),
 				'subagent_origin', COALESCE(NULLIF(settings.value->>'subagent_origin', ''), $50::text),
 				'segment_operation', COALESCE(NULLIF(settings.value->>'segment_operation', ''), $52::text),
-				'automatic_compacts', COALESCE($53::jsonb, settings.value->'automatic_compacts'),
-				'inherited_title', COALESCE(NULLIF($55::text, ''), settings.value->>'inherited_title', ''))
+				'automatic_compacts', COALESCE($54::jsonb, settings.value->'automatic_compacts'),
+				'inherited_title', COALESCE(NULLIF($56::text, ''), settings.value->>'inherited_title', ''))
 			-- start_op_id is immutable once recorded: any later update keeps the original op id.
 			|| CASE WHEN COALESCE(settings.value->>'start_op_id', '') <> ''
 				THEN jsonb_build_object('start_op_id', settings.value->'start_op_id')
@@ -247,7 +219,37 @@ func (d *DB) PutNodeSession(ctx context.Context, machine, id string, s NodeSessi
 					) kept
 				))
 				ELSE '{}'::jsonb END,
-			updated_at = now()`,
+			updated_at = now()`
+
+func (d *DB) PutNodeSession(ctx context.Context, machine, id string, s NodeSession) error {
+	ctx = Background(ctx) // the node state writer's: the background pool (#18578)
+	// The table needs a timestamp for retention, but a row stored without a start time
+	// next to an ultracode observation returns without one: the node tells the rows
+	// #3782 wrote for sessions the user started by that (node.observationOnly).
+	unknownStart := s.startedAtUnknown()
+	var startedAt *time.Time
+	if !s.StartedAt.IsZero() {
+		startedAt = &s.StartedAt
+	}
+	tasks := s.Tasks
+	if tasks == nil {
+		tasks = []string{}
+	}
+	guest, err := json.Marshal(s.Guest) // null for none
+	if err != nil {
+		return err
+	}
+	// SQL NULL for none: the key holds a JSON null.
+	pendingSwitch, engineHistory, pendingHandoff := jsonOrNil(s.PendingSwitch), jsonOrNil(s.EngineHistory), jsonOrNil(s.PendingHandoff)
+	modelRecovery := jsonOrNil(s.ModelRecovery)
+	var segmentInputs json.RawMessage
+	if norm := normalizeSegmentInputs(s.SegmentInputs); len(norm) > 0 {
+		segmentInputs, err = json.Marshal(norm)
+		if err != nil {
+			return err
+		}
+	}
+	_, err = d.pool.Exec(ctx, putNodeSessionSQL,
 		machine, id, s.Pane, s.Launcher, s.Cwd, startedAt, tasks, s.Model, s.ModelFingerprint, s.ModelEffort, s.AppMode, s.AppEffort,
 		s.UltracodeProcess, unknownStart, s.CreationID, s.Incarnation, guest, s.GuestKind, s.ConfigDir, pendingSwitch, engineHistory, pendingHandoff,
 		modelRecovery, s.FollowsSetting, string(s.StopCause), s.StopCauseAt, s.AwaitingFirstMessage, jsonOrNil(s.IdleCompaction), s.Origin, s.OriginKnown,

@@ -66,4 +66,20 @@ func TestNodeSegmentOperationAndRetiredArePersisted(t *testing.T) {
 	if got.SegmentOperation != "switch-op-1" || !got.SegmentRetired {
 		t.Fatalf("segment state after update: %+v", got)
 	}
+	// A rollback restore clears SegmentRetired back to false while preserving SegmentOperation.
+	restored := NodeSession{
+		Launcher: "agy", Cwd: "/tmp/.persona/assistant",
+		AwaitingFirstMessage: true, SegmentOperation: "", SegmentRetired: false,
+	}
+	if err := d.PutNodeSession(ctx, "machine", "agy-seg-2", restored); err != nil {
+		t.Fatal(err)
+	}
+	out, err = d.NodeSessions(ctx, "machine")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = out["agy-seg-2"]
+	if got.SegmentOperation != "switch-op-1" || got.SegmentRetired {
+		t.Fatalf("segment state after rollback restore: %+v", got)
+	}
 }
