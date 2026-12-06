@@ -1,5 +1,6 @@
 package persona.core.designsystem
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
@@ -68,8 +69,9 @@ internal fun inWindowLayer(content: @Composable () -> Unit): Boolean {
 }
 
 /**
- * A layer's scrim over the whole window: a tap on it is [onScrimTap] (dismiss, or ask about it); the [content] on top
- * keeps its own taps. [maxHeight] is the window's height, for content that must fit it.
+ * A layer's scrim over the whole window: a tap on it or system back is [onScrimTap] (dismiss, or ask about it), as the
+ * platform Dialog and ModalBottomSheet do; the [content] on top keeps its own taps. [maxHeight] is the window's height,
+ * for content that must fit it.
  */
 @Composable
 internal fun InWindowScrim(
@@ -79,6 +81,7 @@ internal fun InWindowScrim(
     content: @Composable BoxScope.(maxHeight: Dp) -> Unit,
 ) {
     val palette = PersonaTheme.palette
+    InWindowBack(onScrimTap)
     BoxWithConstraints(
         Modifier
             .fillMaxSize()
@@ -97,3 +100,13 @@ internal fun InWindowScrim(
  * surface itself a button for accessibility.
  */
 internal fun Modifier.layerSurface(): Modifier = this.pointerInput(Unit) { detectTapGestures { } }
+
+/**
+ * System back closes the topmost open layer, not the surface under it: without this the back press reaches the window's
+ * own handler (the assistant overlay ends its session and loses the unsent draft). A later layer registers later and so
+ * takes back first.
+ */
+@Composable
+internal fun InWindowBack(onBack: () -> Unit) {
+    BackHandler(onBack = onBack)
+}
