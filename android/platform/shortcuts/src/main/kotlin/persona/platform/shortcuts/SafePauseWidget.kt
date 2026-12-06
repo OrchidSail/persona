@@ -12,6 +12,7 @@ import androidx.glance.GlanceModifier
 import androidx.glance.Image
 import androidx.glance.ImageProvider
 import androidx.glance.LocalSize
+import androidx.glance.action.Action
 import androidx.glance.action.ActionParameters
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
@@ -128,110 +129,7 @@ class SafePauseWidget : GlanceAppWidget() {
             val revision by WidgetLook.revision.collectAsState()
             val look = remember(revision) { WidgetLook.current(context) }
             val presentation = remember(status) { resolveSafePauseWidgetPresentation(status) }
-            Content(context, look, presentation)
-        }
-    }
-
-    @Composable
-    private fun Content(
-        context: Context,
-        look: WidgetLook,
-        presentation: SafePauseWidgetPresentation,
-    ) {
-        val size = LocalSize.current
-        val layoutMode = resolveSafePauseWidgetLayoutMode(size.width.value, size.height.value)
-        val title = context.getString(presentation.titleRes)
-        val subtitle = context.getString(presentation.subtitleRes)
-        val surfaceColor = if (presentation.highlighted) look.badge else look.card
-        val badgeColor = if (presentation.highlighted) look.accent else look.badge
-        val iconTint = if (presentation.highlighted) look.card else look.accent
-
-        val container = GlanceModifier.fillMaxSize()
-            .appWidgetBackground()
-            .widgetCornerRadius()
-            .background(surfaceColor)
-            .padding(
-                horizontal = if (layoutMode == SafePauseWidgetLayoutMode.Wide2x1) Tokens.Space.s else Tokens.Space.xs,
-                vertical = Tokens.Space.xs,
-            )
-            .clickable(actionRunCallback<SafePauseWidgetActionCallback>())
-
-        when (layoutMode) {
-            SafePauseWidgetLayoutMode.Compact1x1 -> Column(
-                modifier = container,
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                ShieldBadge(
-                    badgeColor = badgeColor,
-                    iconTint = iconTint,
-                    compact = true,
-                    contentDescription = title,
-                )
-                Spacer(GlanceModifier.height(Tokens.Space.xxs))
-                Text(
-                    text = title,
-                    style = look.micro.copy(textAlign = TextAlign.Center),
-                    maxLines = if (presentation.highlighted) 1 else 2,
-                )
-                if (presentation.highlighted) {
-                    Text(
-                        text = subtitle,
-                        style = look.micro.copy(textAlign = TextAlign.Center),
-                        maxLines = 1,
-                    )
-                }
-            }
-
-            SafePauseWidgetLayoutMode.Wide2x1 -> Row(
-                modifier = container,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                ShieldBadge(
-                    badgeColor = badgeColor,
-                    iconTint = iconTint,
-                    compact = false,
-                    contentDescription = title,
-                )
-                Spacer(GlanceModifier.width(Tokens.Space.s))
-                Column(GlanceModifier.defaultWeight()) {
-                    Text(
-                        text = title,
-                        style = look.itemTitle,
-                        maxLines = 1,
-                    )
-                    Spacer(GlanceModifier.height(Tokens.Space.xxs))
-                    Text(
-                        text = subtitle,
-                        style = look.caption,
-                        maxLines = 1,
-                    )
-                }
-            }
-        }
-    }
-
-    @Composable
-    private fun ShieldBadge(
-        badgeColor: androidx.glance.unit.ColorProvider,
-        iconTint: androidx.glance.unit.ColorProvider,
-        compact: Boolean,
-        contentDescription: String,
-    ) {
-        val boxSize = if (compact) Tokens.Size.wellXS else Tokens.Size.slimBar
-        val iconSize = if (compact) Tokens.Space.Standard.l else Tokens.Size.icon
-        Box(
-            modifier = GlanceModifier.size(boxSize)
-                .cornerRadius(boxSize / 2)
-                .background(badgeColor),
-            contentAlignment = Alignment.Center,
-        ) {
-            Image(
-                provider = ImageProvider(R.drawable.ic_tile_safe_pause),
-                contentDescription = contentDescription,
-                modifier = GlanceModifier.size(iconSize),
-                colorFilter = ColorFilter.tint(iconTint),
-            )
+            SafePauseWidgetContent(context, look, presentation)
         }
     }
 
@@ -277,6 +175,114 @@ class SafePauseWidget : GlanceAppWidget() {
             val appContext = context.applicationContext ?: context
             runWidgetUpdateSafely(TAG) { updateAll(appContext) }
         }
+    }
+}
+
+/**
+ * The widget's face for one [presentation] at the current [LocalSize]; [clickAction] is what a tap runs (the debug
+ * preview passes a harmless one).
+ */
+@Composable
+internal fun SafePauseWidgetContent(
+    context: Context,
+    look: WidgetLook,
+    presentation: SafePauseWidgetPresentation,
+    clickAction: Action = actionRunCallback<SafePauseWidgetActionCallback>(),
+) {
+    val size = LocalSize.current
+    val layoutMode = resolveSafePauseWidgetLayoutMode(size.width.value, size.height.value)
+    val title = context.getString(presentation.titleRes)
+    val subtitle = context.getString(presentation.subtitleRes)
+    val surfaceColor = if (presentation.highlighted) look.badge else look.card
+    val badgeColor = if (presentation.highlighted) look.accent else look.badge
+    val iconTint = if (presentation.highlighted) look.card else look.accent
+
+    val container = GlanceModifier.fillMaxSize()
+        .appWidgetBackground()
+        .widgetCornerRadius()
+        .background(surfaceColor)
+        .padding(
+            horizontal = if (layoutMode == SafePauseWidgetLayoutMode.Wide2x1) Tokens.Space.s else Tokens.Space.xs,
+            vertical = Tokens.Space.xs,
+        )
+        .clickable(clickAction)
+
+    when (layoutMode) {
+        SafePauseWidgetLayoutMode.Compact1x1 -> Column(
+            modifier = container,
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            ShieldBadge(
+                badgeColor = badgeColor,
+                iconTint = iconTint,
+                compact = true,
+                contentDescription = title,
+            )
+            Spacer(GlanceModifier.height(Tokens.Space.xxs))
+            Text(
+                text = title,
+                style = look.micro.copy(textAlign = TextAlign.Center),
+                maxLines = if (presentation.highlighted) 1 else 2,
+            )
+            if (presentation.highlighted) {
+                Text(
+                    text = subtitle,
+                    style = look.micro.copy(textAlign = TextAlign.Center),
+                    maxLines = 1,
+                )
+            }
+        }
+
+        SafePauseWidgetLayoutMode.Wide2x1 -> Row(
+            modifier = container,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ShieldBadge(
+                badgeColor = badgeColor,
+                iconTint = iconTint,
+                compact = false,
+                contentDescription = title,
+            )
+            Spacer(GlanceModifier.width(Tokens.Space.s))
+            Column(GlanceModifier.defaultWeight()) {
+                Text(
+                    text = title,
+                    style = look.itemTitle,
+                    maxLines = 1,
+                )
+                Spacer(GlanceModifier.height(Tokens.Space.xxs))
+                Text(
+                    text = subtitle,
+                    style = look.caption,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShieldBadge(
+    badgeColor: androidx.glance.unit.ColorProvider,
+    iconTint: androidx.glance.unit.ColorProvider,
+    compact: Boolean,
+    contentDescription: String,
+) {
+    val boxSize = if (compact) Tokens.Size.wellXS else Tokens.Size.slimBar
+    val iconSize = if (compact) Tokens.Space.Standard.l else Tokens.Size.icon
+    Box(
+        modifier = GlanceModifier.size(boxSize)
+            .cornerRadius(boxSize / 2)
+            .background(badgeColor),
+        contentAlignment = Alignment.Center,
+    ) {
+        Image(
+            provider = ImageProvider(R.drawable.ic_tile_safe_pause),
+            contentDescription = contentDescription,
+            modifier = GlanceModifier.size(iconSize),
+            colorFilter = ColorFilter.tint(iconTint),
+        )
     }
 }
 
