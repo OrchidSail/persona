@@ -318,6 +318,102 @@ func TestExplicitLauncherResetsPurposeSpecificModel(t *testing.T) {
 	}
 }
 
+func TestApplyModelBindingDoesNotInheritGlobalEffortOnModelOverride(t *testing.T) {
+	ctx := t.Context()
+	newSvc := func(t *testing.T, binding ModelBinding) *Service {
+		t.Helper()
+		s, _, _ := modelService(t)
+		setModel(t, s, "assistant", binding)
+		return s
+	}
+
+	t.Run("same launcher explicit different model omits global default effort", func(t *testing.T) {
+		s := newSvc(t, ModelBinding{Provider: "launcher.agy", Model: "gemini-4-neon-xhigh", Effort: "xhigh"})
+		params := map[string]any{"launcher": "agy", "model": "gemini-4-neon-low", "effort": ""}
+		if err := s.applyModelBinding(ctx, "assistant", params, false); err != nil {
+			t.Fatalf("applyModelBinding: %v", err)
+		}
+		if params["launcher"] != "agy" || params["model"] != "gemini-4-neon-low" {
+			t.Fatalf("unexpected launcher/model: %v", params)
+		}
+		if effort, exists := params["effort"]; exists {
+			t.Fatalf("global default effort leaked onto overridden model: effort=%v params=%v", effort, params)
+		}
+	})
+
+	t.Run("explicit model override without launcher omits global default effort", func(t *testing.T) {
+		s := newSvc(t, ModelBinding{Provider: "launcher.agy", Model: "gemini-4-neon-xhigh", Effort: "xhigh"})
+		params := map[string]any{"model": "gemini-4-neon-low"}
+		if err := s.applyModelBinding(ctx, "assistant", params, false); err != nil {
+			t.Fatalf("applyModelBinding: %v", err)
+		}
+		if params["launcher"] != "agy" || params["model"] != "gemini-4-neon-low" {
+			t.Fatalf("unexpected launcher/model: %v", params)
+		}
+		if effort, exists := params["effort"]; exists {
+			t.Fatalf("global default effort leaked when launcher omitted: effort=%v params=%v", effort, params)
+		}
+	})
+
+	t.Run("explicit model override when global default model is empty omits global default effort", func(t *testing.T) {
+		s := newSvc(t, ModelBinding{Provider: "launcher.agy", Model: "", Effort: "xhigh"})
+		params := map[string]any{"launcher": "agy", "model": "gemini-4-neon-low", "effort": ""}
+		if err := s.applyModelBinding(ctx, "assistant", params, false); err != nil {
+			t.Fatalf("applyModelBinding: %v", err)
+		}
+		if params["launcher"] != "agy" || params["model"] != "gemini-4-neon-low" {
+			t.Fatalf("unexpected launcher/model: %v", params)
+		}
+		if effort, exists := params["effort"]; exists {
+			t.Fatalf("global default effort leaked onto explicit model when default model empty: effort=%v params=%v", effort, params)
+		}
+	})
+
+	t.Run("same launcher without model override keeps global default effort", func(t *testing.T) {
+		s := newSvc(t, ModelBinding{Provider: "launcher.agy", Model: "gemini-4-neon-xhigh", Effort: "xhigh"})
+		params := map[string]any{"launcher": "agy", "effort": ""}
+		if err := s.applyModelBinding(ctx, "assistant", params, false); err != nil {
+			t.Fatalf("applyModelBinding: %v", err)
+		}
+		if params["launcher"] != "agy" || params["model"] != "gemini-4-neon-xhigh" || params["effort"] != "xhigh" {
+			t.Fatalf("same-launcher default inheritance broke: %v", params)
+		}
+	})
+
+	t.Run("same launcher and same model as global default keeps global default effort", func(t *testing.T) {
+		s := newSvc(t, ModelBinding{Provider: "launcher.agy", Model: "gemini-4-neon-xhigh", Effort: "xhigh"})
+		params := map[string]any{"launcher": "agy", "model": "gemini-4-neon-xhigh", "effort": ""}
+		if err := s.applyModelBinding(ctx, "assistant", params, false); err != nil {
+			t.Fatalf("applyModelBinding: %v", err)
+		}
+		if params["launcher"] != "agy" || params["model"] != "gemini-4-neon-xhigh" || params["effort"] != "xhigh" {
+			t.Fatalf("same-model default effort inheritance broke: %v", params)
+		}
+	})
+
+	t.Run("explicit effort wins on overridden model", func(t *testing.T) {
+		s := newSvc(t, ModelBinding{Provider: "launcher.agy", Model: "gemini-4-neon-xhigh", Effort: "xhigh"})
+		params := map[string]any{"launcher": "agy", "model": "gemini-4-neon-low", "effort": "low"}
+		if err := s.applyModelBinding(ctx, "assistant", params, false); err != nil {
+			t.Fatalf("applyModelBinding: %v", err)
+		}
+		if params["launcher"] != "agy" || params["model"] != "gemini-4-neon-low" || params["effort"] != "low" {
+			t.Fatalf("explicit effort lost: %v", params)
+		}
+	})
+
+	t.Run("launcherDefaultModel clears model without breaking explicit effort", func(t *testing.T) {
+		s := newSvc(t, ModelBinding{Provider: "launcher.agy", Model: "gemini-4-neon-xhigh", Effort: "xhigh"})
+		params := map[string]any{"launcher": "agy", "effort": "medium"}
+		if err := s.applyModelBinding(ctx, "assistant", params, true); err != nil {
+			t.Fatalf("applyModelBinding: %v", err)
+		}
+		if params["launcher"] != "agy" || params["model"] != nil || params["effort"] != "medium" {
+			t.Fatalf("launcherDefaultModel semantics changed: %v", params)
+		}
+	})
+}
+
 func TestModelDatabaseFailureDoesNotFallback(t *testing.T) {
 	s, f, st := modelService(t)
 	f.hello.Models.AI = ai.Config{BaseURL: "https://api.example.com", Model: "old", APIKeyFile: "/tmp/key"}
