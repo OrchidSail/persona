@@ -1,13 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { t } from "../../i18n";
 import { ApiError, errorText } from "../../lib/api";
+import { ago } from "../../lib/format";
 import { ALL_EFFORTS, providerModels, type AgentModel } from "../../lib/launcher-models";
 import {
   formatBindingSummary,
   modelOverrides,
   resetModelOverrides,
   switchAllModels,
+  type ModelConversationPickOverride,
   type ModelOverridesSummary,
+  type ModelPickSource,
   type ModelResetOverridesResponse,
   type ModelSwitchAllResponse,
 } from "../../lib/model-bulk";
@@ -40,7 +43,9 @@ export function ModelSwitchAllCard({ manager, providers, activeProfileName, onCh
   const [effort, setEffort] = useState("");
   const [includeSubPurposes, setIncludeSubPurposes] = useState(true);
   const [includeTiers, setIncludeTiers] = useState(Boolean(activeProfileName));
-  const [clearPicks, setClearPicks] = useState(false);
+  // Off by default: Switch all models changes the defaults; letting the current conversations drop a model of their
+  // own and follow them is the person's call, made in the preview where those conversations are listed.
+  const [followDefaults, setFollowDefaults] = useState(false);
   const [clearRoutines, setClearRoutines] = useState(false);
   const [listedModels, setListedModels] = useState<{ provider: string; items: { id: string; label: string }[]; loading: boolean }>({
     provider: "",
@@ -153,7 +158,8 @@ export function ModelSwitchAllCard({ manager, providers, activeProfileName, onCh
     effort: effort || undefined,
     include_sub_purposes: includeSubPurposes,
     include_tiers: includeTiers,
-    clear_conversation_picks: clearPicks,
+    // The preview always lists the conversations with a model of their own; only the switch clears them.
+    clear_conversation_picks: dryRun || followDefaults,
     clear_routine_overrides: clearRoutines,
     dry_run: dryRun,
   });
@@ -164,6 +170,7 @@ export function ModelSwitchAllCard({ manager, providers, activeProfileName, onCh
     setError("");
     try {
       const res = await switchAllModels(buildRequest(true), manager);
+      setFollowDefaults(false);
       setPreview(res);
     } catch (e) {
       setError(errorText(e));
@@ -259,8 +266,10 @@ export function ModelSwitchAllCard({ manager, providers, activeProfileName, onCh
     }
   };
 
+  const previewPicks = preview?.conversation_picks ?? [];
+  const followCount = followDefaults ? previewPicks.length : 0;
   const previewChangeCount = preview
-    ? preview.purposes.length + preview.tiers.length + preview.conversation_picks.length + preview.routine_overrides.length
+    ? preview.purposes.length + preview.tiers.length + followCount + preview.routine_overrides.length
     : 0;
   const resetSelectedCount =
     (resetPicks ? resetPreview?.conversation_picks.length ?? 0 : 0) +
@@ -399,17 +408,6 @@ export function ModelSwitchAllCard({ manager, providers, activeProfileName, onCh
         <label className="flex cursor-pointer items-center gap-2">
           <input
             type="checkbox"
-            data-testid="switch-all-opt-picks"
-            checked={clearPicks}
-            onChange={(e) => setClearPicks(e.target.checked)}
-          />
-          <span>
-            {t("settings-modelconfiguration.bulk_opt_clear_picks", { count: overrides.conversation_picks.length })}
-          </span>
-        </label>
-        <label className="flex cursor-pointer items-center gap-2">
-          <input
-            type="checkbox"
             data-testid="switch-all-opt-routines"
             checked={clearRoutines}
             onChange={(e) => setClearRoutines(e.target.checked)}
@@ -519,21 +517,57 @@ export function ModelSwitchAllCard({ manager, providers, activeProfileName, onCh
               </div>
             )}
 
-            {preview.conversation_picks.length > 0 && (
-              <div data-testid="switch-all-preview-picks">
-                <div className="mb-1 text-submeta font-semibold text-ink-2">
-                  {t("settings-modelconfiguration.bulk_section_picks", { count: preview.conversation_picks.length })}
-                </div>
-                <div className="divide-y divide-line rounded-control bg-inset px-3">
-                  {preview.conversation_picks.map((item) => (
-                    <div key={item.session_id} className="py-2">
-                      <div className="font-medium text-ink">{item.title}</div>
-                      <div className="text-submeta text-ink-3">{fmt(item.current)}</div>
-                    </div>
-                  ))}
-                </div>
+            <div data-testid="switch-all-preview-picks">
+              <div className="mb-1 text-submeta font-semibold text-ink-2">
+                {t("settings-modelconfiguration.bulk_section_picks", { count: previewPicks.length })}
               </div>
-            )}
+              {previewPicks.length === 0 ? (
+                <p className="text-submeta text-ink-3" data-testid="switch-all-follow-none">
+                  {t("settings-modelconfiguration.bulk_follow_none")}
+                </p>
+              ) : (
+                <>
+                  {/* The switch sits right above the conversations it acts on: off keeps the list folded away. */}
+                  <label
+                    data-testid="switch-all-follow-toggle"
+                    className="mb-1.5 flex cursor-pointer items-start gap-2 rounded-control border border-line bg-surface px-3 py-2"
+                  >
+                    <input
+                      type="checkbox"
+                      className="mt-0.5"
+                      data-testid="switch-all-follow-toggle-input"
+                      checked={followDefaults}
+                      disabled={applyBusy}
+                      onChange={(e) => setFollowDefaults(e.target.checked)}
+                    />
+                    <span className="min-w-0">
+                      <span className="block text-label font-medium text-ink">
+                        {t("settings-modelconfiguration.bulk_follow_toggle")}
+                      </span>
+                      <span className="block text-submeta text-ink-3" data-testid="switch-all-follow-toggle-hint">
+                        {followDefaults
+                          ? t("settings-modelconfiguration.bulk_follow_toggle_on", { count: previewPicks.length })
+                          : t("settings-modelconfiguration.bulk_follow_toggle_off")}
+                      </span>
+                    </span>
+                  </label>
+                  {followDefaults ? (
+                    <>
+                      <PickList picks={previewPicks} fmt={fmt} />
+                      {previewPicks.some((p) => p.launcher_change) && (
+                        <p className="mt-1.5 text-submeta text-ink-3" data-testid="switch-all-follow-launcher-hint">
+                          {t("settings-modelconfiguration.bulk_follow_launcher_hint")}
+                        </p>
+                      )}
+                    </>
+                  ) : (
+                    <p className="text-submeta text-ink-2" data-testid="switch-all-follow-off">
+                      {t("settings-modelconfiguration.bulk_follow_off_note", { count: previewPicks.length })}
+                    </p>
+                  )}
+                </>
+              )}
+            </div>
 
             {preview.routine_overrides.length > 0 && (
               <div data-testid="switch-all-preview-routines">
@@ -579,6 +613,11 @@ export function ModelSwitchAllCard({ manager, providers, activeProfileName, onCh
 
             {preview.rollback_available && (
               <p className="text-submeta text-ink-3">{t("settings-modelconfiguration.bulk_rollback_hint")}</p>
+            )}
+            {preview.rollback_available && followCount > 0 && (
+              <p className="text-submeta text-ink-3" data-testid="switch-all-undo-scope">
+                {t("settings-modelconfiguration.bulk_follow_undo_scope")}
+              </p>
             )}
           </div>
         )}
@@ -630,13 +669,8 @@ export function ModelSwitchAllCard({ manager, providers, activeProfileName, onCh
                         })}
                       </span>
                     </label>
-                    <div className="mt-1.5 divide-y divide-line">
-                      {resetPreview.conversation_picks.map((item) => (
-                        <div key={item.session_id} className="py-1.5">
-                          <div className="text-label text-ink">{item.title}</div>
-                          <div className="text-submeta text-ink-3">{fmt(item.current)}</div>
-                        </div>
-                      ))}
+                    <div className="mt-1.5">
+                      <PickList picks={resetPreview.conversation_picks} fmt={fmt} plain />
                     </div>
                   </div>
                 )}
@@ -675,6 +709,62 @@ export function ModelSwitchAllCard({ manager, providers, activeProfileName, onCh
           </div>
         )}
       </Dialog>
+    </div>
+  );
+}
+
+const PICK_SOURCES: Record<ModelPickSource, string> = {
+  app: "settings-modelconfiguration.bulk_pick_source_app",
+  start: "settings-modelconfiguration.bulk_pick_source_start",
+  tier: "settings-modelconfiguration.bulk_pick_source_tier",
+  switch: "settings-modelconfiguration.bulk_pick_source_switch",
+  chat: "settings-modelconfiguration.bulk_pick_source_chat",
+  last_good: "settings-modelconfiguration.bulk_pick_source_last_good",
+};
+
+/** Where a conversation's own model came from and when, as far as the hub recorded it. */
+function pickMeta(p: ModelConversationPickOverride): string {
+  const source = p.source && PICK_SOURCES[p.source] ? t(PICK_SOURCES[p.source]) : "";
+  const time = p.picked_at ? ago(p.picked_at) : "";
+  if (source && time) return t("settings-modelconfiguration.bulk_pick_meta", { source, time });
+  return source || time;
+}
+
+/** The conversations with a model of their own: what each is, what it runs on, who set it and when, and whether
+ * following the defaults moves it to another launcher. */
+function PickList({
+  picks,
+  fmt,
+  plain,
+}: {
+  picks: ModelConversationPickOverride[];
+  fmt: (b?: ModelConversationPickOverride["current"]) => string;
+  plain?: boolean;
+}) {
+  return (
+    <div className={plain ? "divide-y divide-line" : "divide-y divide-line rounded-control bg-inset px-3"}>
+      {picks.map((item) => {
+        const meta = pickMeta(item);
+        return (
+          <div key={item.session_id} className="py-2" data-testid={`switch-all-pick-${item.session_id}`}>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="font-medium text-ink">{item.title}</span>
+              {item.role && (
+                <Pill>
+                  {t(
+                    item.role === "main"
+                      ? "settings-modelconfiguration.bulk_role_main"
+                      : "settings-modelconfiguration.bulk_role_supervisor",
+                  )}
+                </Pill>
+              )}
+              {item.launcher_change && <Pill tone="orange">{t("settings-modelconfiguration.bulk_follow_launcher_badge")}</Pill>}
+            </div>
+            <div className="text-submeta text-ink-3">{fmt(item.current)}</div>
+            {meta && <div className="text-submeta text-ink-3">{meta}</div>}
+          </div>
+        );
+      })}
     </div>
   );
 }

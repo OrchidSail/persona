@@ -1205,3 +1205,24 @@ func TestModelPickPublishesOutsideTheWriteLock(t *testing.T) {
 		}
 	}
 }
+
+// A conversation's own model says, in Settings › Model configuration, which conversation it is to the assistant, how
+// it came to have it and when: a pick from the app is the main conversation's "app" pick, with its time.
+func TestLockedConversationsSayWhoLockedThemAndWhen(t *testing.T) {
+	s, _ := pickFixture(t)
+	if s.settings(context.Background()).Main != "main" {
+		t.Fatalf("the fixture's main conversation: %q", s.settings(context.Background()).Main)
+	}
+	before := time.Now().UTC().Add(-time.Second)
+	if r := putPick(t, s, "main", `{"launcher":"cx","model":"gpt-5"}`); r.Code != 200 {
+		t.Fatalf("PUT: %d %s", r.Code, r.Body.String())
+	}
+	picks, err := modelBulkHost{s}.ListConversationPicks(context.Background())
+	if err != nil || len(picks) != 1 {
+		t.Fatalf("picks: %+v %v", picks, err)
+	}
+	p := picks[0]
+	if p.Role != assistantwire.ModelConversationMain || p.Source != assistantwire.ModelPickByApp || p.PickedAt.Before(before) {
+		t.Fatalf("the main conversation's lock: %+v", p)
+	}
+}

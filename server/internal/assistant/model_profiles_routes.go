@@ -550,16 +550,27 @@ func (h modelBulkHost) ListConversationPicks(ctx context.Context) ([]assistantwi
 	plain := maps.Clone(h.modelPicks.m)
 	h.modelPicks.mu.Unlock()
 	providers, out, seen := h.modelProviders(ctx), []assistantwire.ModelConversationPickOverride{}, map[string]bool{}
+	cfg := h.settings(ctx)
+	role := func(sid string) assistantwire.ModelConversationRole {
+		switch {
+		case sid == cfg.Main:
+			return assistantwire.ModelConversationMain
+		case slices.Contains(cfg.Leaders, sid):
+			return assistantwire.ModelConversationSupervisor
+		}
+		return ""
+	}
 	for _, sid := range slices.Sorted(maps.Keys(plain)) {
 		p := plain[sid]
 		seen[sid] = true
-		out = append(out, assistantwire.ModelConversationPickOverride{SessionID: wireids.SessionID(sid), MachineID: wireids.MachineID(p.MachineID), Title: cmp.Or(h.conversationTitle(ctx, p.MachineID, sid), short(sid)), Current: h.bindingSummary(ModelBinding{Provider: launcherProvider(p.Launcher), Model: p.Model, Effort: p.Effort}, providers)})
+		out = append(out, assistantwire.ModelConversationPickOverride{SessionID: wireids.SessionID(sid), MachineID: wireids.MachineID(p.MachineID), Title: cmp.Or(h.conversationTitle(ctx, p.MachineID, sid), short(sid)), Current: h.bindingSummary(ModelBinding{Provider: launcherProvider(p.Launcher), Model: p.Model, Effort: p.Effort}, providers),
+			Role: role(sid), Source: p.Source, PickedAt: p.At})
 	}
 	if h.storeFn.Load() != nil {
 		if rows, _, err := h.logicalIndex(); err == nil {
 			for _, c := range rows {
 				if a, ok := c.Active(); ok && !c.Deleted && a.Ordinal > 1 && (a.Model != "" || a.Effort != "") && !seen[c.SessionID] {
-					out = append(out, assistantwire.ModelConversationPickOverride{SessionID: wireids.SessionID(c.SessionID), MachineID: wireids.MachineID(c.MachineID), Title: cmp.Or(h.conversationTitle(ctx, c.MachineID, c.SessionID), short(c.SessionID)), Logical: true, Current: h.bindingSummary(ModelBinding{Provider: launcherProvider(a.Launcher), Model: a.Model, Effort: a.Effort}, providers)})
+					out = append(out, assistantwire.ModelConversationPickOverride{SessionID: wireids.SessionID(c.SessionID), MachineID: wireids.MachineID(c.MachineID), Title: cmp.Or(h.conversationTitle(ctx, c.MachineID, c.SessionID), short(c.SessionID)), Logical: true, Role: role(c.SessionID), Current: h.bindingSummary(ModelBinding{Provider: launcherProvider(a.Launcher), Model: a.Model, Effort: a.Effort}, providers)})
 				}
 			}
 		}

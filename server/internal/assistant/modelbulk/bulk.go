@@ -130,6 +130,29 @@ func (c *Component) handleResetOverrides(w http.ResponseWriter, r *http.Request)
 	apierr.WriteJSON(w, res)
 }
 
+// mainPurpose is the use the main conversation and the resident supervisors run on once they follow the defaults.
+const mainPurpose assistantwire.ModelPurposeID = "assistant"
+
+// followed is what a conversation that follows the defaults runs on now: the main conversation's use. Empty when it
+// cannot be read, and then no conversation is said to change launcher.
+func (c *Component) followed(ctx context.Context) assistantwire.ModelBindingSummary {
+	_, _, _, _, effective, _, err := c.host.PurposeSnapshot(ctx, mainPurpose)
+	if err != nil {
+		return assistantwire.ModelBindingSummary{}
+	}
+	return effective
+}
+
+// markLauncherChanges says of each pick whether following after moves the conversation to another launcher: its next
+// turn then runs on after's launcher through the usual handoff, as any conversation that follows the defaults does.
+func markLauncherChanges(picks []assistantwire.ModelConversationPickOverride, after assistantwire.ModelBindingSummary) []assistantwire.ModelConversationPickOverride {
+	for i := range picks {
+		cur := picks[i].Current.Provider
+		picks[i].LauncherChange = cur != "" && after.Provider != "" && cur != after.Provider
+	}
+	return picks
+}
+
 // Overrides lists current conversation-level model picks and scheduled task model overrides.
 func (c *Component) Overrides(ctx context.Context) (assistantwire.ModelOverridesSummary, error) {
 	picks, err := c.host.ListConversationPicks(ctx)
@@ -149,7 +172,7 @@ func (c *Component) Overrides(ctx context.Context) (assistantwire.ModelOverrides
 		routines = []assistantwire.ModelRoutineOverride{}
 	}
 	return assistantwire.ModelOverridesSummary{
-		ConversationPicks: sortPicks(picks),
+		ConversationPicks: markLauncherChanges(sortPicks(picks), c.followed(ctx)),
 		RoutineOverrides:  sortRoutines(routines),
 	}, nil
 }
@@ -167,7 +190,7 @@ func (c *Component) ResetOverrides(ctx context.Context, req assistantwire.ModelR
 			return res, err
 		}
 		if picks != nil {
-			res.ConversationPicks = sortPicks(picks)
+			res.ConversationPicks = markLauncherChanges(sortPicks(picks), c.followed(ctx))
 		}
 	}
 	unlock := c.host.LockModels()
@@ -473,6 +496,14 @@ func (c *Component) SwitchAll(ctx context.Context, req assistantwire.ModelSwitch
 		}
 	}
 
+	// What the main conversation's use runs on once the switch is applied: the conversations that follow the defaults
+	// again run on it from their next turn.
+	mainAfter := c.followed(ctx)
+	for _, w := range purposeWrites {
+		if w.PurposeID == mainPurpose {
+			mainAfter = target
+		}
+	}
 	if req.DryRun {
 		release()
 		if req.ClearConversationPicks {
@@ -481,7 +512,7 @@ func (c *Component) SwitchAll(ctx context.Context, req assistantwire.ModelSwitch
 				return res, http.StatusInternalServerError, err
 			}
 			if picks != nil {
-				res.ConversationPicks = sortPicks(picks)
+				res.ConversationPicks = markLauncherChanges(sortPicks(picks), mainAfter)
 			}
 		}
 		res.RollbackAvailable = len(purposeWrites) > 0 || len(tierWrites) > 0
@@ -515,7 +546,7 @@ func (c *Component) SwitchAll(ctx context.Context, req assistantwire.ModelSwitch
 			return res, http.StatusInternalServerError, err
 		}
 		if picks != nil {
-			res.ConversationPicks = sortPicks(picks)
+			res.ConversationPicks = markLauncherChanges(sortPicks(picks), mainAfter)
 		}
 		if len(res.ConversationPicks) > 0 {
 			if err := c.host.ClearConversationPicks(ctx, res.ConversationPicks); err != nil {

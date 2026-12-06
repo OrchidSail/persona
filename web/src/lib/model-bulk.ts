@@ -51,12 +51,24 @@ export interface ModelBulkSkippedItem {
   reason: string;
 }
 
+/** What a conversation with its own model is to the assistant; absent for any other conversation. */
+export type ModelConversationRole = "main" | "supervisor";
+
+/** How a conversation came to have its own model; absent when the hub did not record it. */
+export type ModelPickSource = "app" | "start" | "tier" | "switch" | "chat" | "last_good";
+
 export interface ModelConversationPickOverride {
   session_id: string;
   machine_id?: string;
   title: string;
   current: ModelBindingSummary;
   logical?: boolean;
+  role?: ModelConversationRole;
+  source?: ModelPickSource;
+  /** RFC 3339; absent for a pick saved before the hub recorded it. */
+  picked_at?: string;
+  /** Following the defaults moves it to another launcher at its next turn (the usual handoff). */
+  launcher_change?: boolean;
 }
 
 export interface ModelRoutineOverride {

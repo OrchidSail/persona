@@ -78,6 +78,14 @@ data class ModelConversationPickOverride(
     @SerialName("title") val title: String = "",
     @SerialName("current") val current: ModelBindingSummary = ModelBindingSummary(),
     @SerialName("logical") val logical: Boolean = false,
+    /** "main", "supervisor", or null for any other conversation. */
+    @SerialName("role") val role: String? = null,
+    /** How it came to have its own model: app, start, tier, switch, chat, last_good; null when not recorded. */
+    @SerialName("source") val source: String? = null,
+    /** RFC 3339; null for a pick saved before the hub recorded it. */
+    @SerialName("picked_at") val pickedAt: String? = null,
+    /** Following the defaults moves it to another launcher at its next turn (the usual handoff). */
+    @SerialName("launcher_change") val launcherChange: Boolean = false,
 )
 
 @KeepGeneratedSerializer

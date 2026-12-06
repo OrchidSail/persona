@@ -47,6 +47,8 @@ type modelPick struct {
 	Model     string    `json:"model,omitempty"`
 	Effort    string    `json:"effort,omitempty"`
 	At        time.Time `json:"at"`
+	// Source is how the conversation came to have this pick; "" for one saved before it was recorded.
+	Source assistantwire.ModelPickSource `json:"source,omitempty"`
 	// Runtime and Channel are what the pick was asked for in (docs/assistant/execution-spec.md), when it was: the
 	// launcher is the alias that runs them.
 	Runtime string `json:"runtime,omitempty"`
@@ -420,8 +422,8 @@ func refusePick(status int, err error) error { return &pickError{status: status,
 // pickModel checks a pick for conversation sid (on machine, "" to find it) and keeps it: the launcher can run the
 // assistant there (modelPickRefusal) and runs the conversation's agent kind (otherKindPick), the model is a model id
 // the launcher takes, the effort one a pick may carry.
-// lang is the app's, for the refusals that are worded here.
-func (s *Service) pickModel(ctx context.Context, sid, machine string, in proto.ModelPick, lang i18n.Lang) (modelPick, error) {
+// lang is the app's, for the refusals that are worded here; source is what asked for it, kept with the pick.
+func (s *Service) pickModel(ctx context.Context, sid, machine string, in proto.ModelPick, lang i18n.Lang, source assistantwire.ModelPickSource) (modelPick, error) {
 	in.Launcher, in.Model, in.Effort = strings.TrimSpace(in.Launcher), strings.TrimSpace(in.Model), strings.TrimSpace(in.Effort)
 	in.Runtime, in.Channel = strings.TrimSpace(in.Runtime), strings.TrimSpace(in.Channel)
 	if in.Launcher != "" || in.Runtime != "" || in.Channel != "" {
@@ -484,7 +486,7 @@ func (s *Service) pickModel(ctx context.Context, sid, machine string, in proto.M
 		}
 	}
 	p := modelPick{MachineID: machine, Launcher: in.Launcher, Model: in.Model, Effort: in.Effort, At: time.Now().UTC(),
-		Runtime: in.Runtime, Channel: in.Channel}
+		Runtime: in.Runtime, Channel: in.Channel, Source: source}
 	if err := s.setModelPick(ctx, sid, &p); err != nil {
 		return modelPick{}, err
 	}
@@ -595,7 +597,7 @@ func (s *Service) keepStartPick(ctx context.Context, sess *proto.Session, launch
 	if !slices.Contains(pickEfforts, effort) {
 		effort = ""
 	}
-	p := modelPick{MachineID: sess.MachineID, Launcher: sess.Launcher, Model: model, Effort: effort, At: time.Now().UTC()}
+	p := modelPick{MachineID: sess.MachineID, Launcher: sess.Launcher, Model: model, Effort: effort, At: time.Now().UTC(), Source: assistantwire.ModelPickByStart}
 	if err := s.setModelPick(ctx, sess.SessionID, &p); err != nil {
 		s.logf("[%s] %s: keep the model it started on: %v", sess.MachineID, short(sess.SessionID), err)
 		return
@@ -636,7 +638,7 @@ func (s *Service) modelPickRoutes() {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 		defer cancel()
-		p, err := s.pickModel(ctx, id, in.MachineID, in.ModelPick, s.requestLang(r))
+		p, err := s.pickModel(ctx, id, in.MachineID, in.ModelPick, s.requestLang(r), assistantwire.ModelPickByApp)
 		var pe *pickError
 		switch {
 		case errors.As(err, &pe):

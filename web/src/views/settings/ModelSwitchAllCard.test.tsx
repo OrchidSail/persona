@@ -62,7 +62,7 @@ describe("ModelSwitchAllCard", () => {
     await flush();
 
     expect(host.querySelector('[data-testid="model-switch-all-card"]')).not.toBeNull();
-    expect(host.querySelector('[data-testid="reset-overrides-btn"]')?.textContent).toBe("Reset locked overrides");
+    expect(host.querySelector('[data-testid="reset-overrides-btn"]')?.textContent).toBe("Follow defaults again");
   });
 
   it("previews changes, skipped incompatible items, and applies with rollback hint", async () => {
@@ -120,7 +120,17 @@ describe("ModelSwitchAllCard", () => {
             },
           ],
           conversation_picks: body?.clear_conversation_picks
-            ? [{ session_id: "s1", title: "Release review", current: { provider: "launcher.claude", model: "claude-opus-4-6" } }]
+            ? [
+                {
+                  session_id: "s1",
+                  title: "Release review",
+                  current: { provider: "launcher.claude", model: "claude-opus-4-6" },
+                  role: "main",
+                  source: "switch",
+                  picked_at: new Date(Date.now() - 2 * 3600_000).toISOString(),
+                  launcher_change: true,
+                },
+              ]
             : [],
           routine_overrides: [],
           rollback_available: true,
@@ -139,10 +149,10 @@ describe("ModelSwitchAllCard", () => {
     expect(card).not.toBeNull();
     expect(host.querySelector('[data-testid="reset-overrides-btn"]')?.textContent).toContain("2");
 
-    // Pick Codex + high effort + check clear conversation picks
+    // Pick Codex + high effort; clearing the conversations' own models is no longer a form option.
     const providerSel = host.querySelector('[data-testid="switch-all-provider"]') as HTMLSelectElement;
     const effortSel = host.querySelector('[data-testid="switch-all-effort"]') as HTMLSelectElement;
-    const clearPicksBox = host.querySelector('[data-testid="switch-all-opt-picks"]') as HTMLInputElement;
+    expect(host.querySelector('[data-testid="switch-all-opt-picks"]')).toBeNull();
     await act(async () => {
       providerSel.value = "launcher.codex";
       providerSel.dispatchEvent(new Event("change", { bubbles: true }));
@@ -151,7 +161,6 @@ describe("ModelSwitchAllCard", () => {
     await act(async () => {
       effortSel.value = "high";
       effortSel.dispatchEvent(new Event("change", { bubbles: true }));
-      clearPicksBox.click();
     });
 
     // Click preview
@@ -164,7 +173,38 @@ describe("ModelSwitchAllCard", () => {
     expect(document.body.querySelector('[data-testid="switch-all-preview-purposes"]')?.textContent).toContain("Conversation defaults");
     expect(document.body.querySelector('[data-testid="switch-all-preview-tiers"]')?.textContent).toContain("core");
     expect(document.body.querySelector('[data-testid="switch-all-preview-skipped"]')?.textContent).toContain("Runs only on Claude Code.");
-    expect(document.body.querySelector('[data-testid="switch-all-preview-picks"]')?.textContent).toContain("Release review");
+    // The preview asks for the conversations with a model of their own; the switch above them starts off, so only a
+    // note says they keep it and the list stays folded away.
+    expect(calls.find((c) => c.url.includes("/model-config/switch-all") && c.body?.dry_run === true)?.body?.clear_conversation_picks).toBe(true);
+    const picksSection = document.body.querySelector('[data-testid="switch-all-preview-picks"]') as HTMLElement;
+    const toggle = document.body.querySelector('[data-testid="switch-all-follow-toggle"]') as HTMLElement;
+    const toggleInput = document.body.querySelector('[data-testid="switch-all-follow-toggle-input"]') as HTMLInputElement;
+    expect(toggle.textContent).toContain("Make all current conversations follow the defaults");
+    expect(picksSection.firstElementChild?.nextElementSibling).toBe(toggle);
+    expect(toggleInput.checked).toBe(false);
+    expect(document.body.querySelector('[data-testid="switch-all-follow-off"]')?.textContent).toContain(
+      "Not changed: 1 conversations keep their own model",
+    );
+    expect(document.body.querySelector('[data-testid="switch-all-pick-s1"]')).toBeNull();
+    expect(document.body.querySelector('[data-testid="switch-all-undo-scope"]')).toBeNull();
+
+    // On: the list opens below the switch with what each conversation is, who set its model and when, and that it
+    // moves to another launcher through the usual handoff.
+    await act(async () => {
+      toggleInput.click();
+    });
+    expect(document.body.querySelector('[data-testid="switch-all-follow-toggle-hint"]')?.textContent).toContain(
+      "the 1 conversations below drop their own model",
+    );
+    expect(document.body.querySelector('[data-testid="switch-all-follow-off"]')).toBeNull();
+    const row = document.body.querySelector('[data-testid="switch-all-pick-s1"]') as HTMLElement;
+    expect(toggle.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(row.textContent).toContain("Release review");
+    expect(row.textContent).toContain("Main conversation");
+    expect(row.textContent).toContain("Changes launcher");
+    expect(row.textContent).toContain("Set by a conversation switch · 2 hours ago");
+    expect(document.body.querySelector('[data-testid="switch-all-follow-launcher-hint"]')?.textContent).toContain("usual handoff");
+    expect(document.body.querySelector('[data-testid="switch-all-undo-scope"]')?.textContent).toContain("Undo restores the defaults only");
 
     // Confirm apply
     const confirmBtn = document.body.querySelector('[data-testid="switch-all-confirm-btn"]') as HTMLButtonElement;
@@ -177,7 +217,63 @@ describe("ModelSwitchAllCard", () => {
     expect(applyCall).toBeDefined();
     expect(applyCall?.body?.provider).toBe("launcher.codex");
     expect(applyCall?.body?.clear_conversation_picks).toBe(true);
+    expect(applyCall?.body).not.toHaveProperty("include_conversations");
     expect(onChanged).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves the conversations' own models alone when the switch stays off", async () => {
+    const calls: { url: string; body?: Record<string, unknown> }[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : undefined;
+      calls.push({ url, body });
+      if (url.includes("/model-config/switch-all")) {
+        const dryRun = Boolean(body?.dry_run);
+        return json({
+          dry_run: dryRun,
+          applied: !dryRun,
+          target: { provider: "launcher.codex", provider_name: "Codex" },
+          purposes: [
+            {
+              purpose_id: "assistant",
+              name: "Conversation defaults",
+              before: { provider: "launcher.claude", provider_name: "Claude Code" },
+              after: { provider: "launcher.codex", provider_name: "Codex" },
+            },
+          ],
+          tiers: [],
+          skipped: [],
+          conversation_picks: body?.clear_conversation_picks
+            ? [{ session_id: "s1", title: "Release review", current: { provider: "launcher.claude" } }]
+            : [],
+          routine_overrides: [],
+          rollback_available: true,
+        });
+      }
+      return json({ models: [] });
+    });
+
+    await act(async () => {
+      root.render(<ModelSwitchAllCard providers={providers} onChanged={vi.fn()} />);
+    });
+    await flush();
+    const providerSel = host.querySelector('[data-testid="switch-all-provider"]') as HTMLSelectElement;
+    await act(async () => {
+      providerSel.value = "launcher.codex";
+      providerSel.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await flush();
+    await act(async () => {
+      (host.querySelector('[data-testid="switch-all-preview-btn"]') as HTMLButtonElement).click();
+    });
+    await flush();
+    await act(async () => {
+      (document.body.querySelector('[data-testid="switch-all-confirm-btn"]') as HTMLButtonElement).click();
+    });
+    await flush();
+
+    const applyCall = calls.find((c) => c.url.includes("/model-config/switch-all") && c.body?.dry_run === false);
+    expect(applyCall?.body?.clear_conversation_picks).toBe(false);
   });
 
   it("opens standalone reset overrides dialog and confirms reset", async () => {
@@ -198,7 +294,15 @@ describe("ModelSwitchAllCard", () => {
         return json({
           dry_run: dryRun,
           applied: !dryRun,
-          conversation_picks: [{ session_id: "s1", title: "Alpha chat", current: { provider_name: "Codex", model: "gpt-5.4" } }],
+          conversation_picks: [
+            {
+              session_id: "s1",
+              title: "Alpha chat",
+              current: { provider_name: "Codex", model: "gpt-5.4" },
+              role: "supervisor",
+              source: "app",
+            },
+          ],
           routine_overrides: [],
         });
       }
@@ -216,7 +320,11 @@ describe("ModelSwitchAllCard", () => {
     });
     await flush();
 
-    expect(document.body.textContent).toContain("Alpha chat");
+    expect(document.body.textContent).toContain("Follow defaults again");
+    const pick = document.body.querySelector('[data-testid="switch-all-pick-s1"]') as HTMLElement;
+    expect(pick.textContent).toContain("Alpha chat");
+    expect(pick.textContent).toContain("Supervisor");
+    expect(pick.textContent).toContain("Chosen in the conversation");
     const confirmReset = document.body.querySelector('[data-testid="reset-overrides-confirm-btn"]') as HTMLButtonElement;
     await act(async () => {
       confirmReset.click();

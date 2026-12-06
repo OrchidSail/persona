@@ -34,7 +34,12 @@ internal data class ModelSwitchAllUiState(
     val includeSubPurposes: Boolean = true,
     val includeTiers: Boolean = true,
     val includeTiersTouched: Boolean = false,
-    val clearConversationPicks: Boolean = false,
+    /**
+     * "Make all current conversations follow the defaults", the switch above the preview's list of conversations with
+     * a model of their own. Off by default and on each new preview: the switch changes the defaults, and dropping a
+     * conversation's own model is the person's call, made where those conversations are listed.
+     */
+    val followDefaults: Boolean = false,
     val clearRoutineOverrides: Boolean = false,
     val listedModelsProvider: String = "",
     val listedModels: List<ModelBulkOption> = emptyList(),
@@ -160,9 +165,7 @@ internal class ModelSwitchAllModel(private val api: ModelConfiguration) {
         it.copy(includeTiers = enabled, includeTiersTouched = true, preview = null, error = null)
     }
 
-    fun setClearConversationPicks(enabled: Boolean) = mutable.update {
-        it.copy(clearConversationPicks = enabled, preview = null, error = null)
-    }
+    fun setFollowDefaults(enabled: Boolean) = mutable.update { it.copy(followDefaults = enabled) }
 
     fun setClearRoutineOverrides(enabled: Boolean) = mutable.update {
         it.copy(clearRoutineOverrides = enabled, preview = null, error = null)
@@ -178,7 +181,8 @@ internal class ModelSwitchAllModel(private val api: ModelConfiguration) {
             effort = cur.effort.ifBlank { null },
             includeSubPurposes = cur.includeSubPurposes,
             includeTiers = cur.includeTiers,
-            clearConversationPicks = cur.clearConversationPicks,
+            // The preview always lists the conversations with a model of their own; only the switch clears them.
+            clearConversationPicks = dryRun || cur.followDefaults,
             clearRoutineOverrides = cur.clearRoutineOverrides,
             dryRun = dryRun,
         )
@@ -190,7 +194,7 @@ internal class ModelSwitchAllModel(private val api: ModelConfiguration) {
         mutable.update { it.copy(previewBusy = true, error = null) }
         return try {
             val res = api.switchAllModels(buildRequest(dryRun = true))
-            mutable.update { it.copy(preview = res, previewBusy = false, error = null) }
+            mutable.update { it.copy(preview = res, previewBusy = false, error = null, followDefaults = false) }
             res
         } catch (cancel: CancellationException) {
             throw cancel

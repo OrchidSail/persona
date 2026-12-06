@@ -1,24 +1,50 @@
 """Switch all models in the mock hub (#22934), a domain of scripts/mock/mock_domains.py.
 
 MOCK_SWITCH_ALL=1 answers the Switch all models endpoints of docs/assistant/model-config.md with made-up data: one
-purpose to change, the main conversation and two resident supervisors (one already on the target), and two task
-Agents at work. The preview lists the conversations; an apply switches only those the request includes
-(include_conversations, minus exclude_conversations) and reports each, and the batch can be switched back.
-Nothing here reaches a real conversation. Without the switch the endpoints answer 404, as on an older hub.
+purpose to change, four conversations with a model of their own (the main conversation, two resident supervisors and
+one other, each with who set it and when) and one scheduled task with its own model. Switch all models changes only
+the defaults; it clears the conversations' own models only when the request says clear_conversation_picks, which the
+preview always sends to list them. Nothing here reaches a real conversation. Without the switch the endpoints answer
+404, as on an older hub.
 """
+import copy
+import datetime
+import json
 import os
 import threading
 
-HELP = ("MOCK_SWITCH_ALL=1  Settings › Model configuration › Switch all models (#22934): a preview with the main "
-        "conversation and two resident supervisors, an apply that switches only the included ones, and a batch restore")
+HELP = ("MOCK_SWITCH_ALL=1  Settings › Model configuration › Switch all models (#22934): defaults to change, four "
+        "conversations with a model of their own and a scheduled task, and Follow defaults again")
 
 BEFORE = {"provider": "launcher.claude", "provider_name": "Claude Code", "model": "claude-sonnet-4-6"}
+CODEX = {"provider": "launcher.codex", "provider_name": "Codex", "model": "gpt-5.4"}
 
-CONVERSATIONS = [
-    {"machine_id": "m1", "session_id": "main-1", "role": "main", "title": "Persona"},
-    {"machine_id": "m1", "session_id": "lead-travel", "role": "supervisor", "title": "Trip to Kyoto"},
-    {"machine_id": "m2", "session_id": "lead-home", "role": "supervisor", "title": "Home renovation"},
+# (session, machine, title, role, source, hours ago, current)
+PICKS = [
+    ("main-1", "m1", "Persona", "main", "switch", 3, BEFORE),
+    ("lead-travel", "m1", "Trip to Kyoto", "supervisor", "switch", 26, BEFORE),
+    ("lead-home", "m2", "Home renovation", "supervisor", "app", 50, CODEX),
+    ("side-notes", "m1", "Reading notes", "", "chat", 5, BEFORE),
 ]
+
+ROUTINES = [{"task_id": "rt-brief", "title": "Morning brief", "current": dict(BEFORE)}]
+
+
+# The hub names a built-in use in the request's language (assistant-models name_<id>, server/internal/i18n): read the
+# same files so the mock never shows a name the hub would not.
+LOCALES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "server", "internal", "i18n", "locales")
+
+
+def lang_of(accept):
+    """The hub language an Accept-Language header asks for: en, ja, else zh-Hans."""
+    first = (accept or "").split(",")[0].strip().lower()
+    return "en" if first.startswith("en") else "ja" if first.startswith("ja") else "zh-Hans"
+
+
+def purpose_name(lang, purpose_id):
+    """A built-in use's name as the hub gives it in lang."""
+    with open(os.path.join(LOCALES, lang, "assistant-models.json"), encoding="utf-8") as f:
+        return json.load(f)["name_" + purpose_id.replace(".", "_")]
 
 
 def target_of(body):
@@ -33,82 +59,82 @@ def target_of(body):
     return out
 
 
+def fresh_picks(now=None):
+    """The conversations with a model of their own, as GET /model-config/overrides lists them."""
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    out = []
+    for sid, machine, title, role, source, hours, current in PICKS:
+        row = {"session_id": sid, "machine_id": machine, "title": title, "current": dict(current), "source": source,
+               "picked_at": (now - datetime.timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")}
+        if role:
+            row["role"] = role
+        out.append(row)
+    return out
+
+
+def marked(picks, followed):
+    """picks, each saying whether following `followed` moves it to another launcher (the hub's launcher_change)."""
+    out = []
+    for p in picks:
+        row = copy.deepcopy(p)
+        cur = row["current"].get("provider", "")
+        if cur and followed.get("provider") and cur != followed["provider"]:
+            row["launcher_change"] = True
+        out.append(row)
+    return out
+
+
 class Bulk:
-    """The batches an apply started, by id."""
+    """What the mock hub has: the defaults and what still has a model of its own."""
 
     def __init__(self):
         self.lock = threading.Lock()
-        self.batches = {}
-        self.seq = 0
+        self.reset_state()
 
-    def plan(self, target):
-        rows = []
-        for c in CONVERSATIONS:
-            # The last supervisor already runs the target: nothing to switch there.
-            before = dict(target) if c["session_id"] == "lead-home" else dict(BEFORE)
-            row = dict(c, before=before, after=dict(target))
-            if before == target:
-                row["outcome"] = "unchanged"
-            else:
-                row.update(outcome="ready", launcher_change=before["provider"] != target["provider"])
-                if row["launcher_change"]:
-                    row["level"] = "handoff"
-            rows.append(row)
-        return rows
+    def reset_state(self):
+        self.followed = dict(BEFORE)
+        self.picks = fresh_picks()
+        self.routines = copy.deepcopy(ROUTINES)
 
     def overrides(self, h, req):
-        return h.send_json({"conversation_picks": [], "routine_overrides": []})
+        with self.lock:
+            return h.send_json({"conversation_picks": marked(self.picks, self.followed),
+                                "routine_overrides": copy.deepcopy(self.routines)})
 
     def reset(self, h, req):
         body = req.json() or {}
-        return h.send_json({"dry_run": bool(body.get("dry_run")), "applied": False,
-                            "conversation_picks": [], "routine_overrides": []})
+        dry = bool(body.get("dry_run"))
+        with self.lock:
+            picks = marked(self.picks, self.followed) if body.get("clear_conversation_picks") else []
+            routines = copy.deepcopy(self.routines) if body.get("clear_routine_overrides") else []
+            if not dry:
+                if body.get("clear_conversation_picks"):
+                    self.picks = []
+                if body.get("clear_routine_overrides"):
+                    self.routines = []
+        return h.send_json({"dry_run": dry, "applied": not dry, "conversation_picks": picks, "routine_overrides": routines})
 
     def switch(self, h, req):
         body = req.json() or {}
         dry = bool(body.get("dry_run"))
         target = target_of(body)
-        rows = self.plan(target)
-        res = {"dry_run": dry, "applied": not dry, "target": target,
-               "purposes": [{"purpose_id": "assistant", "name": "Main chat", "before": dict(BEFORE), "after": dict(target)}],
-               "tiers": [], "skipped": [], "conversation_picks": [], "routine_overrides": [],
-               "rollback_available": not dry, "conversations_supported": True, "active_agents": 2, "conversations": rows}
-        if dry or not body.get("include_conversations"):
+        lang = lang_of(h.headers.get("Accept-Language"))
+        with self.lock:
+            purposes = [] if self.followed == target else [
+                {"purpose_id": "assistant", "name": purpose_name(lang, "assistant"), "before": dict(self.followed),
+                 "after": dict(target)}]
+            # A conversation's own model is listed (and, on apply, cleared) only when the request says so.
+            picks = marked(self.picks, target) if body.get("clear_conversation_picks") else []
+            routines = copy.deepcopy(self.routines) if body.get("clear_routine_overrides") else []
             if not dry:
-                res["conversations"] = []
-            return h.send_json(res)
-        out = {(e.get("machine_id"), e.get("session_id")) for e in body.get("exclude_conversations") or []}
-        for row in rows:
-            if row["outcome"] == "unchanged":
-                continue
-            row["outcome"] = "excluded" if (row["machine_id"], row["session_id"]) in out else "switched"
-        with self.lock:
-            self.seq += 1
-            batch = "batch-%d" % self.seq
-            self.batches[batch] = {"batch_id": batch, "settled": True, "conversations": rows}
-        res.update(conversation_batch_id=batch, conversations_settled=True)
-        return h.send_json(res)
-
-    def batch(self, h, req):
-        with self.lock:
-            found = self.batches.get(req.match["batch"])
-        if not found:
-            return h.send_json({"error": "no such batch"}, 404)
-        return h.send_json(found)
-
-    def restore(self, h, req):
-        batch = str((req.json() or {}).get("batch_id") or "")
-        with self.lock:
-            found = self.batches.get(batch)
-            if not found:
-                return h.send_json({"error": "no such batch"}, 404)
-            self.seq += 1
-            back = "batch-%d" % self.seq
-            rows = [dict(r, before=r["after"], after=r["before"], outcome="switched")
-                    for r in found["conversations"] if r["outcome"] == "switched"]
-            self.batches[back] = {"batch_id": back, "restore_of": batch, "settled": True, "conversations": rows}
-            report = self.batches[back]
-        return h.send_json(report)
+                self.followed = dict(target)
+                if body.get("clear_conversation_picks"):
+                    self.picks = []
+                if body.get("clear_routine_overrides"):
+                    self.routines = []
+        return h.send_json({"dry_run": dry, "applied": not dry, "target": target, "purposes": purposes, "tiers": [],
+                            "skipped": [], "conversation_picks": picks, "routine_overrides": routines,
+                            "rollback_available": True, "rollback_id": "" if dry else "rb-1"})
 
 
 def register(d):
@@ -119,6 +145,4 @@ def register(d):
     d.route("GET", "/api/v1/model-config/overrides", bulk.overrides)
     d.route("POST", "/api/v1/model-config/reset-overrides", bulk.reset)
     d.route("POST", "/api/v1/model-config/switch-all", bulk.switch)
-    d.route("GET", r"/api/v1/model-config/switch-all/conversations/(?P<batch>[^/]+)", bulk.batch)
-    d.route("POST", "/api/v1/model-config/switch-all/restore-conversations", bulk.restore)
-    d.on_reset(lambda: bulk.batches.clear())
+    d.on_reset(bulk.reset_state)

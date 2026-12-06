@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -172,7 +173,7 @@ func (s *Service) lastGoodRoutes() {
 		if !slices.Contains(pickEfforts, in.Effort) {
 			in.Effort = "" // one a pick can't carry: the launcher's own
 		}
-		p, err := s.pickModel(ctx, id, g.Machine, in, s.requestLang(r))
+		p, err := s.pickModel(ctx, id, g.Machine, in, s.requestLang(r), assistantwire.ModelPickByLastGood)
 		var pe *pickError
 		switch {
 		case errors.As(err, &pe):

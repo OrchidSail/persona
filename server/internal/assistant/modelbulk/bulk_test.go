@@ -541,3 +541,59 @@ func TestValidationAndHelpers(t *testing.T) {
 		t.Fatalf("ParseCandidatePolicyFields: %+v %v", sent, err)
 	}
 }
+
+// A lock cleared by Switch all models leaves the conversation on the main conversation's default from its next turn:
+// the preview says which of them then run on another launcher (the usual handoff), measured against the default as
+// the switch leaves it, and an apply only clears the locks, never writing a conversation a model of its own.
+func TestLocksSayWhichFollowAnotherLauncher(t *testing.T) {
+	h := newFakeHost()
+	mux := newTestMux(t, h)
+
+	launcherChanges := func(picks []assistantwire.ModelConversationPickOverride) map[wireids.SessionID]bool {
+		out := map[wireids.SessionID]bool{}
+		for _, p := range picks {
+			out[p.SessionID] = p.LauncherChange
+		}
+		return out
+	}
+
+	// To Codex: the main conversation's use moves there, so the Claude Code lock changes launcher and the Codex one not.
+	rec := doJSON(t, mux, http.MethodPost, "/api/v1/model-config/switch-all", "full", "Phone",
+		`{"provider":"launcher.codex","clear_conversation_picks":true,"dry_run":true}`)
+	var preview assistantwire.ModelSwitchAllResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &preview); err != nil || rec.Code != http.StatusOK {
+		t.Fatalf("preview: %d %s", rec.Code, rec.Body.String())
+	}
+	if got := launcherChanges(preview.ConversationPicks); !got["sess-b"] || got["sess-a"] {
+		t.Fatalf("launcher changes to Codex = %v, want sess-b only", got)
+	}
+
+	// Recovering the defaults without a switch measures against the default as it is (Claude Code here).
+	rec = doJSON(t, mux, http.MethodPost, "/api/v1/model-config/reset-overrides", "full", "",
+		`{"clear_conversation_picks":true,"dry_run":true}`)
+	var reset assistantwire.ModelResetOverridesResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &reset); err != nil || rec.Code != http.StatusOK {
+		t.Fatalf("reset preview: %d %s", rec.Code, rec.Body.String())
+	}
+	if got := launcherChanges(reset.ConversationPicks); got["sess-b"] || !got["sess-a"] {
+		t.Fatalf("launcher changes against the current default = %v, want sess-a only", got)
+	}
+
+	// The apply clears both locks and writes no conversation a model.
+	rec = doJSON(t, mux, http.MethodPost, "/api/v1/model-config/switch-all", "full", "Phone",
+		`{"provider":"launcher.codex","clear_conversation_picks":true,"dry_run":false}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("apply: %d %s", rec.Code, rec.Body.String())
+	}
+	if len(h.clearedPicks) != 2 || len(h.picks) != 0 {
+		t.Fatalf("cleared=%+v left=%+v", h.clearedPicks, h.picks)
+	}
+
+	// Without the switch on the apply leaves every lock alone.
+	h2 := newFakeHost()
+	rec = doJSON(t, newTestMux(t, h2), http.MethodPost, "/api/v1/model-config/switch-all", "full", "Phone",
+		`{"provider":"launcher.codex","dry_run":false}`)
+	if rec.Code != http.StatusOK || len(h2.clearedPicks) != 0 || len(h2.picks) != 2 {
+		t.Fatalf("apply without the switch: %d cleared=%+v left=%d", rec.Code, h2.clearedPicks, len(h2.picks))
+	}
+}
