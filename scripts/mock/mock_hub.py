@@ -16258,7 +16258,7 @@ def parse_route(h, body):
 # POST /api/v1/launchers/catalog (#4975): the hub's built-in model catalog for ids typed by hand, read from the file the
 # hub embeds. Exact rows only (the hub also lets an unlisted newer generation inherit; the mock does not).
 MODEL_CATALOG_JSON = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "server", "internal", "assistant",
-                                  "models_catalog.json")
+                                  "modelcatalog", "models_catalog.json")
 _MODEL_CATALOG = {}
 
 
@@ -33865,7 +33865,7 @@ if MODEL_FALLBACK:
 # cost), or on Haiku 5.5, which the catalog has no price for (unpriced: "… tokens" and the tooltip). Its run of work
 # folds, so fold_work sums those items' usage into fold.usage. The main conversation's last exchange ran on the same
 # models: "≈ $…" (1, multi with each model's share), nothing at all on Haiku (unpriced). A cost needs the catalog's
-# cache_write prices (server/internal/assistant/models_catalog.json); without them a turn that wrote to the cache
+# cache_write prices (server/internal/assistant/modelcatalog/models_catalog.json); without them a turn that wrote to the cache
 # shows its tokens.
 MOCK_TURN_USAGE = os.environ.get("MOCK_TURN_USAGE", "")
 TURN_USAGE = "a1f3c2d4-0000-4000-8000-000000005426"

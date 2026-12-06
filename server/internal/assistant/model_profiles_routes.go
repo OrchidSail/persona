@@ -721,8 +721,27 @@ func (h modelBulkHost) ClearConversationPicks(ctx context.Context, picks []assis
 		h.modelPicks.mu.Unlock()
 		h.modelPicks.write.Unlock()
 	}
-	// Unlocked, each follows the defaults: onto another kind of agent too (logical_autohandoff.go).
+	// Unlocked, each follows the defaults: onto another kind of agent too (followdefaults).
 	return h.markFollowing(ctx, picks)
+}
+
+// markFollowing marks the conversations Switch all models unlocked as following the defaults, each on the segment it
+// runs now.
+func (s *Service) markFollowing(ctx context.Context, picks []assistantwire.ModelConversationPickOverride) error {
+	conversations := map[string][2]string{}
+	for _, p := range picks {
+		c, err := s.logicalPickConversation(ctx, string(p.MachineID), string(p.SessionID))
+		if err != nil {
+			return err
+		}
+		segment := "" // its first, or the one it was switched to (logicalPickConversation: none on its first)
+		if c != nil {
+			a, _ := c.Active()
+			segment = a.ID
+		}
+		conversations[string(p.SessionID)] = [2]string{string(p.MachineID), segment}
+	}
+	return s.logical.follow.SetAll(ctx, followHost{s}.Store(), conversations, time.Now())
 }
 func (h modelBulkHost) ClearRoutineOverrides(ctx context.Context, routines []assistantwire.ModelRoutineOverride) error {
 	for _, rt := range routines {

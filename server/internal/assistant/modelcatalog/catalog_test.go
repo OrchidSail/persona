@@ -1,6 +1,4 @@
-//go:build !assistant_shard || assistant_models
-
-package assistant
+package modelcatalog
 
 import (
 	"slices"
@@ -46,14 +44,14 @@ func TestClosestEarlierGeneration(t *testing.T) {
 	for _, tc := range cases {
 		var gens []catalogGeneration
 		for _, id := range tc.candidates {
-			key := catalogGenerationKey(id)
+			key := GenerationKey(id)
 			g, ok := parseModelGeneration(key)
 			if !ok {
 				continue
 			}
 			gens = append(gens, catalogGeneration{model: proto.ProviderModel{ID: id}, gen: g})
 		}
-		got, ok := closestGeneration(catalogGenerationKey(tc.id), gens)
+		got, ok := closestGeneration(GenerationKey(tc.id), gens)
 		if tc.want == "" {
 			if ok {
 				t.Errorf("%s: inherited %s, want none", tc.id, got.model.ID)
@@ -127,7 +125,7 @@ func TestCatalogGenerationFallback(t *testing.T) {
 		{"private-70b", false, "", "", 0},
 	}
 	for _, tc := range cases {
-		got, ok := catalogModel(tc.id)
+		got, ok := Model(tc.id)
 		if ok != tc.ok || got.InheritedFrom != tc.from || got.Name != tc.name || (tc.ok && got.ContextWindow != tc.window) {
 			t.Errorf("%s: got %+v ok=%v", tc.id, got, ok)
 		}
@@ -140,7 +138,7 @@ func TestCatalogGenerationFallback(t *testing.T) {
 func TestCatalogExactEntriesDoNotInherit(t *testing.T) {
 	for id, want := range modelCatalog().byID {
 		for _, q := range []string{id, "vendor/" + id, strings.ToUpper(id), id + "[1m]", id + "-20260101"} {
-			got, ok := catalogModel(q)
+			got, ok := Model(q)
 			if !ok || got.InheritedFrom != "" || got.ID != want.ID || got.Name != want.Name ||
 				got.ContextWindow != want.ContextWindow || got.DefaultEffort != want.DefaultEffort ||
 				!slices.Equal(got.Efforts, want.Efforts) {
@@ -151,13 +149,13 @@ func TestCatalogExactEntriesDoNotInherit(t *testing.T) {
 }
 
 func TestCatalogPricesAreExactOnly(t *testing.T) {
-	exact, ok := catalogModel("claude-opus-5-5")
+	exact, ok := Model("claude-opus-5-5")
 	if !ok || exact.Price == nil || exact.Price.Input != 4 || exact.Price.Output != 20 || exact.Price.CacheRead == nil || *exact.Price.CacheRead != 0.2 {
 		t.Fatalf("exact catalog price: %+v", exact)
 	}
 	// Cache writes as cindy prices them (#5426): 5-minute and 1-hour, or only the one it states, or none.
 	for id, want := range map[string][2]float64{"claude-opus-5-5": {5, 8}, "claude-haiku-4-5": {1.25, 2}, "MiniMax-M2.7": {0.375, -1}, "glm-5.3": {-1, -1}} {
-		m, _ := catalogModel(id)
+		m, _ := Model(id)
 		got := [2]float64{-1, -1}
 		if m.Price != nil && m.Price.CacheWrite != nil {
 			got[0] = *m.Price.CacheWrite
@@ -169,36 +167,36 @@ func TestCatalogPricesAreExactOnly(t *testing.T) {
 			t.Errorf("%s: cache writes %v, want %v (price %+v)", id, got, want, m.Price)
 		}
 	}
-	inherited, ok := catalogModel("claude-opus-5-6")
+	inherited, ok := Model("claude-opus-5-6")
 	if !ok || inherited.InheritedFrom == "" || inherited.Price != nil {
 		t.Fatalf("a different model must not inherit a price: %+v", inherited)
 	}
-	if got := enrichModel(proto.ProviderModel{ID: "claude-opus-5-6"}); got.Price != nil {
+	if got := Enrich(proto.ProviderModel{ID: "claude-opus-5-6"}); got.Price != nil {
 		t.Fatalf("enrichment inherited a price: %+v", got)
 	}
 	own := &proto.ModelPrice{Input: 9, Output: 99}
-	if got := enrichModel(proto.ProviderModel{ID: "claude-opus-5-5", Price: own}); got.Price == own || got.Price == nil || got.Price.Output != 20 {
+	if got := Enrich(proto.ProviderModel{ID: "claude-opus-5-5", Price: own}); got.Price == own || got.Price == nil || got.Price.Output != 20 {
 		t.Fatalf("a non-catalog price survived or replaced the exact reference price: %+v", got)
 	}
-	if got := enrichModel(proto.ProviderModel{ID: "private-model", Price: own}); got.Price != nil {
+	if got := Enrich(proto.ProviderModel{ID: "private-model", Price: own}); got.Price != nil {
 		t.Fatalf("an unknown model kept a non-catalog price: %+v", got)
 	}
 }
 
 func TestEnrichModelGeneration(t *testing.T) {
-	got := enrichModel(proto.ProviderModel{ID: "claude-opus-5-6"})
+	got := Enrich(proto.ProviderModel{ID: "claude-opus-5-6"})
 	if got.Name != "" || got.InheritedFrom != "claude-opus-5-5" || got.ContextWindow != 1000000 || got.DefaultEffort != "medium" || len(got.Efforts) != 5 {
 		t.Fatalf("bare inherit: %+v", got)
 	}
 	got.Efforts[0] = "mutated"
-	again := enrichModel(proto.ProviderModel{ID: "claude-opus-5-6"})
-	exact := enrichModel(proto.ProviderModel{ID: "claude-opus-5-5"})
+	again := Enrich(proto.ProviderModel{ID: "claude-opus-5-6"})
+	exact := Enrich(proto.ProviderModel{ID: "claude-opus-5-5"})
 	if again.Efforts[0] == "mutated" || exact.Efforts[0] == "mutated" || exact.Name != "Opus 5.5" || exact.InheritedFrom != "" {
 		t.Fatalf("aliased or exact changed: again=%+v exact=%+v", again, exact)
 	}
 
 	// What the gateway reported wins, including when that leaves nothing to inherit.
-	full := enrichModel(proto.ProviderModel{
+	full := Enrich(proto.ProviderModel{
 		ID: "glm-5.4", Name: "Gateway", ContextWindow: 111,
 		Efforts: []string{"low"}, DefaultEffort: "low",
 	})
@@ -206,32 +204,32 @@ func TestEnrichModelGeneration(t *testing.T) {
 		t.Fatalf("gateway wins: %+v", full)
 	}
 
-	partial := enrichModel(proto.ProviderModel{ID: "glm-5.4", Name: "Gateway", ContextWindow: 111})
+	partial := Enrich(proto.ProviderModel{ID: "glm-5.4", Name: "Gateway", ContextWindow: 111})
 	if partial.Name != "Gateway" || partial.ContextWindow != 111 || partial.InheritedFrom != "glm-5.3" || partial.DefaultEffort != "high" || len(partial.Efforts) != 3 {
 		t.Fatalf("partial: %+v", partial)
 	}
 
 	// An unlisted [1m] id is 1M even when the previous generation's window is smaller.
 	// haiku-4-5 states no efforts, so nothing is inherited and inherited_from stays empty.
-	marked := enrichModel(proto.ProviderModel{ID: "claude-haiku-4-6[1m]"})
+	marked := Enrich(proto.ProviderModel{ID: "claude-haiku-4-6[1m]"})
 	if marked.ContextWindow != 1000000 || marked.InheritedFrom != "" || marked.Name != "" {
 		t.Fatalf("[1m] ahead of inherited window: %+v", marked)
 	}
 	// Efforts still come from the previous generation; the marker only owns the window.
-	markedOpus := enrichModel(proto.ProviderModel{ID: "claude-opus-5-6[1m]"})
+	markedOpus := Enrich(proto.ProviderModel{ID: "claude-opus-5-6[1m]"})
 	if markedOpus.ContextWindow != 1000000 || markedOpus.InheritedFrom != "claude-opus-5-5" || markedOpus.DefaultEffort != "medium" || len(markedOpus.Efforts) != 5 {
 		t.Fatalf("[1m] opus: %+v", markedOpus)
 	}
 	// [1m] on a listed id keeps that entry, including a window that is not 1M.
-	listed := enrichModel(proto.ProviderModel{ID: "claude-haiku-4-5[1m]"})
+	listed := Enrich(proto.ProviderModel{ID: "claude-haiku-4-5[1m]"})
 	if listed.ContextWindow != 200000 || listed.Name != "Haiku 4.5" || listed.InheritedFrom != "" {
 		t.Fatalf("listed [1m]: %+v", listed)
 	}
-	if m := enrichModel(proto.ProviderModel{ID: "own[1m]"}); m.ContextWindow != 1000000 || m.InheritedFrom != "" {
+	if m := Enrich(proto.ProviderModel{ID: "own[1m]"}); m.ContextWindow != 1000000 || m.InheritedFrom != "" {
 		t.Fatalf("unknown [1m]: %+v", m)
 	}
 	// The other version separator is the catalog entry, not an inheritance from glm-5.2 (which has no "low").
-	dashed := enrichModel(proto.ProviderModel{ID: "glm-5-3"})
+	dashed := Enrich(proto.ProviderModel{ID: "glm-5-3"})
 	if dashed.Name != "GLM-5.3" || dashed.InheritedFrom != "" || !slices.Contains(dashed.Efforts, "low") {
 		t.Fatalf("same generation: %+v", dashed)
 	}
@@ -239,37 +237,37 @@ func TestEnrichModelGeneration(t *testing.T) {
 
 func TestEnrichDiscoveredModelWindows(t *testing.T) {
 	// An exact catalog window replaces a server-reported one.
-	exact := enrichDiscoveredModel(proto.ProviderModel{ID: "claude-opus-4-8", ContextWindow: 123, Name: "From server"})
+	exact := EnrichDiscovered(proto.ProviderModel{ID: "claude-opus-4-8", ContextWindow: 123, Name: "From server"})
 	if exact.ContextWindow != 1000000 || exact.Name != "From server" || exact.InheritedFrom != "" || exact.DefaultEffort != "medium" {
 		t.Fatalf("exact window: %+v", exact)
 	}
 	// A server-reported window wins over one inherited from the previous generation.
-	reported := enrichDiscoveredModel(proto.ProviderModel{ID: "claude-opus-5-6", ContextWindow: 123})
+	reported := EnrichDiscovered(proto.ProviderModel{ID: "claude-opus-5-6", ContextWindow: 123})
 	if reported.ContextWindow != 123 || reported.InheritedFrom != "claude-opus-5-5" || reported.DefaultEffort != "medium" || reported.Name != "" {
 		t.Fatalf("reported over inherited: %+v", reported)
 	}
 	// With no server window, the previous generation fills it.
-	gap := enrichDiscoveredModel(proto.ProviderModel{ID: "claude-opus-5-6"})
+	gap := EnrichDiscovered(proto.ProviderModel{ID: "claude-opus-5-6"})
 	if gap.ContextWindow != 1000000 || gap.InheritedFrom != "claude-opus-5-5" {
 		t.Fatalf("inherited gap: %+v", gap)
 	}
 	// A server-reported window beats [1m], which beats an inherited window.
-	reportedMark := enrichDiscoveredModel(proto.ProviderModel{ID: "claude-haiku-4-6[1m]", ContextWindow: 123})
+	reportedMark := EnrichDiscovered(proto.ProviderModel{ID: "claude-haiku-4-6[1m]", ContextWindow: 123})
 	if reportedMark.ContextWindow != 123 || reportedMark.InheritedFrom != "" {
 		t.Fatalf("server over [1m]: %+v", reportedMark)
 	}
-	marked := enrichDiscoveredModel(proto.ProviderModel{ID: "claude-opus-5-6[1m]"})
+	marked := EnrichDiscovered(proto.ProviderModel{ID: "claude-opus-5-6[1m]"})
 	if marked.ContextWindow != 1000000 || marked.InheritedFrom != "claude-opus-5-5" {
 		t.Fatalf("discovered [1m]: %+v", marked)
 	}
-	reportedOpus := enrichDiscoveredModel(proto.ProviderModel{ID: "claude-opus-5-6[1m]", ContextWindow: 123})
+	reportedOpus := EnrichDiscovered(proto.ProviderModel{ID: "claude-opus-5-6[1m]", ContextWindow: 123})
 	if reportedOpus.ContextWindow != 123 || reportedOpus.InheritedFrom != "claude-opus-5-5" || reportedOpus.DefaultEffort != "medium" {
 		t.Fatalf("server window keeps inherited efforts: %+v", reportedOpus)
 	}
 }
 
 func TestTrailingZeroDoesNotReplaceGatewayWindow(t *testing.T) {
-	got := enrichDiscoveredModel(proto.ProviderModel{ID: "glm-5.3.0", Name: "Gateway", ContextWindow: 128000})
+	got := EnrichDiscovered(proto.ProviderModel{ID: "glm-5.3.0", Name: "Gateway", ContextWindow: 128000})
 	if got.Name != "Gateway" || got.ContextWindow != 128000 || got.InheritedFrom != "glm-5.3" || !slices.Contains(got.Efforts, "low") {
 		t.Fatalf("%+v", got)
 	}
@@ -280,11 +278,11 @@ func TestDiscoveredExactCatalogWindowWins(t *testing.T) {
 		if want.ContextWindow == 0 {
 			continue
 		}
-		got := enrichDiscoveredModel(proto.ProviderModel{ID: id, Name: "server", ContextWindow: 123})
+		got := EnrichDiscovered(proto.ProviderModel{ID: id, Name: "server", ContextWindow: 123})
 		if got.ContextWindow != want.ContextWindow || got.InheritedFrom != "" || got.Name != "server" {
 			t.Errorf("%s: %+v", id, got)
 		}
-		marked := enrichDiscoveredModel(proto.ProviderModel{ID: id + "[1m]", ContextWindow: 123})
+		marked := EnrichDiscovered(proto.ProviderModel{ID: id + "[1m]", ContextWindow: 123})
 		if marked.ContextWindow != want.ContextWindow || marked.InheritedFrom != "" {
 			t.Errorf("%s[1m]: %+v", id, marked)
 		}
@@ -294,7 +292,7 @@ func TestDiscoveredExactCatalogWindowWins(t *testing.T) {
 func TestDatedCatalogRowIsAGenerationSource(t *testing.T) {
 	var gens []catalogGeneration
 	m := proto.ProviderModel{ID: "claude-opus-5-5-20250929", Name: "Opus 5.5", ContextWindow: 1000000, Efforts: []string{"low"}, DefaultEffort: "low"}
-	g, ok := parseModelGeneration(catalogGenerationKey(m.ID))
+	g, ok := parseModelGeneration(GenerationKey(m.ID))
 	if !ok {
 		t.Fatal("dated row has no generation")
 	}
@@ -325,4 +323,27 @@ func versionKey(v []int) string {
 		b.WriteString(strconv.Itoa(n))
 	}
 	return b.String()
+}
+
+func TestCatalogLookup(t *testing.T) {
+	for _, id := range []string{"claude-opus-4-8", "anthropic/claude-opus-4-8", "Claude-Opus-4-8[1m]", "claude-opus-4-8-20260101"} {
+		if m, ok := Model(id); !ok || m.ContextWindow != 1000000 {
+			t.Errorf("%s: %+v %v", id, m, ok)
+		}
+	}
+	if _, ok := Model("nobody-knows"); ok {
+		t.Fatal("unknown model found")
+	}
+	// What the gateway said wins; a [1m] id unknown to the catalog is 1M.
+	if m := Enrich(proto.ProviderModel{ID: "glm-5.3", ContextWindow: 128000}); m.ContextWindow != 128000 || m.DefaultEffort != "high" {
+		t.Fatalf("enrich: %+v", m)
+	}
+	if m := Enrich(proto.ProviderModel{ID: "own[1m]"}); m.ContextWindow != 1000000 {
+		t.Fatalf("1m: %+v", m)
+	}
+	for id, m := range modelCatalog().byID {
+		if m.ID == "" || m.Name == "" || m.ContextWindow < 0 {
+			t.Errorf("catalog %s: %+v", id, m)
+		}
+	}
 }

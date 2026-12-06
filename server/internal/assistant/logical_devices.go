@@ -78,7 +78,7 @@ type logicalDeviceState struct {
 	running    map[[2]string]bool
 	sweepAfter [2]string
 	watches    map[[2]string]json.RawMessage
-	// follow is which conversations follow the defaults onto another kind of agent (logical_autohandoff.go).
+	// follow is which conversations follow the defaults onto another kind of agent (followdefaults).
 	follow followdefaults.Book
 }
 

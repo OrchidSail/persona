@@ -5,12 +5,10 @@ package assistant
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"maps"
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -257,7 +255,6 @@ type autoHandoffEnv struct {
 	s        *Service
 	f        *fakeHub
 	d        *db.DB
-	checks   int
 	prepares int
 	refuse   bool
 	sends    []map[string]any
@@ -279,7 +276,6 @@ func newAutoHandoffEnv(t *testing.T) *autoHandoffEnv {
 		f.answerNode(method, func(string, json.RawMessage) (any, error) { return map[string]bool{"ok": true}, nil })
 	}
 	f.answerNode("assistant.segment.check", func(_ string, raw json.RawMessage) (any, error) {
-		e.checks++
 		var p struct {
 			Launcher string `json:"launcher"`
 		}
@@ -370,8 +366,8 @@ func (e *autoHandoffEnv) takeOver(t *testing.T, sid string) *db.LogicalConversat
 
 func autoHandoffRequest(t *testing.T, c *db.LogicalConversation) logicalSwitchRequest {
 	t.Helper()
-	p, ok := followDefaultsRequest(c.Switch)
-	if !ok {
+	var p logicalSwitchRequest
+	if c.Switch == nil || json.Unmarshal(c.Switch.Request, &p) != nil || !p.FollowsDefault {
 		t.Fatalf("not a handoff for the defaults: %+v", c.Switch)
 	}
 	return p
@@ -493,7 +489,7 @@ func TestUndoHandsOffBackSymmetrically(t *testing.T) {
 		t.Fatalf("handed back: epoch %d %+v", c.Epoch, a)
 	}
 	// A segment the mark does not name (a switch by hand) keeps its launcher whatever the defaults say.
-	if err := e.s.logical.follow.Drop(ctx, e.s.followStore(), "main-chat"); err != nil {
+	if err := e.s.logical.follow.Drop(ctx, followHost{e.s}.Store(), "main-chat"); err != nil {
 		t.Fatal(err)
 	}
 	setModel(t, e.s, "assistant", ModelBinding{Provider: "launcher.codex"})
@@ -503,19 +499,11 @@ func TestUndoHandsOffBackSymmetrically(t *testing.T) {
 }
 
 // A handoff that can't begin, or that is refused while it prepares, leaves the conversation on its agent: the message
-// is delivered there, nothing is lost, the reason is logged, and the same target is not tried on every message.
+// is delivered there, nothing is lost, and the same target is held back.
 func TestFailedHandoffFallsBackWithoutLosingTheMessage(t *testing.T) {
 	t.Run("refused at once", func(t *testing.T) {
 		e := newAutoHandoffEnv(t)
-		var mu sync.Mutex
-		var logs []string
-		e.s.logf = func(format string, args ...any) {
-			mu.Lock()
-			logs = append(logs, fmt.Sprintf(format, args...))
-			mu.Unlock()
-		}
 		e.f.answerNode("assistant.segment.check", func(string, json.RawMessage) (any, error) {
-			e.checks++
 			return segmentTarget{Registered: true, Engine: "", Prepare: true}, nil
 		})
 		if _, queued := e.send(t, "main-chat", "kept"); queued || e.conversation(t, "main-chat") != nil {
@@ -524,19 +512,9 @@ func TestFailedHandoffFallsBackWithoutLosingTheMessage(t *testing.T) {
 		if len(e.sends) != 1 || e.sends[0]["text"] == nil {
 			t.Fatalf("the message was not delivered: %+v", e.sends)
 		}
-		mu.Lock()
-		logged := slices.ContainsFunc(logs, func(l string) bool { return strings.Contains(l, "keeps its agent") })
-		mu.Unlock()
-		if !logged {
-			t.Fatal("no reason logged")
-		}
-		checks := e.checks
-		e.send(t, "main-chat", "again")
-		if e.checks != checks {
-			t.Fatal("the failed target was tried again at once")
-		}
-		if len(e.sends) != 2 {
-			t.Fatalf("second message: %+v", e.sends)
+		// Logged and held back: followdefaults' TestNextHoldsBackAFailedTarget.
+		if !e.s.logical.follow.Held("main-chat", "codex", time.Now()) {
+			t.Fatal("the refusal was not recorded")
 		}
 	})
 	t.Run("refused while preparing", func(t *testing.T) {

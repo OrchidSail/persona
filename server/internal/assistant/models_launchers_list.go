@@ -12,6 +12,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/launcherlist"
+	"github.com/nwverse/persona/server/internal/assistant/modelcatalog"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -746,7 +747,7 @@ func (s *Service) launcherModelResolution(ctx context.Context, machine, launcher
 
 // askLauncherModels is machine's node's /model list of launcher name (node/launcher_models.go), with the models of
 // the plugin gateway behind it, one row per model (oneRowPerModel). A Claude Code row no one gave levels (not Claude
-// Code, not the provider's saved models) takes the catalog's for its model (catalogClaudeEfforts), unless the provider
+// Code, not the provider's saved models) takes the catalog's for its model (modelcatalog.ClaudeEfforts), unless the provider
 // explicitly declared it takes no effort (NoEffort); a typed one keeps none, as the apps offer every level for it.
 func (s *Service) askLauncherModels(ctx context.Context, machine, name string, refresh bool) (proto.LauncherModels, error) {
 	res, err := s.launcherModelRows(ctx, machine, name, refresh)
@@ -769,11 +770,11 @@ func (s *Service) askLauncherModels(ctx context.Context, machine, name string, r
 			id = m.Resolved
 		}
 		res.Models[i].Price = nil
-		if c, ok := catalogModel(id); ok && c.InheritedFrom == "" {
+		if c, ok := modelcatalog.Model(id); ok && c.InheritedFrom == "" {
 			res.Models[i].Price = c.Price
 		}
 		if claude && len(m.Efforts) == 0 && !m.Custom && !savedModelForEffort(saved, m).NoEffort {
-			res.Models[i].Efforts = catalogClaudeEfforts(id)
+			res.Models[i].Efforts = modelcatalog.ClaudeEfforts(id)
 		}
 	}
 	s.cacheLauncherModelRows(ctx, machine, name, res.Models)

@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/assistant/modelcatalog"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -83,7 +84,7 @@ func datedTwins(models []proto.AgentModel) map[string]string {
 	snapshots := map[string][]string{}
 	for _, m := range models {
 		id, _ := strings.CutSuffix(cmp.Or(m.Resolved, m.ID), "[1m]")
-		date := modelDateSuffix.FindString(id)
+		date := modelcatalog.DateSuffix(id)
 		if date == "" {
 			undated[id] = true
 			continue
@@ -240,11 +241,11 @@ var claudeModelVersion = lazyre.New(`^claude-([a-z]+)-(\d{1,2})(?:-(\d{1,2}))?$`
 // claudeModelName is the name of Claude model id (a vendor prefix, "[1m]" and a date suffix aside): the built-in
 // catalog's own entry's, else one read from the id ("claude-fable-5-2": "Fable 5.2"); "" for another kind of model.
 func claudeModelName(id string) string {
-	key := catalogGenerationKey(id)
+	key := modelcatalog.GenerationKey(id)
 	if !strings.HasPrefix(key, "claude-") {
 		return ""
 	}
-	if c, ok := catalogModel(key); ok && c.InheritedFrom == "" && c.Name != "" {
+	if c, ok := modelcatalog.Model(key); ok && c.InheritedFrom == "" && c.Name != "" {
 		return c.Name
 	}
 	v := claudeModelVersion.FindStringSubmatch(key)
@@ -275,7 +276,7 @@ func tierNames(models []proto.AgentModel, lang i18n.Lang) {
 		if !strings.HasPrefix(strings.ToLower(name), strings.ToLower(tier[1])+" ") {
 			continue
 		}
-		if tier[2] != "" || idHas1M(m.ID) || idHas1M(runs) {
+		if tier[2] != "" || modelcatalog.Has1M(m.ID) || modelcatalog.Has1M(runs) {
 			name = mc(lang, "model_1m_name", i18n.Args{"name": name})
 		}
 		models[i].Name = name

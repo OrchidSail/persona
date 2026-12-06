@@ -33,7 +33,7 @@ const LIGHT = new Set(["flash", "air", "mini", "nano", "lite", "turbo", "small",
 const HEAVY: Record<string, number> = { ultra: 3, max: 2, pro: 1 };
 const MID = new Set(["plus"]);
 
-/** The catalog's key of an ID (models_catalog.go normalizeCatalogID): lower case, no vendor prefix, no "[1m]". */
+/** The catalog's key of an ID (modelcatalog normalizeCatalogID): lower case, no vendor prefix, no "[1m]". */
 const key = (id: string) => {
   const k = id.trim().toLowerCase();
   return k.slice(k.lastIndexOf("/") + 1).replace(/\[1m\]/g, "");

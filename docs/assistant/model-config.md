@@ -582,8 +582,8 @@ The model panel of a Persona chat switches that conversation to another launcher
 An existing conversation keeps the kind of agent it started on (Claude Code can't resume a Codex thread, nor Codex a
 Claude transcript), so the conversations that follow the defaults used to stay on their agent when the defaults moved
 to another kind; the node put the conversation's own launcher back in place of the default's (`assistantResumeLauncher`,
-kept as the backstop). Now they are handed off instead (`server/internal/assistant/logical_autohandoff.go`,
-`server/internal/assistant/followdefaults`):
+kept as the backstop). Now they are handed off instead (`server/internal/assistant/followdefaults`, which decides; the
+manager's `followHost` begins the switch):
 
 - **Who follows the defaults**: the main conversation, the resident and background supervisors and the conversations a
   scheduled task started (`sendModel`), and an ordinary conversation that Switch all models unlocked with "Let all

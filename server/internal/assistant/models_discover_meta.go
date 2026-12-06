@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/modelcatalog"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -41,7 +42,7 @@ var (
 
 // readModelMeta reads what one entry of a model list or of a capability report says beyond id, name and window into
 // m: the thinking levels in the gateway's words (m.AllEfforts, the default in m.DefaultEffort, an explicit none as
-// m.NoEffort; settleDiscoveredEfforts projects them), the output limit, image input and tool calls. chat is false when
+// m.NoEffort; modelcatalog.EnrichDiscovered projects them), the output limit, image input and tool calls. chat is false when
 // the entry marks a model that is no chat model; guessed is true when its parameter list only suggests it takes no
 // level (reportedEfforts), which discovery applies last and only to a model nothing else said levels for
 // (guessNoEffort).
@@ -182,7 +183,7 @@ func guessNoEffort(m proto.ProviderModel) proto.ProviderModel {
 	if reportedLevels(m) {
 		return m
 	}
-	if c, ok := catalogModel(m.ID); ok && len(c.Efforts) > 0 {
+	if c, ok := modelcatalog.Model(m.ID); ok && len(c.Efforts) > 0 {
 		return m
 	}
 	m.NoEffort = true
@@ -191,35 +192,6 @@ func guessNoEffort(m proto.ProviderModel) proto.ProviderModel {
 
 // reportedLevels: m says something of its thinking levels, either levels or none.
 func reportedLevels(m proto.ProviderModel) bool { return len(m.AllEfforts) > 0 || m.NoEffort }
-
-// settleDiscoveredEfforts turns the gateway's words read into m (readModelMeta) into what discovery answers: Efforts
-// as Claude Code takes them (proto.ProjectEfforts), AllEfforts only when the gateway named a level outside those, the
-// default as Claude Code takes it and only when it is one of Efforts; a model that takes none keeps no level at all.
-func settleDiscoveredEfforts(m proto.ProviderModel) proto.ProviderModel {
-	levels := m.AllEfforts
-	m.AllEfforts, m.Efforts = nil, nil
-	if m.NoEffort {
-		m.DefaultEffort = ""
-		return m
-	}
-	if len(levels) > 0 {
-		m.Efforts = proto.ProjectEfforts(levels, proto.EffortLevels)
-		if slices.ContainsFunc(levels, func(e string) bool { return !slices.Contains(proto.EffortLevels, e) }) {
-			m.AllEfforts = levels
-		}
-	}
-	m.DefaultEffort = projectedDefault(m.DefaultEffort, m.Efforts)
-	return m
-}
-
-// projectedDefault is def as Claude Code takes it, "" unless it is one of efforts (any, while those are unknown).
-func projectedDefault(def string, efforts []string) string {
-	p := proto.ProjectEfforts([]string{def}, proto.EffortLevels)
-	if len(p) == 0 || len(efforts) > 0 && !slices.Contains(efforts, p[0]) {
-		return ""
-	}
-	return p[0]
-}
 
 // providerEffortVocab is the thinking levels a provider's agent or API takes: a direct API connection none and
 // Claude Code's (purposes send "off" / "none" as no thinking; ai.ApplyReasoningEffort), a Codex launcher Codex's

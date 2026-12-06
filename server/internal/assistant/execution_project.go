@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/assistant/modelcatalog"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -349,14 +350,14 @@ func (d execDecl) verdicts(machine string, lang i18n.Lang) []proto.CombinationVe
 	return out
 }
 
-// catalogEfforts are the levels the catalog knows model takes (catalogClaudeEfforts) that runtime takes too; none for a
+// catalogEfforts are the levels the catalog knows model takes (modelcatalog.ClaudeEfforts) that runtime takes too; none for a
 // runtime that takes no level of its own.
 func (d execDecl) catalogEfforts(runtime, model string) []string {
 	rc := d.runtimes[runtime]
 	if rc.EffortVia == proto.EffortNone || len(rc.Efforts) == 0 {
 		return nil
 	}
-	return proto.ProjectEfforts(catalogClaudeEfforts(model), rc.Efforts)
+	return proto.ProjectEfforts(modelcatalog.ClaudeEfforts(model), rc.Efforts)
 }
 
 // reportedLauncher says whether a computer's last reported launchers (the hub's copy, launchersZshrcKey) name one

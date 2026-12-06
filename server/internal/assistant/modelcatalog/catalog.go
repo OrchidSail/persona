@@ -1,8 +1,13 @@
-package assistant
+// Package modelcatalog is the built-in model catalog (#2455): what is known of the models gateways commonly serve to
+// Claude Code, and how a model a gateway lists is filled in from it (docs/integrations/launchers.md).
+//
+//persona:layer library
+package modelcatalog
 
 import (
 	_ "embed"
 	"encoding/json"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -51,7 +56,7 @@ var modelCatalog = sync.OnceValue(func() catalogData {
 		key := strings.ToLower(m.ID)
 		out.byID[key] = m
 		// Index the same key a lookup uses, so a dated or prefixed catalog row is still a source.
-		if g, ok := parseModelGeneration(catalogGenerationKey(m.ID)); ok {
+		if g, ok := parseModelGeneration(GenerationKey(m.ID)); ok {
 			out.gens = append(out.gens, catalogGeneration{model: m, gen: g})
 		}
 	}
@@ -70,9 +75,9 @@ func normalizeCatalogID(id string) string {
 	return strings.TrimSuffix(key, "[1m]")
 }
 
-// catalogGenerationKey drops a trailing "[1m]" and a trailing date ("-20250929") in either order, so a dated id
+// GenerationKey drops a trailing "[1m]" and a trailing date ("-20250929") in either order, so a dated id
 // joins the undated family. An exact lookup tries the dated key first.
-func catalogGenerationKey(id string) string {
+func GenerationKey(id string) string {
 	key := normalizeCatalogID(id)
 	for {
 		next := strings.TrimSuffix(key, "[1m]")
@@ -85,8 +90,8 @@ func catalogGenerationKey(id string) string {
 	}
 }
 
-// idHas1M reports an unlisted 1M marker, including when a date was appended after it.
-func idHas1M(id string) bool {
+// Has1M reports an unlisted 1M marker, including when a date was appended after it.
+func Has1M(id string) bool {
 	key := strings.ToLower(strings.TrimSpace(id))
 	if i := strings.LastIndex(key, "/"); i >= 0 {
 		key = key[i+1:]
@@ -97,17 +102,17 @@ func idHas1M(id string) bool {
 	return strings.HasSuffix(modelDateSuffix.ReplaceAllString(key, ""), "[1m]")
 }
 
-// catalogModel looks a model id up: as given, then without a vendor prefix ("anthropic/…"), the "[1m]" marker and a
+// Model looks a model id up: as given, then without a vendor prefix ("anthropic/…"), the "[1m]" marker and a
 // date suffix ("-20250929"), case-insensitively. The same generation written with the other separator (glm-5-3 and
 // glm-5.3) is that catalog entry. Anything else the catalog does not list inherits capabilities from the closest
 // earlier generation of the same family. InheritedFrom is set only then, and the name is left empty.
-func catalogModel(id string) (proto.ProviderModel, bool) {
+func Model(id string) (proto.ProviderModel, bool) {
 	key := normalizeCatalogID(id)
 	cat := modelCatalog()
 	if m, ok := cat.byID[key]; ok {
 		return m, true
 	}
-	stripped := catalogGenerationKey(id)
+	stripped := GenerationKey(id)
 	if stripped != key {
 		if m, ok := cat.byID[stripped]; ok {
 			return m, true
@@ -129,17 +134,17 @@ func catalogModel(id string) (proto.ProviderModel, bool) {
 	return inheritedModel(stripped, src.model), true
 }
 
-// catalogClaudeEfforts are the thinking levels the catalog gives a Claude model (by catalogModel, so its "[1m]"
+// ClaudeEfforts are the thinking levels the catalog gives a Claude model (by Model, so its "[1m]"
 // spelling, a vendor prefix, a date suffix and an unlisted newer generation count), in Claude Code's words; none for
 // another family, a model the catalog does not know or one it says takes no level. It stands in where nothing that
 // lists a model says which levels it takes: Claude Code answers only for the models it knows itself, and a gateway's
 // list, a provider's own model and a launcher set up only through its env answer nothing, which left a known model
 // such as claude-opus-5-5[1m] with only its launcher's default to pick.
-func catalogClaudeEfforts(id string) []string {
+func ClaudeEfforts(id string) []string {
 	if !strings.HasPrefix(normalizeCatalogID(id), "claude") {
 		return nil
 	}
-	c, ok := catalogModel(id)
+	c, ok := Model(id)
 	if !ok || c.NoEffort {
 		return nil
 	}
@@ -226,15 +231,15 @@ func closestGeneration(key string, gens []catalogGeneration) (catalogGeneration,
 	return gens[best], true
 }
 
-// enrichModel fills capabilities the gateway did not say from the catalog; what it said about them wins (thinking
+// Enrich fills capabilities the gateway did not say from the catalog; what it said about them wins (thinking
 // levels, or that there are none: NoEffort). Price is
 // different: only an exact catalog entry supplies the reference price, so an external value never survives enrichment.
 // A name is filled only from an exact entry (a listed id, or the same generation written with the other separator).
 // InheritedFrom is set only when a missing capability was copied from an earlier generation. An unlisted "[1m]" id is
 // a 1M window, ahead of an inherited window; an exact entry keeps the window the catalog states.
-func enrichModel(m proto.ProviderModel) proto.ProviderModel {
+func Enrich(m proto.ProviderModel) proto.ProviderModel {
 	m.Price = nil
-	if c, ok := catalogModel(m.ID); ok {
+	if c, ok := Model(m.ID); ok {
 		if m.Name == "" && c.InheritedFrom == "" {
 			m.Name = c.Name
 		}
@@ -242,7 +247,7 @@ func enrichModel(m proto.ProviderModel) proto.ProviderModel {
 			m.Price = c.Price
 		}
 		window := c.ContextWindow
-		if c.InheritedFrom != "" && idHas1M(m.ID) {
+		if c.InheritedFrom != "" && Has1M(m.ID) {
 			window = 0
 		}
 		filled := false
@@ -267,7 +272,7 @@ func enrichModel(m proto.ProviderModel) proto.ProviderModel {
 	if m.DefaultEffort != "" && len(m.Efforts) > 0 && !slices.Contains(m.Efforts, m.DefaultEffort) {
 		m.DefaultEffort = ""
 	}
-	if m.ContextWindow == 0 && idHas1M(m.ID) {
+	if m.ContextWindow == 0 && Has1M(m.ID) {
 		m.ContextWindow = 1000000
 	}
 	return m
@@ -438,3 +443,49 @@ func compareVersion(a, b []int) int {
 	}
 	return 0
 }
+
+// EnrichDiscovered prefers an exact catalog window and keeps the server's other metadata.
+// A window inherited from an earlier generation only fills a gap; a window the server reported wins, and so do the
+// thinking levels it reported (settleDiscoveredEfforts), its output limit and what it takes.
+func EnrichDiscovered(m proto.ProviderModel) proto.ProviderModel {
+	m = settleDiscoveredEfforts(m)
+	if c, ok := Model(m.ID); ok && c.InheritedFrom == "" && c.ContextWindow > 0 {
+		m.ContextWindow = c.ContextWindow
+	}
+	return Enrich(m)
+}
+
+// settleDiscoveredEfforts turns the gateway's words read into m (readModelMeta) into what discovery answers: Efforts
+// as Claude Code takes them (proto.ProjectEfforts), AllEfforts only when the gateway named a level outside those, the
+// default as Claude Code takes it and only when it is one of Efforts; a model that takes none keeps no level at all.
+func settleDiscoveredEfforts(m proto.ProviderModel) proto.ProviderModel {
+	levels := m.AllEfforts
+	m.AllEfforts, m.Efforts = nil, nil
+	if m.NoEffort {
+		m.DefaultEffort = ""
+		return m
+	}
+	if len(levels) > 0 {
+		m.Efforts = proto.ProjectEfforts(levels, proto.EffortLevels)
+		if slices.ContainsFunc(levels, func(e string) bool { return !slices.Contains(proto.EffortLevels, e) }) {
+			m.AllEfforts = levels
+		}
+	}
+	m.DefaultEffort = projectedDefault(m.DefaultEffort, m.Efforts)
+	return m
+}
+
+// projectedDefault is def as Claude Code takes it, "" unless it is one of efforts (any, while those are unknown).
+func projectedDefault(def string, efforts []string) string {
+	p := proto.ProjectEfforts([]string{def}, proto.EffortLevels)
+	if len(p) == 0 || len(efforts) > 0 && !slices.Contains(efforts, p[0]) {
+		return ""
+	}
+	return p[0]
+}
+
+// All is every model the catalog lists, in no order.
+func All() []proto.ProviderModel { return slices.Collect(maps.Values(modelCatalog().byID)) }
+
+// DateSuffix is id's trailing -YYYYMMDD date, "" when it has none.
+func DateSuffix(id string) string { return modelDateSuffix.FindString(id) }

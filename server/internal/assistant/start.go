@@ -18,6 +18,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/agentprompt"
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/followdefaults"
 	assistantsettings "github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistant/supervisionrole"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -1923,11 +1924,14 @@ func (s *Service) sendModel(ctx context.Context, machine, sid string, p map[stri
 			}
 		}
 	}
-	if l == "" && !picked && followsSetting && messageHasContent(p) && s.handOffFirstSegment(ctx, machine, sid) {
-		// Handed off to the defaults' other kind of agent (logical_autohandoff.go): the message waits in the switch's
-		// queue. It keeps what the conversation runs, as one that does not follow the setting, should the switch end
-		// without taking over and the message go to its own agent after all.
-		followsSetting = false
+	if row, known := s.followingSession(ctx, machine, sid, l == "" && !picked && followsSetting); known {
+		// Handed off to the defaults' other kind of agent (followdefaults): the message waits in the switch's queue.
+		// It keeps what the conversation runs, as one that does not follow the setting, should the switch end without
+		// taking over and the message go to its own agent after all.
+		text, _ := p["text"].(string)
+		turn := followdefaults.NewTurn(machine, sid, row.Launcher, assistantKind(sessionEngineAgent(row)), s.logicalExecutionMachine(ctx, machine, sid), hasOwnerMessageContent(text, p["images"]))
+		_, handedOff := s.logical.follow.Next(ctx, followHost{s}, turn, time.Now())
+		followsSetting = !handedOff
 	}
 	if l == "" {
 		c, known := s.session(ctx, machine, sid)

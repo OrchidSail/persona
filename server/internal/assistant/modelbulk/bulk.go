@@ -172,7 +172,7 @@ func (c *Component) following(ctx context.Context, changed map[assistantwire.Mod
 // markFollowing says of each pick what following the defaults does to its conversation. On another launcher of its
 // own kind of agent, it runs there from its next turn (LauncherChange). On a launcher of another kind (Claude Code and
 // Codex, say), it is handed off with its next message, through the conversation switch, and keeps following the
-// defaults there with no model of its own (OtherEngine; the assistant's logical_autohandoff.go). A kind that can't be
+// defaults there with no model of its own (OtherEngine; the assistant's followdefaults). A kind that can't be
 // told is not guessed: the conversation takes the launcher as the node would.
 func (c *Component) markFollowing(ctx context.Context, picks []assistantwire.ModelConversationPickOverride, after func(assistantwire.ModelConversationRole) assistantwire.ModelBindingSummary) []assistantwire.ModelConversationPickOverride {
 	for i := range picks {

@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/modelcatalog"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -556,7 +557,7 @@ func (s *Service) resolveBindingFacts(
 	}
 	var catalogDefaultEffort string
 	if lookupID != "" && !noEffort {
-		if cat, ok := catalogModel(lookupID); ok {
+		if cat, ok := modelcatalog.Model(lookupID); ok {
 			if modelName == "" && cat.InheritedFrom == "" && cat.Name != "" && cat.Name != model {
 				modelName = cat.Name
 			}

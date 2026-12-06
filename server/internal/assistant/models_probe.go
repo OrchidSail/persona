@@ -17,6 +17,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/modelcatalog"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/modelhttp"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -827,7 +828,7 @@ func (s *Service) providerDiscover(ctx context.Context, in probeInput) map[strin
 			if guessed[m.ID] {
 				m = guessNoEffort(m)
 			}
-			out[i] = enrichDiscoveredModel(m)
+			out[i] = modelcatalog.EnrichDiscovered(m)
 		}
 		return out
 	}
@@ -988,21 +989,10 @@ func mergeDiscoveredMetadata(first, next proto.ProviderModel) proto.ProviderMode
 	return mergeModelMeta(first, next)
 }
 
-// enrichDiscoveredModel prefers an exact catalog window and keeps the server's other metadata.
-// A window inherited from an earlier generation only fills a gap; a window the server reported wins, and so do the
-// thinking levels it reported (settleDiscoveredEfforts), its output limit and what it takes.
-func enrichDiscoveredModel(m proto.ProviderModel) proto.ProviderModel {
-	m = settleDiscoveredEfforts(m)
-	if c, ok := catalogModel(m.ID); ok && c.InheritedFrom == "" && c.ContextWindow > 0 {
-		m.ContextWindow = c.ContextWindow
-	}
-	return enrichModel(m)
-}
-
 // parseModelsList reads the three shapes of a model list (cindy's parseModelsListResponse): {"data":[…]},
 // {"models":[…]} and a bare array, of objects or of id strings; duplicates dropped, order kept, and entries the list
 // marks as no chat model left out. An object's other metadata is read in the gateway's own words (readModelMeta),
-// which enrichDiscoveredModel settles.
+// which modelcatalog.EnrichDiscovered settles.
 func parseModelsList(raw []byte) (models []proto.ProviderModel, guessed map[string]bool, ok bool) {
 	var list []json.RawMessage
 	if json.Unmarshal(raw, &list) != nil {

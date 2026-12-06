@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/followdefaults"
 	"github.com/nwverse/persona/server/internal/assistant/segmentrotate"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/conversationlog"
@@ -42,7 +43,7 @@ type logicalSwitchRequest struct {
 	PermissionMode     string `json:"permission_mode,omitempty"`
 	ConfigDir          string `json:"config_dir,omitempty"`
 	AllowOfflineSource bool   `json:"allow_offline_source,omitempty"`
-	// FollowsDefault: the manager's own handoff for the defaults a conversation follows (logical_autohandoff.go).
+	// FollowsDefault: the manager's own handoff for the defaults a conversation follows (followdefaults).
 	// Model and Effort only prepare the target: its segment keeps none of its own, and is marked as following them.
 	FollowsDefault bool `json:"follows_default,omitempty"`
 }
@@ -104,6 +105,61 @@ func (s *Service) segmentsEnabled(ctx context.Context) bool {
 	}
 	_, err := s.store().Setting(ctx, conversationSegmentsKey, &v)
 	return err == nil && (v.Enabled == nil || *v.Enabled)
+}
+
+// followHost is the manager to followdefaults: conversations that follow the defaults onto another kind of agent.
+type followHost struct{ *Service }
+
+func (h followHost) Store() followdefaults.Store {
+	if st := h.store(); st != nil {
+		return st
+	}
+	return nil
+}
+func (h followHost) Logf(format string, args ...any) { h.logf(format, args...) }
+func (h followHost) Kind(ctx context.Context, machine, launcher string) string {
+	return assistantKind(h.launcherAgent(withUnhidden(ctx, launcher), machine, launcher))
+}
+func (h followHost) Defaults(ctx context.Context, machine, sid string) (string, string, string, bool) {
+	b, err := h.resolveModel(ctx, h.conversationModelPurpose(ctx, machine, sid))
+	name, ok := strings.CutPrefix(b.Provider, "launcher.")
+	return name, b.Model, b.Effort, err == nil && ok && name != "" && !proto.IsExternalLauncher(name) && h.segmentsEnabled(ctx)
+}
+func (h followHost) Switch(ctx context.Context, machine, sid, launcher, model, effort string) (bool, error) {
+	epoch := int64(1)
+	if st, ok := h.store().(logicalConversationStore); ok {
+		if c, err := st.LogicalConversation(ctx, machine, sid); err != nil || c != nil && c.Switch != nil {
+			return err == nil, err
+		} else if c != nil {
+			epoch = c.Epoch
+		}
+	}
+	_, err := h.beginLogicalSwitch(ctx, machine, sid, logicalSwitchRequest{OperationID: "follow-defaults-" + randomHex(12),
+		ExpectedEpoch: epoch, MachineID: h.logicalExecutionMachine(ctx, machine, sid), Launcher: launcher, Model: model,
+		Effort: effort, FollowsDefault: true})
+	return isLogicalRefusal(err, "busy") || errors.Is(err, db.ErrConversationSwitchBusy), err
+}
+
+// followingSession is conversation sid's row when follow, and it runs on one of the manager's own launchers.
+func (s *Service) followingSession(ctx context.Context, machine, sid string, follow bool) (proto.Session, bool) {
+	if !follow {
+		return proto.Session{}, false
+	}
+	row, known := s.session(ctx, machine, sid)
+	return row, known && row.SourceKind != proto.SourceRuntime && !proto.IsExternalLauncher(row.Launcher)
+}
+
+// followsDefaultsOn: conversation sid is marked to follow the defaults on segment ("" its first one).
+func (s *Service) followsDefaultsOn(ctx context.Context, machine, sid, segment string) bool {
+	return s.logical.follow.On(ctx, followHost{s}.Store(), machine, sid, segment)
+}
+
+// followDefaultsEnded holds back a handoff for the defaults that ended without taking over: the conversation stays on
+// its agent, where its queued messages go.
+func (s *Service) followDefaultsEnded(c *db.LogicalConversation, op *db.ConversationSwitch, reason string) {
+	if l, ok := followdefaults.Request(op.Request); ok && c != nil {
+		s.logical.follow.Failed(followHost{s}, c.SessionID, l, time.Now(), reason)
+	}
 }
 func (s *Service) logicalSwitchRoutes() {
 	s.logicalDeliveryRoutes()
@@ -1035,8 +1091,12 @@ func (s *Service) advanceLogicalSwitch(ctx context.Context, st logicalSwitchStor
 		if hadSource && c != nil {
 			s.sealLogicalSource(ctx, source, retiredEpoch+1)
 		}
-		if clear == nil {
-			s.followDefaultsActivated(ctx, c, op)
+		if _, ok := followdefaults.Request(op.Request); ok && c != nil {
+			if a, ok := c.Active(); ok {
+				if err := s.logical.follow.Set(context.WithoutCancel(ctx), followHost{s}.Store(), c.SessionID, c.MachineID, a.ID, time.Now()); err != nil {
+					s.logf("[%s] %s: mark its new segment as following the defaults: %v", c.MachineID, short(c.SessionID), err)
+				}
+			}
 		}
 		s.logicalRebind(ctx, c)
 		if clear != nil && c != nil {
@@ -1250,7 +1310,10 @@ func (s *Service) drainLogicalInput(ctx context.Context, st logicalSwitchStore, 
 		for _, key := range []string{"launcher", "model", "effort", "permission_mode", "config_dir", "model_fingerprint", "proc_fingerprint", "runtime", "external", "exec"} {
 			delete(queued.Params, key)
 		}
-		model, effort := s.followedSegmentModel(ctx, c.MachineID, c.SessionID, a) // the defaults' for a segment that follows them
+		model, effort := a.Model, a.Effort
+		if model == "" && effort == "" && s.followsDefaultsOn(ctx, c.MachineID, c.SessionID, a.ID) {
+			model, effort = followdefaults.Model(ctx, followHost{s}, c.MachineID, c.SessionID, a.Launcher, model, effort)
+		}
 		queued.Params["launcher"], queued.Params["model"], queued.Params["effort"], queued.Params["permission_mode"] = a.Launcher, model, effort, a.PermissionMode
 		route := c.Route(a.ID)
 		s.withSwitchExec(ctx, queued.Params, logicalSwitchRequest{Runtime: route.Runtime, Channel: route.Channel, Model: model, Effort: effort})
