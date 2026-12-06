@@ -154,7 +154,7 @@ class MainChatWidgetTrayTest {
     @Test fun theBannerSpeaksEveryLanguage() {
         val cases = mapOf(
             "en" to listOf("Waiting on you: Ship the photo importer", "Plan to start: Draft the outline", "Draft to send: Team chat", "A draft is ready to send"),
-            "zh-Hans" to listOf("等你处理：Ship the photo importer", "待开始的计划：Draft the outline", "待发送：Team chat", "有草稿待发送"),
+            "zh-Hans" to listOf("待你确认：Ship the photo importer", "待开始的计划：Draft the outline", "待发送：Team chat", "有草稿待发送"),
             "ja" to listOf("対応待ち：Ship the photo importer", "開始待ちのプラン：Draft the outline", "送信待ち：Team chat", "送信待ちの下書きがあります"),
         )
         for ((tag, expected) in cases) {

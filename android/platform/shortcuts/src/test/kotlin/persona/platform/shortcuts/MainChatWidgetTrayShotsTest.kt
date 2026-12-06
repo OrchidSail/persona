@@ -57,7 +57,7 @@ class MainChatWidgetTrayShotsTest {
     @Test fun english() = shots("en", "Waiting on you: Ship the photo importer", "Ship the photo importer", "All set for today.")
 
     @Config(sdk = [35], qualifiers = "zh-w400dp-h800dp-xhdpi")
-    @Test fun simplifiedChinese() = shots("zh", "等你处理：上线照片导入", "上线照片导入", "今天的事都处理好了。")
+    @Test fun simplifiedChinese() = shots("zh", "待你确认：上线照片导入", "上线照片导入", "今天的事都处理好了。")
 
     @Config(sdk = [35], qualifiers = "ja-w400dp-h800dp-xhdpi")
     @Test fun japanese() = shots("ja", "対応待ち：写真インポートを公開", "写真インポートを公開", "今日はすべて完了しました。")
