@@ -170,14 +170,22 @@ class AssistantGovernanceTest {
             revokedTrust += key
             trustList.removeAll { it.key == key }
         }
+        private var directionNotesVersion = 0
         override suspend fun leaders(): List<DirectionLeader> = leaderList.toList()
         override suspend fun updateDirectionNotes(id: String, notes: String, notesAt: String?): DirectionNotesResult {
             conflictOnce?.let { err ->
                 conflictOnce = null
+                leaderList = leaderList.map {
+                    if (it.id == id) it.copy(notes = err.currentNotes, notesAt = err.currentNotesAt) else it
+                }.toMutableList()
                 throw err
             }
+            val current = leaderList.firstOrNull { it.id == id }
+            if (current != null && current.notesAt != notesAt) {
+                throw DirectionNotesConflictException("notes_changed", current.notes, current.notesAt)
+            }
             savedDirectionNotes += Triple(id, notes, notesAt)
-            val newAt = "2026-11-02T12:00:00Z"
+            val newAt = java.lang.String.format(java.util.Locale.ROOT, "2026-11-02T12:%02d:00Z", ++directionNotesVersion)
             leaderList = leaderList.map { if (it.id == id) it.copy(notes = notes, notesAt = newAt) else it }.toMutableList()
             return DirectionNotesResult(notes = notes, notesAt = newAt)
         }
@@ -295,9 +303,11 @@ class AssistantGovernanceTest {
         state.loadLeaders()
         assertEquals(listOf("dir-1"), state.state.value.directionNotes.leaders?.map { it.id })
         hub.conflictOnce = DirectionNotesConflictException("changed", "Server latest", "2026-11-01T15:00:00Z")
-        assertFalse(state.saveDirectionNotes("dir-1", "My draft", "2026-11-01T10:00:00Z"))
+        assertNull(state.saveDirectionNotes("dir-1", "My draft", "2026-11-01T10:00:00Z"))
         assertEquals("Server latest", state.state.value.directionNotes.conflict?.currentNotes)
-        assertTrue(state.saveDirectionNotes("dir-1", "My draft", "2026-11-01T10:00:00Z", forceOverwrite = true))
+        val overwritten = state.saveDirectionNotes("dir-1", "My draft", "2026-11-01T10:00:00Z", forceOverwrite = true)
+        assertNotNull(overwritten)
+        assertEquals("2026-11-02T12:01:00Z", overwritten?.notesAt)
         assertNull(state.state.value.directionNotes.conflict)
         assertEquals("2026-11-01T15:00:00Z", hub.savedDirectionNotes.last().third)
 
@@ -437,7 +447,23 @@ class AssistantGovernanceTest {
         rule.onNodeWithTag("direction-notes-row-dir-1").assertIsDisplayed().performClick()
         rule.waitForIdle()
 
+        // (a) Two consecutive saves in the same editor session advance baseNotesAt without spurious 409 conflict.
         rule.runOnIdle { style = AppStyle.Brief }
+        rule.onNode(hasSetTextAction() and hasAnyAncestor(hasTestTag("direction-notes-field")))
+            .performTextReplacement("First revision")
+        rule.onNodeWithTag("direction-notes-save").assertIsEnabled().performClick()
+        rule.waitForIdle()
+        assertEquals(Triple("dir-1", "First revision", "2026-11-01T10:00:00Z"), hub.savedDirectionNotes.last())
+        rule.onNodeWithTag("direction-notes-conflict").assertDoesNotExist()
+
+        rule.onNode(hasSetTextAction() and hasAnyAncestor(hasTestTag("direction-notes-field")))
+            .performTextReplacement("Second revision")
+        rule.onNodeWithTag("direction-notes-save").assertIsEnabled().performClick()
+        rule.waitForIdle()
+        assertEquals(Triple("dir-1", "Second revision", "2026-11-02T12:01:00Z"), hub.savedDirectionNotes.last())
+        rule.onNodeWithTag("direction-notes-conflict").assertDoesNotExist()
+
+        // (b) After 409 conflict + Overwrite, continuing to edit and clicking Save uses Overwrite's fresh notesAt.
         rule.onNode(hasSetTextAction() and hasAnyAncestor(hasTestTag("direction-notes-field")))
             .performTextReplacement("Updated direction guidelines")
         hub.conflictOnce = DirectionNotesConflictException("changed", "Server notes", "2026-11-01T15:00:00Z")
@@ -447,7 +473,14 @@ class AssistantGovernanceTest {
 
         rule.onNodeWithTag("direction-notes-overwrite").performClick()
         rule.waitForIdle()
-        assertEquals("Updated direction guidelines", hub.savedDirectionNotes.last().second)
-        assertEquals("2026-11-01T15:00:00Z", hub.savedDirectionNotes.last().third)
+        assertEquals(Triple("dir-1", "Updated direction guidelines", "2026-11-01T15:00:00Z"), hub.savedDirectionNotes.last())
+        rule.onNodeWithTag("direction-notes-conflict").assertDoesNotExist()
+
+        rule.onNode(hasSetTextAction() and hasAnyAncestor(hasTestTag("direction-notes-field")))
+            .performTextReplacement("Follow-up after overwrite")
+        rule.onNodeWithTag("direction-notes-save").assertIsEnabled().performClick()
+        rule.waitForIdle()
+        assertEquals(Triple("dir-1", "Follow-up after overwrite", "2026-11-02T12:03:00Z"), hub.savedDirectionNotes.last())
+        rule.onNodeWithTag("direction-notes-conflict").assertDoesNotExist()
     }
 }

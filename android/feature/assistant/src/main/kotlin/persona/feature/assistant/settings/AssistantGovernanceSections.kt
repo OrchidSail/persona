@@ -18,6 +18,7 @@ import persona.core.contracts.Machine
 import persona.core.contracts.api.AssistantConfig
 import persona.core.contracts.api.AssistantGovernanceBounds
 import persona.core.contracts.api.DirectionLeader
+import persona.core.contracts.api.DirectionNotesResult
 import persona.core.contracts.api.TaskTrustKind
 import persona.core.designsystem.*
 import persona.core.designsystem.icons.PersonaIcons
@@ -764,7 +765,7 @@ internal fun DirectionNotesEditorPart(
     state: AssistantSettingsUiState,
     leaderId: String?,
     onBack: () -> Unit,
-    onSave: suspend (String, String, String?, Boolean) -> Boolean,
+    onSave: suspend (String, String, String?, Boolean) -> DirectionNotesResult?,
     onClearConflict: () -> Unit,
 ) {
     val leader: DirectionLeader? = leaderId?.let { id -> state.directionNotes.leaders?.firstOrNull { it.id == id } }
@@ -798,8 +799,8 @@ internal fun DirectionNotesEditorPart(
                     onClick = {
                         val id = leader?.id ?: return@JButton
                         scope.launch {
-                            if (onSave(id, text, baseNotesAt, false)) {
-                                baseNotesAt = state.directionNotes.leaders?.firstOrNull { it.id == id }?.notesAt
+                            onSave(id, text, baseNotesAt, false)?.let { saved ->
+                                baseNotesAt = saved.notesAt
                             }
                         }
                     },
@@ -837,8 +838,8 @@ internal fun DirectionNotesEditorPart(
                             onClick = {
                                 val id = leader?.id ?: return@JButton
                                 scope.launch {
-                                    if (onSave(id, text, conflict.currentNotesAt, true)) {
-                                        baseNotesAt = state.directionNotes.leaders?.firstOrNull { it.id == id }?.notesAt
+                                    onSave(id, text, conflict.currentNotesAt, true)?.let { saved ->
+                                        baseNotesAt = saved.notesAt
                                     }
                                 }
                             },

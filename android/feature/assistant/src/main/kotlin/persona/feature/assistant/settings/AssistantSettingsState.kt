@@ -1269,9 +1269,9 @@ internal class AssistantSettingsState(
         notes: String,
         expectedNotesAt: String?,
         forceOverwrite: Boolean = false,
-    ): Boolean {
-        if (leaderId.isBlank() || notes.codePointCount(0, notes.length) > AssistantGovernanceBounds.DIRECTION_NOTES_MAX) return false
-        if (state.value.busy) return false
+    ): DirectionNotesResult? {
+        if (leaderId.isBlank() || notes.codePointCount(0, notes.length) > AssistantGovernanceBounds.DIRECTION_NOTES_MAX) return null
+        if (state.value.busy) return null
         val conflictAt = state.value.directionNotes.conflict?.takeIf { it.leaderId == leaderId }?.currentNotesAt
         set { copy(busy = true, notice = null, directionNotes = directionNotes.copy(conflict = null)) }
         return try {
@@ -1288,7 +1288,7 @@ internal class AssistantSettingsState(
                     notice = SettingsNotice(SettingsText(R.string.assistant_governance_direction_notes_saved), error = false),
                 )
             }
-            true
+            saved
         } catch (error: CancellationException) {
             throw error
         } catch (conflict: DirectionNotesConflictException) {
@@ -1303,12 +1303,12 @@ internal class AssistantSettingsState(
                     ),
                 )
             }
-            false
+            null
         } catch (error: Exception) {
             val text = error.message?.trim()?.takeIf { it.isNotEmpty() }?.let(SettingsText::plain)
                 ?: SettingsText(R.string.assistant_settings_save_failed)
             set { copy(notice = SettingsNotice(text, error = true)) }
-            false
+            null
         } finally {
             set { copy(busy = false) }
         }
