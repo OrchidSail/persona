@@ -1014,13 +1014,13 @@ internal class AssistantSettingsState(
 
     suspend fun setDeliveryGate(gate: String): Boolean {
         val config = state.value.config ?: return false
-        val was = config.effectiveDeliveryGate ?: return false
+        val was = config.deliveryGate ?: return false
         if (was == gate || gate !in AssistantGovernanceBounds.DELIVERY_GATES) return false
         return updateGovernanceConfig(
             optimistic = { it.copy(deliveryGate = gate) },
-            rollback = { it.copy(deliveryGate = config.deliveryGate, doneNeedsDelivery = config.doneNeedsDelivery) },
+            rollback = { it.copy(deliveryGate = was) },
             update = AssistantConfigUpdate(deliveryGate = gate),
-            verify = { it.effectiveDeliveryGate == null || it.effectiveDeliveryGate == gate },
+            verify = { it.deliveryGate == null || it.deliveryGate == gate },
         )
     }
 
@@ -1191,27 +1191,43 @@ internal class AssistantSettingsState(
         )
     }
 
-    suspend fun setIdleCloseHours(hours: Int): Boolean {
+    suspend fun setSessionCleanup(
+        idleCloseHours: Int? = null,
+        archiveClosedDays: Int? = null,
+    ): Boolean {
         val config = state.value.config ?: return false
-        val was = config.idleCloseHours ?: return false
-        if (was == hours || hours !in AssistantGovernanceBounds.IDLE_CLOSE_HOURS) return false
+        if (idleCloseHours != null && (config.idleCloseHours == null || idleCloseHours !in AssistantGovernanceBounds.IDLE_CLOSE_HOURS)) {
+            return false
+        }
+        if (archiveClosedDays != null && (config.archiveClosedDays == null || archiveClosedDays !in AssistantGovernanceBounds.ARCHIVE_CLOSED_DAYS)) {
+            return false
+        }
+        val nextIdle = idleCloseHours?.takeIf { it != config.idleCloseHours }
+        val nextArchive = archiveClosedDays?.takeIf { it != config.archiveClosedDays }
+        if (nextIdle == null && nextArchive == null) return false
+        val wasIdle = config.idleCloseHours
+        val wasArchive = config.archiveClosedDays
         return updateGovernanceConfig(
-            optimistic = { it.copy(idleCloseHours = hours) },
-            rollback = { it.copy(idleCloseHours = was) },
-            update = AssistantConfigUpdate(idleCloseHours = hours),
-            verify = { it.idleCloseHours == null || it.idleCloseHours == hours },
-        )
-    }
-
-    suspend fun setArchiveClosedDays(days: Int): Boolean {
-        val config = state.value.config ?: return false
-        val was = config.archiveClosedDays ?: return false
-        if (was == days || days !in AssistantGovernanceBounds.ARCHIVE_CLOSED_DAYS) return false
-        return updateGovernanceConfig(
-            optimistic = { it.copy(archiveClosedDays = days) },
-            rollback = { it.copy(archiveClosedDays = was) },
-            update = AssistantConfigUpdate(archiveClosedDays = days),
-            verify = { it.archiveClosedDays == null || it.archiveClosedDays == days },
+            optimistic = {
+                it.copy(
+                    idleCloseHours = nextIdle ?: it.idleCloseHours,
+                    archiveClosedDays = nextArchive ?: it.archiveClosedDays,
+                )
+            },
+            rollback = {
+                it.copy(
+                    idleCloseHours = wasIdle,
+                    archiveClosedDays = wasArchive,
+                )
+            },
+            update = AssistantConfigUpdate(
+                idleCloseHours = nextIdle,
+                archiveClosedDays = nextArchive,
+            ),
+            verify = { updated ->
+                (nextIdle == null || updated.idleCloseHours == null || updated.idleCloseHours == nextIdle) &&
+                    (nextArchive == null || updated.archiveClosedDays == null || updated.archiveClosedDays == nextArchive)
+            },
         )
     }
 

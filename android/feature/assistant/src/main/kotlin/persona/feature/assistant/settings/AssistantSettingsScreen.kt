@@ -217,8 +217,7 @@ private fun AssistantSettingsDetails(
         onInboxTodoForward = { on -> scope.launch { val _ = controller.setInboxTodoForward(on) } },
         onAgentAutoNaming = { en, max, interval -> scope.launch { val _ = controller.setAgentAutoNaming(en, max, interval) } },
         onCacheKeepalive = { en, mins, max -> scope.launch { val _ = controller.setCacheKeepalive(en, mins, max) } },
-        onIdleCloseHours = { hrs -> scope.launch { val _ = controller.setIdleCloseHours(hrs) } },
-        onArchiveClosedDays = { days -> scope.launch { val _ = controller.setArchiveClosedDays(days) } },
+        onSessionCleanup = { hrs, days -> scope.launch { val _ = controller.setSessionCleanup(hrs, days) } },
     )
     when (part) {
         SettingsPart.Home -> SettingsHome(shown, machine, machineName, controller.phoneZone, onBack, ::refresh,

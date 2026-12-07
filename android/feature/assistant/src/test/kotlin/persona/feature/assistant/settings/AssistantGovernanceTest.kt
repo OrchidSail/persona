@@ -94,6 +94,7 @@ class AssistantGovernanceTest {
         )
         val updates = mutableListOf<AssistantConfigUpdate>()
         var echoOverride: ((AssistantConfigUpdate, AssistantConfig) -> AssistantConfig)? = null
+        var beforeUpdate: (suspend () -> Unit)? = null
         var trustList = mutableListOf(
             TaskTrustKind(key = "mac|/repo/app|edit", machine = "mac", cwd = "/repo/app", readonly = false),
             TaskTrustKind(key = "box|/docs|readonly", machine = "box", cwd = "/docs", readonly = true, ambiguous = true),
@@ -125,6 +126,7 @@ class AssistantGovernanceTest {
         override suspend fun warm() = Unit
         override suspend fun config(): AssistantConfig = config
         override suspend fun updateConfig(update: AssistantConfigUpdate): AssistantConfig {
+            beforeUpdate?.invoke()
             updates += update
             val next = config.copy(
                 readonlyMode = update.readonlyMode ?: config.readonlyMode,
@@ -263,9 +265,24 @@ class AssistantGovernanceTest {
         assertTrue(state.setReadonlyMode("prompt"))
         assertEquals("prompt", state.state.value.config?.readonlyMode)
 
-        // Legacy done_needs_delivery fallback maps to effectiveDeliveryGate.
+        // Legacy done_needs_delivery fallback stays read-only via effectiveDeliveryGate; setDeliveryGate rejects legacy hubs without delivery_gate.
         val legacy = AssistantConfig(doneNeedsDelivery = true)
         assertEquals("live", legacy.effectiveDeliveryGate)
+        val legacyHub = FakeGovernanceManagement().apply {
+            config = AssistantConfig(
+                machineId = "mac",
+                timezone = "Asia/Shanghai",
+                manager = "assistant",
+                doneNeedsDelivery = true,
+                deliveryGate = null,
+            )
+        }
+        val legacyState = AssistantSettingsState(legacyHub.settingsApi(), FakeZone())
+        legacyState.load()
+        legacyHub.updates.clear()
+        assertFalse(legacyState.setDeliveryGate("off"))
+        assertTrue(legacyHub.updates.isEmpty())
+
         assertTrue(state.setDeliveryGate("live"))
         assertEquals("live", state.state.value.config?.deliveryGate)
 
@@ -276,14 +293,19 @@ class AssistantGovernanceTest {
         assertFalse(state.setCacheKeepalive(minutes = 0))
         assertFalse(state.setCacheKeepalive(minutes = 56))
         assertFalse(state.setCacheKeepalive(max = 145))
-        assertFalse(state.setIdleCloseHours(-1))
-        assertFalse(state.setArchiveClosedDays(4000))
+        assertFalse(state.setSessionCleanup(idleCloseHours = -1))
+        assertFalse(state.setSessionCleanup(archiveClosedDays = 4000))
         assertEquals(beforeCount, hub.updates.size)
 
         assertTrue(state.setAgentAutoNaming(max = 5, intervalHours = 24))
         assertTrue(state.setCacheKeepalive(minutes = 15, max = 12))
-        assertTrue(state.setIdleCloseHours(0))
-        assertTrue(state.setArchiveClosedDays(14))
+        val beforeCleanup = hub.updates.size
+        assertTrue(state.setSessionCleanup(idleCloseHours = 0, archiveClosedDays = 14))
+        assertEquals(beforeCleanup + 1, hub.updates.size)
+        assertEquals(0, hub.updates.last().idleCloseHours)
+        assertEquals(14, hub.updates.last().archiveClosedDays)
+        assertEquals(0, state.state.value.config?.idleCloseHours)
+        assertEquals(14, state.state.value.config?.archiveClosedDays)
         assertEquals(5, state.state.value.config?.agentAutoNamingMax)
         assertEquals(15, state.state.value.config?.cacheKeepaliveMinutes)
 
@@ -482,5 +504,108 @@ class AssistantGovernanceTest {
         rule.waitForIdle()
         assertEquals(Triple("dir-1", "Follow-up after overwrite", "2026-11-02T12:03:00Z"), hub.savedDirectionNotes.last())
         rule.onNodeWithTag("direction-notes-conflict").assertDoesNotExist()
+    }
+
+    @Test fun sessionCleanupCommitsBothNumericEditsInSingleUpdate() {
+        val hub = FakeGovernanceManagement().apply {
+            beforeUpdate = { kotlinx.coroutines.yield() }
+        }
+        val roster = ManagerRoster(listOf(HubManager("assistant", "Persona", online = true, isDefault = true)), "assistant")
+
+        rule.setContent {
+            PersonaTheme(darkTheme = false, reduceMotion = true, style = AppStyle.Glass) {
+                CompositionLocalProvider(LocalManagerRoster provides roster) {
+                    AssistantSettingsScreen(management = hub, machines = emptyList(), onBack = {})
+                }
+            }
+        }
+        rule.waitForIdle()
+        hub.updates.clear()
+
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("governance-cleanup-card"))
+        rule.onNode(hasSetTextAction() and hasAnyAncestor(hasTestTag("governance-idle-close-hours")))
+            .performTextReplacement("12")
+        rule.onNode(hasSetTextAction() and hasAnyAncestor(hasTestTag("governance-archive-closed-days")))
+            .performTextReplacement("30")
+        rule.waitForIdle()
+
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("governance-cleanup-save"))
+        rule.onNodeWithTag("governance-cleanup-save").assertIsEnabled().performClick()
+        rule.waitForIdle()
+
+        assertEquals(1, hub.updates.size)
+        assertEquals(12, hub.updates.single().idleCloseHours)
+        assertEquals(30, hub.updates.single().archiveClosedDays)
+        assertEquals(12, hub.config.idleCloseHours)
+        assertEquals(30, hub.config.archiveClosedDays)
+        rule.onNodeWithTag("governance-cleanup-save").assertDoesNotExist()
+    }
+
+    @Test fun legacyHubWithOnlyDoneNeedsDeliveryHidesCompletionGateControl() {
+        val hub = FakeGovernanceManagement().apply {
+            config = AssistantConfig(
+                machineId = "mac",
+                launcher = "claude",
+                cwd = "/home/me/.persona/assistant",
+                timezone = "Asia/Shanghai",
+                manager = "assistant",
+                doneNeedsDelivery = true,
+                deliveryGate = null,
+                readonlyMode = null,
+                startRequestedTasks = null,
+                taskWorkspacePreference = null,
+                taskLessons = null,
+                agentTasks = null,
+                foldRoutineRelayReplies = null,
+                claudeInteractive = null,
+                inboxSignals = null,
+                inboxTodoForward = null,
+                agentAutoNaming = null,
+                cacheKeepalive = null,
+                idleCloseHours = 24,
+                archiveClosedDays = null,
+            )
+            trustUnsupported = true
+            leaderList.clear()
+            repos.clear()
+        }
+        val roster = ManagerRoster(listOf(HubManager("assistant", "Persona", online = true, isDefault = true)), "assistant")
+
+        rule.setContent {
+            PersonaTheme(darkTheme = false, reduceMotion = true, style = AppStyle.Glass) {
+                CompositionLocalProvider(LocalManagerRoster provides roster) {
+                    AssistantSettingsScreen(management = hub, machines = emptyList(), onBack = {})
+                }
+            }
+        }
+        rule.waitForIdle()
+
+        // Scroll past where Task governance would sit into Session lifecycle so LazyColumn composes the whole region.
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("governance-cleanup-card"))
+        rule.onNodeWithTag("governance-cleanup-card").assertIsDisplayed()
+        rule.onNodeWithTag("governance-delivery-gate").assertDoesNotExist()
+        rule.onNodeWithText("Task governance").assertDoesNotExist()
+    }
+
+    @Test fun legacyHubWithOtherTaskControlsStillHidesCompletionGateCard() {
+        val hub = FakeGovernanceManagement().apply {
+            config = config.copy(doneNeedsDelivery = true, deliveryGate = null)
+        }
+        val roster = ManagerRoster(listOf(HubManager("assistant", "Persona", online = true, isDefault = true)), "assistant")
+
+        rule.setContent {
+            PersonaTheme(darkTheme = false, reduceMotion = true, style = AppStyle.Glass) {
+                CompositionLocalProvider(LocalManagerRoster provides roster) {
+                    AssistantSettingsScreen(management = hub, machines = emptyList(), onBack = {})
+                }
+            }
+        }
+        rule.waitForIdle()
+
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("governance-readonly-mode"))
+        rule.onNodeWithTag("governance-readonly-mode").assertIsDisplayed()
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("governance-workspace-pref"))
+        rule.onNodeWithTag("governance-workspace-pref").assertIsDisplayed()
+        rule.onNodeWithTag("governance-delivery-gate").assertDoesNotExist()
     }
 }

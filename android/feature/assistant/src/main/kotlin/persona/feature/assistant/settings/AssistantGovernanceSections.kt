@@ -40,8 +40,7 @@ internal class GovernanceActions(
     val onInboxTodoForward: (Boolean) -> Unit,
     val onAgentAutoNaming: (Boolean?, Int?, Int?) -> Unit,
     val onCacheKeepalive: (Boolean?, Int?, Int?) -> Unit,
-    val onIdleCloseHours: (Int) -> Unit,
-    val onArchiveClosedDays: (Int) -> Unit,
+    val onSessionCleanup: (Int?, Int?) -> Unit,
 )
 
 /**
@@ -103,9 +102,8 @@ internal fun LazyListScope.assistantGovernanceSections(
         }
     }
 
-    val deliveryGate = config.effectiveDeliveryGate
     val hasTaskGovernance = config.readonlyMode != null ||
-        deliveryGate != null ||
+        config.deliveryGate != null ||
         config.taskWorkspacePreference != null ||
         config.startRequestedTasks != null ||
         config.taskLessons != null ||
@@ -142,7 +140,7 @@ internal fun LazyListScope.assistantGovernanceSections(
             }
         }
 
-        deliveryGate?.let { gate ->
+        config.deliveryGate?.let { gate ->
             item("governance-delivery-gate") {
                 val gates = AssistantGovernanceBounds.DELIVERY_GATES
                 val selected = gates.indexOf(gate).coerceAtLeast(0)
@@ -345,8 +343,7 @@ internal fun LazyListScope.assistantGovernanceSections(
                     idleCloseHours = config.idleCloseHours,
                     archiveClosedDays = config.archiveClosedDays,
                     busy = busy,
-                    onSaveIdleClose = actions.onIdleCloseHours,
-                    onSaveArchiveClosed = actions.onArchiveClosedDays,
+                    onSaveCleanup = actions.onSessionCleanup,
                 )
             }
         }
@@ -538,8 +535,7 @@ private fun SessionCleanupEditor(
     idleCloseHours: Int?,
     archiveClosedDays: Int?,
     busy: Boolean,
-    onSaveIdleClose: (Int) -> Unit,
-    onSaveArchiveClosed: (Int) -> Unit,
+    onSaveCleanup: (Int?, Int?) -> Unit,
 ) {
     var idleText by rememberSaveable(idleCloseHours) { mutableStateOf((idleCloseHours ?: 0).toString()) }
     var archiveText by rememberSaveable(archiveClosedDays) { mutableStateOf((archiveClosedDays ?: 0).toString()) }
@@ -593,8 +589,12 @@ private fun SessionCleanupEditor(
             JButton(
                 text = stringResource(R.string.assistant_governance_save_numbers),
                 onClick = {
-                    if (idleDirty && idleValid && parsedIdle != null) onSaveIdleClose(parsedIdle)
-                    if (archiveDirty && archiveValid && parsedArchive != null) onSaveArchiveClosed(parsedArchive)
+                    if (idleValid && archiveValid) {
+                        onSaveCleanup(
+                            parsedIdle.takeIf { idleDirty },
+                            parsedArchive.takeIf { archiveDirty },
+                        )
+                    }
                 },
                 modifier = Modifier.fillMaxWidth().testTag("governance-cleanup-save"),
                 size = JButtonSize.Medium,
