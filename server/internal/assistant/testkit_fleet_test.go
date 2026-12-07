@@ -2525,7 +2525,7 @@ func (m *workMemStore) SessionWorks(_ context.Context, since time.Time) ([]db.Se
 	defer m.wmu.Unlock()
 	var out []db.SessionWork
 	for _, w := range m.rows {
-		if w.TurnAt.After(since) || w.WakeAt != nil && (w.Work.CI != nil || w.Work.On == proto.WaitTransient) || !w.Work.RetiredAt.IsZero() && w.UpdatedAt.After(since) {
+		if w.TurnAt.After(since) || w.WakeAt != nil || !w.Work.RetiredAt.IsZero() && w.UpdatedAt.After(since) {
 			out = append(out, w)
 		}
 	}
@@ -5112,4 +5112,15 @@ func checkReviewAdapterCalls(t *testing.T, calls []repositoryAdapterRPC, want ..
 	if !slices.Equal(got, want) {
 		t.Fatalf("adapter calls = %v, want %v", got, want)
 	}
+}
+
+// createdCard is ix as the manager registers it when its agent asks (waitRegisteredInteraction, the Codex sync):
+// stamped, and bound to the to-do its agent works on at that moment (#23886). Its answer counts for that to-do only,
+// whatever the agent works on by the time the owner answers; a card never bound (one an older manager made) counts
+// for none.
+func createdCard(s *Service, ix proto.Interaction) proto.Interaction {
+	if ix.CreatedAt.IsZero() {
+		ix.CreatedAt = time.Now().UTC()
+	}
+	return s.bindInteractionTodo(context.Background(), ix)
 }

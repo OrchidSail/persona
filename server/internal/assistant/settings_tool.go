@@ -332,6 +332,8 @@ func (s *Service) allOwnSettings() []ownSetting {
 		{Setting: settings.ManagerEntry("assistant.load_all_tools", getSet),
 			get: func(ctx context.Context) (string, error) { return fmt.Sprint(s.loadAllTools(ctx)), nil },
 			set: s.setLoadAllTools},
+		{Setting: settings.ManagerEntry("assistant.tool_folding", getSet), get: func(ctx context.Context) (string, error) { return fmt.Sprint(s.ToolFoldingOn(ctx)), nil }, set: s.setToolFolding},
+		{Setting: settings.ManagerEntry("assistant.tool_folding_sensitive", getSet), get: func(ctx context.Context) (string, error) { return s.ToolFoldingSensitiveMode(ctx), nil }, set: s.setToolFoldingSensitive},
 		{Setting: settings.ManagerEntry("assistant.agent_tasks", getSet),
 			get: func(ctx context.Context) (string, error) { return fmt.Sprint(s.agentTasks(ctx)), nil },
 			set: s.setAgentTasks},

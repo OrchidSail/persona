@@ -323,6 +323,7 @@ machines.read        GET /api/v1/execution/topology
 -                    GET /api/v1/extensions/-/operations/{op}
 -                    GET /api/v1/extensions/-/prompts
 -                    GET /api/v1/extensions/-/shortcuts
+-                    GET /api/v1/extensions/-/speech-setup
 -                    GET /api/v1/extensions/-/theme-tokens
 -                    GET /api/v1/extensions/-/themes
 -                    GET /api/v1/extensions/-/triage-templates
@@ -421,6 +422,8 @@ machines.read        GET /api/v1/machines/{id}/usage
 -                    GET /api/v1/machines/{mid}/doctor
 -                    GET /api/v1/machines/{mid}/file
 -                    GET /api/v1/machines/{mid}/file-transfer/settings
+-                    GET /api/v1/machines/{mid}/file/archive
+-                    GET /api/v1/machines/{mid}/file/archive/entry
 -                    GET /api/v1/machines/{mid}/file/convert
 -                    GET /api/v1/machines/{mid}/file/download
 -                    GET /api/v1/machines/{mid}/file/thumb
@@ -506,6 +509,7 @@ machines.read        GET /api/v1/machines/{mid}/stat
 -                    GET /api/v1/mutes
 -                    GET /api/v1/navigation
 -                    GET /api/v1/ops/{id}
+-                    GET /api/v1/overview/attention-metrics
 -                    GET /api/v1/personas
 -                    GET /api/v1/personas/{id}/{file...}
 -                    GET /api/v1/phone/write-queue
@@ -793,6 +797,8 @@ agents.control       POST /api/v1/execution/pools/resolve
 -                    POST /api/v1/extensions/-/operations/{op}/retry
 -                    POST /api/v1/extensions/-/preview
 market.refresh_own   POST /api/v1/extensions/-/self/market/refresh
+-                    POST /api/v1/extensions/-/speech-setup/calls
+-                    POST /api/v1/extensions/-/speech-setup/meetings
 -                    POST /api/v1/extensions/{id}/-/assistant-data/apply
 -                    POST /api/v1/extensions/{id}/-/attach
 -                    POST /api/v1/extensions/{id}/-/auth/logout
@@ -1059,6 +1065,8 @@ todos.write          POST /api/v1/todos/{id}/decisions
 -                    POST /api/v1/todos/{id}/evidence/refresh
 -                    POST /api/v1/todos/{id}/handoff
 -                    POST /api/v1/todos/{id}/merge
+-                    POST /api/v1/todos/{id}/reconcile/confirm
+-                    POST /api/v1/todos/{id}/reconcile/dismiss
 -                    POST /api/v1/todos/{id}/retry
 -                    POST /api/v1/todos/{id}/send-result
 -                    POST /api/v1/todos/{id}/split
@@ -1240,6 +1248,7 @@ todos.write          PUT /api/v1/todos/{id}/repositories/{repo_id}/links
 -                    PUT /api/v1/todos/{id}/someday
 todos.write          PUT /api/v1/todos/{id}/spaces/{mid}/{space...}
 -                    PUT /api/v1/todos/{id}/thread
+-                    PUT /api/v1/todos/{id}/visual
 todos.write          PUT /api/v1/todos/{id}/workspace-rules
 -                    PUT /api/v1/weekly-review/settings
 -                    PUT /api/v1/workspace-board/settings
