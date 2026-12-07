@@ -73,7 +73,7 @@ describe("booting with blocked browser storage (Safari strict privacy / sandboxe
     expect(() => avatarStyle.setAgentEngineBadgeShown(false)).not.toThrow();
 
     const topicsBar = await import("./conversation-topics-bar");
-    expect(topicsBar.conversationTopicsBarShown()).toBe(true);
+    expect(topicsBar.conversationTopicsBarShown()).toBe(false);
     expect(() => topicsBar.setConversationTopicsBarShown(false)).not.toThrow();
 
     const compare = await import("./compare-runs");
