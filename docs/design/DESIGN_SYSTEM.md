@@ -2241,7 +2241,7 @@ Drawn as Telegram draws them (#2984), with one look on iPhone / iPad, the web an
 
 | Piece | Look | Interaction | Source |
 | --- | --- | --- | --- |
-| Code block | a title bar on top (iOS `Theme.codeBar`) with the fence's language (none when it names none) and Copy (icon and word); the code under it in the monospaced font on the code well (iOS `Theme.codeBackground`, web `--inset`, Android `JCodeBlock`'s), scrolling sideways | Copy takes the whole block, with the "Copied" notice (and the success haptic on iOS and Android). Copy's hit area is the touch size (44 pt, past the bar's edges on iOS; web `touch-hit`, 44 px). A sideways drag on a wide block still goes to the code | iOS `ReplyCodeBlock` (`apple/Persona/Views/Chat/ReplyBlocks.swift`); web `CodeBlock` (`web/src/ui/Markdown.tsx`), whose bar also has Wrap; Android `CodeBar` (`android/feature/chat/src/main/kotlin/persona/feature/chat/ReplyBlocks.kt`) in `JCodeBlock`'s `header` slot (`android/core/designsystem/src/main/kotlin/persona/core/designsystem/Lists.kt`), so every style's box holds the bar |
+| Code block | a title bar on top (iOS `Theme.codeBar`) with the fence's language (none when it names none) and Copy (icon and word); the code under it in the monospaced font on the code well (iOS `Theme.codeBackground`, web `--inset`, Android `JCodeBlock`'s), scrolling sideways | Copy takes the whole block, with the "Copied" notice (and the success haptic on iOS and Android). Copy's hit area is the touch size (44 pt, past the bar's edges on iOS; web `touch-hit`, 44 px). A sideways drag on a wide block still goes to the code. On the web the bar (with the Put in terminal notice under it) stays at the top of the area that scrolls while a block taller than the window passes under it, on the block's own opaque `--inset`, and leaves with the block's bottom edge (#25133); a short block is unchanged | iOS `ReplyCodeBlock` (`apple/Persona/Views/Chat/ReplyBlocks.swift`); web `CodeBlock` (`web/src/ui/Markdown.tsx`), whose bar also has Wrap; Android `CodeBar` (`android/feature/chat/src/main/kotlin/persona/feature/chat/ReplyBlocks.kt`) in `JCodeBlock`'s `header` slot (`android/core/designsystem/src/main/kotlin/persona/core/designsystem/Lists.kt`), so every style's box holds the bar |
 | Put in terminal (web, #24423) | a third button in a chat's code block bar, after Copy and Wrap in the order read (drawn left of them, so neither moves when it arrives): the terminal icon and the words, the same 24 px chip as Copy. Only on a shell's fences (bash, sh, zsh, fish, shell, console, shell-session, shellsession, terminal), only in a chat (Persona's and an Agent's, `CodeTerminal` from `ChatView`), never while the reply is still being written, and only where it can work: a full device, a hub with `pane_home_space`, a computer online that keeps My terminals (in an Agent's chat, the Agent's), and its switch in Settings (Agent preferences) on. What goes wrong is said in a strip under the bar (`data-code-notice`): the warning or info icon, a plain sentence and small secondary buttons (Retry, Copy, Open Terminal, 44 px tall on a touch screen), with a close button | the command goes into a terminal of My terminals (an Agent's chat: a new tab in the Agent's folder; Persona's: the shell used last) and is typed there without Enter; the Terminal page's toast names the tab and the computer and says to press Enter (touch: tap ⏎). Its hit area is the touch size (`touch-hit`). Rules and fallbacks: docs/web/web.md "Put in terminal" | web `CodeTerminal` (`web/src/ui/code-terminal.ts`), `PutInTerminal` (`web/src/views/chat/PutInTerminal.tsx`, its own chunk), `usePendingPaste` (`web/src/views/terminal/pending-paste.ts`) |
 | Inline code | no background, border or padding (#9477): the system's monospaced face at 0.94 em (SF Mono's x-height is the body's; its wider letters made it look larger), CJK inside it in the body's system face (no font bundled; the web lists the body's CJK families before the generic `monospace`), in an ink a step quieter than the body (iOS `Theme.Reply.codeInk`, web `--ink` and `--ink-2` mixed 55:45, ≥ 4.5:1 on every page and card); words in an ink of their own (a quote, a quieter heading, an agent's quiet words) keep it, and in a written link it is the link's. About 0.12 em of room where it meets a CJK letter directly (iOS a thin space, `InlineCodeGap`; web a margin, `data-gap`), none beside a space or CJK punctuation. Android uses a thin space outside the code style and blends its primary and secondary inks 55:45. HarmonyOS uses Noto Sans Mono at 0.9 em (at 0.94 em, where its x-height matches HarmonyOS Sans, its wider letters looked larger) and a thin space outside the code style; its thin strokes made the 55:45 blend look faded, so its alpha ink is 90 % of the body's black or white (`persona_inline_code_ink`), which reads a step quieter through the lighter face | a click or tap copies it ("Copied"); on the web so do Enter or Space when it is focused, and a pale wash shows under the pointer; a click ending a drag that selected words doesn't, and on Android neither does a tap in a message whose words are selected in place (4.2). Blue is kept for what opens: code that is a path there (inside a link) opens the file, not a copy. On iOS a long press still lifts the message | iOS `CodeCopyMarkdown`, `InlineCodeGap` (PersonaKit), `InlineCodeInk`, `RunFonts`; web `copyInlineCode`, `rehypeLinkedCode`; Android `copyingCode` (a `LinkAnnotation.Clickable` styled as code); HarmonyOS `MarkdownText` `inlineLeaf`, `markCodeGaps` (`core/Markdown.ts`) |
 | Quote | the accent bar on a faint accent card (iOS `Theme.quoteBackground`, web `--accent` at 8%, Android `accentSoft`), a quote mark at the top end (iOS `Theme.Icon.quoteMark`) | longer than about four lines (iOS `Theme.Size.quoteFold`, scaled with the text) it folds with its end faded; a click or tap opens it, its chevron (at the touch size) folds it again. A reply still being written never folds its quotes | iOS `ReplyQuote`, `replyStreaming`; web `ReplyQuote`, `ReplyStreaming`; Android `ReplyQuote`, `LocalReplyStreaming` |
@@ -2603,10 +2603,11 @@ Severity ladder to adopt:
 3. Needs extra choices (keep or remove the worktree): a content-height sheet.
 4. `.alert` for short prompts and text entry, except where the text needs what the alert would cover (below).
 
-One Undo toast on every platform (#18014, HIG-005): a toast that carries an action (Undo) stays at least eight seconds,
-its action has at least a 44 pt (Android 48 dp) target, and it does not time out while the pointer, keyboard focus or
-screen-reader focus is on it. A caller may lengthen the time, never shorten it. On the web this is `UNDO_TOAST_MS` in
-`web/src/ui/atoms.tsx`. No list swipe deletes a to-do for good: the swipe is reversible (with Undo), and permanent delete
+One Undo toast on every platform (#18014, HIG-005): a toast that carries an action (Undo) stays at least five seconds on
+the web and eight on iOS and Android, its action has at least a 44 pt (Android 48 dp) target, and it does not time out
+while the pointer, keyboard focus or screen-reader focus is on it; that hold, not the visible stay, is what gives keyboard
+and screen-reader users their time (#25164). A caller may lengthen the time, never shorten it. On the web this is
+`UNDO_TOAST_MS` in `web/src/ui/atoms.tsx`; on iOS `Theme.Motion.undoToast`, on Android `UndoToastMillis`. No list swipe deletes a to-do for good: the swipe is reversible (with Undo), and permanent delete
 sits in the row's menu or detail behind rung 2. The web never shows the browser's `window.confirm`; every question goes
 through `askConfirm` (`web/src/ui/confirm.tsx`), the shared `Dialog` with Cancel and a button that repeats the verb, and
 `web/src/no-native-confirm.test.ts` keeps it that way. Removing a task always asks, whether or not its Agent ran. On a
@@ -2677,6 +2678,12 @@ user handed to the conversation: the item's summary over the reply, **Send** pri
 the item is still in the Inbox, where it can be turned down. Its state comes from the item, so it is never a second
 count of the same request. The main conversation's **Wrap up: <title>** chips over the composer follow `RouteChip`'s
 capsule, one per open item handed to it, at most two.
+
+On web, the hand-off card, the task-progress reply and the Inbox suggestion's Edit mode share `ReplyDraftEditor`
+(#25135). It uses the field fill, control radius and line border, with a stronger hover border and an accent focus
+indicator. The in-place editors in Assistant name the draft with their existing label and describe it as **Editable**.
+The field grows to fit wrapped text up to 45% of the viewport height, then scrolls. Dragging the native resize handle
+keeps the chosen height while the editor is open. Outdated drafts keep their words on a plain, read-only surface.
 
 Today there are seven mechanisms and the same action can use different ones (DS-24). Archive in the sidebar and mail-account delete have no confirmation and no Undo; to-do swipe delete was replaced by a reversible swipe with Undo (#18014). Only the Mac discards edits with a prompt.
 
@@ -3628,7 +3635,9 @@ When something happened reads one way on every screen and client (the card audit
 - Days split by the calendar in the device's time zone, never by 24 hours: yesterday afternoon is a date even 19 hours
   later, so all the records of one day read alike instead of "19 hr. ago" beside "12/4/26, 2:09 AM".
 - The exact time (date and minute) is the long-press (Apple, Android), the tooltip (web) and the screen-reader label.
-- Not covered: times ahead (a deadline, a next run) and durations keep their own wording.
+- **A time ahead** (the owner chose this on 2026-12-06): one that asks the owner to act or to wait says how long is
+  left ("in 2 hr.") — a decision's deadline, how long a question is kept, when an allowance resets; a span kept for the
+  long term says its date instead. Apple: `WhenText.ahead`. Durations keep their own wording.
 
 The rule fixes the form, not the letters: relative words within today, the date before today, the exact time on hover
 or long-press. Each client writes those words in its own localization style, and the case table pins the form only.
@@ -3640,7 +3649,9 @@ mistake to fix.
 (`apple/Persona/DesignSystem/WhenText.swift`, `PersonaTests/WhenTextTests`) replays it, and so does the web's `when()`
 (`web/src/lib/format.ts`, drawn by `web/src/ui/When.tsx`; `web/src/lib/when.test.ts`, #23234). The Inbox History list
 uses it first (on the web also the Inbox list and its detail); the other time formats move over in batches, each with
-its own issue.
+its own issue. In the iPhone app every past moment that `Fmt.relative` said is now said through `WhenText.text(of:)` (#23844);
+`Fmt.relative` is left for the targets that cannot see `WhenText` (the share extension, modules, Shared) and for a time
+ahead marked `// when-ok:`, and `scripts/test/test_apple_when_text.py` keeps the rest of the app off it.
 
 ## 6. Dark mode, Dynamic Type, accessibility baseline
 

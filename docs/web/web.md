@@ -413,9 +413,46 @@ TypeScript 7 native compiler (`tsgo`) was measured too: ten times faster, but 4,
 errors TypeScript 5.9 does not report, so it is not a memory fix (#24682 has every measurement).
 
 The source project grew about 72 MB a day from 2026-11-26 to 12-07 (1,727 → 2,521 MB as a program of its own), so the
-type check has about two months before it reaches 7 GB again. `vite build` is now the larger step: its
-main bundle peaked at 3,957 MB on 2026-11-26 and 4,607 MB on 12-07 (node and esbuild together), about 60–70 MB a day,
-and splitting `tsc` does not lower it. Before raising the cap again, measure the same way.
+type check has about two months before it reaches 7 GB again. Before raising the cap again, measure the same way.
+
+### Vite 8 and its chunks (#24981)
+
+The web builds with Vite 8, whose bundler is Rolldown. Under Vite 7 (Rollup) the main bundle's `vite build` had become
+the build's largest step and grew about 60–70 MB a day (3,957 MB on 2026-11-26, 4,607 MB on 12-07). On the Linux test
+machine at `4a92acf2df`, 8192 MB cap, `vite build` alone, two runs each:
+
+| | Peak RSS (node and its children) | Wall | First screen en | Idle tier |
+| --- | --- | --- | --- | --- |
+| Vite 7.3.8 | 4,157–4,158 MB | 56–59 s | 465,750 B | 46,479 B |
+| Vite 8.4.1 | 2,381–2,558 MB | 14 s | 441,850 B | 42,390 B |
+
+Left alone, Rolldown cuts the code the first screen loads into hundreds of small files where Rollup made a few dozen:
+320 files for App's group against 27. It is the same code, but small files compress worse one by one and each names
+its imports by hash, so the first screen came out about 155 KB over `FIRST_SCREEN_BUDGET`. `web/src/chunk-groups.ts`
+gives Rolldown's `output.codeSplitting` three kinds of group, all worked out from the module graph rather than from a list:
+
+- `app-first`: what App and its theme provider load at start, beyond what an entry (main, the admin page, the service
+  worker, the font loader) has already loaded;
+- one chunk per page loaded at idle (`lazyPage(…, { idle: true })`, which `startup-preload` finds while it
+  transforms) for what it loads beyond those;
+- `modules-standalone`, as `manualChunks` made it before.
+
+A group takes exactly its own modules (`includeDependenciesRecursively: false`), so an entry loads nothing more than
+before. `src/chunk-groups.test.ts` holds what goes where.
+
+**One large first-screen chunk, and the cache.** `app-first` is about 436 KB in brotli, nearly the whole first screen,
+and any change to one of its modules gives it a new name, so a returning visitor downloads it again. Under Vite 7 that
+was already nearly so: hashes cascade through the files that import a changed one. Across seven consecutive web changes
+on `main` (2026-12-07, `375a9d2456` to `afffa99c34`), a returning visitor downloaded again 410–440 KB of the 466 KB first
+screen after five of them and 220 KB after the other two. With `app-first` it is about 440 KB after each change: the
+same for most changes, about 200 KB more for the smallest.
+
+**What moved with Rolldown.** Rolldown has no `renderDynamicImport` hook, so `web/hold-lazy-imports.ts` now wraps each
+lazy import in `renderChunk`, reading what it loads from the chunk graph; it stops the build when a chunk that is not a
+single module's holds an early entry, whose strings it could not tell. The inline scripts of `index.html` are minified
+with Vite's own Oxc `minify` (no `esbuild`), and `e2e/agent-sharing-fixture.mjs` builds its legacy worker with Vite.
+`startup-preload` names its first-screen files only once the bundle is cut, so it reads Rollup's and Rolldown's output
+alike; its checks and budgets are unchanged.
 
 ## Subpaths (#2563)
 
@@ -1200,6 +1237,9 @@ use it only on the intranet / VPN, and put an HTTPS reverse proxy in front befor
   Assistant (`settings/AssistantSettings.tsx`): On its own (opens scheduled tasks), About me (`PUT /assistant {notes}`, saved on Save or leaving),
   Memory (`/assistant/memory`: titles first use the Chinese titles from the MEMORY.md index; view / edit the whole file / delete, with a read-only index), Skills (`GET /skills`, skills on the computer running the assistant, read-only, `settings/Skills.tsx`), and Runs on (read-only; no model entry, models are under Model configuration › Main chat).
   **Repositories** (#5330, Web only, `settings/Repositories.tsx`) manages the current assistant's saved references on demand.
+  In Settings v2, open **Capabilities › Repositories**. Legacy links to `settings/persona#repositories` open
+  **Assistant › Repositories** in legacy Settings, including when Task Workspace is enabled. Task Workspace reads the
+  Core catalog for board and history filters and task detail labels.
   Local preview immediately parses HTTP(S)/SSH links and repository subpages into a canonical web root, explicitly
   unconfirmed until **Check existence and save** obtains matching provider metadata. Name, comma-separated aliases and purpose are optional. Descriptive edits
   preserve the verification time without probing again. Unbind confirms the exact canonical URL and offers the shared
@@ -2105,7 +2145,7 @@ Two-column pages (Inbox, Knowledge) switch to one column according to their own 
   - **Isolation**: rendered output goes into a `srcdoc` iframe whose `sandbox` only allows popups (web links open in a new tab), not `allow-scripts` or `allow-same-origin`, plus CSP `default-src 'none'; img-src data:`. File content cannot execute scripts, access the web token, or connect to the network (external images and tracking pixels cannot load).
     Images use data URLs (docx-preview `useBase64URL`) because the iframe cannot read this page's blob URLs; remove non-http(s) links. Lay out at the document's own page width, then shrink the entire iframe to the panel width (never enlarge).
   - **Why not pptx-preview**: the npm package is ISC, but source is not public, its README adds source-use restrictions, and it writes `innerHTML` directly into the page, preventing review. Our renderer only emits escaped text, validated colors and numbers, and self-generated data URLs.
-- **Code blocks, inline code and quotes** (#2984, as Telegram draws them; `ui/ReplyBlocks.tsx`, iOS the same): a fenced block has a title bar on top (`CodeBar`) with its language on the left (none when the fence names none) and Copy on the right, which copies the whole block and says "Copied"; it is always shown (the corner button that appeared on hover is gone). Inline code has no background, border or padding (#9477): the system's monospaced face, then the body's CJK families before the generic `monospace` (which would draw Chinese in NSimSun on Windows) at 0.94 em in `--ink` and `--ink-2` mixed 55:45, a step quieter than `--ink`. A side that meets a CJK letter directly gets 0.12 em of margin (`rehypeLinkedCode` marks it `data-gap`), none beside a space or CJK punctuation. A click copies it (Enter or Space when focused; not at the end of a drag that selected words), and a pale wash shows under the pointer; inside a link (a path that opens, a written link) it is the link's and stays blue (`rehypeLinkedCode` marks it). A quote is the accent bar on a faint accent card with a quote mark at its top right; one taller than about four lines folds, fading out: a click opens it, its chevron folds it again. A reply still being written never folds its quotes (`ReplyStreaming`).
+- **Code blocks, inline code and quotes** (#2984, as Telegram draws them; `ui/ReplyBlocks.tsx`, iOS the same): a fenced block has a title bar on top (`CodeBar`) with its language on the left (none when the fence names none) and Copy on the right, which copies the whole block and says "Copied"; it is always shown (the corner button that appeared on hover is gone). The bar, with Put in terminal's notice under it, is the block's head (`data-code-head`): while a block taller than the window scrolls, the head stays at the top of the area that scrolls, filled with the block's own color, and leaves with the block's bottom edge, so Copy is in reach wherever the block is read (#25133). CSS only (`position: sticky` at `top: var(--sticky-top, 0px)`; the block clips rather than hides its overflow, which would make it the head's scroll box). A scroll area with a sticky header of its own inside it sets `--sticky-top` to that header's height. Inline code has no background, border or padding (#9477): the system's monospaced face, then the body's CJK families before the generic `monospace` (which would draw Chinese in NSimSun on Windows) at 0.94 em in `--ink` and `--ink-2` mixed 55:45, a step quieter than `--ink`. A side that meets a CJK letter directly gets 0.12 em of margin (`rehypeLinkedCode` marks it `data-gap`), none beside a space or CJK punctuation. A click copies it (Enter or Space when focused; not at the end of a drag that selected words), and a pale wash shows under the pointer; inside a link (a path that opens, a written link) it is the link's and stays blue (`rehypeLinkedCode` marks it). A quote is the accent bar on a faint accent card with a quote mark at its top right; one taller than about four lines folds, fading out: a click opens it, its chevron folds it again. A reply still being written never folds its quotes (`ReplyStreaming`).
 - **Mermaid** (#1376, `ui/Mermaid.tsx`, `lib/mermaid.ts`; iOS / Mac #1295): ```mermaid blocks in chat and file-viewer Markdown render as diagrams, supporting all Mermaid diagram types (flow, sequence, class, state, Gantt, pie, ER, mind map, and so on).
   The block's component (`ui/Mermaid.tsx` with `lib/mermaid.ts`, and the `ui-mermaid` / `lib-mermaid` words) is not on the first screen either: Markdown loads it with the first block it draws (`lazyPage`), showing the source dimmed until then, and later blocks draw at once.
   Mermaid (MIT) loads on the first diagram (about 670 KB), with `securityLevel: "strict"` (built-in DOMPurify sanitization, no click callbacks, no HTML execution in labels). Render one at a time (global state during rendering); cache 60 per theme, no redraw on scrolling back.

@@ -2,9 +2,14 @@ package extmgr
 
 import (
 	"context"
+	"strings"
+	"sync"
+
+	"github.com/coder/websocket"
 
 	"github.com/nwverse/persona/server/internal/botport"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/recordingwire"
 )
 
 // The extension manager's side of the Lark meeting service (internal/modules/lark/meetingbot):
@@ -32,7 +37,81 @@ func (a larkMeetingHost) MeetingsEnabled() bool {
 	b := &a.h.bots
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if !b.loaded {
+		_ = a.h.loadBotsLocked(context.Background())
+	}
 	return b.set.Enabled && b.set.Owner != nil && b.set.Features.Meetings
+}
+
+func (a larkMeetingHost) Capture() recordingwire.Capture {
+	return a.h.RecordingCapture()
+}
+
+func (a larkMeetingHost) HasMeetingAudio(kind string) bool {
+	return a.h.HasMeetingAudio(kind)
+}
+
+func (a larkMeetingHost) DialMeetingAudio(ctx context.Context, kind string) (botport.MeetingAudioConn, error) {
+	conn, done, err := a.h.MeetingAudioDial(ctx, kind)
+	if err != nil {
+		return nil, err
+	}
+	return &wsMeetingAudioConn{conn: conn, done: done}, nil
+}
+
+type wsMeetingAudioConn struct {
+	conn *websocket.Conn
+	done func()
+	once sync.Once
+}
+
+func (w *wsMeetingAudioConn) Read(ctx context.Context) (bool, []byte, error) {
+	typ, data, err := w.conn.Read(ctx)
+	return typ == websocket.MessageBinary, data, err
+}
+
+func (w *wsMeetingAudioConn) WriteText(ctx context.Context, data []byte) error {
+	return w.conn.Write(ctx, websocket.MessageText, data)
+}
+
+func (w *wsMeetingAudioConn) Close() error {
+	var err error
+	w.once.Do(func() {
+		err = w.conn.CloseNow()
+		if w.done != nil {
+			w.done()
+		}
+	})
+	return err
+}
+
+func (a larkMeetingHost) MeetingPreferences(ctx context.Context) (transcription, attendance string) {
+	if a.h == nil || a.h.store == nil {
+		return "", ""
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	readCtx := ctx
+	var cancel context.CancelFunc
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		readCtx, cancel = context.WithTimeout(ctx, botSettingsReadTimeout)
+		defer cancel()
+	}
+	var stored struct {
+		MeetingTranscriptionDefault *string `json:"meeting_transcription_default,omitempty"`
+		MeetingAttendanceDefault    *string `json:"meeting_attendance_default,omitempty"`
+	}
+	if ok, err := a.h.store.Setting(readCtx, "assistant", &stored); err != nil || !ok {
+		return "", ""
+	}
+	if stored.MeetingTranscriptionDefault != nil {
+		transcription = strings.TrimSpace(*stored.MeetingTranscriptionDefault)
+	}
+	if stored.MeetingAttendanceDefault != nil {
+		attendance = strings.TrimSpace(*stored.MeetingAttendanceDefault)
+	}
+	return transcription, attendance
 }
 
 func (a larkMeetingHost) RunContext() context.Context {
