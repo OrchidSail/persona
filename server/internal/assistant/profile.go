@@ -120,8 +120,8 @@ type Settings struct {
 	// Empty / "guided" (default) keeps current step-by-step SOPs and checks.
 	// "model_led" keeps all safety, ownership and anti-runaway guardrails while
 	// delegating workflow tactics to the assistant model and surfacing backlog hints.
-	OrchestrationPolicy string `json:"orchestration_policy,omitempty"`
-
+	OrchestrationPolicy string          `json:"orchestration_policy,omitempty"`
+	SelfTune            json.RawMessage `json:"self_tune,omitempty"` // model_led card-free change journal (settings.RecordSelfTune)
 	// These prompt overrides are saved through the owner-approved settings tool.
 	LeaderAcceptancePrompt string `json:"leader_acceptance_prompt,omitempty"`
 	AutoReviewFocusPrompt  string `json:"auto_review_focus_prompt,omitempty"`
@@ -489,7 +489,7 @@ func (s *Service) updateSettingsSave(ctx context.Context, fn func(*Settings) err
 
 // updateSettingsSaveChecked composes the optional freshly-read-state check and atomic writer under one settings lock.
 func (s *Service) updateSettingsSaveChecked(ctx context.Context, fn func(*Settings) error, save func(context.Context, Store, Settings) error, check func(Settings) error) (Settings, error) {
-	b := &s.prefs
+	b, fn := &s.prefs, settings.RecordSelfTune(ctx, fn, func(v *Settings) *json.RawMessage { return &v.SelfTune })
 	b.change.Lock()
 	defer b.change.Unlock()
 	b.mu.Lock()

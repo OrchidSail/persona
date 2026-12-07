@@ -1,6 +1,8 @@
 package settings
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -148,6 +150,14 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 				"to preview recommended companion settings and bound project directories for tasks.trust, then submit the owner's " +
 				"chosen subset in one atomic changes batch card. Switch back to guided to restore the default",
 			Value: "guided or model_led",
+		},
+		SelfTuneKey: {
+			Title: "Self-tuning journal",
+			About: "with assistant.orchestration_policy=model_led, the main conversation may set task_lessons, " +
+				"supervision_batch_minutes, auto_review_focus_prompt, leader_acceptance_prompt, main_background_folded, " +
+				"fold_routine_relay_replies (assistant.*) and direction.<id>.prompt without a card, one at a time or as a batch of " +
+				"only these; each change is journaled with before, after and reason. get lists the journal; set rolls one entry back exactly",
+			Value: `get: none; set: "latest", a journal id such as "st-3", or {"rollback":"st-3"}`,
 		},
 		ModelLedBundleKey: {
 			Title: "Model-led recommended enablement bundle",
@@ -666,6 +676,7 @@ func DirectionPromptID(key string) (string, bool) {
 	id := strings.TrimSuffix(strings.TrimPrefix(key, directionPromptSettingPrefix), directionPromptSettingSuffix)
 	return id, id != ""
 }
+
 // CardTitleKeys maps static persona_settings keys to assistant-settings_tool i18n title keys.
 var CardTitleKeys = map[string]string{
 	"modules":                                       "title_modules",
@@ -683,6 +694,7 @@ var CardTitleKeys = map[string]string{
 	"assistant.idle_release_minutes":                "title_idle_release_minutes",
 	"assistant.readonly_mode":                       "title_readonly_mode",
 	"assistant.orchestration_policy":                "title_orchestration_policy",
+	SelfTuneKey:                                     "title_self_tune",
 	"assistant.leader_acceptance_prompt":            "title_leader_acceptance_prompt",
 	"assistant.auto_review_focus_prompt":            "title_auto_review_focus_prompt",
 	"assistant.max_rework_rounds":                   "title_max_rework_rounds",
@@ -741,4 +753,53 @@ var CardTitleKeys = map[string]string{
 	"assistant.admission":                           "title_admission",
 	"tasks.trust":                                   "title_task_trust",
 	"assistant.dashboards":                          "title_dashboards",
+}
+
+// DirectionPromptEdit validates a whole replacement or one exact fragment replacement of a direction prompt against
+// before, the notes read for the card, and cleans the result with clean (the direction's own sanitation, which stays
+// authoritative). It never guesses an empty or ambiguous fragment.
+func DirectionPromptEdit(before string, raw json.RawMessage, clean func(string) string) (string, error) {
+	var whole *string
+	if err := json.Unmarshal(raw, &whole); err == nil && whole != nil {
+		return clean(*whole), nil
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil || len(fields) != 2 {
+		return "", errors.New("value must be a whole-prompt string or an object containing only old and new strings")
+	}
+	var old, new *string
+	oldRaw, oldOK := fields["old"]
+	newRaw, newOK := fields["new"]
+	if !oldOK || !newOK || json.Unmarshal(oldRaw, &old) != nil || json.Unmarshal(newRaw, &new) != nil || old == nil || new == nil {
+		return "", errors.New("value must contain only old and new strings")
+	}
+	if *old == "" {
+		return "", errors.New("old must not be empty")
+	}
+	first := strings.Index(before, *old)
+	if first < 0 {
+		return "", errors.New("old fragment was not found in the direction prompt")
+	}
+	if strings.Index(before[first+1:], *old) >= 0 {
+		return "", errors.New("old fragment occurs more than once; include enough context to make it unique")
+	}
+	return clean(strings.Replace(before, *old, *new, 1)), nil
+}
+
+// DirectionPromptEntry is the catalog entry of direction id's work-rule prompt, named name.
+func DirectionPromptEntry(id, name string) assistantwire.Setting {
+	return assistantwire.Setting{Key: DirectionPromptKey(id), Title: "Direction notes: " + name,
+		About: "the owner's prompt for this direction, given to its lead conversation and its new Agents; " +
+			"any assistant conversation may read it, but only the main conversation may propose a change " +
+			"(under model_led it applies without a card, journaled in " + SelfTuneKey + ")",
+		Value:   `a string (the whole prompt), or {"old":"one exact unique fragment","new":"replacement"} to change only that fragment; get first`,
+		Actions: []string{"get", "set"}}
+}
+
+// MinutesDaysLabel spells out the forever sentinel instead of showing a misleading zero-day retention.
+func MinutesDaysLabel(l i18n.Lang, days int) string {
+	if days == 0 {
+		return i18n.T(l, "assistant-settings_tool.minutes_forever")
+	}
+	return i18n.T(l, "assistant-settings_tool.minutes_days_value", i18n.Args{"days": days})
 }

@@ -597,8 +597,19 @@ card never shows them (they could carry what it redacts). Everything is in the c
 already shows, so an app that predates it needs no update. A setting classed irreversible (`proto.SettingDecisionClass`)
 says it cannot be fully undone; any other says it can be set back.
 
-Which settings change without a card stays as it was: only the reversible allowlist behind
-`assistant.auto_approve_reversible_settings`. Settings that grant authority (`assistant.rulebooks`, whose writers then
+Which settings change without a card: the reversible allowlist behind `assistant.auto_approve_reversible_settings`,
+and model-led self-tuning (`assistant/settings/selftune.go`). Self-tuning needs all three of
+`assistant.orchestration_policy` = `model_led`, a call from the current main conversation on its own machine (never a
+guest, another conversation, a direction lead or a call without a conversation) and keys that are all on its allowlist:
+`assistant.task_lessons`, `supervision_batch_minutes`, `auto_review_focus_prompt`, `leader_acceptance_prompt`,
+`main_background_folded`, `fold_routine_relay_replies` and an existing direction's `direction.<id>.prompt` (the notes
+text only). A batch with any other key, or any add or remove, keeps its single card. Each change is journaled in the
+saved assistant settings in the same write as the value (a direction prompt in the settings write right after its notes
+write, which is undone if that write fails), with its id, time, caller, policy, before, after and reason.
+`persona_settings get assistant.self_tune` lists the journal (prompts as a line diff); `set assistant.self_tune` with
+`"latest"`, an id or `{"rollback":"<id>"}` restores the exact before-image (unset stays unset), journals the rollback and
+refuses an entry already rolled back, a value changed since, or a rollback entry. A rollback from anywhere but the
+trusted main conversation is an ordinary card. Settings that grant authority (`assistant.rulebooks`, whose writers then
 write rules without a card, standing authorizations), credentials, outward identity and the irreversible ones keep their
 card; the context lines make it one informed tap rather than a question back. The hub's own settings (`app.tool
 persona_settings`) ignore the two inputs and keep their own cards.

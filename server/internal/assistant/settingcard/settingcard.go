@@ -27,6 +27,12 @@ func With(ctx context.Context, reason, quote string) context.Context {
 	return context.WithValue(ctx, contextKey{}, cardContext{reason: cleanLine(reason), quote: cleanLine(quote)})
 }
 
+// Of is the reason and the owner's words With put in ctx (empty when it did not).
+func Of(ctx context.Context) (reason, quote string) {
+	c, _ := ctx.Value(contextKey{}).(cardContext)
+	return c.reason, c.quote
+}
+
 // cleanLine is s on one line, trimmed and cut to contextMost characters.
 func cleanLine(s string) string {
 	s = strings.Join(strings.Fields(s), " ")

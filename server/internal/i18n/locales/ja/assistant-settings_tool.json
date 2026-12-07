@@ -323,5 +323,7 @@
   "card_context_undo": "元に戻せるか：はい。あとで設定から戻すか、アシスタントに頼めます。",
   "card_context_no_undo": "元に戻せるか：いいえ。この変更は完全には取り消せません。",
   "batch_header": "{count} 件の設定を一括変更します：",
-  "batch_title": "{count} 件の変更"
+  "batch_title": "{count} 件の変更",
+  "title_self_tune": "自己調整の記録",
+  "change_self_tune_rollback": "自己調整 {id}（{key}）を元に戻す：{before} → {after}"
 }

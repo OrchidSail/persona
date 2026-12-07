@@ -108,10 +108,7 @@ func (c *ownChange) effectiveDigest(key, action, cardText string) string {
 	return settingProposalDigest(key, action, cardText, "")
 }
 
-func isSensitiveSettingKey(key string) bool { return settings.SensitiveKey(key) }
-func changedExcerpt(before, after string) (string, string) {
-	return settings.ChangedExcerpt(before, after)
-}
+func isSensitiveSettingKey(key string) bool           { return settings.SensitiveKey(key) }
 func redactJSONForPreview(raw json.RawMessage) string { return settings.RedactJSONForPreview(raw) }
 func redactSensitiveSummary(title, action string) string {
 	return settings.RedactSensitiveSummary(title, action)
@@ -237,6 +234,10 @@ func (s *Service) allOwnSettings() []ownSetting {
 					return "", err
 				}
 				return settings.FormatModelLedBundleToolPreview(settings.BuildModelLedBundlePreview(snap))
+			}},
+		{Setting: settings.ManagerEntry(settings.SelfTuneKey, getSet), set: s.setSelfTuneRollback,
+			get: func(ctx context.Context) (string, error) {
+				return settings.FormatSelfTuneJournal(s.settings(ctx).SelfTune)
 			}},
 		s.supervisionPromptSetting(leaderAcceptancePromptKey, "Lead acceptance guidance",
 			"how direction leads divide verification work; acceptance and delivery requirements still apply",
@@ -608,6 +609,9 @@ func (s *Service) prepareManagedSettingForBatch(ctx context.Context, action, key
 
 func (s *Service) runBatchPersonaSettings(ctx context.Context, call ToolCall, req settings.BatchRequest) proto.ToolResult {
 	l := s.lang(ctx)
+	if tuneCtx, allowed := s.selfTune(settingcard.With(ctx, req.Reason(), req.UserQuote()), call, req.SetKeys()...); allowed {
+		return settings.RunSelfTuneBatch(tuneCtx, req, l, s.batchSettingsHooks(call))
+	}
 	return settings.RunBatch(ctx, settingsHost{s}, call, req, l, "ix_"+randomHex(6), settingCardWait, s.batchSettingsHooks(call),
 		func(card proto.Interaction, replacement, denied, unanswered string, plan *settings.BatchPlan) *approvalops.Durable {
 			rawBatch, err := settings.MarshalBatchDurable(req)
@@ -718,6 +722,10 @@ func (s *Service) ownSettingActionExact(ctx context.Context, call ToolCall, o ow
 	if toolName == "" {
 		toolName = "persona_settings"
 	}
+	if tuneCtx, allowed := s.selfTune(ctx, call, o.Key); execution == nil && action == "set" && allowed {
+		text, err := change.apply(tuneCtx)
+		return settings.SelfTuneResult(tuneCtx, text), err
+	}
 	shown := settingCardToolInput(toolName, o.Key, title, action, value, change.preview, sensitive)
 	now := time.Now().UTC()
 	if action == "set" && s.hello(ctx).Assistant.AutoApproveReversibleSettings && reversibleSettingAutoApproved(o.Key) && change.reversible != nil {
@@ -766,6 +774,42 @@ func (s *Service) ownSettingActionExact(ctx context.Context, call ToolCall, o ow
 	return settings.Confirm(ctx, settingsHost{s}, card, op)
 }
 
+// selfTune is ctx marked as call's self-tune run, and whether keys may skip their card (settings.SelfTuneAllowed): call
+// is trusted only from the current main conversation on its own machine, never a guest, never without a conversation.
+func (s *Service) selfTune(ctx context.Context, call ToolCall, keys ...string) (context.Context, bool) {
+	cfg := s.settings(ctx)
+	trusted := call.SessionID != "" && call.SessionID == cfg.Main && call.MachineID == cfg.MachineID && !s.isGuest(ctx, call.MachineID, call.SessionID)
+	policy := orchestrationPolicyOf(cfg)
+	return settings.WithSelfTune(ctx, call.MachineID, call.SessionID, policy), settings.SelfTuneAllowed(policy, trusted, keys...)
+}
+
+// setSelfTuneRollback restores one self-tune journal entry exactly; outside the trusted main conversation it is an
+// ordinary card. A direction prompt is restored under its notes baseline before the journal marks the entry.
+func (s *Service) setSelfTuneRollback(ctx context.Context, raw json.RawMessage) (*ownChange, error) {
+	p, err := settings.PlanSelfTuneRollback(s.settings(ctx).SelfTune, raw)
+	if err != nil || p.AlreadyRolledBack() != "" {
+		return &ownChange{summary: p.Summary()}, err
+	}
+	before, after := p.Preview()
+	return &ownChange{cardText: p.CardText, preview: &settingChangePreview{before: before, after: after}, proposalDigest: p.Digest(), apply: func(ctx context.Context) (string, error) {
+		if id, ok := p.DirectionID(); ok {
+			if d := s.directionOf(id); d == nil || p.CheckPrompt(d.Notes) != nil {
+				return "", p.Stale() // ended, or changed after this entry
+			} else if _, _, err := s.setCurrentDirectionNotes(ctx, id, p.PromptBefore(), &notesFrom{At: d.NotesAt}); err != nil {
+				return "", fmt.Errorf("%w: %v", approvalops.ErrStale, err)
+			}
+		}
+		if _, err := s.updateSettings(ctx, func(v *Settings) error {
+			return settings.ApplySelfTuneRollback(ctx, v, func(v *Settings) *json.RawMessage { return &v.SelfTune }, p, time.Now().UTC())
+		}); err != nil {
+			return "", err
+		}
+		s.settingsChanged(ctx)
+		s.rescheduleSupervision() // supervision_batch_minutes's setter does this too
+		return p.Done(), nil
+	}}, nil
+}
+
 // applyAutomaticReversibleSetting records through the guarded history writer and saves under the settings owner's lock.
 func (s *Service) applyAutomaticReversibleSetting(ctx context.Context, call ToolCall, key, proposal string, r *reversibleSetting) (string, error) {
 	writer, ok := s.fleetStore().(resolvedInteractionInserter)
@@ -800,8 +844,8 @@ func orNone(s string) string {
 	return s
 }
 
-// settingTitles supplies localized titles for approval cards.
-var settingTitles = settings.CardTitleKeys
+// settingTitles supplies localized titles for approval cards; minutesDaysLabel spells a retention (0 is forever).
+var settingTitles, minutesDaysLabel = settings.CardTitleKeys, settings.MinutesDaysLabel
 
 // dashboardsSettingKey is the Dashboards switch as persona_settings names it (Settings.Dashboards, `dashboards` in
 // GET/PUT /api/v1/assistant).
@@ -967,7 +1011,7 @@ func (s *Service) setNotes(ctx context.Context, v json.RawMessage) (*ownChange, 
 	if s.store() == nil {
 		return nil, errors.New("no database on this hub")
 	}
-	shownBefore, shownAfter := changedExcerpt(before, text)
+	shownBefore, shownAfter := settings.ChangedExcerpt(before, text)
 	return &ownChange{
 		preview:        &settingChangePreview{before: before, after: text},
 		proposalDigest: settingProposalDigest("assistant.notes", "set", before, text),
@@ -1236,14 +1280,6 @@ func (s *Service) setRecordingRetention(ctx context.Context, v json.RawMessage, 
 			}
 			return fmt.Sprintf("%s is %d days: %s.", key, days, effect), nil
 		}}, nil
-}
-
-// minutesDaysLabel spells out the forever sentinel instead of showing a misleading zero-day retention.
-func minutesDaysLabel(l i18n.Lang, days int) string {
-	if days == 0 {
-		return i18n.T(l, "assistant-settings_tool.minutes_forever")
-	}
-	return i18n.T(l, "assistant-settings_tool.minutes_days_value", i18n.Args{"days": days})
 }
 
 // setMinutesDays compares the saved setting, not its recording_text_days floor. A finite value below that floor is

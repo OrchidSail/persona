@@ -6,15 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
-func directionPromptSettingKey(id string) string { return settings.DirectionPromptKey(id) }
-
+func directionPromptSettingKey(id string) string         { return settings.DirectionPromptKey(id) }
 func directionPromptSettingID(key string) (string, bool) { return settings.DirectionPromptID(key) }
 
 // directionOwnSettings adds the current directions to the ordinary settings catalog. Reads stay available to every
@@ -34,23 +32,15 @@ func (s *Service) directionOwnSettings(ctx context.Context) []ownSetting {
 		if name == "" {
 			name = id
 		}
-		out = append(out, ownSetting{Setting: Setting{
-			Key:   directionPromptSettingKey(id),
-			Title: "Direction notes: " + name,
-			About: "the owner's prompt for this direction, given to its lead conversation and its new Agents; " +
-				"any assistant conversation may read it, but only the main conversation may propose a change",
-			Value:   `a string (the whole prompt), or {"old":"one exact unique fragment","new":"replacement"} to change only that fragment; get first`,
-			Actions: []string{"get", "set"},
-		},
+		out = append(out, ownSetting{Setting: settings.DirectionPromptEntry(id, name),
 			cardTitle: func(l i18n.Lang) string {
 				return i18n.T(l, "assistant-settings_tool.title_direction_prompt", i18n.Args{"name": name})
 			},
 			get: func(ctx context.Context) (string, error) {
-				d := s.directionOf(id)
-				if d == nil {
-					return "", errNoDirection
+				if d := s.directionOf(id); d != nil {
+					return orNone(d.Notes), nil
 				}
-				return orNone(d.Notes), nil
+				return "", errNoDirection
 			},
 			set: func(ctx context.Context, raw json.RawMessage) (*ownChange, error) {
 				return s.setDirectionPromptSetting(ctx, id, name, raw)
@@ -60,40 +50,8 @@ func (s *Service) directionOwnSettings(ctx context.Context) []ownSetting {
 	return out
 }
 
-// directionPromptEdit validates a whole replacement or one exact fragment replacement against the notes read for the
-// card. It never guesses an empty or ambiguous fragment, and the existing direction sanitation remains authoritative.
 func directionPromptEdit(before string, raw json.RawMessage) (string, error) {
-	var whole *string
-	if err := json.Unmarshal(raw, &whole); err == nil && whole != nil {
-		return cleanDirectionNotes(*whole), nil
-	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &fields); err != nil || len(fields) != 2 {
-		return "", errors.New("value must be a whole-prompt string or an object containing only old and new strings")
-	}
-	var old, new *string
-	oldRaw, oldOK := fields["old"]
-	newRaw, newOK := fields["new"]
-	if !oldOK || !newOK || json.Unmarshal(oldRaw, &old) != nil || json.Unmarshal(newRaw, &new) != nil || old == nil || new == nil {
-		return "", errors.New("value must contain only old and new strings")
-	}
-	if *old == "" {
-		return "", errors.New("old must not be empty")
-	}
-	first := strings.Index(before, *old)
-	if first < 0 {
-		return "", errors.New("old fragment was not found in the direction prompt")
-	}
-	if strings.Index(before[first+1:], *old) >= 0 {
-		return "", errors.New("old fragment occurs more than once; include enough context to make it unique")
-	}
-	return cleanDirectionNotes(strings.Replace(before, *old, *new, 1)), nil
-}
-
-// directionPromptChanged returns the changed text with nearby context, so a late edit remains visible after the
-// card's display clip instead of showing the same unchanged prefix on both sides. Inputs are valid UTF-8.
-func directionPromptChanged(before, after string) (string, string) {
-	return changedExcerpt(before, after)
+	return settings.DirectionPromptEdit(before, raw, cleanDirectionNotes)
 }
 
 // setDirectionPromptSetting prepares a card against the exact notes_at read. Approval applies that same computed edit,
@@ -116,7 +74,7 @@ func (s *Service) setDirectionPromptSetting(ctx context.Context, id, name string
 	if s.store() == nil {
 		return nil, errors.New("no database on this hub")
 	}
-	shownBefore, shownAfter := directionPromptChanged(before, after)
+	shownBefore, shownAfter := settings.ChangedExcerpt(before, after)
 	return &ownChange{
 		applyChecksProposal: true,
 		preview:             &settingChangePreview{before: before, after: after},
@@ -127,13 +85,18 @@ func (s *Service) setDirectionPromptSetting(ctx context.Context, id, name string
 			})
 		},
 		apply: func(ctx context.Context) (string, error) {
-			_, _, err := s.setCurrentDirectionNotes(ctx, id, after, &notesFrom{At: beforeAt})
+			saved, _, err := s.setCurrentDirectionNotes(ctx, id, after, &notesFrom{At: beforeAt})
 			var changed *notesChanged
 			switch {
 			case errors.As(err, &changed), errors.Is(err, errNoDirection):
 				return "", fmt.Errorf("%w: %v", approvalops.ErrStale, err)
 			case err != nil:
 				return "", err
+			case settings.NoteSelfTunePrompt(ctx, key, before, saved): // a card-free change is journaled or undone
+				if _, err := s.updateSettings(ctx, func(*Settings) error { return nil }); err != nil {
+					_, _, _ = s.setCurrentDirectionNotes(ctx, id, before, nil)
+					return "", fmt.Errorf("%w: the self-tune journal entry was not saved, so the prompt was restored: %v", approvalops.ErrNotApplied, err)
+				}
 			}
 			return key + " updated; the lead takes it on its next idle send and new direction Agents receive it.", nil
 		},
