@@ -145,7 +145,7 @@ func TestScheduleConsentCurrentTurnOwnerRequestDirect(t *testing.T) {
 		},
 		{
 			name: "schedule_routine edit explicitly requested this turn", session: "chat-1",
-			seed: []Task{{ID: "rt_brief", Title: "早报", Prompt: "旧早报", Repeat: repeatDaily, Time: "09:00", Enabled: true}},
+			seed:      []Task{{ID: "rt_brief", Title: "早报", Prompt: "旧早报", Repeat: repeatDaily, Time: "09:00", Enabled: true}},
 			ownerText: "把早报改成每天 08:30，顺便加上天气", tool: "schedule_routine",
 			args: map[string]any{"id": "rt_brief", "time": "08:30", "prompt": "汇总日程并加上天气", "user_requested": true}, wantSub: "Saved rt_brief",
 			check: func(t *testing.T, s *Service) {
@@ -156,7 +156,7 @@ func TestScheduleConsentCurrentTurnOwnerRequestDirect(t *testing.T) {
 		},
 		{
 			name: "schedule_routine re-enable explicitly requested this turn", session: "chat-1",
-			seed: []Task{{ID: "rt_brief", Title: "早报", Prompt: "发早报", Repeat: repeatDaily, Time: "09:00", Enabled: false}},
+			seed:      []Task{{ID: "rt_brief", Title: "早报", Prompt: "发早报", Repeat: repeatDaily, Time: "09:00", Enabled: false}},
 			ownerText: "把早报重新打开", tool: "schedule_routine",
 			args: map[string]any{"id": "rt_brief", "enabled": true, "user_requested": true}, wantSub: "Saved rt_brief",
 			check: func(t *testing.T, s *Service) {
@@ -281,7 +281,9 @@ func TestScheduleConsentUnattendedTurnsRequireCard(t *testing.T) {
 	}{
 		{
 			name: "scheduled run active despite stale owner transcript", session: "chat-1", ownerText: "每天早上9点帮我发早报", tool: "schedule_routine", args: routineArgs,
-			setup: func(_ *testing.T, s *Service, _ *fakeHub) { s.noteRound("server", "chat-1", "rt_existing", "", time.Now()) },
+			setup: func(_ *testing.T, s *Service, _ *fakeHub) {
+				s.noteRound("server", "chat-1", "rt_existing", "", time.Now())
+			},
 		},
 		{
 			name: "scheduled round starts during transcript RPC", session: "chat-1", ownerText: "每隔30分钟帮我巡检一次部署", tool: "schedule_followup",
@@ -312,8 +314,10 @@ func TestScheduleConsentUnattendedTurnsRequireCard(t *testing.T) {
 		},
 		{
 			name: "inbox AI twin session", session: "inbox-1", tool: "schedule_routine",
-			args:  map[string]any{"title": "收件箱巡检", "prompt": "定时查收件箱", "time": "09:00", "user_requested": true},
-			setup: func(t *testing.T, s *Service, _ *fakeHub) { s.originSet(t.Context(), "server", "inbox-1", OriginInbox, "msg-1", "") },
+			args: map[string]any{"title": "收件箱巡检", "prompt": "定时查收件箱", "time": "09:00", "user_requested": true},
+			setup: func(t *testing.T, s *Service, _ *fakeHub) {
+				s.originSet(t.Context(), "server", "inbox-1", OriginInbox, "msg-1", "")
+			},
 		},
 	}
 	for _, tc := range unattendedCases {
@@ -757,7 +761,8 @@ func TestScheduleConsentResidentLeaderUnsafeRequiresCard(t *testing.T) {
 			s.originSet(t.Context(), "server", "inbox-lead", OriginInbox, "msg-1", "")
 		}, args: map[string]any{"every": "30m", "title": "收件箱来源", "prompt": "巡检", "push": "asked"}},
 		{name: "external watch wake on leader excluded", leaders: []string{"lead-1"}, session: "lead-1", tool: "schedule_followup", setup: func(_ *testing.T, s *Service) {
-			s.noteExternalWatchWake("server", "lead-1", "watch_1", time.Now())
+			now := time.Now()
+			s.noteExternalWatchWake("server", "lead-1", "watch_1", now, now)
 		}, args: map[string]any{"every": "30m", "title": "外部触发", "prompt": "巡检", "push": "asked"}},
 	}
 
