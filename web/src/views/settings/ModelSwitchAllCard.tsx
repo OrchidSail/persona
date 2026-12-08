@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { t } from "../../i18n";
+import { formatDate, t } from "../../i18n";
 import { ApiError, errorText } from "../../lib/api";
 import { ago } from "../../lib/format";
 import { ALL_EFFORTS, providerModels, type AgentModel } from "../../lib/launcher-models";
@@ -52,9 +52,7 @@ export interface ModelSwitchAllCardProps {
 
 function formatResetClock(iso?: string): string {
   if (!iso) return "";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "";
-  return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return formatDate(iso, { hour: "2-digit", minute: "2-digit" });
 }
 
 function healthBadge(health: ModelSwitchHealth): { tone?: "green" | "orange" | "red"; label: string } | null {
