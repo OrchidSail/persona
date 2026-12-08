@@ -1294,8 +1294,8 @@ kb.write             PUT /api/v1/kb/{kind}/{id}
 -                    PUT /api/v1/machines/{mid}/iphone
 -                    PUT /api/v1/machines/{mid}/omp-settings
 -                    PUT /api/v1/machines/{mid}/orca-chat-starts
--                    PUT /api/v1/model-config/direction-pins/{id}
 -                    PUT /api/v1/machines/{mid}/persona-session-filter
+-                    PUT /api/v1/model-config/direction-pins/{id}
 -                    PUT /api/v1/model-config/purpose-fallbacks
 -                    PUT /api/v1/model-config/purposes/{id}
 -                    PUT /api/v1/model-profiles/{id}
