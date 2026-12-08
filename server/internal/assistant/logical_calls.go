@@ -710,7 +710,11 @@ func (s *Service) logicalSendModel(ctx context.Context, machine, session string,
 	if a.Ordinal == 1 {
 		return false, nil
 	}
-	launcher, _ := p["launcher"].(string)
+	inherited, _ := p[larkAgentInheritedModelKey].(bool)
+	askedLauncher, _ := p["launcher"].(string)
+	askedModel, _ := p["model"].(string)
+	askedModel = strings.TrimSpace(askedModel)
+	launcher := askedLauncher
 	if pin, pinned := s.directionLeadPin(ctx, session); launcher == "" && pinned {
 		if pinL, ok := strings.CutPrefix(string(pin.Provider), "launcher."); ok && pinL != "" {
 			ownKind := proto.AssistantEngineKind(a.Engine)
@@ -740,6 +744,8 @@ func (s *Service) logicalSendModel(ctx context.Context, machine, session string,
 			p["launcher"] = launcher
 		}
 	}
+	model, _ := p["model"].(string)
+	model = strings.TrimSpace(model) // the asked model, or the direction pin's
 	if launcher != "" {
 		target, err := s.logicalTarget(ctx, a.MachineID, launcher)
 		if err != nil {
@@ -756,10 +762,10 @@ func (s *Service) logicalSendModel(ctx context.Context, machine, session string,
 	if launcher == "" {
 		return true, logicalRefusal(ctx, "unknown_engine")
 	}
-	if model, _ := p["model"].(string); strings.TrimSpace(model) == "" {
+	if model == "" {
 		if a.Model != "" {
 			p["model"] = a.Model
-		} else if inherited, _ := p[larkAgentInheritedModelKey].(bool); !inherited && !proto.IsExternalLauncher(launcher) {
+		} else if !inherited && !proto.IsExternalLauncher(launcher) {
 			if effort, _ := p["effort"].(string); effort == "" && a.Effort != "" {
 				p["effort"] = a.Effort
 			}
@@ -771,20 +777,28 @@ func (s *Service) logicalSendModel(ctx context.Context, machine, session string,
 			if err := preservePermissionMode(p, func() error { return s.models().ApplyModel(ctx, purpose, p) }); err != nil {
 				return true, err
 			}
+			if !inherited && askedLauncher != "" {
+				s.models().KeepSendPick(ctx, machine, session, askedLauncher, true, false, p)
+			}
 			return true, nil
 		} else {
 			p["model"] = a.Model
 		}
 	} else if err := models.CheckModelID(model); err != nil {
 		return true, err
+	} else {
+		p["model"] = model
 	}
-	if effort, _ := p["effort"].(string); effort == "" {
+	if effort, _ := p["effort"].(string); effort == "" && (askedLauncher == "" && askedModel == "" || launcher == a.Launcher && model == a.Model) {
 		p["effort"] = a.Effort
 	}
 	if mode, _ := p["permission_mode"].(string); mode == "" {
 		p["permission_mode"] = a.PermissionMode
 	}
 	if err := s.finishLogicalSendModel(ctx, p, a, c.Route(a.ID)); err != nil {
+		return true, err
+	}
+	if err := s.models().FinishLogicalSendPick(ctx, machine, session, a.MachineID, launcher, askedLauncher, askedModel, inherited, p); err != nil {
 		return true, err
 	}
 	return true, nil
