@@ -147,7 +147,7 @@ class ConnectionRuntimeStartupTest {
     }
 
     /** #26114: the digital assistant overlay stops the app; while it is open the connection keeps the live cadence. */
-    @Test fun theAssistantOverlayKeepsTheLiveCadenceAlongsideTheCapsule() {
+    @Test fun theAssistantOverlayKeepsTheLiveCadenceAlongsideTheCapsule() = runBlocking<Unit> {
         val runtime = ConnectionRuntime(app)
         try {
             assertFalse(runtime.liveCadence)
@@ -162,7 +162,7 @@ class ConnectionRuntimeStartupTest {
     }
 
     /** #26114: start() follows the overlay presence that PersonaVoiceInteractionSession reports. */
-    @Test fun startFollowsTheAssistantOverlayPresence() {
+    @Test fun startFollowsTheAssistantOverlayPresence() = runBlocking<Unit> {
         val runtime = ConnectionRuntime(app)
         val token = Int.MAX_VALUE
         try {
