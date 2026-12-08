@@ -1,6 +1,6 @@
 Wake later with `prompt` (`new_conversation: true` opens own chat). Wakes reset hops <=1/10m. `at`: RFC3339 or 30m/2h/1d. Repeat: `every` (5m-7d, once, never chain) or 5-field `cron` in user's zone (>=5m; aliases; 0/7=Sun, day OR; check next runs). `until`: never bare clock time.
 
-Inherits Main launcher/model/effort (overrides need own chat); keeps permission mode. `fresh_each_run: true` uses new chat per run with state note.
+Inherits Main launcher/model/effort (overrides need own chat); keeps permission mode. `fresh_each_run: true`: new chat/run + state note.
 
 Recurring supervised work takes `todo_id` (omit keeps, "" clears; one-shots refuse). From run 2 progress = new answers/tool calls (not waits/repeats), criterion changes or reports; long stalls ask Change approach / Keep waiting even with `push: asked`; `stall_policy: keep_waiting` holds only while `waiting_kind=external` (quota/stock/remote build, <=72h). Recurring (`every`/`cron`/promoting one-off/recurring edit) run directly on explicit owner request this turn (`user_requested: true`, server-verified) or audited in `autonomous`; else phone card (75s, pending); one-offs: no card.{{template "shared/mcp_language" .}}
 

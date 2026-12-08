@@ -6,10 +6,7 @@ Inherits Main launcher/model/effort (or `tier`); keeps permission mode. `fresh_e
 {
   "type": "object",
   "properties": {
-    "todo_id": {
-      "type": "string",
-      "description": "supervised to-do"
-    },
+    "todo_id": { "type": "string" },
     "page_id": {
       "type": "string",
       "description": "pg_ page (immutable, <=1/h; no push/inbox/report/todo_id)"

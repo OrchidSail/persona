@@ -5,8 +5,7 @@
     "type": "object",
     "properties": {
       "todo_id": {
-        "type": "string",
-        "description": "supervised to-do"
+        "type": "string"
       },
       "page_id": {
         "type": "string",
