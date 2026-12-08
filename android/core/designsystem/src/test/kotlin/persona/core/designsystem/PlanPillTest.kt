@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -45,6 +46,16 @@ class PlanPillTest {
         assertEquals(0f, planPillProgressFraction(done = 2, total = 0), 0.0001f)
     }
 
+    @Test fun toolbarModelPillWidthFitsAvailableRoomWithoutCrowding() {
+        assertNull(ModelPillWidth.forToolbar(composerDp = 640f, availableWidth = 40.dp))
+        assertEquals(ModelPillWidth.Compact, ModelPillWidth.forToolbar(composerDp = 360f, availableWidth = 56.dp))
+        assertEquals(ModelPillWidth.AgentComposer, ModelPillWidth.forToolbar(composerDp = 360f, availableWidth = 100.dp))
+        assertEquals(ModelPillWidth.Small, ModelPillWidth.forToolbar(composerDp = 360f, availableWidth = 180.dp))
+        assertEquals(ModelPillWidth.Narrow, ModelPillWidth.forToolbar(composerDp = 540f, availableWidth = 240.dp))
+        assertEquals(ModelPillWidth.Wide, ModelPillWidth.forToolbar(composerDp = 640f, availableWidth = 300.dp))
+        assertEquals(ModelPillWidth.AgentComposer, ModelPillWidth.forToolbar(composerDp = 640f, availableWidth = 100.dp))
+    }
+
     /**
      * Regression for PlanPill drawing `step / total` instead of `done / total` in Brief and Board:
      * with `done = 0`, stepping from step 1 to step 3 must keep the progress ring identical (empty),
@@ -65,19 +76,19 @@ class PlanPillTest {
             rule.runOnIdle { style = s; step = 1; done = 0 }
             rule.waitForIdle()
             rule.onNodeWithTag("plan-pill").assert(
-                SemanticsMatcher.expectValue(SemanticsProperties.ProgressBarRangeInfo, ProgressBarRangeInfo(0f, 0f..4f))
+                SemanticsMatcher.expectValue(SemanticsProperties.ProgressBarRangeInfo, ProgressBarRangeInfo(0f, 0f..4f)),
             )
             val stepOneZeroDone = leadingRingPixels(rule.onNodeWithTag("plan-pill").captureToImage().asAndroidBitmap())
 
             rule.runOnIdle { step = 3; done = 0 }
             rule.waitForIdle()
             val stepThreeZeroDone = leadingRingPixels(rule.onNodeWithTag("plan-pill").captureToImage().asAndroidBitmap())
-            assertTrue("$s: changing step with done=0 must not draw progress arc", stepOneZeroDone.contentEquals(stepThreeZeroDone))
+            assertTrue("$s: changing step while done=0 must not fill the progress ring", stepOneZeroDone.contentEquals(stepThreeZeroDone))
 
             rule.runOnIdle { step = 3; done = 2 }
             rule.waitForIdle()
             rule.onNodeWithTag("plan-pill").assert(
-                SemanticsMatcher.expectValue(SemanticsProperties.ProgressBarRangeInfo, ProgressBarRangeInfo(2f, 0f..4f))
+                SemanticsMatcher.expectValue(SemanticsProperties.ProgressBarRangeInfo, ProgressBarRangeInfo(2f, 0f..4f)),
             )
             val stepThreeTwoDone = leadingRingPixels(rule.onNodeWithTag("plan-pill").captureToImage().asAndroidBitmap())
             assertFalse("$s: advancing done from 0 to 2 must draw the progress arc", stepThreeZeroDone.contentEquals(stepThreeTwoDone))

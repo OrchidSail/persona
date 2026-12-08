@@ -169,6 +169,34 @@ internal fun RepositoryBinding.toEmptyDraft(): RepoBindingDraft = RepoBindingDra
     canonicalUrl = canonicalUrl.ifBlank { path },
 )
 
+@Composable
+internal fun rememberTodoRepositoriesState(
+    source: TodoRepositoriesSource?,
+    todo: Todo?,
+): TodoRepositoriesState {
+    val state = remember(source) { TodoRepositoriesState(source) }
+    LaunchedEffect(state, todo?.id, todo?.updatedAt) {
+        todo?.let { state.load(it) }
+    }
+    return state
+}
+
+@Composable
+internal fun TodoRepositoriesEditorHost(
+    state: TodoRepositoriesState,
+    todo: Todo,
+    onError: (String) -> Unit,
+) {
+    if (state.editing) {
+        TodoRepositoriesEditorSheet(
+            state = state,
+            todo = todo,
+            onDismiss = { state.editing = false },
+            onError = onError,
+        )
+    }
+}
+
 /**
  * Loads and edits a to-do's bound repositories & Issue/PR links (`GET/PUT /api/v1/todos/{id}/repositories`),
  * scoped to the to-do's own manager (`Todo.manager`). Falls back gracefully when an older hub lacks the route.

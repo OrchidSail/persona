@@ -28,8 +28,6 @@
     <string name="designsystem_modelpanel_configure">Configure models</string>
     <string name="designsystem_modelpanel_speed">Speed</string>
     <string name="designsystem_modelpanel_speed_standard">Standard</string>
-    <string name="designsystem_modelpanel_fast_short">Fast</string>
-    <string name="designsystem_modelpanel_fast">Fast · priority speed · uses more quota</string>
     <string name="designsystem_modelpanel_speed_fast">Fast</string>
     <string name="designsystem_modelpanel_speed_ultrafast">Ultrafast</string>
     <string name="designsystem_modelpanel_speed_fast_detail">Fast · Uses extra usage</string>

@@ -70,7 +70,7 @@ import persona.core.navigation.AppTab
 import persona.core.navigation.Navigator
 
 /**
- * Interactive Compose UI tests for W-C01 permanent assistant conversation deletion across Glass, Brief, and Board:
+ * Interactive Compose UI tests for permanent assistant conversation deletion across Glass, Brief, and Board:
  * Hub capability gating, main & supervisor & busy protections, cancel vs confirm, switching back to main when
  * deleting the currently open conversation, server refusal error handling, shared sidebar, and archived sheet.
  */

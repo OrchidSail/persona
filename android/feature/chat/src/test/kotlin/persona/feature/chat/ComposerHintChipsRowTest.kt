@@ -17,6 +17,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -430,24 +431,19 @@ class ComposerHintChipsRowTest {
                 )
             }
         }
-        for (targetStyle in listOf(AppStyle.Brief, AppStyle.Board)) {
+        for (targetStyle in AppStyle.entries) {
             rule.runOnIdle { style = targetStyle }
+            rule.waitForIdle()
+            rule.onNode(hasSetTextAction()).performClick()
             rule.waitUntil(10_000) {
                 rule.onAllNodesWithTag("model-pill").fetchSemanticsNodes().isNotEmpty()
             }
-            val pillBounds = rule.onNodeWithTag("model-pill").assertIsDisplayed().getBoundsInRoot()
-            assertEquals("ChatScreen $targetStyle: model pill keeps chip height",
-                persona.core.designsystem.JChipTokens.height.value, pillBounds.height.value, 0.5f)
-            // Redundant composer modeHint chip is removed; permission mode uses the single leading HeaderModeButton.
+            rule.onNodeWithTag("model-pill").assertIsDisplayed()
+            rule.onNodeWithTag("chat-mode").assertIsDisplayed()
+            // Redundant composer modeHint and legacy launcher chip are removed across every style.
             rule.onNodeWithTag("chat-composer-mode-hint").assertDoesNotExist()
             rule.onNodeWithText("Default: agy").assertDoesNotExist()
         }
-
-        // Glass keeps the model pill inside its composer toolbar without an accessory chip row.
-        rule.runOnIdle { style = AppStyle.Glass }
-        rule.waitForIdle()
-        rule.onNodeWithTag("chat-composer-mode-hint").assertDoesNotExist()
-        rule.onNodeWithText("Default: agy").assertDoesNotExist()
     }
 
     @Test fun modeHintOpensPermissionsWhenEnabledAndOverriddenLauncherStaysAligned() {

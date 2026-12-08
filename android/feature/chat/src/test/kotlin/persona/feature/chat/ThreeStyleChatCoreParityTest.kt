@@ -60,10 +60,10 @@ import persona.core.designsystem.PersonaTheme
 import persona.core.domain.models.AgentModelPanel
 
 /**
- * End-to-end Compose UI parity tests for Batch 1A across Glass, Brief, and Board:
- * - S-03: Agent chats observe server pendingSwitch, expose AgentModelPill / cross-engine switch confirmation, and send
+ * End-to-end Compose UI parity tests across Glass, Brief, and Board:
+ * - Agent chats observe server pendingSwitch, expose AgentModelPill / cross-engine switch confirmation, and send
  *   via `sendApplyingSwitch` regardless of visual style.
- * - S-12: Pending/waiting outbox bubbles offer Edit in both Glass's status-mark menu and the long-press menu across
+ * - Pending/waiting outbox bubbles offer Edit in both Glass's status-mark menu and the long-press menu across
  *   every style, pulling the message out of the outbox and back into the composer.
  */
 @RunWith(AndroidJUnit4::class)

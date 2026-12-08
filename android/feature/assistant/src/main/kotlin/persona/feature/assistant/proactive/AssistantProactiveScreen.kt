@@ -182,7 +182,8 @@ internal fun ProactiveScreen(
                         ProactivePage.Overview -> OverviewPage(state, machines, now, zone,
                             if (persona.core.designsystem.LocalIsSidebarRoot.current) null else ::pop, actions)
                         is ProactivePage.EditRoutine -> TaskEditorPage(page.id, null, state, store, now, zone, ::pop, onOpenConversation,
-                            onAllRuns = { push(ProactivePage.RunList(it)) }, onRunNow = runTask, onModelConfiguration = onModelConfiguration, machines = machines)
+                            onAllRuns = { push(ProactivePage.RunList(it)) }, onRunNow = runTask, onModelConfiguration = onModelConfiguration,
+                            machines = machines)
                         is ProactivePage.AddRoutine -> TaskEditorPage(null, RoutineTemplates.getOrNull(page.template)?.draft(say) ?: BlankTask,
                             state, store, now, zone, ::pop, onOpenConversation, onAllRuns = { push(ProactivePage.RunList(it)) }, onRunNow = runTask,
                             onModelConfiguration = onModelConfiguration, machines = machines)

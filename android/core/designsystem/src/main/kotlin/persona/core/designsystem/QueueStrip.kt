@@ -103,6 +103,7 @@ fun QueueStrip(
     val glass = style == AppStyle.Glass
     val active = enabled && !busy
     val headerLine = if (glass) type.micro.copy(fontWeight = FontWeight.SemiBold) else type.caption
+    val sendNowStyle = if (glass) headerLine else type.labelSmall
     val outer = queueStripContainerModifier(style, palette)
     Column(modifier.fillMaxWidth().then(outer).animateContentSize(PersonaTheme.motion.size())) {
         Row(
@@ -115,7 +116,7 @@ fun QueueStrip(
             JIcon(PhIcons.Tray, null, size = Tokens.Space.l, tint = palette.ink2)
             Text(title, style = headerLine, color = palette.ink2, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             if (busy) JSpinner(Modifier.size(Tokens.Space.Standard.m), stroke = Tokens.Space.Standard.xxs)
-            else if (enabled) sendNow?.let { SendNowButton(it, sendNowDescription, headerLine, onSendNow) }
+            else if (enabled) sendNow?.let { SendNowButton(it, sendNowDescription, sendNowStyle, onSendNow) }
             JIcon(if (expanded) PersonaIcons.expand else PhIcons.CaretRight, null, size = Tokens.Space.m, tint = palette.ink3)
         }
         if (expanded) {
@@ -125,8 +126,13 @@ fun QueueStrip(
                 // The cap bounds the owner's own rows; the relayed block stays outside the scroll so its rows are always
                 // reachable, and its own summary line folds them (#6394).
                 val cap = queueListCap(rowsHeight, items.size)?.let { with(LocalDensity.current) { it.toDp() } }
+                val bottomPadding = when {
+                    hasRelayed -> Tokens.Space.xs
+                    glass -> Tokens.Space.s
+                    else -> Tokens.Space.xxs
+                }
                 Box(
-                    Modifier.fillMaxWidth().padding(bottom = if (hasRelayed) Tokens.Space.xs else Tokens.Space.s)
+                    Modifier.fillMaxWidth().padding(bottom = bottomPadding)
                         .then(if (cap != null) Modifier.heightIn(max = cap) else Modifier)
                         .verticalScroll(rememberScrollState()),
                 ) {
@@ -164,13 +170,13 @@ fun QueueStrip(
 
 @Composable
 private fun queueStripContainerModifier(style: AppStyle, palette: PersonaPalette): Modifier = when (style) {
-    AppStyle.Glass -> Modifier.padding(horizontal = 10.dp.dense, vertical = Tokens.Space.xxs)
+    AppStyle.Glass -> Modifier.padding(horizontal = 10.dp.dense).padding(top = Tokens.Space.xs, bottom = Tokens.Space.xxs)
         .floatingSurface(RoundedCornerShape(Tokens.Radius.panel))
-    AppStyle.Brief -> Modifier.padding(horizontal = Tokens.Space.m, vertical = Tokens.Space.xxs)
+    AppStyle.Brief -> Modifier.padding(start = Tokens.Space.m, end = Tokens.Space.m, top = Tokens.Space.xs, bottom = Tokens.Space.xxs)
         .clip(RoundedCornerShape(20.dp.corner)).background(palette.surface)
     AppStyle.Board -> {
         val shape = RoundedCornerShape(8.dp.corner)
-        Modifier.padding(horizontal = 10.dp.dense).padding(top = Tokens.Space.xxs, bottom = Tokens.Space.xs)
+        Modifier.padding(horizontal = 10.dp.dense).padding(top = Tokens.Space.xs, bottom = Tokens.Space.xxs)
             .clip(shape).background(palette.surface).border(Tokens.Size.line, palette.line, shape)
     }
 }
@@ -196,7 +202,7 @@ private fun QueueStripRow(
     val rowSkin = if (glass) {
         Modifier.heightIn(min = JChipTokens.height).clip(RoundedCornerShape(Tokens.Radius.card)).background(palette.sunken)
     } else {
-        Modifier.heightIn(min = Tokens.MinTouch.ios)
+        Modifier.heightIn(min = Tokens.Size.slimBar)
     }
     Row(
         Modifier.fillMaxWidth().then(rowSkin)
@@ -277,8 +283,8 @@ private fun RelayedBlock(
 }
 
 /**
- * Send Now on Glass's title line: the accent's words, as iOS's plain button, with the platform's touch target around
- * them. [description] is the button's spoken state (what a confirmation used to say) and is not drawn (#7170).
+ * Send Now on the queue strip's title line: the accent's words, as iOS's plain button, with the platform's touch target
+ * around them. [description] is the button's spoken state (what a confirmation used to say) and is not drawn (#7170).
  */
 @Composable
 private fun SendNowButton(label: String, description: String?, style: TextStyle, onClick: () -> Unit) {

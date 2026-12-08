@@ -5,21 +5,16 @@ package assistant
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/ai"
-	"github.com/nwverse/persona/server/internal/assistant/modelcatalog"
-	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // discovered is a model as discovery answers it, its pointers read.
@@ -56,7 +51,7 @@ func sameDiscovered(a, b discovered) bool {
 // discoverFrom answers discovery from a gateway whose /v1/models pages are pages (keyed by the raw query, "" the first)
 // and whose /v1/model-capabilities answers report (404 when empty). It returns the models, the error and what the
 // capability report was asked with.
-func discoverFrom(t *testing.T, in probeInput, pages map[string]string, report string) ([]proto.ProviderModel, any, string) {
+func discoverFrom(t *testing.T, in models.ProbeInput, pages map[string]string, report string) ([]proto.ProviderModel, any, string) {
 	t.Helper()
 	var asked string
 	gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -81,7 +76,7 @@ func discoverFrom(t *testing.T, in probeInput, pages map[string]string, report s
 	defer gw.Close()
 	s, _ := launcherTestService(t)
 	in.BaseURL, in.APIKey = gw.URL, fakeKey
-	out := s.providerDiscover(i18n.With(context.Background(), i18n.En), in)
+	out := s.models().ProviderDiscover(i18n.With(context.Background(), i18n.En), in)
 	models, _ := out["models"].([]proto.ProviderModel)
 	return models, out["error"], asked
 }
@@ -94,7 +89,7 @@ func TestDiscoveryReadsGatewayMetadataByShape(t *testing.T) {
 		name   string
 		pages  map[string]string
 		report string
-		in     probeInput
+		in     models.ProbeInput
 		want   []discovered
 		asked  string
 	}{
@@ -156,7 +151,7 @@ func TestDiscoveryReadsGatewayMetadataByShape(t *testing.T) {
 		{
 			// a Codex model manifest; asked about Responses for a direct Responses connection
 			name: "codex manifest",
-			in:   probeInput{API: "responses"},
+			in:   models.ProbeInput{API: "responses"},
 			pages: map[string]string{"": `{"models":[{"slug":"example-codex-1","display_name":"Example Codex","visibility":"list",
 				"supported_reasoning_levels":[{"effort":"low","description":"Fast"},{"effort":"medium","description":"Balanced"},
 				 {"effort":"high","description":"Deep"},{"effort":"ultra","description":"Deepest"}],
@@ -220,7 +215,7 @@ func TestDiscoveryReadsGatewayMetadataByShape(t *testing.T) {
 
 // A list that reports nothing new answers byte for byte as before: no new field appears.
 func TestDiscoveryOfAPlainListIsUnchanged(t *testing.T) {
-	models, failure, _ := discoverFrom(t, probeInput{}, map[string]string{"": `{"data":[{"id":"own-model","context_length":64000},"other-model"]}`}, "")
+	models, failure, _ := discoverFrom(t, models.ProbeInput{}, map[string]string{"": `{"data":[{"id":"own-model","context_length":64000},"other-model"]}`}, "")
 	raw, _ := json.Marshal(models)
 	if failure != nil || string(raw) != `[{"id":"own-model","context_window":64000},{"id":"other-model"}]` {
 		t.Fatalf("%v %s", failure, raw)
@@ -230,9 +225,9 @@ func TestDiscoveryOfAPlainListIsUnchanged(t *testing.T) {
 // The capability report only adds: a 404, an error status, a body it can't read, one past its timeout and a gateway
 // that never answers it leave the list as it was, and discovery does not wait for the report past its own bound.
 func TestDiscoveryCapabilityReportFailuresAreIgnored(t *testing.T) {
-	old := capabilitiesTimeout
-	capabilitiesTimeout = 200 * time.Millisecond
-	t.Cleanup(func() { capabilitiesTimeout = old })
+	old := models.CapabilitiesTimeout
+	models.CapabilitiesTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { models.CapabilitiesTimeout = old })
 	for name, answer := range map[string]func(http.ResponseWriter, *http.Request){
 		"404":        http.NotFound,
 		"500":        func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(500) },
@@ -257,7 +252,7 @@ func TestDiscoveryCapabilityReportFailuresAreIgnored(t *testing.T) {
 			defer gw.Close()
 			s, _ := launcherTestService(t)
 			started := time.Now()
-			out := s.providerDiscover(i18n.With(context.Background(), i18n.En), probeInput{BaseURL: gw.URL, APIKey: fakeKey})
+			out := s.models().ProviderDiscover(i18n.With(context.Background(), i18n.En), models.ProbeInput{BaseURL: gw.URL, APIKey: fakeKey})
 			took := time.Since(started)
 			models, _ := out["models"].([]proto.ProviderModel)
 			if out["error"] != nil || out["code"] != nil || len(models) != 2 || models[0].ContextWindow != 64000 ||
@@ -274,15 +269,15 @@ func TestDiscoveryCapabilityReportFailuresAreIgnored(t *testing.T) {
 // The levels and limits a gateway reports win over the catalog's, exact or inherited, and an explicit none keeps the
 // catalog's levels out; an exact catalog entry's window still wins over a reported one.
 func TestDiscoveryPrefersReportedLevelsOverTheCatalog(t *testing.T) {
-	exact, ok := modelcatalog.Model("glm-5.3")
+	exact, ok := models.CatalogModel("glm-5.3")
 	if !ok || len(exact.Efforts) == 0 || exact.DefaultEffort == "" || exact.InheritedFrom != "" {
 		t.Fatalf("catalog: %+v", exact)
 	}
-	newer, ok := modelcatalog.Model("glm-5.9")
+	newer, ok := models.CatalogModel("glm-5.9")
 	if !ok || newer.InheritedFrom == "" {
 		t.Fatalf("catalog generation: %+v", newer)
 	}
-	models, failure, _ := discoverFrom(t, probeInput{}, map[string]string{"": `{"data":[
+	models, failure, _ := discoverFrom(t, models.ProbeInput{}, map[string]string{"": `{"data":[
 		{"id":"glm-5.3","context_window":12345,"reasoning_levels":["low","medium"]},
 		{"id":"vendor/glm-5.3","reasoning":false},
 		{"id":"glm-5.9","context_window":96000,"reasoning_levels":["high","max"],"default_reasoning_level":"max","max_output_tokens":8000},
@@ -315,7 +310,7 @@ func TestDiscoveryCapabilityReportNotAskedWithoutAList(t *testing.T) {
 	}))
 	defer gw.Close()
 	s, _ := launcherTestService(t)
-	if out := s.providerDiscover(context.Background(), probeInput{BaseURL: gw.URL, APIKey: fakeKey}); out["error"] != nil ||
+	if out := s.models().ProviderDiscover(context.Background(), models.ProbeInput{BaseURL: gw.URL, APIKey: fakeKey}); out["error"] != nil ||
 		!slices.Equal(paths, []string{"/v1/models"}) {
 		t.Fatalf("%v %v", out, paths)
 	}
@@ -324,64 +319,9 @@ func TestDiscoveryCapabilityReportNotAskedWithoutAList(t *testing.T) {
 		urls = append(urls, r.URL.String())
 		return probeResponse(r, 200, `{"data":[{"id":"deepseek-v4-pro"}]}`), nil
 	})
-	if out := s.providerDiscover(context.Background(), probeInput{BaseURL: "https://api.deepseek.com/anthropic", APIKey: fakeKey}); out["error"] != nil ||
+	if out := s.models().ProviderDiscover(context.Background(), models.ProbeInput{BaseURL: "https://api.deepseek.com/anthropic", APIKey: fakeKey}); out["error"] != nil ||
 		!slices.Equal(urls, []string{"https://api.deepseek.com/models"}) {
 		t.Fatalf("%v %v", out, urls)
-	}
-}
-
-// A stored Codex launcher's report is asked about Responses, whatever its stored api.
-func TestCapabilityProtocol(t *testing.T) {
-	for want, target := range map[string]probeTarget{
-		"messages":         {},
-		"responses":        {api: "responses"},
-		"chat_completions": {api: "chat", kind: "api"},
-	} {
-		if got := target.capabilityProtocol(); got != want {
-			t.Errorf("%+v: %s, want %s", target, got, want)
-		}
-	}
-	if got := (probeTarget{agent: "codex"}).capabilityProtocol(); got != "responses" {
-		t.Errorf("codex: %s", got)
-	}
-}
-
-// Saving keeps the levels in the words the provider's agent or API takes: Codex's minimal and ultra, a direct API's
-// none, Claude Code's low…max alone (efforts says all of it then). Levels changed by hand, or a client that knows
-// nothing of all_efforts, leave efforts the truth; levels chosen undo an explicit none.
-func TestSavedEffortsFollowTheProvidersVocabulary(t *testing.T) {
-	m := func(efforts, all []string, none bool, def string) proto.ProviderModel {
-		return proto.ProviderModel{ID: "m", Efforts: efforts, AllEfforts: all, NoEffort: none, DefaultEffort: def}
-	}
-	claude, codex, direct := providerEffortVocab("launcher", "claude"), providerEffortVocab("", "codex"), providerEffortVocab("api", "")
-	for _, tc := range []struct {
-		name  string
-		in    proto.ProviderModel
-		vocab []string
-		want  proto.ProviderModel
-	}{
-		{"claude drops minimal", m([]string{"low", "high"}, []string{"minimal", "low", "high"}, false, "high"), claude,
-			m([]string{"low", "high"}, nil, false, "high")},
-		{"codex keeps minimal and ultra", m([]string{"low", "high", "max"}, []string{"minimal", "high", "ultra"}, false, ""), codex,
-			m([]string{"low", "high", "max"}, []string{"minimal", "high", "ultra"}, false, "")},
-		{"codex drops none", m([]string{"low"}, []string{"none", "low"}, false, ""), codex, m([]string{"low"}, nil, false, "")},
-		{"direct keeps none", m([]string{"low", "high"}, []string{"none", "low", "high"}, false, ""), direct,
-			m([]string{"low", "high"}, []string{"none", "low", "high"}, false, "")},
-		{"direct maps minimal and ultra", m([]string{"low", "max"}, []string{"minimal", "ultra"}, false, ""), direct,
-			m([]string{"low", "max"}, nil, false, "")},
-		{"levels changed by hand", m([]string{"high"}, []string{"minimal", "high", "ultra"}, false, ""), codex,
-			m([]string{"high"}, nil, false, "")},
-		{"words outside every list", m([]string{"low"}, []string{"light", "low", "extreme"}, false, ""), codex,
-			m([]string{"low"}, nil, false, "")},
-		{"chosen levels undo none", m([]string{"low"}, nil, true, ""), claude, m([]string{"low"}, nil, false, "")},
-		{"a chosen default undoes none", m(nil, []string{"minimal"}, true, "low"), codex, m(nil, nil, false, "low")},
-		{"none keeps no levels", m(nil, []string{"minimal"}, true, ""), codex, m(nil, nil, true, "")},
-	} {
-		got := settleSavedEfforts(tc.in, tc.vocab)
-		if !slices.Equal(got.Efforts, tc.want.Efforts) || !slices.Equal(got.AllEfforts, tc.want.AllEfforts) ||
-			got.NoEffort != tc.want.NoEffort || got.DefaultEffort != tc.want.DefaultEffort {
-			t.Errorf("%s: %+v, want %+v", tc.name, got, tc.want)
-		}
 	}
 }
 
@@ -390,16 +330,16 @@ func TestSavedEffortsFollowTheProvidersVocabulary(t *testing.T) {
 func TestProviderSaveKeepsDiscoveredMetadata(t *testing.T) {
 	s, mux := launcherTestService(t)
 	ctx := context.Background()
-	models := `[{"id":"example-codex-1","efforts":["low","high","max"],"all_efforts":["minimal","low","high","ultra"],"default_effort":"high",
+	modelList := `[{"id":"example-codex-1","efforts":["low","high","max"],"all_efforts":["minimal","low","high","ultra"],"default_effort":"high",
 		"max_output_tokens":64000,"image_input":true,"tool_calls":false},{"id":"example-plain","no_effort":true}]`
 	for name, agent := range map[string]string{"cx": "codex", "cc": "claude"} {
 		if code, raw := launcherCall(t, mux, "POST", "/api/v1/launchers", `{"name":"`+name+`","agent":"`+agent+`","base_url":"https://gw.example.com/v1",
-			"model":"example-codex-1","api_key":"`+fakeKey+`","models":`+models+`}`); code != 200 {
+			"model":"example-codex-1","api_key":"`+fakeKey+`","models":`+modelList+`}`); code != 200 {
 			t.Fatal(name, code, raw)
 		}
 	}
-	byName := map[string]storedLauncher{}
-	for _, l := range s.storedLaunchers(ctx) {
+	byName := map[string]models.StoredLauncher{}
+	for _, l := range s.models().StoredLaunchers(ctx) {
 		byName[l.Name] = l
 	}
 	cx, cc := byName["cx"].Models, byName["cc"].Models
@@ -416,7 +356,7 @@ func TestProviderSaveKeepsDiscoveredMetadata(t *testing.T) {
 		t.Fatalf("GET: %s", list)
 	}
 	cxModels := func() []proto.ProviderModel {
-		for _, l := range s.storedLaunchers(ctx) {
+		for _, l := range s.models().StoredLaunchers(ctx) {
 			if l.Name == "cx" {
 				return l.Models
 			}
@@ -453,37 +393,15 @@ func TestProviderSaveKeepsDiscoveredMetadata(t *testing.T) {
 	}
 }
 
-// A cindy model's output limit, image input, tool calls and reasoning false come in as discovery reads a gateway's;
-// its levels as before (the ones Claude Code takes, the default only among them).
-func TestCindyModelMetadata(t *testing.T) {
-	var m cindyModel
-	if err := json.Unmarshal([]byte(`{"id":"example","maxOutputTokens":32000,"supportsImageInput":true,"supportsToolCalls":false,
-		"reasoning":true,"reasoningEfforts":["minimal","low","high"],"reasoningDefaultEffort":"high"}`), &m); err != nil {
-		t.Fatal(err)
-	}
-	pm := cindyProviderModel(m)
-	if pm.MaxOutputTokens != 32000 || pm.ImageInput == nil || !*pm.ImageInput || pm.ToolCalls == nil || *pm.ToolCalls || pm.NoEffort ||
-		!slices.Equal(pm.Efforts, []string{"low", "high"}) || pm.AllEfforts != nil || pm.DefaultEffort != "high" {
-		t.Fatalf("%+v", pm)
-	}
-	if pm := cindyProviderModel(cindyModel{ID: "plain", Reasoning: ptr(false)}); !pm.NoEffort || pm.Efforts != nil {
-		t.Fatalf("reasoning false: %+v", pm)
-	}
-	if pm := cindyProviderModel(cindyModel{ID: "unsaid", ReasoningEfforts: []string{"high"}}); pm.NoEffort || pm.MaxOutputTokens != 0 ||
-		pm.ImageInput != nil || pm.ToolCalls != nil {
-		t.Fatalf("nothing said: %+v", pm)
-	}
-}
-
 // What says nothing is not read as a statement (#8796): null, an empty parameter or input list, a list with an entry
 // of a shape it can't read, a partial parameter list; a none guessed from a whole parameter list gives way to the
 // catalog's levels. Only an empty level list and the report's protocols: [] say "none".
 func TestDiscoveryReadsOnlyWhatIsSaid(t *testing.T) {
-	exact, ok := modelcatalog.Model("glm-5.3")
+	exact, ok := models.CatalogModel("glm-5.3")
 	if !ok || len(exact.Efforts) == 0 {
 		t.Fatalf("catalog: %+v", exact)
 	}
-	models, failure, _ := discoverFrom(t, probeInput{}, map[string]string{"": `{"data":[
+	models, failure, _ := discoverFrom(t, models.ProbeInput{}, map[string]string{"": `{"data":[
 		{"id":"example-nulls","reasoning":null,"supports_reasoning":null,"supports_vision":null,"tool_call":null,
 		 "supported_parameters":null,"reasoning_levels":null,"modalities":{"input":null,"output":null}},
 		{"id":"example-empty-lists","supported_parameters":[],"modalities":{"input":[],"output":["text"]}},
@@ -528,17 +446,17 @@ func TestDiscoveryReadsOnlyWhatIsSaid(t *testing.T) {
 
 // A Codex launcher not saved yet is asked about Responses: the web names its agent, while its api is still messages.
 func TestDiscoveryAsksAboutTheNamedAgentsProtocol(t *testing.T) {
-	_, _, asked := discoverFrom(t, probeInput{API: "messages", Agent: ptr("codex")}, map[string]string{"": `{"data":[{"id":"example-codex-1"}]}`}, "")
+	_, _, asked := discoverFrom(t, models.ProbeInput{API: "messages", Agent: ptr("codex")}, map[string]string{"": `{"data":[{"id":"example-codex-1"}]}`}, "")
 	if asked != "protocol=responses|Bearer "+fakeKey {
 		t.Fatalf("asked as %q", asked)
 	}
 	// a stored Codex launcher the form turns into a Claude Code one is asked about Messages
 	s, _ := launcherTestService(t)
-	putLaunchers(t, s, storedLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "cx", Agent: "codex", BaseURL: "https://gw.example.com/v1", Model: "m"}})
+	putLaunchers(t, s, models.StoredLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "cx", Agent: "codex", BaseURL: "https://gw.example.com/v1", Model: "m"}})
 	for want, agent := range map[string]*string{"responses": nil, "messages": ptr("claude")} {
-		tg, err := s.probeTarget(context.Background(), probeInput{Name: "cx", Agent: agent})
-		if err != nil || tg.capabilityProtocol() != want {
-			t.Errorf("agent %v: %s, %v; want %s", agent, tg.capabilityProtocol(), err, want)
+		tg, err := s.models().ProbeTarget(context.Background(), models.ProbeInput{Name: "cx", Agent: agent})
+		if err != nil || tg.CapabilityProtocol() != want {
+			t.Errorf("agent %v: %s, %v; want %s", agent, tg.CapabilityProtocol(), err, want)
 		}
 	}
 }
@@ -546,7 +464,7 @@ func TestDiscoveryAsksAboutTheNamedAgentsProtocol(t *testing.T) {
 // A default level chosen for a model that takes none undoes the none, as levels chosen do; the web, which names the
 // reported fields for every model, clears what it leaves out, while an app that names none of them keeps them.
 func TestSavingClearsWhatTheWebLeavesOut(t *testing.T) {
-	if got := settleSavedEfforts(proto.ProviderModel{ID: "m", NoEffort: true, DefaultEffort: "high"}, proto.EffortLevels); got.NoEffort ||
+	if got := models.SettleSavedEfforts(proto.ProviderModel{ID: "m", NoEffort: true, DefaultEffort: "high"}, proto.EffortLevels); got.NoEffort ||
 		got.DefaultEffort != "high" {
 		t.Fatalf("chosen default: %+v", got)
 	}
@@ -557,7 +475,7 @@ func TestSavingClearsWhatTheWebLeavesOut(t *testing.T) {
 		if code, raw := launcherCall(t, mux, "PUT", "/api/v1/launchers/gw", `{"base_url":"https://gw.example.com","model":"m","models":`+models+`}`); code != 200 {
 			t.Fatal(code, raw)
 		}
-		return s.storedLaunchers(ctx)[0].Models[0]
+		return s.models().StoredLaunchers(ctx)[0].Models[0]
 	}
 	if code, raw := launcherCall(t, mux, "POST", "/api/v1/launchers", `{"name":"gw","base_url":"https://gw.example.com","model":"m","api_key":"`+fakeKey+`",
 		"models":[{"id":"m","no_effort":true,"max_output_tokens":8000,"image_input":false,"tool_calls":true}]}`); code != 200 {
@@ -571,164 +489,5 @@ func TestSavingClearsWhatTheWebLeavesOut(t *testing.T) {
 	}
 	if m := put(`[{"id":"m","no_effort":false}]`); m.NoEffort || m.MaxOutputTokens != 0 || m.ImageInput != nil || m.ToolCalls != nil {
 		t.Fatalf("the web's models clear what they leave out: %+v", m)
-	}
-}
-
-func TestDiscoveryRecognizesImageMIMEModalities(t *testing.T) {
-	pages := map[string]string{"": `{"object":"list","data":[
-		{"id":"deepseek-v4.1-flash","object":"model","type":"chat","name":"DeepSeek V4.1 Flash",
-		 "modalities":{"input":["text","image/jpeg","image/png","image/gif","image/webp"],"output":["text"]},
-		 "limit":{"context":1000000,"output":384000}},
-		{"id":"glm-5.3-flash","object":"model","type":"chat",
-		 "modalities":{"input":["text","image/jpeg","image/png","video/mp4"],"output":["text"]}},
-		{"id":"example-wildcard","object":"model","type":"chat",
-		 "modalities":{"input":["text","IMAGE/*"],"output":["text/plain"]}},
-		{"id":"example-input-modalities","object":"model","input_modalities":["text","image/png"]},
-		{"id":"example-arch-modalities","object":"model",
-		 "architecture":{"input_modalities":["text","image/webp"],"output_modalities":["text"]}},
-		{"id":"deepseek-v4-pro","object":"model","type":"chat",
-		 "modalities":{"input":["text"],"output":["text"]}},
-		{"id":"example-video-only","object":"model","type":"chat",
-		 "modalities":{"input":["text","video/mp4","application/pdf"],"output":["text"]}},
-		{"id":"example-empty-subtype","object":"model","type":"chat",
-		 "modalities":{"input":["text","image/"],"output":["text"]}}
-	]}`}
-	models, errVal, _ := discoverFrom(t, probeInput{API: "chat"}, pages, "")
-	if errVal != nil {
-		t.Fatalf("unexpected discover error: %v", errVal)
-	}
-	want := map[string]string{
-		"deepseek-v4.1-flash":      "true",
-		"glm-5.3-flash":            "true",
-		"example-wildcard":         "true",
-		"example-input-modalities": "true",
-		"example-arch-modalities":  "true",
-		"deepseek-v4-pro":          "false",
-		"example-video-only":       "false",
-		"example-empty-subtype":    "false",
-	}
-	if len(models) != len(want) {
-		t.Fatalf("got %d models, want %d: %+v", len(models), len(want), models)
-	}
-	for _, m := range models {
-		got := discoveredOf(m).images
-		if got != want[m.ID] {
-			t.Errorf("%s: image_input = %q, want %q", m.ID, got, want[m.ID])
-		}
-	}
-}
-
-func TestRefreshStoredImageInputMetadataRepairsStaleFalse(t *testing.T) {
-	var hits atomic.Int32
-	gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/v1/models":
-			hits.Add(1)
-			_, _ = w.Write([]byte(`{"object":"list","data":[
-				{"id":"deepseek-v4.1-flash","object":"model","type":"chat",
-				 "modalities":{"input":["text","image/jpeg","image/png","image/gif","image/webp"],"output":["text"]},
-				 "limit":{"context":1000000,"output":384000}},
-				{"id":"deepseek-v4-pro","object":"model","type":"chat",
-				 "modalities":{"input":["text"],"output":["text"]}},
-				{"id":"kimi-k3.1-pro","object":"model","type":"chat",
-				 "modalities":{"input":["text","image/jpeg","image/png"],"output":["text"]}}
-			]}`))
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer gw.Close()
-
-	s, _ := launcherTestService(t)
-	ctx := i18n.With(context.Background(), i18n.En)
-	sealed, err := s.sealKey(fakeKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	putLaunchers(t, s,
-		storedLauncher{
-			KeySealed: sealed,
-			ManagedLauncher: proto.ManagedLauncher{
-				Name:    "opencode",
-				Kind:    "api",
-				API:     "chat",
-				BaseURL: gw.URL + "/v1",
-				Model:   "deepseek-v4.1-flash",
-				Models: []proto.ProviderModel{
-					{ID: "deepseek-v4.1-flash", ContextWindow: 1048576, MaxOutputTokens: 384000, ImageInput: boolPtr(false)},
-					{ID: "deepseek-v4-pro", ContextWindow: 1048576, ImageInput: boolPtr(false)},
-				},
-			},
-		},
-		storedLauncher{
-			KeySealed: sealed,
-			ManagedLauncher: proto.ManagedLauncher{
-				Name:    "already-ok",
-				Kind:    "api",
-				API:     "chat",
-				BaseURL: "http://127.0.0.1:1/v1",
-				Model:   "vision-m",
-				Models: []proto.ProviderModel{
-					{ID: "vision-m", ImageInput: boolPtr(true)},
-					{ID: "unknown-m"},
-				},
-			},
-		},
-	)
-
-	// Before refresh, stale image_input=false blocks multimodal requests on deepseek-v4.1-flash.
-	err = s.checkModelImageSupport(ctx, "launcher.opencode", ai.Config{Model: "deepseek-v4.1-flash"}, true)
-	var re *rpc.Error
-	if !errors.As(err, &re) || re.Code != assistantwire.CodeImageInputUnsupported {
-		t.Fatalf("before refresh: err = %v, want %s", err, assistantwire.CodeImageInputUnsupported)
-	}
-
-	// Draft overrides (explicit api_key or alternate base_url) must never mutate stored metadata.
-	outDraft := s.providerDiscover(ctx, probeInput{Name: "opencode", APIKey: "sk-draft-override"})
-	if outDraft["error"] != nil {
-		t.Fatalf("draft discover error: %v", outDraft["error"])
-	}
-	if got := s.modelImageInputSupport(ctx, "launcher.opencode", "deepseek-v4.1-flash"); got == nil || *got {
-		t.Fatalf("draft discover mutated stored image_input: got %v, want false", got)
-	}
-
-	// Startup refresh repairs stale image_input=false on deepseek-v4.1-flash while skipping already-ok.
-	hits.Store(0)
-	s.refreshStoredImageInputMetadata(ctx)
-	if hits.Load() != 1 {
-		t.Fatalf("gateway /v1/models hits = %d, want 1", hits.Load())
-	}
-
-	var oc *storedLauncher
-	for _, l := range s.storedLaunchers(ctx) {
-		if l.Name == "opencode" {
-			copyL := l
-			oc = &copyL
-			break
-		}
-	}
-	if oc == nil {
-		t.Fatal("opencode launcher missing after refresh")
-	}
-	if oc.KeySealed != sealed {
-		t.Fatal("refresh unexpectedly modified KeySealed")
-	}
-	if len(oc.Models) != 2 {
-		t.Fatalf("refresh altered saved model count: got %d (%+v), want 2", len(oc.Models), oc.Models)
-	}
-	if oc.Models[0].ID != "deepseek-v4.1-flash" || oc.Models[0].ImageInput == nil || !*oc.Models[0].ImageInput {
-		t.Fatalf("deepseek-v4.1-flash image_input = %v, want true", oc.Models[0].ImageInput)
-	}
-	if oc.Models[1].ID != "deepseek-v4-pro" || oc.Models[1].ImageInput == nil || *oc.Models[1].ImageInput {
-		t.Fatalf("deepseek-v4-pro image_input = %v, want false (true text-only must stay false)", oc.Models[1].ImageInput)
-	}
-
-	// After refresh, checkModelImageSupport allows deepseek-v4.1-flash and still rejects deepseek-v4-pro.
-	if err := s.checkModelImageSupport(ctx, "launcher.opencode", ai.Config{Model: "deepseek-v4.1-flash"}, true); err != nil {
-		t.Fatalf("after refresh deepseek-v4.1-flash rejected: %v", err)
-	}
-	err = s.checkModelImageSupport(ctx, "launcher.opencode", ai.Config{Model: "deepseek-v4-pro"}, true)
-	if !errors.As(err, &re) || re.Code != assistantwire.CodeImageInputUnsupported {
-		t.Fatalf("after refresh deepseek-v4-pro err = %v, want %s", err, assistantwire.CodeImageInputUnsupported)
 	}
 }

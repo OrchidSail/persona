@@ -18,6 +18,7 @@ import persona.core.contracts.Machine
 import persona.core.contracts.api.AssistantConfig
 import persona.core.contracts.api.AssistantGovernanceBounds
 import persona.core.contracts.api.DirectionLeader
+import persona.core.contracts.api.DirectionNotesResult
 import persona.core.contracts.api.TaskTrustKind
 import persona.core.designsystem.*
 import persona.core.designsystem.icons.PersonaIcons
@@ -31,7 +32,6 @@ internal class GovernanceActions(
     val onStartRequestedTasks: (Boolean) -> Unit,
     val onDeliveryGate: (String) -> Unit,
     val onWorkspacePreference: (String) -> Unit,
-    val onAutoSupervisionMessages: (Boolean) -> Unit,
     val onTaskLessons: (Boolean) -> Unit,
     val onAgentTasks: (Boolean) -> Unit,
     val onFoldRoutineRelayReplies: (Boolean) -> Unit,
@@ -40,12 +40,11 @@ internal class GovernanceActions(
     val onInboxTodoForward: (Boolean) -> Unit,
     val onAgentAutoNaming: (Boolean?, Int?, Int?) -> Unit,
     val onCacheKeepalive: (Boolean?, Int?, Int?) -> Unit,
-    val onIdleCloseHours: (Int) -> Unit,
-    val onArchiveClosedDays: (Int) -> Unit,
+    val onSessionCleanup: (Int?, Int?) -> Unit,
 )
 
 /**
- * High-frequency assistant governance sections (W-E02), strictly field-presence gated so older hubs and minimal test
+ * High-frequency assistant governance sections, strictly field-presence gated so older hubs and minimal test
  * fixtures hide unsupported controls gracefully.
  */
 internal fun LazyListScope.assistantGovernanceSections(
@@ -103,12 +102,10 @@ internal fun LazyListScope.assistantGovernanceSections(
         }
     }
 
-    val deliveryGate = config.effectiveDeliveryGate
     val hasTaskGovernance = config.readonlyMode != null ||
-        deliveryGate != null ||
+        config.deliveryGate != null ||
         config.taskWorkspacePreference != null ||
         config.startRequestedTasks != null ||
-        config.autoSupervisionMessages != null ||
         config.taskLessons != null ||
         config.agentTasks != null ||
         config.foldRoutineRelayReplies != null ||
@@ -143,7 +140,7 @@ internal fun LazyListScope.assistantGovernanceSections(
             }
         }
 
-        deliveryGate?.let { gate ->
+        config.deliveryGate?.let { gate ->
             item("governance-delivery-gate") {
                 val gates = AssistantGovernanceBounds.DELIVERY_GATES
                 val selected = gates.indexOf(gate).coerceAtLeast(0)
@@ -207,19 +204,6 @@ internal fun LazyListScope.assistantGovernanceSections(
                         leadingIcon = PersonaIcons.run,
                         enabled = !busy,
                         modifier = Modifier.testTag("governance-switch-start-requested"),
-                    )
-                }
-            }
-            config.autoSupervisionMessages?.let { on ->
-                add {
-                    JSwitchRow(
-                        title = stringResource(R.string.assistant_governance_auto_supervision),
-                        checked = on,
-                        onCheckedChange = actions.onAutoSupervisionMessages,
-                        subtitle = stringResource(R.string.assistant_governance_auto_supervision_caption),
-                        leadingIcon = PersonaIcons.message,
-                        enabled = !busy,
-                        modifier = Modifier.testTag("governance-switch-auto-supervision"),
                     )
                 }
             }
@@ -359,8 +343,7 @@ internal fun LazyListScope.assistantGovernanceSections(
                     idleCloseHours = config.idleCloseHours,
                     archiveClosedDays = config.archiveClosedDays,
                     busy = busy,
-                    onSaveIdleClose = actions.onIdleCloseHours,
-                    onSaveArchiveClosed = actions.onArchiveClosedDays,
+                    onSaveCleanup = actions.onSessionCleanup,
                 )
             }
         }
@@ -552,8 +535,7 @@ private fun SessionCleanupEditor(
     idleCloseHours: Int?,
     archiveClosedDays: Int?,
     busy: Boolean,
-    onSaveIdleClose: (Int) -> Unit,
-    onSaveArchiveClosed: (Int) -> Unit,
+    onSaveCleanup: (Int?, Int?) -> Unit,
 ) {
     var idleText by rememberSaveable(idleCloseHours) { mutableStateOf((idleCloseHours ?: 0).toString()) }
     var archiveText by rememberSaveable(archiveClosedDays) { mutableStateOf((archiveClosedDays ?: 0).toString()) }
@@ -607,8 +589,12 @@ private fun SessionCleanupEditor(
             JButton(
                 text = stringResource(R.string.assistant_governance_save_numbers),
                 onClick = {
-                    if (idleDirty && idleValid && parsedIdle != null) onSaveIdleClose(parsedIdle)
-                    if (archiveDirty && archiveValid && parsedArchive != null) onSaveArchiveClosed(parsedArchive)
+                    if (idleValid && archiveValid) {
+                        onSaveCleanup(
+                            parsedIdle.takeIf { idleDirty },
+                            parsedArchive.takeIf { archiveDirty },
+                        )
+                    }
                 },
                 modifier = Modifier.fillMaxWidth().testTag("governance-cleanup-save"),
                 size = JButtonSize.Medium,
@@ -779,7 +765,7 @@ internal fun DirectionNotesEditorPart(
     state: AssistantSettingsUiState,
     leaderId: String?,
     onBack: () -> Unit,
-    onSave: suspend (String, String, String?, Boolean) -> Boolean,
+    onSave: suspend (String, String, String?, Boolean) -> DirectionNotesResult?,
     onClearConflict: () -> Unit,
 ) {
     val leader: DirectionLeader? = leaderId?.let { id -> state.directionNotes.leaders?.firstOrNull { it.id == id } }
@@ -813,8 +799,8 @@ internal fun DirectionNotesEditorPart(
                     onClick = {
                         val id = leader?.id ?: return@JButton
                         scope.launch {
-                            if (onSave(id, text, baseNotesAt, false)) {
-                                baseNotesAt = state.directionNotes.leaders?.firstOrNull { it.id == id }?.notesAt
+                            onSave(id, text, baseNotesAt, false)?.let { saved ->
+                                baseNotesAt = saved.notesAt
                             }
                         }
                     },
@@ -852,8 +838,8 @@ internal fun DirectionNotesEditorPart(
                             onClick = {
                                 val id = leader?.id ?: return@JButton
                                 scope.launch {
-                                    if (onSave(id, text, conflict.currentNotesAt, true)) {
-                                        baseNotesAt = state.directionNotes.leaders?.firstOrNull { it.id == id }?.notesAt
+                                    onSave(id, text, conflict.currentNotesAt, true)?.let { saved ->
+                                        baseNotesAt = saved.notesAt
                                     }
                                 }
                             },

@@ -10,6 +10,8 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/followdefaults"
+	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/sharedelegation"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/conversationlog"
 	"github.com/nwverse/persona/server/internal/db"
@@ -163,12 +165,12 @@ func (s *Service) logicalPhysical(pc PhysicalCtx, machine, method string, params
 	if err != nil {
 		return nil, err
 	}
-	if startScopeMethods[method] || method == DeviceSessionSendOnce || method == "assistant.segment.prepare" || method == "session.modes" || method == "session.switch" {
+	if models.StartScopeMethods[method] || method == DeviceSessionSendOnce || method == "assistant.segment.prepare" || method == "session.modes" || method == "session.switch" {
 		var execution struct {
 			Launcher string `json:"launcher"`
 		}
 		if json.Unmarshal(raw, &execution) == nil && execution.Launcher != "" {
-			if err := s.launcherScopeErr(ctx, machine, execution.Launcher); err != nil {
+			if err := s.models().LauncherScopeErr(ctx, machine, execution.Launcher); err != nil {
 				return nil, err
 			}
 		}
@@ -358,6 +360,15 @@ func (s *Service) logicalCall(ctx context.Context, machine, method string, raw j
 				}
 			}
 		}
+		var activeCarry *notesCarry
+		if method == assistantwire.DeviceAssistantAnswerAgain || logicalSendMethod(method) {
+			if c, _ := ctx.Value(notesCarryKey{}).(*notesCarry); c != nil {
+				activeCarry = c
+			} else if found := s.notesInFlightCarry(ctx, id, notesCarryMsg(p)); found != nil {
+				activeCarry = found
+				ctx = context.WithValue(ctx, notesCarryKey{}, found)
+			}
+		}
 		if method == assistantwire.DeviceAssistantAnswerAgain {
 			if current.Switch != nil {
 				return logicalRefusal(ctx, "busy")
@@ -420,6 +431,7 @@ func (s *Service) logicalCall(ctx context.Context, machine, method string, raw j
 							return e
 						}
 					}
+					s.notesSendOutcome(ctx, activeCarry, false)
 					reply := logicalQueuedReply{OK: true, Queued: seen != "accepted" && seen != "rejected" && seen != db.ConversationInputDismissed, Duplicate: seen != "", SessionID: wireids.SessionID(id), ClientMsgID: wireids.ClientMsgID(client)}
 					if reply.Queued {
 						// Not gone in yet: the sender sees its bubble with why at once (logical_undelivered.go), and so does
@@ -506,6 +518,7 @@ func (s *Service) logicalCall(ctx context.Context, machine, method string, raw j
 					return err
 				}
 				if applied {
+					s.notesSendOutcome(ctx, activeCarry, false)
 					directPolicyStore = switches
 				}
 			}
@@ -597,6 +610,7 @@ func (s *Service) applyPreparedPolicyToDirectInput(ctx context.Context, st logic
 func marshalLogicalInput(ctx context.Context, method string, p map[string]any) (json.RawMessage, error) {
 	params := maps.Clone(p)
 	delete(params, "supervision_instructions")
+	delete(params, "supervision_role")
 	queued := logicalInput{Method: method, Params: params}
 	if wake, ok := ctx.Value(routedWakeKey{}).(routedWake); ok {
 		queued.Wake = &wake
@@ -700,10 +714,10 @@ func (s *Service) logicalSendModel(ctx context.Context, machine, session string,
 	if pin, pinned := s.directionLeadPin(ctx, session); launcher == "" && pinned {
 		if pinL, ok := strings.CutPrefix(string(pin.Provider), "launcher."); ok && pinL != "" {
 			ownKind := proto.AssistantEngineKind(a.Engine)
-			pinKind := assistantKind(s.launcherAgent(withUnhidden(ctx, pinL), a.MachineID, pinL))
+			pinKind := models.AssistantKind(s.models().LauncherAgent(models.WithUnhidden(ctx, pinL), a.MachineID, pinL))
 			if ownKind != "" && pinKind != "" && ownKind != pinKind {
 				text, _ := p["text"].(string)
-				if hasOwnerMessageContent(text, p["images"]) && s.segmentsEnabled(ctx) {
+				if sharedelegation.HasOwnerMessageContent(text, p["images"]) && s.segmentsEnabled(ctx) {
 					_, _, _ = s.beginDirectionPinSwitch(ctx, machine, session, pinL, pin.Model, pin.Effort)
 				}
 			} else {
@@ -721,7 +735,7 @@ func (s *Service) logicalSendModel(ctx context.Context, machine, session string,
 		// A segment that follows the defaults runs their launcher of its own kind, or is handed off to their other
 		// kind with this message, which then waits in the switch's queue.
 		text, _ := p["text"].(string)
-		turn := followdefaults.NewTurn(machine, session, a.Launcher, proto.AssistantEngineKind(a.Engine), a.MachineID, hasOwnerMessageContent(text, p["images"]))
+		turn := followdefaults.NewTurn(machine, session, a.Launcher, proto.AssistantEngineKind(a.Engine), a.MachineID, sharedelegation.HasOwnerMessageContent(text, p["images"]))
 		if launcher, _ = s.logical.follow.Next(ctx, followHost{s}, turn, time.Now()); launcher != "" {
 			p["launcher"] = launcher
 		}
@@ -754,14 +768,14 @@ func (s *Service) logicalSendModel(ctx context.Context, machine, session string,
 			}
 			delete(p, "model")
 			purpose := s.conversationModelPurpose(ctx, machine, session)
-			if err := preservePermissionMode(p, func() error { return s.applyModel(ctx, purpose, p) }); err != nil {
+			if err := preservePermissionMode(p, func() error { return s.models().ApplyModel(ctx, purpose, p) }); err != nil {
 				return true, err
 			}
 			return true, nil
 		} else {
 			p["model"] = a.Model
 		}
-	} else if err := checkModelID(model); err != nil {
+	} else if err := models.CheckModelID(model); err != nil {
 		return true, err
 	}
 	if effort, _ := p["effort"].(string); effort == "" {
@@ -808,7 +822,7 @@ func (s *Service) fingerprintSegmentTurn(ctx context.Context, params map[string]
 	if strings.TrimSpace(model) == "" {
 		delete(params, "model")
 	}
-	err := preservePermissionMode(params, func() error { return s.applyPickedModel(ctx, params) })
+	err := preservePermissionMode(params, func() error { return s.models().ApplyPickedModel(ctx, params) })
 	if _, set := params["model"]; had && !set {
 		params["model"] = "" // the launcher's own default, sent as before
 	}

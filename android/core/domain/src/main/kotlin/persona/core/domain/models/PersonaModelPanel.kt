@@ -27,7 +27,7 @@ object PersonaModelPanel {
     const val TYPED_MODELS = "typed_models"
     /** The hub supports explicit cross-engine / runtime conversation switching (`…/segments` and `…/switch`). */
     const val SEGMENTS = "assistant_segments"
-    /** The hub supports starting a new Codex assistant conversation with `service_tier = "priority"`. */
+    /** The hub accepts a native Codex `service_tier` when starting a new assistant conversation. */
     const val START_SERVICE_TIER = "assistant_start_service_tier"
 
     /** Where a chat's setup comes from: its own pick; the default (the main chat, the new-chat page); or what it started with. */
@@ -39,7 +39,8 @@ object PersonaModelPanel {
         val model: String? = null,
         val effort: String? = null,
         val source: Source,
-        val fast: Boolean = false,
+        /** Normalized speed (`standard`, `fast`, `ultrafast`, …) chosen on start or acknowledged on the running session. */
+        val speed: String? = null,
     )
 
     /**
@@ -53,15 +54,15 @@ object PersonaModelPanel {
         val config: String? = null,
         val pagePick: ModelPick? = null,
         val followsDefault: Boolean = isMain,
-        val pageFast: Boolean = false,
-        val startFastSupported: Boolean = false,
+        /** Draft speed selected on the new-chat starter (`fast`, `ultrafast`, …); ignored on older hubs. */
+        val pageSpeed: String? = null,
+        /** True when the hub advertises [START_SERVICE_TIER] and this starter can send `service_tier`. */
+        val startSpeedSupported: Boolean = false,
     )
 
-    /** Whether a live assistant session advertises Codex Fast (`priority`). */
-    fun hasFast(session: Session?): Boolean = session?.serviceTiers?.any { it.id == "priority" } == true
-
-    /** Whether a catalog model advertises Codex Fast (`priority`). */
-    fun modelSupportsFast(model: AgentModel?): Boolean = model?.serviceTiers?.any { it.id == "priority" } == true
+    /** Native wire `service_tier` to send when starting a new assistant conversation on [model] at [speed]. */
+    fun startServiceTier(model: AgentModel?, speed: String?): String? =
+        model?.let { SessionSpeed.startTier(it.serviceTiers, speed) }
 
     /** The chat's own pick: `model_pick` on a hub that keeps it, else this page's (an older hub, the new-chat page). */
     fun pick(chat: Chat): ModelPick? {
@@ -184,37 +185,42 @@ object PersonaModelPanel {
     /** The setup the chat's next message runs on, as the hub decides it (assistant/start.go `sendModel`). */
     fun setup(chat: Chat, info: AssistantLaunchers?): Setup {
         val s = chat.session
-        val fast = if (s != null) s.serviceTier == "priority" && hasFast(s) else chat.startFastSupported && chat.pageFast
-        pick(chat)?.takeUnless { s != null && pickNeedsSwitch(chat, it, info) }?.let { return Setup(it.launcher, it.model?.takeIf(String::isNotEmpty), it.effort?.takeIf(String::isNotEmpty) ?: s?.effort, Source.Pick, fast = fast) }
+        val speed = if (s != null) SessionSpeed.current(s)
+            else chat.pageSpeed?.takeIf { chat.startSpeedSupported }?.let(SessionSpeed::speedId)?.takeIf(String::isNotEmpty)
+        pick(chat)?.takeUnless { s != null && pickNeedsSwitch(chat, it, info) }?.let {
+            return Setup(it.launcher, it.model?.takeIf(String::isNotEmpty), it.effort?.takeIf(String::isNotEmpty) ?: s?.effort, Source.Pick, speed = speed)
+        }
         if (s != null && (pick(chat) != null || mainChatAgentMismatch(chat, info))) {
-            return Setup(s.launcher.orEmpty(), s.model, s.effort, Source.Own, fast = fast)
+            return Setup(s.launcher.orEmpty(), s.model, s.effort, Source.Own, speed = speed)
         }
         val def = info?.default
         if (s == null || chat.followsDefault) {
             val provider = def?.provider?.takeIf(String::isNotEmpty) ?: chat.config?.takeIf(String::isNotEmpty) ?: s?.launcher?.takeIf(String::isNotEmpty) ?: "claude"
             return Setup(provider, def?.model?.takeIf(String::isNotEmpty) ?: s?.model?.takeIf { s.launcher == provider },
-                (if (chat.isMain) def?.effort?.takeIf(String::isNotEmpty) ?: s?.effort else s?.effort ?: def?.effort?.takeIf(String::isNotEmpty)), Source.Default, fast = fast)
+                (if (chat.isMain) def?.effort?.takeIf(String::isNotEmpty) ?: s?.effort else s?.effort ?: def?.effort?.takeIf(String::isNotEmpty)), Source.Default, speed = speed)
         }
         // a launcher the list no longer offers is not what the next message runs on: the hub moves the chat to the assistant's
         val own = s.launcher?.takeIf { l -> l.isNotEmpty() && (info == null || info.launchers.any { it.name == l }) }
-        return Setup(own ?: chat.config?.takeIf(String::isNotEmpty) ?: "claude", if (own != null) s.model else null, s.effort, Source.Own, fast = fast)
+        return Setup(own ?: chat.config?.takeIf(String::isNotEmpty) ?: "claude", if (own != null) s.model else null, s.effort, Source.Own, speed = speed)
     }
 
     private fun engineOf(l: AgentLauncher) = canonicalEngine(AgentModelPanel.launcherEngine(l.name, l.agentType))
 
-    private fun panelModel(m: AgentModel, engine: String, fast: Boolean = false) = PanelModel(
+    private fun panelModel(m: AgentModel, engine: String, starting: Boolean = false) = PanelModel(
         id = m.id, name = m.label, description = m.description?.takeIf(String::isNotBlank), resolved = m.resolved?.takeIf(String::isNotBlank),
         aliases = m.aliases,
         efforts = m.efforts.ifEmpty { if (m.custom && engine == "claude") AgentModelPanel.CLAUDE_EFFORTS else emptyList() },
-        defaultEffort = m.defaultEffort?.takeIf(String::isNotBlank), custom = m.custom, providerDefault = m.isDefault,
-        fast = fast,
+        defaultEffort = m.defaultEffort?.takeIf(String::isNotBlank),
+        speeds = if (starting && engine == "codex") SessionSpeed.startOptions(m.serviceTiers) else emptyList(),
+        custom = m.custom, providerDefault = m.isDefault,
     )
 
     /**
      * The panel's providers and state for a chat running [setup]: [info] the computer's launchers for the main chat (null
      * before they are read), [listFor] each launcher's list as read; [typed] the hub takes typed ids; [engine] the engine
      * the chat runs, [running] it already runs on it (another engine's providers are off unless [switching] is true;
-     * not on the new-chat page); [supervision] restricts choices to launchers with supervision support.
+     * not on the new-chat page); [supervision] restricts choices to launchers with supervision support; [session] carries
+     * live speed options for a running assistant chat; [starting] exposes Codex catalog start speeds on the new-chat page.
      */
     fun panel(
         setup: Setup,
@@ -226,34 +232,23 @@ object PersonaModelPanel {
         switching: Boolean = false,
         supervision: Boolean = false,
         session: Session? = null,
-        startFastSupported: Boolean = false,
+        starting: Boolean = false,
     ): PanelData {
         val runs = canonicalEngine(engine)
         val launchers = info?.launchers.orEmpty()
-        val liveFast = hasFast(session)
-        val ownRow = AgentModelPanel.currentModelRow(listFor(setup.provider).list?.models.orEmpty(), setup.model)
+        val liveSpeeds = if (SessionSpeed.canSwitchAssistant(session)) SessionSpeed.options(session) else emptyList()
         val providers = launchers.map { l ->
             val kind = engineOf(l)
             val e = listFor(l.name)
             val configuredModel = launcherExplicitModel(l)
             var models: List<PanelModel>? = null
             if (e.read) {
-                var list = e.list?.models.orEmpty().map { m ->
-                    val isCurrent = l.name == setup.provider && m == ownRow
-                    val fastSupported = when {
-                        session != null -> isCurrent && liveFast
-                        startFastSupported -> modelSupportsFast(m)
-                        else -> false
-                    }
-                    panelModel(m, kind, fast = fastSupported)
-                }
+                var list = e.list?.models.orEmpty().map { panelModel(it, kind, starting) }
                 // a launcher that fixes its own --model takes no model with a pick: what it runs by default, only
                 if (e.list?.locked != null) list = list.filter { it.id == AgentModelPanel.defaultModel(e.list.models)?.id }
                 // no list to read (a direct API the computer can't ask, an older hub): the model it is set up with
                 if (list.isEmpty() && configuredModel != null)
-                    list = listOf(PanelModel(configuredModel, AgentModelPanel.modelLabel(configuredModel),
-                        efforts = if (kind == "claude") AgentModelPanel.CLAUDE_EFFORTS else emptyList(),
-                        fast = session != null && l.name == setup.provider && liveFast))
+                    list = listOf(PanelModel(configuredModel, AgentModelPanel.modelLabel(configuredModel), efforts = if (kind == "claude") AgentModelPanel.CLAUDE_EFFORTS else emptyList()))
                 models = list
             }
             // the provider it runs on stays as it is, whatever its kind: it is what the panel says the chat runs
@@ -275,27 +270,38 @@ object PersonaModelPanel {
             val claude = setup.provider == "claude"
             val e = listFor(setup.provider)
             val models = when {
-                e.read -> e.list?.models.orEmpty().map { m ->
-                    val fastSupported = if (session != null) (m == ownRow && liveFast) else (startFastSupported && modelSupportsFast(m))
-                    panelModel(m, runs, fast = fastSupported)
-                }
+                e.read -> e.list?.models.orEmpty().map { panelModel(it, runs, starting) }
                 claude -> null
-                else -> listOfNotNull(setup.model?.let { PanelModel(it, AgentModelPanel.modelLabel(it), fast = session != null && liveFast) })
+                else -> listOfNotNull(setup.model?.let { PanelModel(it, AgentModelPanel.modelLabel(it)) })
             }
             providers.add(0, PanelProvider(setup.provider, setup.provider, runs, models,
                 loading = claude && !e.read && (e.loading || e.error == null),
                 error = e.error?.takeIf { claude && !e.read && !e.loading }, unavailable = if (claude) null else PanelReason.ProviderGone))
         }
-        val own = providers.firstOrNull { it.id == setup.provider }
+        val ownIndex = providers.indexOfFirst { it.id == setup.provider }
+        val own = providers.getOrNull(ownIndex)
         val row = if (own?.models != null) AgentModelPanel.currentModelRow(listFor(setup.provider).list?.models.orEmpty(), setup.model) else null
         val model = row?.id ?: setup.model ?: launchers.firstOrNull { it.name == setup.provider }?.let(::launcherExplicitModel)
-        val currentSupportsFast = if (session != null) liveFast else (startFastSupported && modelSupportsFast(row))
+        if (liveSpeeds.isNotEmpty() && model != null && own != null && own.models != null) {
+            val updatedModels = own.models.map { m ->
+                if (ModelPanel.isCurrentModel(m.id, m.resolved, model, m.aliases)) m.copy(speeds = liveSpeeds) else m
+            }
+            providers[ownIndex] = own.copy(models = updatedModels)
+        }
+        val currentOwn = providers.getOrNull(ownIndex)
+        val startSpeeds = if (starting && model != null) {
+            currentOwn?.models?.firstOrNull { ModelPanel.isCurrentModel(it.id, it.resolved, model, it.aliases) }?.speeds.orEmpty()
+        } else emptyList()
+        val speed = when {
+            starting -> startSpeeds.takeIf { it.isNotEmpty() }?.let { opts ->
+                setup.speed?.takeIf { s -> opts.any { it.id == s } } ?: SessionSpeed.STANDARD
+            }
+            else -> setup.speed
+        }
         val state = PanelState(
-            current = model?.takeIf(String::isNotEmpty)?.let {
-                PanelConfig(setup.provider, it, setup.effort, fast = if (currentSupportsFast && setup.fast) true else null).clean()
-            },
-            recommended = if (own != null && own.unavailable == null) listOf(setup.provider) else emptyList(),
-            starting = false,
+            current = model?.takeIf(String::isNotEmpty)?.let { PanelConfig(setup.provider, it, setup.effort, speed = speed).clean() },
+            recommended = if (currentOwn != null && currentOwn.unavailable == null) listOf(setup.provider) else emptyList(),
+            starting = starting,
         )
         return PanelData(providers, state)
     }
@@ -311,15 +317,19 @@ object PersonaModelPanel {
         return ModelPick(config.provider, config.model.takeUnless { row?.isDefault == true }, config.effort?.takeIf(String::isNotEmpty))
     }
 
-    /** What the pill draws: the launcher as people read it, the model as its list names it (none set: its default entry, else the model it is set up with), the effort. */
+    /** What the pill draws: the launcher as people read it, the model as its list names it (none set: its default entry, else the model it is set up with), the effort and speed. */
     fun pill(chat: Chat, setup: Setup, info: AssistantLaunchers?, own: ModelList): PillView {
         val launcher = info?.launchers?.firstOrNull { it.name == setup.provider }
         val row = AgentModelPanel.currentModelRow(own.list?.models.orEmpty(), setup.model)
         val id = setup.model ?: launcher?.let(::launcherExplicitModel)
         val model = row?.label ?: id?.takeIf(String::isNotEmpty)?.let(AgentModelPanel::modelLabel)
         val engine = launcher?.let(::engineOf) ?: chat.session?.let(AgentModelPanel::engine) ?: "claude"
-        val fast = if (chat.session != null) setup.fast else (setup.fast && modelSupportsFast(row))
-        return PillView(PillSetup(engine, launcher?.title ?: setup.provider, model, setup.effort, fast = fast),
+        val speed = when {
+            chat.session != null -> SessionSpeed.badge(chat.session)
+            chat.startSpeedSupported -> startServiceTier(row, setup.speed)?.let(SessionSpeed::speedId)
+            else -> null
+        }
+        return PillView(PillSetup(engine, launcher?.title ?: setup.provider, model, setup.effort, speed = speed),
             loading = !own.read && own.loading && model == null, failed = !own.read && own.error != null && model == null)
     }
 }

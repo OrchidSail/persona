@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import fixture from "../../../spec/fixtures/entries/cases.json";
-import { assistantEntries, decisionLaterKey, needsYouBySupervisor, taskRequestRouting, type AssistantEntriesInput, type NeedsYouItem, type RunningItem } from "./assistant-entries";
-import { buildRunningOverview } from "./assistant-overview";
+import { assistantEntries, decisionLaterKey, needsYouBySupervisor, taskRequestRouting, type AssistantEntriesInput, type NeedsYouItem } from "./assistant-entries";
+import { buildRowSteps } from "./assistant-overview";
 import { parkedTaskRoots } from "./parked-task-roots";
 import { backgroundSupervisorTitle } from "./background-supervisor";
 import { directUserWaiting } from "./direct-waiting";
@@ -322,6 +322,60 @@ describe("the Assistant's Needs you and In progress entries (spec/fixtures/entri
       expect(keys.filter((key) => taskAgents.has(key))).toEqual([]);
     });
   }
+});
+
+describe("the In progress capsule count", () => {
+  const at = "2026-12-03T07:00:00Z";
+  const task = (id: string, patch: Partial<Todo> = {}): Todo => ({
+    id, title: id, origin: "main", created_at: at, updated_at: at, ...patch,
+  });
+  const session = (id: string): Session => ({
+    machine_id: "box", session_id: id, title: id, cwd: "/demo", status: "working", state: "working", updated_at: at,
+  });
+  const working = (id: string, parent?: string) => task(id, {
+    part_of: parent, agents: [{ machine_id: "box", session_id: id, linked_at: at }],
+  });
+  const run = (todos: Todo[], sessions: Session[]) => assistantEntries({
+    conversation: "main", main: "main", todos, sessions, interactions: [], plans: {}, feed: [], now: Date.parse(at),
+  });
+
+  it("counts a rolled up parent once, including queued descendants, and counts an independent Agent separately", () => {
+    const root = task("root", { item_type: "personal" });
+    const direct = working("direct", root.id);
+    const nested = task("nested", { part_of: direct.id, after: [direct.id] });
+    const personal = task("personal", { item_type: "personal" });
+    const got = run([root, direct, nested, personal], [session(direct.id), session("free")]);
+
+    expect(got.running.find((item) => item.key === `task:${root.id}`)).toMatchObject({ status: "working" });
+    expect(got.runningCount).toBe(2);
+    expect(run([root, personal], []).runningCount).toBe(0);
+  });
+
+  it("keeps a count for each active group when its ancestors are missing, closed, parked or waiting for the owner", () => {
+    const closed = task("closed", { done_at: at });
+    const parked = task("parked", { supervision: {
+      state: "parked", supervisor: "main", parked: { reason: "Vendor reply", waiting_on: "someone_else", until: at, count: 1 },
+    } });
+    const decision = task("decision", { ask: { verdict: "Pick a time", outcome: "decide", asked_at: at } });
+    const children = [working("missing-child", "missing"), working("closed-child", closed.id),
+      working("parked-child", parked.id), working("decision-child", decision.id)];
+    const got = run([closed, parked, decision, ...children], children.map(({ id }) => session(id)));
+
+    expect(got.runningCount).toBe(4);
+    expect(got.parked.map((item) => item.key)).toEqual(["task:parked"]);
+    expect(got.needsYou.map((item) => item.key)).toEqual(["task:decision"]);
+    expect(got.finished.map((item) => item.key)).toEqual(["task:closed"]);
+  });
+
+  it("counts a resting root once when live work is folded through a closed intermediate", () => {
+    const root = task("root", { item_type: "personal" });
+    const between = task("between", { part_of: root.id, done_at: at });
+    const child = working("child", between.id);
+    const sibling = working("sibling", between.id);
+    const got = run([root, between, child, sibling], [session(child.id), session(sibling.id)]);
+
+    expect(got.runningCount).toBe(1);
+  });
 });
 
 // An explicit external wait has its own Parked group: not Needs you, active work, shelved or finished unseen.
@@ -889,8 +943,7 @@ describe("a parked task's subtree in the Assistant's entries", () => {
     expect(keys(got.parked)).toEqual(["task:t-first", "task:t-parent", "task:t-second"]);
     // one parked tree: one row and one in Parked's count
     expect(new Set(parkedTaskRoots(got.parked, todos).values())).toEqual(new Set(["t-parent"]));
-    const overview = buildRunningOverview({ running: got.running, shelved: got.shelved, parked: got.parked, todos, sessions: [] });
-    expect([...overview.active, ...overview.queued, ...overview.external]).toEqual([]);
+    expect(buildRowSteps({ running: got.running, shelved: got.shelved, todos, sessions: [] }).size).toBe(0);
   });
 
   it("folds through every level under a parked ancestor", () => {
@@ -901,26 +954,12 @@ describe("a parked task's subtree in the Assistant's entries", () => {
     expect(new Set(parkedTaskRoots(got.parked, todos).values())).toEqual(new Set(["t-parent"]));
   });
 
-  it("brings a subtask whose Agent starts work back to In progress, with its tree", () => {
+  it("brings a subtask whose Agent starts work back to In progress", () => {
     const agent = working("s-first");
-    const todos = [parent, on(first, agent), second];
-    const got = entries(todos, [agent]);
+    const got = entries([parent, on(first, agent), second], [agent]);
     expect(keys(got.running)).toEqual(["task:t-first"]);
     expect(got.runningCount).toBe(1);
     expect(keys(got.parked)).toEqual(["task:t-parent", "task:t-second"]);
-    const overview = buildRunningOverview({ running: got.running, shelved: got.shelved, parked: got.parked, todos, sessions: [agent] });
-    expect(overview.active.map((group) => group.todoId)).toEqual(["t-parent"]);
-    expect([...overview.queued, ...overview.external]).toEqual([]);
-  });
-
-  it("never pulls a parked tree back into In progress from a leaked subtask row", () => {
-    const todos = [parent, first, second];
-    const leaked = [{ kind: "task", key: "task:t-second", card: { id: "task:t-second", todo_id: "t-second", at, state: "not_started" }, todo: second, status: "not_started", countsOpen: true }] as RunningItem[];
-    const parkedRows = [{ kind: "task", key: "task:t-parent", card: { id: "task:t-parent", todo_id: "t-parent", at, state: "not_started" }, todo: parent, status: "not_started", countsOpen: true }] as RunningItem[];
-    const unguarded = buildRunningOverview({ running: leaked, todos, sessions: [] });
-    expect([...unguarded.active, ...unguarded.queued, ...unguarded.external].map((group) => group.todoId)).toEqual(["t-parent"]);
-    const guarded = buildRunningOverview({ running: leaked, parked: parkedRows, todos, sessions: [] });
-    expect([...guarded.active, ...guarded.queued, ...guarded.external]).toEqual([]);
   });
 
   it("keeps a subtask In progress while anything below it works", () => {

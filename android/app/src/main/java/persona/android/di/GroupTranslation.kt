@@ -7,6 +7,7 @@ import persona.feature.agents.AgentsDraftSource
 import persona.feature.agents.AgentsOperationsBindings
 import persona.feature.agents.AgentsWiringState
 import persona.feature.chat.ChatAppBindings
+import persona.core.inbox.InboxRecord
 import persona.core.inbox.InboxSnapshot
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.*
@@ -148,6 +149,7 @@ internal fun ChatAppBindings.inGroup(names: GroupNames): ChatAppBindings {
                 }
             }
         } },
+        review = review?.inGroup(names),
     )
 }
 
@@ -487,6 +489,8 @@ internal fun AssistantConversations.inGroup(names: GroupNames, scope: CoroutineS
         override suspend fun refresh() = source.refresh()
         override suspend fun updateRecentTaskChats(value: Boolean?) = source.updateRecentTaskChats(value)
         override suspend fun recentTaskChatsUpdater() = source.recentTaskChatsUpdater()
+        override suspend fun beginConversationArchive(session: SessionKey, archived: Boolean) =
+            source.beginConversationArchive(names.raw(session), archived)
         override suspend fun startConversation() = names.key(source.startConversation())
         override suspend fun startConversation(launcher: String) = names.key(source.startConversation(launcher))
         override suspend fun startConversation(pick: persona.core.contracts.ModelPick) = names.key(source.startConversation(pick))
@@ -599,6 +603,28 @@ internal fun PortOpener.inGroup(names: GroupNames): PortOpener {
     }
 }
 
+internal fun ReviewApi.inGroup(names: GroupNames): ReviewApi {
+    if (names.plain) return this
+    val source = this
+    return object : ReviewApi {
+        override suspend fun getSessionReviewState(machine: String, session: String) =
+            source.getSessionReviewState(names.rawMachine(machine), session)
+        override suspend fun startSessionReview(machine: String, session: String, request: SessionReviewRequest) =
+            source.startSessionReview(names.rawMachine(machine), session, request)
+        override suspend fun getSecondOpinionStatus(manager: String?) =
+            source.getSecondOpinionStatus(manager)
+        override suspend fun requestSecondOpinion(request: SecondOpinionRequest, manager: String?) =
+            source.requestSecondOpinion(
+                request.copy(
+                    draftTasks = request.draftTasks?.map { task ->
+                        task.copy(machine = task.machine.takeIf(String::isNotBlank)?.let(names::rawMachine).orEmpty())
+                    },
+                ),
+                manager,
+            )
+    }
+}
+
 internal fun SessionFiles.inGroup(names: GroupNames): SessionFiles {
     if (names.plain) return this
     val source = this
@@ -646,11 +672,38 @@ internal fun SessionFiles.inGroup(names: GroupNames): SessionFiles {
     }
 }
 
+/** Translates one inbox record's group-local machine IDs into the merged multi-hub namespace. */
+internal fun InboxRecord.inGroup(names: GroupNames): InboxRecord {
+    if (names.plain) return this
+    val translatedAgent = agent?.let { a ->
+        a.copy(machineId = a.machineId?.takeIf(String::isNotBlank)?.let(names::machineId))
+    }
+    val translatedHandling = event.handling?.let { h ->
+        h.copy(machineId = h.machineId?.takeIf(String::isNotBlank)?.let(names::machineId))
+    }
+    val translatedChain = event.chain.map { entry ->
+        val link = entry.link
+        if (link != null && link.type == "session" && !link.machineId.isNullOrBlank()) {
+            entry.copy(link = link.copy(machineId = names.machineId(link.machineId!!)))
+        } else entry
+    }
+    val translatedLinkedTasks = event.linkedTasks.map { task ->
+        val rawMachine = task.leaderMachineId?.takeIf(String::isNotBlank)
+        if (rawMachine != null) task.copy(leaderMachineId = names.machineId(rawMachine)) else task
+    }
+    return copy(
+        agent = translatedAgent,
+        event = event.copy(
+            handling = translatedHandling,
+            chain = translatedChain,
+            linkedTasks = translatedLinkedTasks,
+        ),
+    )
+}
+
 /** The inbox items and Persona outbox of the selected group, whose own transports speak plain ids. */
 internal fun InboxSnapshot.inGroup(names: GroupNames) = if (names.plain) this else copy(
-    records = records.map { record -> record.agent?.let { agent ->
-        record.copy(agent = agent.copy(machineId = agent.machineId?.let(names::machineId)))
-    } ?: record },
+    records = records.map { it.inGroup(names) },
 )
 
 /**

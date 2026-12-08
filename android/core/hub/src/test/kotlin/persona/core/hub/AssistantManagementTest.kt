@@ -622,75 +622,86 @@ class AssistantManagementTest {
         }
     }
 
-    @Test fun cronAndStartGrantRoundTripPreviewAndRevoke() = runBlocking {
+    @Test fun cronTaskSavePayloadClearsMutuallyExclusiveFieldsAndSwitchesBack() = runBlocking {
         MockWebServer().use { server ->
-            val api = HttpAssistantManagement(server.url("/").toString(), "test-token", OkHttpClient())
-            server.enqueue(MockResponse().setBody("""{
-                "tasks":[{
-                    "id":"cron_1",
-                    "title":"Weekday check",
-                    "prompt":"Check build status",
-                    "repeat":"cron",
-                    "cron":"0 9 * * 1-5",
-                    "cron_text":"At 09:00, Monday through Friday",
-                    "next_runs":["2026-11-03T09:00:00+08:00","2026-11-04T09:00:00+08:00"],
-                    "start_grant":{"kinds":["mac|/repo|edit","box|/srv/app|readonly"]},
-                    "enabled":true
-                }]
-            }"""))
-            val task = api.tasks().single()
-            server.takeRequest()
-            assertEquals(ScheduledTask.CRON, task.repeats)
-            assertEquals("0 9 * * 1-5", task.cron)
-            assertEquals("At 09:00, Monday through Friday", task.cronText)
-            assertEquals(2, task.nextRuns.size)
-            assertEquals(listOf("mac|/repo|edit", "box|/srv/app|readonly"), task.startGrant?.kinds)
+            val api = HttpAssistantManagement(server.url("/").toString(), "test-token", OkHttpClient()) { true }
+            server.enqueue(MockResponse().setBody(
+                """{"task":{"id":"cron_1","title":"Monthly close","prompt":"Summarize","repeat":"cron","cron":"0 10 1 * *","cron_text":"At 10:00 AM, on day 1 of the month","enabled":true}}"""
+            ))
+            val created = api.saveTask(ScheduledTask(
+                title = "Monthly close", prompt = "Summarize", repeats = ScheduledTask.CRON, cron = "0 10 1 * *", enabled = true,
+            ))
+            val post = server.takeRequest()
+            assertEquals("POST", post.method)
+            assertEquals("/api/v1/assistant/tasks", post.path)
+            val postBody = JsonCodec.parseToJsonElement(post.body.readUtf8()).jsonObject
+            assertEquals("cron", postBody.getValue("repeat").jsonPrimitive.content)
+            assertEquals("0 10 1 * *", postBody.getValue("cron").jsonPrimitive.content)
+            assertEquals("", postBody.getValue("time").jsonPrimitive.content)
+            assertEquals(JsonArray(emptyList()), postBody["weekdays"])
+            assertEquals(0, postBody.getValue("every_minutes").jsonPrimitive.int)
+            assertFalse(postBody.containsKey("at"))
+            assertFalse(postBody.containsKey("cron_text"))
+            assertEquals("0 10 1 * *", created.cron)
+            assertEquals("At 10:00 AM, on day 1 of the month", created.cronText)
 
-            // Saving a cron task writes its cron expression; switching away writes explicit empty string.
-            server.enqueue(MockResponse().setBody("""{"task":{"id":"cron_1","repeat":"cron","cron":"*/30 9-18 * * 1-5"}}"""))
-            api.saveTask(task.copy(cron = "*/30 9-18 * * 1-5"))
-            val cronPut = JsonCodec.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
-            assertEquals("cron", cronPut.getValue("repeat").jsonPrimitive.content)
-            assertEquals("*/30 9-18 * * 1-5", cronPut.getValue("cron").jsonPrimitive.content)
+            server.enqueue(MockResponse().setBody(
+                """{"task":{"id":"cron_1","title":"Monthly close","prompt":"Summarize","repeat":"daily","time":"09:00","enabled":true}}"""
+            ))
+            api.saveTask(created.copy(repeats = ScheduledTask.DAILY, time = "09:00", cron = ""))
+            val put = server.takeRequest()
+            assertEquals("PUT", put.method)
+            assertEquals("/api/v1/assistant/tasks/cron_1", put.path)
+            val putBody = JsonCodec.parseToJsonElement(put.body.readUtf8()).jsonObject
+            assertEquals("daily", putBody.getValue("repeat").jsonPrimitive.content)
+            assertEquals("09:00", putBody.getValue("time").jsonPrimitive.content)
+            assertEquals("", putBody.getValue("cron").jsonPrimitive.content)
+        }
+    }
 
-            server.enqueue(MockResponse().setBody("""{"task":{"id":"cron_1","repeat":"daily","time":"09:00"}}"""))
-            api.saveTask(task.copy(repeats = ScheduledTask.DAILY, time = "09:00", cron = ""))
-            val nonCronPut = JsonCodec.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
-            assertEquals("daily", nonCronPut.getValue("repeat").jsonPrimitive.content)
-            assertEquals("", nonCronPut.getValue("cron").jsonPrimitive.content)
-
-            // Cron preview endpoint sends ?cron= query and surfaces 400 validation errors.
-            server.enqueue(MockResponse().setBody("""{"cron":"0 9 * * 1-5","text":"At 09:00 on weekdays","timezone":"Asia/Shanghai","next_runs":["2026-11-03T01:00:00Z"]}"""))
+    @Test fun previewCronAndRevokeStartGrantMatchServerContract() = runBlocking {
+        MockWebServer().use { server ->
+            val api = HttpAssistantManagement(server.url("/").toString(), "test-token", OkHttpClient()) { true }
+            server.enqueue(MockResponse().setBody(
+                """{"cron":"0 9 * * 1-5","text":"At 09:00 AM, Monday through Friday","timezone":"Asia/Shanghai","next_runs":["2026-11-02T01:00:00Z","2026-11-03T01:00:00Z"]}"""
+            ))
             val preview = api.previewCron("0 9 * * 1-5")
             val previewReq = server.takeRequest()
             assertEquals("GET", previewReq.method)
             assertEquals("/api/v1/assistant/tasks/cron", previewReq.requestUrl?.encodedPath)
             assertEquals("0 9 * * 1-5", previewReq.requestUrl?.queryParameter("cron"))
-            assertEquals("At 09:00 on weekdays", preview.text)
+            assertEquals("0 9 * * 1-5", preview.cron)
+            assertEquals("At 09:00 AM, Monday through Friday", preview.text)
             assertEquals("Asia/Shanghai", preview.timezone)
-            assertEquals(listOf("2026-11-03T01:00:00Z"), preview.nextRuns)
+            assertEquals(2, preview.nextRuns.size)
 
-            server.enqueue(MockResponse().setResponseCode(400).setBody("""{"error":"cron must have 5 fields"}"""))
-            val bad = runCatching { api.previewCron("bad") }.exceptionOrNull() as HubFailure
-            assertEquals(400, bad.status)
-            assertEquals("cron must have 5 fields", bad.message)
+            server.enqueue(MockResponse().setBody(
+                """{"tasks":[{"id":"t-grant","title":"Patrol","prompt":"Check","repeat":"daily","time":"09:00","enabled":true,"start_grant":{"kinds":["mac|/repo|readonly","mac|/repo|edit"],"granted_at":"2026-11-02T00:00:00Z"}}]}"""
+            ))
+            val task = api.tasks().single()
             server.takeRequest()
+            assertEquals(listOf("mac|/repo|readonly", "mac|/repo|edit"), task.startGrant?.kinds)
+            assertFalse("start_grant" in task.editable())
 
-            // Start-grant revocation sends DELETE with optional kind body and returns updated task.
-            server.enqueue(MockResponse().setBody("""{"task":{"id":"cron_1","repeat":"cron","cron":"0 9 * * 1-5","start_grant":{"kinds":["box|/srv/app|readonly"]}}}"""))
-            val afterOne = api.revokeTaskStartGrant("cron_1", "mac|/repo|edit")
-            val revokeReq = server.takeRequest()
-            assertEquals("DELETE", revokeReq.method)
-            assertEquals("/api/v1/assistant/tasks/cron_1/start-grant", revokeReq.requestUrl?.encodedPath)
-            assertEquals("""{"kind":"mac|/repo|edit"}""", revokeReq.body.readUtf8())
-            assertEquals(listOf("box|/srv/app|readonly"), afterOne.startGrant?.kinds)
+            server.enqueue(MockResponse().setBody(
+                """{"task":{"id":"t-grant","title":"Patrol","prompt":"Check","repeat":"daily","time":"09:00","enabled":true,"start_grant":{"kinds":["mac|/repo|readonly"]}}}"""
+            ))
+            val updated = api.revokeTaskStartGrant("t-grant", "mac|/repo|edit")
+            val revokeOne = server.takeRequest()
+            assertEquals("DELETE", revokeOne.method)
+            assertEquals("/api/v1/assistant/tasks/t-grant/start-grant", revokeOne.path)
+            assertEquals("mac|/repo|edit", JsonCodec.parseToJsonElement(revokeOne.body.readUtf8()).jsonObject["kind"]?.jsonPrimitive?.content)
+            assertEquals(listOf("mac|/repo|readonly"), updated.startGrant?.kinds)
 
-            server.enqueue(MockResponse().setBody("""{"task":{"id":"cron_1","repeat":"cron","cron":"0 9 * * 1-5"}}"""))
-            val afterAll = api.revokeTaskStartGrant("cron_1", null)
-            val revokeAllReq = server.takeRequest()
-            assertEquals("DELETE", revokeAllReq.method)
-            assertEquals("", revokeAllReq.body.readUtf8())
-            assertNull(afterAll.startGrant)
+            server.enqueue(MockResponse().setBody(
+                """{"task":{"id":"t-grant","title":"Patrol","prompt":"Check","repeat":"daily","time":"09:00","enabled":true}}"""
+            ))
+            val cleared = api.revokeTaskStartGrant("t-grant", null)
+            val revokeAll = server.takeRequest()
+            assertEquals("DELETE", revokeAll.method)
+            assertEquals("/api/v1/assistant/tasks/t-grant/start-grant", revokeAll.path)
+            assertEquals("", revokeAll.body.readUtf8())
+            assertNull(cleared.startGrant)
         }
     }
 
@@ -782,43 +793,6 @@ class AssistantManagementTest {
             assertEquals("/api/v1/assistant/repositories/repo_2/restore", restoreReq.requestUrl?.encodedPath)
             assertEquals("""{"receipt":"rcpt_abc"}""", restoreReq.body.readUtf8())
             assertEquals("repo_2", restored.id)
-        }
-    }
-
-    @Test fun cronTaskSavePayloadClearsMutuallyExclusiveFieldsAndSwitchesBack() = runBlocking {
-        MockWebServer().use { server ->
-            val api = HttpAssistantManagement(server.url("/").toString(), "test-token", OkHttpClient()) { true }
-            server.enqueue(MockResponse().setBody(
-                """{"task":{"id":"cron_1","title":"Monthly close","prompt":"Summarize","repeat":"cron","cron":"0 10 1 * *","cron_text":"At 10:00 AM, on day 1 of the month","enabled":true}}"""
-            ))
-            val created = api.saveTask(ScheduledTask(
-                title = "Monthly close", prompt = "Summarize", repeats = ScheduledTask.CRON, cron = "0 10 1 * *", enabled = true,
-            ))
-            val post = server.takeRequest()
-            assertEquals("POST", post.method)
-            assertEquals("/api/v1/assistant/tasks", post.path)
-            val postBody = JsonCodec.parseToJsonElement(post.body.readUtf8()).jsonObject
-            assertEquals("cron", postBody.getValue("repeat").jsonPrimitive.content)
-            assertEquals("0 10 1 * *", postBody.getValue("cron").jsonPrimitive.content)
-            assertEquals("", postBody.getValue("time").jsonPrimitive.content)
-            assertEquals(JsonArray(emptyList()), postBody["weekdays"])
-            assertEquals(0, postBody.getValue("every_minutes").jsonPrimitive.int)
-            assertFalse(postBody.containsKey("at"))
-            assertFalse(postBody.containsKey("cron_text"))
-            assertEquals("0 10 1 * *", created.cron)
-            assertEquals("At 10:00 AM, on day 1 of the month", created.cronText)
-
-            server.enqueue(MockResponse().setBody(
-                """{"task":{"id":"cron_1","title":"Monthly close","prompt":"Summarize","repeat":"daily","time":"09:00","enabled":true}}"""
-            ))
-            api.saveTask(created.copy(repeats = ScheduledTask.DAILY, time = "09:00", cron = ""))
-            val put = server.takeRequest()
-            assertEquals("PUT", put.method)
-            assertEquals("/api/v1/assistant/tasks/cron_1", put.path)
-            val putBody = JsonCodec.parseToJsonElement(put.body.readUtf8()).jsonObject
-            assertEquals("daily", putBody.getValue("repeat").jsonPrimitive.content)
-            assertEquals("09:00", putBody.getValue("time").jsonPrimitive.content)
-            assertEquals("", putBody.getValue("cron").jsonPrimitive.content)
         }
     }
 }

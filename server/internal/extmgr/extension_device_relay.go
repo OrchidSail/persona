@@ -8,6 +8,7 @@ import (
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // extensionDeviceRelayCall handles device.relay.devices, device.relay.call, and device.relay.cancel from extension id.
@@ -46,9 +47,9 @@ func (ps *extensions) extensionDeviceRelayCall(ctx context.Context, id, method s
 		return nil, &rpc.Error{Code: assistantwire.CodeAssistantOffline, Message: errAssistantOffline.Error()}
 	}
 	req := struct {
-		Extension string          `json:"extension"`
-		Request   json.RawMessage `json:"request,omitempty"`
-	}{Extension: id, Request: params}
+		Extension wireids.ExtensionID `json:"extension"`
+		Request   json.RawMessage     `json:"request,omitempty"`
+	}{Extension: wireids.ExtensionID(id), Request: params}
 	var out json.RawMessage
 	if err := ps.h.callHub(ctx, hubMethod, req, &out); err != nil {
 		return nil, err

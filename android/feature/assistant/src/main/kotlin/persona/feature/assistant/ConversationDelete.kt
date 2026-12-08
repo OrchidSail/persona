@@ -20,6 +20,7 @@ internal fun conversationBusyForDelete(session: Session): Boolean =
         session.waiting == true ||
         session.pendingInteractions > 0 ||
         !session.queued.isNullOrEmpty() ||
+        (session.queuedRelayed ?: 0) > 0 ||
         session.compaction?.state == "running" ||
         session.backgroundWorking == true ||
         session.backgroundWaiting ||

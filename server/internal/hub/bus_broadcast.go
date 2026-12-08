@@ -54,6 +54,7 @@ var hubMessageTypes = map[string]bool{
 	"fleet": true, "liveactivity": true, "look": true, "personas": true, "managers": true, "hub_update": true,
 	"mutes": true, "pins": true,
 	"hub_restarting":                           true,
+	"read_settings":                            true, // Manual mark as read (#7356): the hub's own switch (read_settings.go)
 	"extension_ui_stream":                      true, // reserved targeted transport; never a manager broadcast
 	"device_relay_call":                        true, // reserved targeted transport; never a manager broadcast
 	"device_relay_cancel":                      true, // reserved targeted transport; never a manager broadcast
@@ -91,9 +92,6 @@ func (h *Hub) deliverManagerBroadcast(parent context.Context, from string, event
 		return
 	case "inbox": // before the apps hear it: the list they ask for then is fetched afresh (inbox_answers.go)
 		h.inboxAnswers.changed(from)
-	}
-	if typ == "todos" { // before the apps hear it: the list they ask for then is fetched afresh (todo_answers.go)
-		h.todoAnswers.changed(from)
 	}
 	var intake uint64 // the widget revision this event carries to the open apps (widget_wake.go)
 	if (typ == "health_intake" || typ == "health_items") && h.live != nil {

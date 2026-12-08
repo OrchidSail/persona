@@ -1,14 +1,9 @@
 package persona.feature.chat
 
-import android.content.ClipData
-import android.content.ClipDescription
-import android.content.ClipboardManager
 import android.content.Context
-import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -28,7 +23,6 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -62,10 +56,8 @@ import persona.core.contracts.api.AssistantNotes
 import persona.core.contracts.api.ChatAction
 import persona.core.contracts.api.ChatActionResult
 import persona.core.contracts.api.ChatActions
-import persona.core.contracts.api.ChatComposerService
 import persona.core.contracts.api.ChatRepository
 import persona.core.contracts.api.ChatSnapshot
-import persona.core.contracts.api.ComposerDelivery
 import persona.core.contracts.api.InteractionCenter
 import persona.core.contracts.api.LauncherDefault
 import persona.core.contracts.api.LauncherModels
@@ -80,14 +72,17 @@ import persona.core.designsystem.AgentMarkSpec
 import persona.core.designsystem.AppStyle
 import persona.core.designsystem.LocalHubFeatures
 import persona.core.designsystem.PersonaTheme
-import java.io.File
 import java.time.Instant
 
 /**
- * End-to-end three-style parity verification for Batch 1B unlocked capabilities across Glass, Brief, and Board:
- * S-01 (PersonaModelPill on main & non-main Assistant chats), S-05 (clipboard image paste), S-06 (image-card share),
- * S-07 (Persona thinking & live WorkGroup), S-08 (all 6 timeline rich cards/strips), S-09 (single composer permission
- * mode), S-10 (Agent PlanPill -> PlanSheet without top ChatTasks bar), and S-14 (inline Agent load error).
+ * End-to-end three-style parity verification for chat capabilities unlocked across Glass, Brief, and Board:
+ * - PersonaModelPill in composer toolbar and unfocused TurnErrorFix clear/open paths across styles
+ * - MessageSharePage image-card share across styles
+ * - Persona live WorkGroup and expandable thinking across styles
+ * - Rich timeline cards/strips (model change, computer activity, delegated answer, open recap) across styles
+ * - Single composer permission mode control across styles
+ * - Agent PlanPill -> PlanSheet without duplicate top ChatTasks bar across styles
+ * - Inline Agent load error across styles
  */
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [35], qualifiers = "en-w400dp-h900dp-xhdpi")
@@ -96,13 +91,6 @@ class ThreeStyleFeatureGateParityTest {
 
     private val context: Context get() = ApplicationProvider.getApplicationContext()
 
-    private val composerService = object : ChatComposerService {
-        override val deliveries = MutableStateFlow(emptyMap<String, ComposerDelivery>())
-        override suspend fun upload(session: SessionKey, name: String, file: File) = "/tmp/uploads/$name"
-        override suspend fun interrupt(session: SessionKey) = Unit
-        override suspend fun retryRefused(clientMessageId: String, clearDraft: Boolean): ComposerDelivery = error("unused")
-    }
-
     private val actions = object : ChatActions {
         override suspend fun isMuted(session: Session) = false
         override suspend fun execute(session: Session, action: ChatAction) = ChatActionResult.Done
@@ -110,7 +98,10 @@ class ThreeStyleFeatureGateParityTest {
         override suspend fun info(session: Session) = SessionInfo(session.sessionId)
     }
 
-    private fun managementWithPicks(picks: MutableList<Pair<SessionKey, ModelPick>>) = object : AssistantManagement {
+    private fun managementWithPicks(
+        picks: MutableList<Pair<SessionKey, ModelPick>>,
+        cleared: MutableList<SessionKey> = mutableListOf(),
+    ) = object : AssistantManagement {
         override suspend fun config() = AssistantConfig(machineId = "box", launcher = "claude", main = "main")
         override suspend fun assistantLaunchers(machineId: String) = listOf(AgentLauncher("claude"), AgentLauncher("team"))
         override suspend fun assistantLauncherList(machineId: String) = AssistantLaunchers(
@@ -128,6 +119,9 @@ class ThreeStyleFeatureGateParityTest {
         override suspend fun setModelPick(session: SessionKey, pick: ModelPick): ModelPick {
             picks += session to pick
             return pick
+        }
+        override suspend fun clearModelPick(session: SessionKey) {
+            cleared += session
         }
         override suspend fun warm() = Unit
         override suspend fun endConversation(session: SessionKey) = Unit
@@ -159,7 +153,7 @@ class ThreeStyleFeatureGateParityTest {
         override suspend fun resolve(id: String, resolution: Resolution) = Unit
     }
 
-    // S-01: Non-main Assistant chat exposes PersonaModelPill and unified model panel across Glass, Brief, and Board.
+    // Non-main Assistant chat exposes PersonaModelPill in toolbarEnd and unified model panel across Glass, Brief, and Board.
     @Test fun assistantModelPillWorksInNonMainChatAcrossAllStyles() {
         val key = SessionKey("box", "topic-1")
         val row = Session(
@@ -218,23 +212,47 @@ class ThreeStyleFeatureGateParityTest {
         }
     }
 
-    // S-05: Focused composer offers clipboard image paste chip across all 3 styles.
-    @Test fun clipboardImagePasteChipShowsAndDismissesAcrossAllStyles() {
-        context.getSystemService(ClipboardManager::class.java).setPrimaryClip(
-            ClipData(ClipDescription("screenshot", arrayOf("image/png")), ClipData.Item(Uri.parse("content://example.com/snap.png"))),
+    // Clicking "Follow default" on a TurnErrorFix card while the composer is unfocused still clears modelPick via toolbarEnd.
+    @Test fun turnErrorClearModelPickWorksWhileComposerIsUnfocusedAcrossAllStyles() {
+        val key = SessionKey("box", "main")
+        val row = Session(
+            machineId = key.machineId,
+            sessionId = key.sessionId,
+            title = "Persona",
+            assistant = true,
+            status = "idle",
+            state = "idle",
+            agent = "claude",
+            launcher = "claude",
+            modelPick = ModelPick("team", "sonnet"),
+            turnError = "API Error: 400 model_route",
+            turnErrorCode = "model_route",
         )
+        val picks = mutableListOf<Pair<SessionKey, ModelPick>>()
+        val cleared = mutableListOf<SessionKey>()
+        val management = managementWithPicks(picks, cleared)
+        val chats = object : ChatRepository {
+            override fun observe(session: SessionKey) = MutableStateFlow(ChatSnapshot(items = listOf(
+                Item("e#0", 1, role = "assistant", kind = "text", text = "API Error: 400 model_route"),
+            ), loading = false))
+            override suspend fun loadOlder(session: SessionKey) = Unit
+            override suspend fun expandFold(session: SessionKey, fromSeq: Int, toSeq: Int): List<Item> = emptyList()
+        }
+        val sessions = object : SessionsRepository {
+            override val machines = MutableStateFlow(listOf(Machine("box", "Workstation", online = true)))
+            override val sessions = MutableStateFlow(listOf(row))
+            override suspend fun refresh() = Unit
+        }
         var style by mutableStateOf(AppStyle.Glass)
         var round by mutableStateOf(0)
         rule.setContent {
-            PersonaTheme(style = style, darkTheme = false, reduceMotion = true) {
-                androidx.compose.runtime.key(round) {
-                    val state = androidx.compose.runtime.remember {
-                        ChatComposerState().apply { focusRequest = 1 }
-                    }
-                    Box(Modifier.width(400.dp)) {
-                        ChatComposer(
-                            SessionKey("mac", "s1"), state, working = false, sending = false, canClear = true,
-                            service = composerService, onSend = {}, onCommand = {}, onNotice = {},
+            CompositionLocalProvider(LocalHubFeatures provides setOf("assistant_model_pick", "typed_models", "sessions_lookup")) {
+                PersonaTheme(style = style, darkTheme = false, reduceMotion = true) {
+                    androidx.compose.runtime.key(round) {
+                        ChatScreen(
+                            key, chats, simpleSender(), simpleInteractions(), sessions, onBack = {},
+                            chrome = ChatChromeBindings(actions = actions, assistantManagement = management, mainConversation = "main"),
+                            renderStyle = ChatRenderStyle.Assistant,
                         )
                     }
                 }
@@ -242,16 +260,16 @@ class ThreeStyleFeatureGateParityTest {
         }
 
         for (current in AppStyle.entries) {
+            cleared.clear()
             rule.runOnIdle { style = current; round++ }
-            rule.waitUntil(5_000) { rule.onAllNodesWithTag("composer-paste-image").fetchSemanticsNodes().isNotEmpty() }
-            rule.onNodeWithTag("composer-paste-image").assertIsDisplayed()
-            rule.onNodeWithContentDescription("Don't paste").performClick()
-            rule.waitForIdle()
-            rule.onAllNodesWithTag("composer-paste-image").assertCountEquals(0)
+            rule.waitUntil(10_000) { rule.onAllNodesWithText("Follow default").fetchSemanticsNodes().isNotEmpty() }
+            rule.onNodeWithText("Follow default").performClick()
+            rule.waitUntil(10_000) { cleared.contains(key) }
+            assertEquals("$current clears modelPick once while unfocused", listOf(key), cleared)
         }
     }
 
-    // S-06: Tapping Share in MessageMenuSheet opens the MessageSharePage card preview across all 3 styles.
+    // Tapping Share in MessageMenuSheet opens the MessageSharePage card preview across all 3 styles.
     @Test fun messageMenuShareOpensImageCardPreviewAcrossAllStyles() {
         val source = ShareCardSource(
             agent = "Claude",
@@ -294,7 +312,7 @@ class ThreeStyleFeatureGateParityTest {
         }
     }
 
-    // S-07: Persona thinking lines are visible and expandable across all 3 styles.
+    // Persona thinking lines are visible and expandable across all 3 styles.
     @Test fun personaThinkingRendersAndExpandsAcrossAllStyles() {
         val key = SessionKey("box", "main")
         val row = Session(machineId = "box", sessionId = "main", title = "Persona", assistant = true, status = "idle", state = "idle", agent = "claude")
@@ -326,7 +344,6 @@ class ThreeStyleFeatureGateParityTest {
         for (current in AppStyle.entries) {
             rule.runOnIdle { style = current; round++ }
             rule.waitUntil(10_000) { rule.onAllNodesWithText("The retry clock drifted by 20ms.").fetchSemanticsNodes().isNotEmpty() }
-            // Thinking group or standalone Thought toggle is never hidden in Assistant chats on any style.
             val hasWorkGroup = rule.onAllNodesWithText("Thinking 1", substring = true, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
             if (hasWorkGroup) {
                 rule.onNodeWithText("Thinking 1", substring = true, useUnmergedTree = true).performClick()
@@ -338,7 +355,34 @@ class ThreeStyleFeatureGateParityTest {
         }
     }
 
-    // S-08: All 6 rich timeline components render identically across Glass, Brief, and Board.
+    // Live thinking-only Assistant work suppresses duplicate tail status across every style because WorkGroup renders live.
+    @Test fun assistantListTailStatusTreatsLiveThinkingWorkAsShownAcrossAllStyles() {
+        val thinking = Item("th1", 1, role = "assistant", kind = "thinking", text = "Checking logs", ts = "2026-11-22T09:00:00Z")
+        val liveWork = persona.core.domain.lines.ChatLine.Work(
+            id = "w-live",
+            steps = listOf(persona.core.domain.lines.WorkItem.Thought(persona.core.domain.lines.LineItem(thinking))),
+            live = true,
+            start = Instant.parse("2026-11-22T09:00:00Z"),
+            end = null,
+            open = false,
+        )
+        val status = persona.core.designsystem.StatusLineState(processing = true)
+        for (current in AppStyle.entries) {
+            val tail = assistantListTailStatus(
+                status = status,
+                renderStyle = ChatRenderStyle.Assistant,
+                lines = listOf(liveWork),
+                glass = current == AppStyle.Glass,
+                messages = emptyList(),
+                composerDeliveries = emptyMap(),
+                sendReceipts = emptyList(),
+                keptMessages = emptyList(),
+            )
+            assertEquals("$current suppresses duplicate tail spinner when live thinking WorkGroup is shown", null, tail)
+        }
+    }
+
+    // Rich timeline components render across Glass, Brief, and Board.
     @Test fun richTimelineCardsAndStripsRenderAcrossAllStyles() {
         val key = SessionKey("macbook", "agent-rich")
         val now = Instant.now()
@@ -413,18 +457,14 @@ class ThreeStyleFeatureGateParityTest {
         for (current in AppStyle.entries) {
             rule.runOnIdle { style = current }
             rule.waitForIdle()
-            // 1. ModelChangeDivider
             rule.onNodeWithText("Opus 5.5 → Sonnet 4.5", substring = true, useUnmergedTree = true).assertExists()
-            // 2. ComputerActivityPill
             rule.onNodeWithText("Controlling MacBook · Click Run", substring = true, useUnmergedTree = true).assertExists()
-            // 3. DelegatedCard
             rule.onNodeWithText("release-1.4").assertIsDisplayed()
-            // 4. OpenRecap strip
             rule.onNodeWithContentDescription("Completed the audit while you were away.", substring = true).assertIsDisplayed()
         }
     }
 
-    // S-09: Single permission mode entry in composer (none in header, no duplicate modeHint) across all 3 styles.
+    // Single permission mode entry in composer (none in header, no duplicate modeHint) across all 3 styles.
     @Test fun singleComposerPermissionModeAcrossAllStyles() {
         val key = SessionKey("box", "agent-mode")
         val row = Session(
@@ -463,7 +503,6 @@ class ThreeStyleFeatureGateParityTest {
             rule.waitForIdle()
             rule.onNode(hasSetTextAction()).performClick()
             rule.waitForIdle()
-            // Exactly 1 permission mode control (inside composer), never duplicated in the top bar.
             rule.onAllNodesWithContentDescription("Permission mode:", substring = true).assertCountEquals(1)
             rule.onAllNodesWithTag("chat-composer-mode-hint").assertCountEquals(0)
             rule.onNodeWithTag("chat-mode").performClick()
@@ -473,7 +512,7 @@ class ThreeStyleFeatureGateParityTest {
         }
     }
 
-    // S-10: Agent chat hides top ChatTasks bar, surfaces PlanPill through folded work, hides with pending cards, opens PlanSheet.
+    // Agent chat hides top ChatTasks bar, surfaces PlanPill through folded work, hides with pending cards, opens PlanSheet.
     @Config(application = QuestionTestApplication::class)
     @Test fun agentChatPlanPillOpensPlanSheetAndHidesTopTasksBarAcrossAllStyles() {
         val key = SessionKey("box", "agent-plan")
@@ -526,15 +565,12 @@ class ThreeStyleFeatureGateParityTest {
                 round++
             }
             rule.waitUntil(10_000) { rule.onAllNodesWithText("Working through step 2 now.").fetchSemanticsNodes().isNotEmpty() }
-            // Top ChatTasks strip is hidden; floating PlanPill shows step 2/3 through folded work.
             rule.onNodeWithText("Step 2/3").assertIsDisplayed()
-            // Pending approval card suppresses PlanPill cleanly.
             rule.runOnIdle {
                 pendingFlow.value = listOf(Interaction("req-1", machineId = key.machineId, sessionId = key.sessionId, kind = "permission", toolName = "Bash", summary = "Run tests"))
             }
             rule.waitForIdle()
             rule.onAllNodesWithText("Step 2/3").assertCountEquals(0)
-            // Clearing pending card restores PlanPill and tapping it opens PlanSheet.
             rule.runOnIdle { pendingFlow.value = emptyList() }
             rule.waitForIdle()
             rule.onNodeWithText("Step 2/3").performClick()
@@ -543,7 +579,7 @@ class ThreeStyleFeatureGateParityTest {
         }
     }
 
-    // S-14: Agent chat renders inline load error line across all 3 styles.
+    // Agent chat renders inline load error line across all 3 styles.
     @Test fun agentChatShowsInlineLoadErrorAcrossAllStyles() {
         val key = SessionKey("box", "agent-err")
         val row = Session(machineId = key.machineId, sessionId = key.sessionId, title = "Error test", status = "idle", state = "idle", agent = "claude")

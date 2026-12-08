@@ -49,7 +49,7 @@ import persona.core.navigation.AppTab
 import persona.core.navigation.Navigator
 
 /**
- * S-04 regression: Glass, Brief, and Board share the exact same starter model + thinking effort picker
+ * Regression: Glass, Brief, and Board share the exact same starter model + thinking effort picker
  * (`PersonaModelPill` -> `JModelPanel`) on the blank new-conversation screen and submit the picked
  * `ModelPick(launcher, model, effort)`.
  */

@@ -100,10 +100,7 @@ internal fun rememberChatPageRequests(key: SessionKey, chrome: ChatChromeBinding
     val taskTodosState = (tasks?.todos ?: remember { kotlinx.coroutines.flow.MutableStateFlow(emptyList<persona.core.contracts.Todo>()) })
         .collectAsStateWithLifecycle()
     val taskTodos by taskTodosState
-    val taskKeys = remember(taskTodos, key) {
-        taskTodos.filter { it.origin == key.sessionId && it.doneAt == null }
-            .flatMap { t -> t.activeAgents.map { GroupKeys.key(SessionKey(it.machineId, it.sessionId), GroupKeys.namespaceOf(key.machineId)) } }.toSet()
-    }
+    val taskKeys = remember(taskTodos, key) { persona.core.domain.tasks.conversationTaskKeys(taskTodos, key) }
     val taskAgentSessionsState = (tasks?.agentSessions ?: remember {
         kotlinx.coroutines.flow.MutableStateFlow(emptyMap<SessionKey, Session>())
     }).collectAsStateWithLifecycle()
@@ -354,7 +351,7 @@ internal fun rememberChatPageLines(key: SessionKey, renderStyle: ChatRenderStyle
     val inlineRecords = true
     val resolvedJumpItem = jumpItem?.let(snapshot.canonicalItemIds::displayItemId)
     // Every Persona conversation folds a routed internal card review (web #22683), whatever the background rounds switch says.
-    val backgroundFolding = if (foldsBackground || renderStyle.compactToolSummary)
+    val backgroundFolding = if (renderStyle.compactToolSummary)
         persona.core.domain.tasks.BackgroundFolding(openWork, search.selected?.itemId ?: resolvedJumpItem, rounds = foldsBackground) else null
     val assistantPresentation = remember(projection, snapshot.items, feed, renderStyle, backgroundFolding, inlineRecords, supervisingConversation) {
         if (renderStyle.compactToolSummary) {
@@ -363,6 +360,10 @@ internal fun rememberChatPageLines(key: SessionKey, renderStyle: ChatRenderStyle
             presentation.copy(background = persona.core.domain.tasks.AssistantLines.lines(presentation.background,
                 persona.core.domain.tasks.AssistantTaskCards.backgroundFeed(feed, inlineRecords)))
         } else persona.core.domain.tasks.AssistantConversation(projection.lines, emptyList())
+    }
+    DisposableEffect(key.sessionId, tasks) {
+        tasks?.retainConversation(key.sessionId)
+        onDispose { tasks?.releaseConversation(key.sessionId) }
     }
     LaunchedEffect(key, tasks) { tasks?.load(key.sessionId); tasks?.loadTodayIfMain(key.sessionId) }
     // Every style draws the subagents a subagent launched as task cards of their own among the steps (#5045).
@@ -527,7 +528,7 @@ internal fun rememberChatPageReader(key: SessionKey, repository: ChatRepository,
     val newestVisibleItemState = remember {
         derivedStateOf {
             list.layoutInfo.visibleItemsInfo.mapNotNull { visible ->
-                currentLinesByKey[visible.key]?.lastItem()
+                currentLinesByKey[transcriptLineKey(visible.key)]?.lastItem()
             }.maxWithOrNull(chatItemOrder)
         }
     }
@@ -689,10 +690,10 @@ internal fun rememberChatPageSession(key: SessionKey, chrome: ChatChromeBindings
     val listed = remember(listedSessions, key) { listedSessions.firstOrNull { it.key == key && it.waiting == null } }
     val needsSummaryDetail = !readOnly && row?.waiting != null
     val needsOptimisticReconcile = !readOnly && exact && optimisticUndelivered.isNotEmpty() && listed == null
-    val readCompleteDetail = !readOnly && exact && (trackSwitch || needsSummaryDetail || needsOptimisticReconcile)
     val refreshDetail: suspend () -> Unit = {
         val actions = chrome.actions
-        if (actions != null && row != null && readCompleteDetail) {
+        if (actions != null && row != null && exact &&
+            (trackSwitch || needsSummaryDetail || needsOptimisticReconcile)) {
             details.read(row, actions, trackSwitch, sessions)
         }
     }
@@ -723,8 +724,8 @@ internal fun rememberChatPageSession(key: SessionKey, chrome: ChatChromeBindings
         catch (_: Exception) { /* Until a complete read arrives, keep what the chat last saw. */ }
     }
     val connection = chrome.connection
-    LaunchedEffect(details, connection, key, observeComplete, trackSwitch, readCompleteDetail, exact) {
-        if ((!observeComplete && !readCompleteDetail) || connection == null) return@LaunchedEffect
+    LaunchedEffect(details, connection, key, observeComplete, trackSwitch, exact) {
+        if (!observeComplete || connection == null) return@LaunchedEffect
         coroutineScope {
             val reads = Channel<Unit>(Channel.CONFLATED)
             launch {
@@ -959,7 +960,8 @@ internal fun rememberChatPageListKeys(chrome: ChatChromeBindings, snapshot: pers
     requests: List<Interaction>, messages: List<OutboxMessage>, statusSheet: Boolean, overlay: Boolean, terminalHelp: Boolean,
     taskPageVisible: Boolean, fullText: String?, linkVisible: Boolean, chatList: ChatListState, search: ChatSearchState,
     foldsHeader: Boolean, headerFold: ChatHeaderFold, lines: List<ChatLine>, lifecycle: Lifecycle.State, lastUserId: String?,
-    personaGlass: Boolean, heldRows: List<HeldAgentMessage>, tailRows: List<String>, earlierKeys: List<String>): ChatPageListKeys {
+    assistantChat: Boolean, heldRows: List<HeldAgentMessage>, tailRows: List<String>, undeliveredKeys: List<String>,
+    earlierKeys: List<String>): ChatPageListKeys {
     val requestIds = remember(requests) { requests.map { it.id }.toSet() }
     LaunchedEffect(headerFold, requestIds) { if (foldsHeader) headerFold.requests(requestIds) }
     LaunchedEffect(headerFold, chrome.covered) { if (!chrome.covered) headerFold.open() }
@@ -973,18 +975,18 @@ internal fun rememberChatPageListKeys(chrome: ChatChromeBindings, snapshot: pers
         line.holds(lastUserId)
     }?.let { ChatListEntry(it.contentKey, lastLineAtTop = true) } else null
     val placed = remember(lines, messages, writtenAt) { placeFailed(lines.asReversed(), messages, writtenAt) }
-    // Persona's first message, not in the transcript yet: its day stands over it on Glass, as the transcript's will once it
-    // is there (iOS `DayLine`, #1911), so the line does not appear above it later. The day it was written, else today.
-    val pendingDay = if (personaGlass && lines.isEmpty() && placed.rest.isNotEmpty())
+    // Persona's first message, not in the transcript yet: its day stands over it across every style (iOS `DayLine`, #1911).
+    val pendingDay = if (assistantChat && lines.isEmpty() && placed.rest.isNotEmpty())
         placed.rest.mapNotNull { it.createdAt }.minOrNull()?.let { java.time.Instant.ofEpochMilli(it).atZone(java.time.ZoneId.systemDefault()).toLocalDate() }
             ?: java.time.LocalDate.now()
         else null
     // The list's keys from the bottom (reverse layout): the tail rows, the outbox's bubbles still on their way, that day,
     // then the lines, each with the failed sends written before it just above it (#2769).
-    val listKeys = remember(lines, placed, heldRows, tailRows, pendingDay != null, earlierKeys) {
+    val listKeys = remember(lines, placed, heldRows, tailRows, undeliveredKeys, pendingDay != null, earlierKeys) {
         buildList {
             addAll(tailRows)
             heldRows.asReversed().forEach { add("held-${it.id}") }
+            addAll(undeliveredKeys)
             placed.rest.asReversed().forEach { add("outbox-${it.clientMessageId}") }
             if (pendingDay != null) add(PENDING_DAY_ROW)
             for (line in lines) {
@@ -1108,7 +1110,7 @@ internal fun rememberChatPageModelActions(chrome: ChatChromeBindings, session: S
     sessions: SessionsRepository): ChatPageModelActions {
     val fixModel = chrome.onFixModel?.let { open -> { action: persona.core.designsystem.ReadinessActionId -> open(action, session?.launcher, session?.manager) } }
     val ownModelPicker = switches && chrome.assistantManagement != null &&
-        (glass || (assistantChat && !readOnly && (canSend || turnFix == TurnErrorFix.ModelRoute)))
+        !readOnly && (canSend || turnFix == TurnErrorFix.ModelRoute)
     val clearModelAction: (() -> Unit)? = session?.takeIf {
         it.modelPick != null && persona.core.domain.models.PersonaModelPanel.MODEL_PICK in persona.core.designsystem.LocalHubFeatures.current &&
             chrome.assistantManagement != null
@@ -1157,13 +1159,16 @@ internal fun rememberChatPageProjection(
     timeline: ChatTimeline,
     projectionVersion: Int,
     projectedFrom: MutableState<List<Item>?>,
+    repository: ChatRepository? = null,
+    detached: Boolean = false,
+    outgoing: Int = 0,
 ): ChatPageProjection {
     val items = snapshot.items
     val emptyGuards = emptyResponseGuards(
         session = session,
         sessionKey = key,
         pendingInteractions = requests,
-        verified = snapshot.verified,
+        verified = snapshot.verified && !snapshot.partial,
         loading = snapshot.loading,
         hasError = snapshot.error != null,
         streaming = snapshot.streamingItemIds.isNotEmpty(),
@@ -1183,7 +1188,17 @@ internal fun rememberChatPageProjection(
         value = ProjectedTimeline(lines, items, hasOlder, olderBoundaryKnown, loading)
         projectedFrom.value = items
     }
-    val projection = projected.snapshot
+    val projection = rememberEmptyResponseConfirmation(
+        key = key,
+        repository = repository,
+        snapshot = snapshot,
+        session = session,
+        projection = projected.snapshot,
+        emptyGuards = emptyGuards,
+        live = live,
+        detached = detached,
+        outgoing = outgoing,
+    )
     val projectedSnapshot = remember(snapshot, projected) {
         projected.items?.let { built ->
             snapshot.copy(items = built, hasOlder = projected.hasOlder,

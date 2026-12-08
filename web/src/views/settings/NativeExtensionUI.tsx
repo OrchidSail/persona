@@ -4,7 +4,7 @@ import type { LegacyExtensionUI } from "./ExtensionView";
 import { composeAssistant, openOwnExtensionSettings, pageHref } from "./ExtensionView";
 import { appUIStreamPage, type AppUIStreamPage, type NativePagePermission } from "../../lib/extension-ui-app-stream";
 import { NATIVE_STREAM_COMPONENTS, type StreamPageIdentity } from "../../lib/extension-ui-stream";
-import { composeText, extensionSettingsIntent, isPhoneConnectorSettingsURL, MAX_STACK, uiContext, type UIPush } from "../../lib/extension-ui";
+import { composeText, extensionSettingsIntent, isPhoneSettingsURL, MAX_STACK, phoneSettingsNote, uiContext, type UIPush } from "../../lib/extension-ui";
 import { CLIENT_PLATFORM, credentialOwner, enc, errorText } from "../../lib/api";
 import { endInteraction, getState, useStore } from "../../lib/store";
 import { apiOp } from "../../lib/ops";
@@ -141,21 +141,20 @@ function ConnectedPage(props: Props & {
       },
     }, props.manager,
       (result) => {
-        if (result.open_url && isPhoneConnectorSettingsURL(result.open_url)) {
-          toast(t("lib-extension-ui.phone_settings_android_only"), "ok");
-        } else {
-          if (result.toast) toast(result.toast, "ok");
-          if (result.open_url) {
-            // A page's own quick prompt goes into the assistant's main composer without sending it (#16697); every
-            // other answer's URL opens as a link.
-            const prompt = composeText(result.open_url);
-            const settings = extensionSettingsIntent(result.open_url, props.extension);
-            if (prompt) composeAssistant(prompt);
-            else if (settings) openOwnExtensionSettings(props.extension, props.manager, settings, props.client);
-            else {
-              const safe = safeWebURL(result.open_url, true);
-              if (safe) openLink(safe);
-            }
+        const phone = !!result.open_url && isPhoneSettingsURL(result.open_url);
+        // The phone's own settings live on the Android phone: say so in place of the page's own toast.
+        if (phone) toast(phoneSettingsNote(), "ok");
+        else if (result.toast) toast(result.toast, "ok");
+        if (result.open_url && !phone) {
+          // A page's own quick prompt goes into the assistant's main composer without sending it (#16697); every
+          // other answer's URL opens as a link.
+          const prompt = composeText(result.open_url);
+          const settings = extensionSettingsIntent(result.open_url, props.extension);
+          if (prompt) composeAssistant(prompt);
+          else if (settings) openOwnExtensionSettings(props.extension, props.manager, settings, props.client);
+          else {
+            const safe = safeWebURL(result.open_url, true);
+            if (safe) openLink(safe);
           }
         }
         if (result.push) callbacks.current.push(result.push);

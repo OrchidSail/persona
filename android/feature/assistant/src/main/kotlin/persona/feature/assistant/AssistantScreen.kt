@@ -107,8 +107,7 @@ internal class AssistantSendState {
     /** The model and effort picked with it in the model panel (Glass, #5055); null: the launcher's defaults. */
     val model = mutableStateOf<String?>(null)
     val effort = mutableStateOf<String?>(null)
-    /** Codex Fast start speed (`service_tier = "priority"`) on the default manager when supported. */
-    val fast = mutableStateOf(false)
+    val serviceTier = mutableStateOf<String?>(null)
     val started = mutableStateOf<StarterStart?>(null)
     /** A new conversation's first message while it starts, or kept after its start failed (#4339 C18). */
     val first = mutableStateOf<FirstMessage?>(null)
@@ -185,7 +184,8 @@ fun AssistantScreen(
     /** A new conversation on the launcher, model and effort picked in the model panel (Glass, #5055, `{launcher, model, effort}`). */
     startConversationPicked: (suspend (persona.core.contracts.ModelPick) -> SessionKey)? =
         (repository as? persona.core.contracts.api.AssistantConversations)?.let { conversations -> { pick -> conversations.startConversation(pick) } },
-    startConversationWithSpeed: (suspend (persona.core.contracts.ModelPick, String?) -> SessionKey)? =
+    /** A new conversation with an explicit Codex start `service_tier` (`assistant_start_service_tier`). */
+    startConversationWithServiceTier: (suspend (persona.core.contracts.ModelPick, String?) -> SessionKey)? =
         (repository as? persona.core.contracts.api.AssistantConversations)?.let { conversations -> { pick, tier -> conversations.startConversation(pick, tier) } },
     /** The hub's link: while it is not up, the title menu offers Connection details (iOS); null: never. */
     connection: persona.core.contracts.api.ConnectionState? = null,
@@ -230,7 +230,7 @@ fun AssistantScreen(
             showTodos = showTodos,
             startConversationWith = startConversationWith,
             startConversationPicked = startConversationPicked,
-            startConversationWithSpeed = startConversationWithSpeed,
+            startConversationWithServiceTier = startConversationWithServiceTier,
             connection = connection,
             mentionSessions = mentionSessions,
             mentionFiles = mentionFiles,
@@ -273,7 +273,7 @@ private class AssistantScreenInputs(
     val showTodos: Boolean,
     val startConversationWith: (suspend (String) -> SessionKey)?,
     val startConversationPicked: (suspend (persona.core.contracts.ModelPick) -> SessionKey)?,
-    val startConversationWithSpeed: (suspend (persona.core.contracts.ModelPick, String?) -> SessionKey)?,
+    val startConversationWithServiceTier: (suspend (persona.core.contracts.ModelPick, String?) -> SessionKey)?,
     val connection: persona.core.contracts.api.ConnectionState?,
     val mentionSessions: StateFlow<List<Session>>?,
     val mentionFiles: persona.core.contracts.api.SessionFiles?,
@@ -314,9 +314,6 @@ private class AssistantSessionViewState(
     val ended: MutableState<Set<SessionKey>>,
     val archived: MutableState<Set<SessionKey>>,
     val assistantMachine: MutableState<String>,
-    val launchers: MutableState<List<persona.core.contracts.api.AgentLauncher>?>,
-    val launchersFailed: MutableState<Boolean>,
-    val defaultLauncher: MutableState<String?>,
     val menuConfig: MutableState<persona.core.contracts.api.AssistantConfig?>,
     val info: MutableState<AssistantInfo?>,
     val healthChats: MutableState<List<Session>?>,
@@ -351,10 +348,6 @@ private fun rememberAssistantSessionViewState(
     val ended = remember(pageManagement) { mutableStateOf(emptySet<SessionKey>()) }
     val archived = remember(pageManagement) { mutableStateOf(emptySet<SessionKey>()) }
     val assistantMachine = remember(pageManagement) { mutableStateOf("") }
-    val machineValue = assistantMachine.value
-    val launchers = remember(pageManagement, machineValue) { mutableStateOf<List<persona.core.contracts.api.AgentLauncher>?>(null) }
-    val launchersFailed = remember(pageManagement, machineValue) { mutableStateOf(false) }
-    val defaultLauncher = remember(pageManagement) { mutableStateOf<String?>(null) }
     val menuConfig = remember(pageManagement) { mutableStateOf<persona.core.contracts.api.AssistantConfig?>(null) }
     val info = rememberSaveable { mutableStateOf<AssistantInfo?>(null) }
     // The health space (docs/assistant/health.md, #4329): its chats as last read, and every chat known to be one, so New
@@ -374,7 +367,6 @@ private fun rememberAssistantSessionViewState(
         activeMachine = activeMachine, activeSession = activeSession, viewingMainQueue = viewingMainQueue,
         openedMain = openedMain, proactiveOpen = proactiveOpen, settingsOpen = settingsOpen, newChat = newChat,
         ended = ended, archived = archived, assistantMachine = assistantMachine,
-        launchers = launchers, launchersFailed = launchersFailed, defaultLauncher = defaultLauncher,
         menuConfig = menuConfig, info = info, healthChats = healthChats, healthKeys = healthKeys,
         spaceChats = spaceChats, spaceKeys = spaceKeys, spaceFailed = spaceFailed,
         newSpaceOpen = newSpaceOpen, spaceMdEditing = spaceMdEditing, spaceMdSaved = spaceMdSaved,
@@ -432,12 +424,8 @@ private class AssistantPageContext(
     val needsRoom: NeedsRoom,
     val focusTarget: State<ChatComposerState>,
     val latestMain: State<SessionKey?>,
-    val hubFeatures: Set<String>,
+    val hubFeatures: Set<String> = emptySet(),
 ) {
-    val deleteSupported: Boolean
-        get() = pageManagement != null && !inputs.demo && ConversationDeleteFeature in hubFeatures
-    val startFastSupported: Boolean
-        get() = persona.core.domain.models.PersonaModelPanel.START_SERVICE_TIER in hubFeatures && managerChoice.manager == null
     val hasChat: Boolean get() = inputs.chatContent != null || inputs.assistantChatContent != null
     val active: SessionKey? get() = view.activeSession.value?.let { SessionKey(view.activeMachine.value.orEmpty(), it) }
     val healthPage: Boolean get() = active == null && view.newChat.value?.space == persona.core.contracts.api.AssistantSpace.HEALTH
@@ -504,7 +492,7 @@ private class AssistantPageContext(
         if (session.key in view.archived.value) return
         mutations.archive(
             session, archivedWords,
-            hide = { view.archived.value = view.archived.value + session.key },
+            hide = { view.archived.value = view.archived.value + session.key; history.cancelRestore(session.key) },
             restore = { view.archived.value = view.archived.value - session.key },
         )
     }
@@ -625,6 +613,7 @@ private class AssistantPageContext(
         val starterLauncher by sendState.launcher
         val starterModel by sendState.model
         val starterEffort by sendState.effort
+        val starterServiceTier by sendState.serviceTier
         val currentActive = active
         val currentNewChat = view.newChat.value
         val currentQuotes = starterQuotes
@@ -676,21 +665,21 @@ private class AssistantPageContext(
         val operationId = requireNotNull(pendingClientId)
         val submittedChoice = managerChoice
         val inDomainSpace = startsOne && fresh?.space.let { it != null && it != persona.core.contracts.api.AssistantSpace.HEALTH }
-        val startTier = "priority".takeIf {
-            resend == null && currentActive == null && currentNewChat?.space == null && sendState.fast.value && startFastSupported
+        val effectiveStarterTier = starterServiceTier?.takeIf {
+            persona.core.domain.models.PersonaModelPanel.START_SERVICE_TIER in hubFeatures
         }
         scope.launch {
             sendAssistantPrepared(
                 AssistantPreparedSend(submitted, operationId, currentActive, fresh, launcher, startsOne,
                     forwards, sentDraft, sentQuotes, forManager, submittedManager, submittedChoice,
-                    shownSnapshot, page, starterModel, starterEffort, starterServiceTier = startTier),
+                    shownSnapshot, page, starterModel, starterEffort, effectiveStarterTier),
                 inputs.repository, conversationsOf, inputs.mainConversationSender, inputs.messageSender, sendState,
                 composer, draftEditor, starterMentions, failedStarts, resources, feedback, toast,
                 view.newChat, view.viewingMainQueue, view.healthKeys,
                 inputs.startConversation, inputs.startConversationWith, inputs.startConversationPicked,
                 onStartFailure = if (inDomainSpace) ::spaceStartRefused else ::newChatRefused,
                 onOpenConversation = ::openConversation, spaceKeys = view.spaceKeys,
-                startConversationWithSpeed = inputs.startConversationWithSpeed,
+                startConversationWithServiceTier = inputs.startConversationWithServiceTier,
             )
         }
     }
@@ -701,19 +690,6 @@ private class AssistantPageContext(
             composerState.sendState.first,
             resources.getString(persona.feature.chat.R.string.chat_delivery_deleted),
             resources.getString(persona.feature.chat.R.string.chat_delivery_undo), feedback, toast,
-        )
-    }
-
-    suspend fun loadStarterLaunchers() {
-        loadAssistantStarterLaunchers(
-            pageManagement,
-            enabled = inputs.startConversationWith != null && !inputs.demo,
-            machine = view.assistantMachine.value,
-            onDefault = { view.defaultLauncher.value = it },
-            loaded = view.launchers.value != null,
-            onLoading = { view.launchersFailed.value = false },
-            onSuccess = { machine, result -> if (machine == view.assistantMachine.value) view.launchers.value = result },
-            onFailure = { machine -> if (machine == view.assistantMachine.value) view.launchersFailed.value = true },
         )
     }
 
@@ -791,7 +767,8 @@ private fun AssistantScreenContent(inputs: AssistantScreenInputs) {
     val spacesEnabled = LocalSpaceConversationsEnabled.current?.collectAsStateWithLifecycle()?.value == true
     val spaces = rememberSpaces(managerChoice.hubId, inputs.management, enabled = spacesEnabled && conversationsOf != null && !inputs.demo)
     val spacesApi = AssistantSpacesApi(inputs.management, managerChoice.hubId)
-    val mainActions = if (pageManagement != null && !inputs.demo) MainActions.of(LocalHubFeatures.current) else MainActions(false, false)
+    val hubFeatures = LocalHubFeatures.current
+    val mainActions = if (pageManagement != null && !inputs.demo) MainActions.of(hubFeatures) else MainActions(false, false)
     val mainSession = snapshot.mainSession?.let { key -> snapshot.conversations.firstOrNull { it.key == key } }
     val readinessPreparation = rememberAssistantReadinessPreparation(
         pageManagement, inputs.demo, snapshot, active, inputs.machines, scope, inputs.navigator, mainSession,
@@ -859,8 +836,7 @@ private fun AssistantScreenContent(inputs: AssistantScreenInputs) {
         mainConversation = mainConversation, conversationPreparation = conversationPreparation,
         faceState = faceState, navigationActions = navigationActions, mainChatClear = mainChatClear,
         mutations = mutations, needsRoom = needsRoom, focusTarget = focusTarget, latestMain = latestMain,
-        hubFeatures = persona.core.designsystem.LocalHubFeatures.current,
-        onLatestItemChanged = onLatestItemChanged,
+        onLatestItemChanged = onLatestItemChanged, hubFeatures = hubFeatures,
     )
     latestPerformClearHolder.value = { onFailed -> ctx.performClearMain(onFailed) }
     SideEffect {
@@ -971,7 +947,6 @@ private fun AssistantDataEffects(ctx: AssistantPageContext) {
             assistantAttempt { followPhoneZone(pageManagement.settingsApi(), StoredTimezoneChoice(ctx.context)) }
         }
     }
-    LaunchedEffect(pageManagement, view.assistantMachine.value, inputs.startConversationWith) { ctx.loadStarterLaunchers() }
     LaunchedEffect(ctx.healthPage) { if (ctx.healthPage && conversationsOf != null) assistantAttempt { ctx.loadHealth() } }
     val homeSpace = ctx.homeSpace
     LaunchedEffect(homeSpace) { homeSpace?.let { slug -> if (conversationsOf != null) assistantAttempt { ctx.loadSpace(slug) } } }
@@ -1031,9 +1006,6 @@ private fun AssistantNavigationEffects(ctx: AssistantPageContext) {
         }
         if (sharedSidebar.action == action) sharedSidebar.action = null
     }
-    LaunchedEffect(ctx.startFastSupported) {
-        if (!ctx.startFastSupported) ctx.composerState.sendState.fast.value = false
-    }
     LaunchedEffect(sharedSidebar?.retired) {
         val retired = sharedSidebar?.retired.orEmpty()
         val activeNow = ctx.active
@@ -1041,8 +1013,8 @@ private fun AssistantNavigationEffects(ctx: AssistantPageContext) {
         sharedSidebar?.retired = emptySet()
     }
     LaunchedEffect(ctx.active, snapshot.conversations, ctx.history.deleted) {
-        val currentActive = ctx.active
-        if (currentActive != null && (currentActive in ctx.history.deleted || snapshot.conversations.any { it.key == currentActive && it.deleted })) {
+        val activeNow = ctx.active
+        if (activeNow != null && (activeNow in ctx.history.deleted || snapshot.conversations.any { it.key == activeNow && it.deleted })) {
             ctx.openMain()
         }
     }
@@ -1110,9 +1082,8 @@ private fun AssistantSidebarPane(ctx: AssistantPageContext) {
     val pageManagement = ctx.pageManagement
     val history = ctx.history
     val prep = ctx.conversationPreparation
-    val openKeys = remember(snapshot.conversations, history.deleted) {
-        openKeys(snapshot.conversations.filterNot { it.deleted || it.key in history.deleted })
-    }
+    val deleteSupported = pageManagement != null && !inputs.demo && ConversationDeleteFeature in LocalHubFeatures.current
+    val openKeys = AssistantOpenKeys(snapshot.conversations, history.deleted)
     AssistantDrawer(
         view.query.value, { view.query.value = it }, prep.groups, ctx.active, snapshot.mainSession != null,
         onEnd = if (pageManagement != null) ({ flags.ending.value = it }) else null,
@@ -1135,8 +1106,8 @@ private fun AssistantSidebarPane(ctx: AssistantPageContext) {
         onInbox = { view.drawerOpen.value = false; inputs.onOpenInbox?.invoke() ?: inputs.navigator.navigate(InboxRoute) },
         onCopy = { ctx.copyId(it.key) },
         onArchive = if (pageManagement != null && !inputs.demo) ({ ctx.requestArchive(it) }) else null,
-        onDelete = if (ctx.deleteSupported) ({ history.requestDelete(it) }) else null,
-        canDelete = { session -> conversationDeleteAllowed(session, ctx.deleteSupported, snapshot.mainSession, snapshot.backgroundSupervisor) },
+        onDelete = if (deleteSupported) ({ history.requestDelete(it) }) else null,
+        canDelete = { session -> conversationDeleteAllowed(session, deleteSupported, snapshot.mainSession, snapshot.backgroundSupervisor) },
         onLeader = if (pageManagement != null && !inputs.demo) ({ session -> flags.leaderConfirm.value = session }) else null,
         onRename = if (pageManagement != null && !inputs.demo) ({ history.renaming = it }) else null,
         onEditTags = if (pageManagement != null && !inputs.demo) ({ history.editingTags = it }) else null,
@@ -1177,7 +1148,7 @@ private fun AssistantSidebarPane(ctx: AssistantPageContext) {
         customizedTagFilters = snapshot.conversationTagFilters.customized,
         mainSession = snapshot.mainSession,
         builtInSupervisor = snapshot.backgroundSupervisor,
-        deleteSupported = ctx.deleteSupported,
+        deleteSupported = deleteSupported,
         onDeleted = { key -> if (ctx.active == key) ctx.openMain() },
         showDeleteDialog = false,
         onOpen = { ctx.openFromList(it); ctx.scope.launch { view.drawerOpen.value = false } },
@@ -1352,6 +1323,7 @@ private fun AssistantBottomComposer(ctx: AssistantPageContext, shellLines: List<
     var starterLauncher by sendState.launcher
     var starterModel by sendState.model
     var starterEffort by sendState.effort
+    var starterServiceTier by sendState.serviceTier
     var starterStarted by sendState.started
     val active = ctx.active
     val blocking = ctx.readinessPreparation.blocking
@@ -1464,6 +1436,7 @@ private fun AssistantBottomComposer(ctx: AssistantPageContext, shellLines: List<
                 null, view.assistantMachine.value, ctx.pageManagement, width,
                 pagePick = starterLauncher?.let { persona.core.contracts.ModelPick(it, starterModel, starterEffort) },
                 onPagePick = { pick ->
+                    if (pick?.launcher != starterLauncher) starterServiceTier = null
                     if (pick?.launcher != starterLauncher || pick?.model != starterModel || pick?.effort != starterEffort) starterStarted = null
                     starterLauncher = pick?.launcher; starterModel = pick?.model; starterEffort = pick?.effort
                 },
@@ -1471,12 +1444,12 @@ private fun AssistantBottomComposer(ctx: AssistantPageContext, shellLines: List<
                     if (ctx.feedback?.notice(message) != true) ctx.toast.show(persona.core.designsystem.FeedbackNotice(message))
                 },
                 enabled = !sending,
-                pageFast = sendState.fast.value,
-                onPageFast = { enabled ->
-                    if (enabled != sendState.fast.value) starterStarted = null
-                    sendState.fast.value = enabled
+                pageServiceTier = starterServiceTier,
+                onPageServiceTier = { tier ->
+                    if (tier != starterServiceTier) starterStarted = null
+                    starterServiceTier = tier
                 },
-                startFastSupported = ctx.startFastSupported,
+                startSpeedSupported = inputs.startConversationWithServiceTier != null,
             )
         }) else null,
         accessory = if (homeForwards.isNotEmpty() || starterQuotes.isNotEmpty()) ({
@@ -1599,7 +1572,7 @@ private fun AssistantMainBodyContent(
                 composer.value = androidx.compose.ui.text.input.TextFieldValue(it, androidx.compose.ui.text.TextRange(it.length))
                 ctx.submit()
             },
-            needsYou = if (inputs.needsYou.isEmpty && inputs.shellNeedsYou.isNotEmpty()) needsYouFromLines(inputs.shellNeedsYou) else inputs.needsYou,
+            needsYou = if (!inputs.needsYou.isEmpty) inputs.needsYou else needsYouFromLines(inputs.shellNeedsYou),
             onNeed = inputs.onOpenNeed.takeUnless { needsOverComposer },
             onMore = inputs.onOpenInbox ?: { inputs.navigator.navigate(InboxRoute) },
             room = ctx.needsRoom.takeIf { shellLines.isNotEmpty() },
@@ -1623,7 +1596,12 @@ private fun AssistantOverlaysAndDialogs(ctx: AssistantPageContext) {
         inputs.connection ?: persona.core.contracts.api.ConnectionState.Online,
         { inputs.navigator.navigate(persona.core.navigation.ConnectionSettingsRoute) },
     )
+    val deleteSupported = pageManagement != null && !inputs.demo && ConversationDeleteFeature in LocalHubFeatures.current
     if (flags.menu.value) {
+        val shown = ctx.active?.let { key -> ctx.snapshot.conversations.firstOrNull { it.key == key } }
+        val canDeleteActive = shown != null && conversationDeleteAllowed(
+            shown, deleteSupported, ctx.snapshot.mainSession, ctx.snapshot.backgroundSupervisor,
+        )
         AssistantTitleMenu(
             ctx.assistantName, inputs.hubGroup, ctx.active, ctx.onMain, ctx.snapshot,
             view.assistantMachine.value, inputs.machines, view.menuConfig.value,
@@ -1640,9 +1618,8 @@ private fun AssistantOverlaysAndDialogs(ctx: AssistantPageContext) {
             onClear = { ctx.clearMain() },
             onNotice = { ctx.say(it) },
             onConnectionDetails = openConnectionDetails,
-            canDelete = ctx.active?.let { key -> ctx.snapshot.conversations.firstOrNull { it.key == key } }
-                ?.let { conversationDeleteAllowed(it, ctx.deleteSupported, ctx.snapshot.mainSession, ctx.snapshot.backgroundSupervisor) } == true,
-            onDelete = if (ctx.deleteSupported) ({ ctx.history.requestDelete(it) }) else null,
+            canDelete = canDeleteActive,
+            onDelete = if (deleteSupported) ctx.history::requestDelete else null,
         )
     }
     AssistantPageDialogs(
@@ -1679,16 +1656,6 @@ private fun AssistantOverlaysAndDialogs(ctx: AssistantPageContext) {
         info = view.info.value, demo = inputs.demo, topicsController = ctx.topicsController,
         onOpenTodo = { id -> inputs.navigator.navigate(TodoDetailRoute(id)) },
         onInfoDismiss = { view.info.value = null },
-    )
-    ConversationDeleteDialogHost(
-        history = ctx.history,
-        conversations = ctx.snapshot.conversations,
-        scope = ctx.scope,
-        mainSession = ctx.snapshot.mainSession,
-        builtInSupervisor = ctx.snapshot.backgroundSupervisor,
-        deleteSupported = ctx.deleteSupported,
-        onDeleted = { key -> if (ctx.active == key) ctx.openMain() },
-        notice = { message -> assistantHistoryNotice(message, ctx.feedback, ctx.toast) },
     )
     LeaderArchiveConfirmDialog(
         pending = flags.leaderArchiveConfirm.value,
@@ -1733,6 +1700,16 @@ private fun AssistantOverlaysAndDialogs(ctx: AssistantPageContext) {
             },
         )
     }
+    ConversationDeleteDialogHost(
+        history = ctx.history,
+        conversations = ctx.snapshot.conversations,
+        scope = ctx.scope,
+        mainSession = ctx.snapshot.mainSession,
+        builtInSupervisor = ctx.snapshot.backgroundSupervisor,
+        deleteSupported = deleteSupported,
+        onDeleted = { key -> if (ctx.active == key) ctx.openMain() },
+        notice = { message -> assistantHistoryNotice(message, ctx.feedback, ctx.toast) },
+    )
 }
 
 @Composable
@@ -1744,7 +1721,8 @@ private fun AssistantSpacesApi(management: AssistantManagement?, hubId: String?)
     remember(management, hubId) { management?.forManager(null) }
 
 @Composable
-private fun AssistantOpenKeys(conversations: List<Session>) = remember(conversations) { openKeys(conversations) }
+private fun AssistantOpenKeys(conversations: List<Session>, deleted: Set<SessionKey> = emptySet()) =
+    remember(conversations, deleted) { openKeys(conversations.filterNot { it.deleted || it.key in deleted }) }
 
 @Composable
 private fun AssistantActiveState(active: SessionKey?) = rememberUpdatedState(active)
@@ -2265,6 +2243,7 @@ internal fun AssistantDrawer(
                             position = position,
                             onOpen = open, onEnd = onEnd?.let { action -> { action(session) } },
                             onCopy = { onCopy(session) }, onArchive = onArchive?.let { action -> { action(session) } },
+                            onDelete = onDelete?.takeIf { canDelete(session) }?.let { action -> { action(session) } },
                             onRename = onRename?.let { action -> { action(session) } },
                             onDiagnostics = onDiagnostics?.let { action -> { action(session) } },
                             leader = true, onLeader = onLeader?.let { action -> { action(session) } },
@@ -2619,7 +2598,7 @@ internal fun ConversationRow(
     // with anything running under it (the tree's `running`, an Agent at work, #6626) spins.
     val ownStatus = session.conversationStatus()
     val leadActive = working && ownStatus != Status.NeedsYou && ownStatus != Status.Unread && ownStatus != Status.Working
-    // A hub title's day and kind ("1101 | Fix | ") in the quiet ink, so the topic is what the eye finds (iOS `titleText`); Glass.
+    // A hub title's day and kind ("1101 | Fix | ") in the quiet ink across every style, so the topic is what the eye finds.
     val dated = ConversationTitle.parse(title)
     val resources = androidx.compose.ui.platform.LocalResources.current
     val swipe = onArchive?.takeIf { menuEnabled && !leader }?.let {

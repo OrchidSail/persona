@@ -68,7 +68,7 @@ internal fun outboxMarkActions(mark: OutboxMark, canSend: Boolean = true): List<
 
 /**
  * The mark's menu actions for a concrete [state]: adds [DeliveryAction.Edit] wherever [DeliveryState.allows] permits
- * pulling the unsent message back into the composer (Queued, WaitingForNetwork and Refused, matching Brief and Board).
+ * pulling the unsent message back into the composer (WaitingForNetwork and Refused, matching Brief and Board).
  */
 internal fun outboxMarkActions(state: DeliveryState, canSend: Boolean = true): List<DeliveryAction> = when (outboxMark(state)) {
     OutboxMark.Sending, null -> emptyList()
@@ -81,7 +81,7 @@ internal fun outboxMarkActions(state: DeliveryState, canSend: Boolean = true): L
  * delayed [SEND_MARK_DELAY_MS] while sending online and hidden once accepted by the hub; immediate while waiting or
  * failed. A tap on the waiting/failed mark opens the small menu ([outboxMarkActions], also TalkBack's actions); the
  * bubble stays solid while sending and dims only while waiting or after it failed. Its long press is the bubble's own
- * (Copy, Select, Share, then Don't send or Delete). [onAction] null: a read-only chat, the mark has no menu.
+ * (Copy, Select, Share, Edit when editable, then Don't send or Delete). [onAction] null: a read-only chat, the mark has no menu.
  */
 @Composable
 internal fun OutboxBubble(

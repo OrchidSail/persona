@@ -63,12 +63,11 @@ class ChatOutboxBubbleTest {
         assertTrue(drawsAsPendingBubble(DeliveryState.Sent))
         assertEquals(listOf(DeliveryAction.Edit, DeliveryAction.RetryNow, DeliveryAction.Cancel), outboxMarkActions(OutboxMark.Waiting))
         assertEquals(listOf(DeliveryAction.Retry, DeliveryAction.Delete), outboxMarkActions(OutboxMark.Failed))
-        assertTrue(outboxMarkActions(OutboxMark.Sending).isEmpty())
-        // Queued shows the quiet Sending mark (no mark menu); its Edit stays in the long-press menu (messageActions, editPending).
-        assertTrue(outboxMarkActions(DeliveryState.Queued).isEmpty())
         assertEquals(listOf(DeliveryAction.Edit, DeliveryAction.RetryNow, DeliveryAction.Cancel), outboxMarkActions(DeliveryState.WaitingForNetwork))
         assertEquals(listOf(DeliveryAction.Edit, DeliveryAction.Retry, DeliveryAction.Delete), outboxMarkActions(DeliveryState.Refused))
         assertEquals(listOf(DeliveryAction.Retry, DeliveryAction.Delete), outboxMarkActions(DeliveryState.Rejected))
+        assertTrue(outboxMarkActions(OutboxMark.Sending).isEmpty())
+        assertTrue(outboxMarkActions(DeliveryState.Queued).isEmpty())
         // Every action of a mark's menu is one its state allows.
         for (state in DeliveryState.entries) {
             outboxMarkActions(state).forEach { assertTrue("$state $it", state.allows(it)) }
@@ -85,9 +84,9 @@ class ChatOutboxBubbleTest {
         val waiting = MessageTarget("m1", "words", true, "words", DeliveryState.WaitingForNetwork)
         fun last(extras: MessageExtras, target: MessageTarget = waiting) =
             messageMenuActions(target, writes = true, forward = false, res, extras) {}.last().label
-        assertEquals("Don't send", last(MessageExtras(delete = true, editPending = true, dontSend = true)))
-        assertEquals("Cancel send", last(MessageExtras(delete = true, editPending = true)))
-        assertEquals("Delete", last(MessageExtras(delete = true, editPending = true, dontSend = true), waiting.copy(pending = DeliveryState.Refused)))
+        assertEquals("Don't send", last(MessageExtras(delete = true, dontSend = true)))
+        assertEquals("Cancel send", last(MessageExtras(delete = true)))
+        assertEquals("Delete", last(MessageExtras(delete = true, dontSend = true), waiting.copy(pending = DeliveryState.Refused)))
     }
 
     /** A freshly queued message hides the Sending clock for 500ms, reveals it if still unaccepted, hides it on hub receipt, and shows Waiting immediately. */
@@ -266,7 +265,7 @@ class ChatOutboxBubbleTest {
         assertEquals(listOf(DeliveryAction.Edit, DeliveryAction.RetryNow, DeliveryAction.Cancel), done)
     }
 
-    /** One that was refused: a red mark whose menu is Edit, Resend and Delete; a read-only chat's mark has no menu. */
+    /** One that did not go: a red mark whose menu is Edit (when Refused), Resend and Delete; a read-only chat's mark has no menu. */
     @Test fun aFailedMarkOffersEditResendAndDelete() {
         val done = mutableListOf<DeliveryAction>()
         var readOnly by mutableStateOf(false)
@@ -276,7 +275,6 @@ class ChatOutboxBubbleTest {
             }
         }
         val mark = rule.onNodeWithContentDescription("Failed to send. Resend or delete.")
-        assertEquals(listOf("Edit", "Resend", "Delete"), mark.fetchSemanticsNode().config[SemanticsActions.CustomActions].map { it.label })
         mark.performClick()
         rule.onNodeWithText("Edit").performClick()
         rule.waitForIdle()

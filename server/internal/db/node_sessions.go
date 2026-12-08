@@ -35,22 +35,27 @@ func normalizeSegmentInputs(ids []string) []string {
 // rows without a launcher or directory; newer nodes ignore those rows when loading
 // and write no rows for sessions they did not start (#5510).
 type NodeSession struct {
+	CodexGoalPause   json.RawMessage `json:"codex_goal_pause,omitempty"`
 	ModelSource      json.RawMessage `json:"model_source,omitempty"`
 	CreationID       string          `json:"creation_id,omitempty"`
+	TodoCreationID   string          `json:"todo_creation_id,omitempty"`
 	Incarnation      string          `json:"incarnation,omitempty"`
 	Model            string          `json:"model,omitempty"`
 	ModelFingerprint string          `json:"model_fingerprint,omitempty"`
 	ModelEffort      string          `json:"model_effort,omitempty"`
 	InheritedTitle   string          `json:"inherited_title,omitempty"`
-	Origin           string          `json:"origin,omitempty"`       // manager-recorded conversation source, for model-call authorization
-	OriginKnown      bool            `json:"origin_known,omitempty"` // explicit manager decision; false on pre-upgrade records
-	ConfigDir        string          `json:"config_dir,omitempty"`   // the assistant's explicit Claude profile
-	Pane             string          `json:"pane,omitempty"`
-	OrcaTerminal     json.RawMessage `json:"orca_terminal,omitempty"`
-	Launcher         string          `json:"launcher"`
-	Cwd              string          `json:"cwd"`
-	StartedAt        time.Time       `json:"started_at"`
-	ExternalResume   bool            `json:"external_resume,omitempty"`
+	// SideOf and SidePromoted keep side membership and explicit promotion across node restarts.
+	SideOf         string          `json:"side_of,omitempty"`
+	SidePromoted   bool            `json:"side_promoted,omitempty"`
+	Origin         string          `json:"origin,omitempty"`       // manager-recorded conversation source, for model-call authorization
+	OriginKnown    bool            `json:"origin_known,omitempty"` // explicit manager decision; false on pre-upgrade records
+	ConfigDir      string          `json:"config_dir,omitempty"`   // the assistant's explicit Claude profile
+	Pane           string          `json:"pane,omitempty"`
+	OrcaTerminal   json.RawMessage `json:"orca_terminal,omitempty"`
+	Launcher       string          `json:"launcher"`
+	Cwd            string          `json:"cwd"`
+	StartedAt      time.Time       `json:"started_at"`
+	ExternalResume bool            `json:"external_resume,omitempty"`
 	// startUnknownOverride is private to the state writer: MergeNodeSession sets it so PutNodeSession can keep
 	// started_at_unknown for a coalesced legacy observation whose newer complete state no longer carries the
 	// UltracodeProcess that normally signals an unknown start. It is never read from JSON.
@@ -74,9 +79,10 @@ type NodeSession struct {
 	// Guest and GuestKind: a guest conversation's tools and kind (node/assistant_guest.go), kept with the model: every
 	// process it runs in, a resume after the node started again too, has only those, and a meeting's room none of
 	// the owner's Claude Code setup.
-	Guest       []string `json:"guest,omitempty"`
-	GuestKind   string   `json:"guest_kind,omitempty"`
-	GuestRoomID string   `json:"guest_room_id,omitempty"`
+	Guest              []string `json:"guest"`
+	GuestKind          string   `json:"guest_kind,omitempty"`
+	GuestRoomID        string   `json:"guest_room_id,omitempty"`
+	RevokedGuestRoomID string   `json:"revoked_guest_room_id,omitempty"`
 	// PendingSwitch: a switch to another launcher waiting for the next message (node/launcher_switch.go), opaque here
 	// like UltracodeProcess, kept with the model so a node restart neither loses it nor carries it out by itself.
 	PendingSwitch json.RawMessage `json:"pending_switch,omitempty"`
@@ -129,6 +135,11 @@ type NodeSession struct {
 	SegmentInputs []string `json:"segment_inputs,omitempty"`
 	// SegmentRetired marks a physical segment retired by a logical switch so it stops accepting new turns or idle recovery.
 	SegmentRetired bool `json:"segment_retired,omitempty"`
+	// RecoveryPending / RecoveryHookPending: the compaction checkpoint whose recovery block the conversation's next
+	// input still has to carry (node/session_state.go), node-owned. Every put carries the node's whole record, so the
+	// newest wins and an empty one clears it; kept so a node restart before that input does not drop it (#24652).
+	RecoveryPending     string `json:"recovery_pending,omitempty"`
+	RecoveryHookPending bool   `json:"recovery_hook_pending,omitempty"`
 }
 
 // startedAtUnknown is the effective unknown-start projection for a state, including the private override set by
@@ -154,7 +165,9 @@ const putNodeSessionSQL = `WITH saved AS (
 		SELECT 'node_model.' || machine_id || '.' || session_id,
 		jsonb_build_object('model', $8::text, 'model_fingerprint', $9::text, 'model_effort', $10::text,
 			'app_mode', $11::text, 'app_effort', $12::text, 'ultracode_process', $13::jsonb,
-			'started_at_unknown', $14::bool, 'guest', $17::jsonb, 'guest_kind', $18::text, 'config_dir', $19::text,
+			'started_at_unknown', $14::bool, 'guest', $17::jsonb,
+			'guest_kind', CASE WHEN jsonb_typeof($17::jsonb) = 'array' AND jsonb_array_length($17::jsonb) = 0
+				THEN COALESCE(NULLIF($18::text, ''), 'revoked') ELSE $18::text END, 'config_dir', $19::text,
 			'pending_switch', $20::jsonb, 'engine_history', $21::jsonb, 'pending_handoff', $22::jsonb,
 			'model_recovery', $23::jsonb, 'follows_setting', $24::boolean,
 			'stop_cause', $25::text, 'stop_cause_at', $26::bigint,
@@ -166,8 +179,16 @@ const putNodeSessionSQL = `WITH saved AS (
 			'agy_idle_uncompactable', $42::jsonb, 'external_resume', $43::boolean, 'launch_transcript', $44::text,
 			'app_mode_at', $45::bigint, 'agy_idle_compacted', $46::jsonb, 'is_subagent', $47::boolean,
 			'parent_session_id', $48::text, 'parent_machine_id', $49::text, 'subagent_origin', $50::text,
-			'guest_room_id', $51::text, 'segment_operation', $52::text, 'segment_retired', $53::boolean, 'automatic_compacts', $54::jsonb,
-			'fresh_fork', $55::boolean, 'inherited_title', $56::text), now() FROM saved
+			'guest_room_id', CASE WHEN jsonb_typeof($17::jsonb) = 'array' AND jsonb_array_length($17::jsonb) = 0
+				THEN '' ELSE $51::text END,
+			'revoked_guest_room_id', CASE WHEN jsonb_typeof($17::jsonb) = 'array' AND jsonb_array_length($17::jsonb) = 0
+				THEN COALESCE(NULLIF($57::text, ''), NULLIF($51::text, ''), '') ELSE $57::text END,
+			'segment_operation', $52::text, 'automatic_compacts', $53::jsonb,
+			'fresh_fork', $54::boolean, 'inherited_title', $55::text, 'todo_creation_id', $56::text,
+			'codex_goal_pause', $58::jsonb)
+			-- a function takes at most 100 arguments: fields past that go in a second object.
+			|| jsonb_build_object('recovery_pending', $59::text, 'recovery_hook_pending', $60::boolean,
+				'segment_retired', $61::boolean) || jsonb_build_object('side_of', $62::text, 'side_promoted', $63::boolean), now() FROM saved
 		ON CONFLICT (key) DO UPDATE SET value = (CASE
 			WHEN COALESCE((settings.value->>'stop_cause_at')::bigint, 0) > $26
 				OR (COALESCE((settings.value->>'stop_cause_at')::bigint, 0) = $26
@@ -180,6 +201,29 @@ const putNodeSessionSQL = `WITH saved AS (
 			|| jsonb_build_object('ran_at', GREATEST(COALESCE((settings.value->>'ran_at')::bigint, 0), $36::bigint),
 				'started_at_unknown', CASE WHEN $6::timestamptz IS NULL
 					THEN COALESCE(settings.value->'started_at_unknown', 'false'::jsonb) ELSE 'false'::jsonb END,
+				'guest', CASE
+					WHEN jsonb_typeof(settings.value->'guest') = 'array' AND jsonb_array_length(settings.value->'guest') = 0
+						THEN '[]'::jsonb
+					WHEN jsonb_typeof($17::jsonb) = 'array'
+						THEN $17::jsonb
+					WHEN jsonb_typeof(settings.value->'guest') = 'array'
+						THEN settings.value->'guest'
+					ELSE $17::jsonb END,
+				'guest_kind', CASE
+					WHEN (jsonb_typeof(settings.value->'guest') = 'array' AND jsonb_array_length(settings.value->'guest') = 0)
+						OR (jsonb_typeof($17::jsonb) = 'array' AND jsonb_array_length($17::jsonb) = 0)
+						THEN COALESCE(NULLIF(NULLIF(settings.value->>'guest_kind', ''), 'revoked'), NULLIF(NULLIF($18::text, ''), 'revoked'), 'revoked')
+					ELSE COALESCE(NULLIF(NULLIF(settings.value->>'guest_kind', ''), 'revoked'), NULLIF($18::text, ''), settings.value->>'guest_kind', '') END,
+				'guest_room_id', CASE
+					WHEN (jsonb_typeof(settings.value->'guest') = 'array' AND jsonb_array_length(settings.value->'guest') = 0)
+						OR (jsonb_typeof($17::jsonb) = 'array' AND jsonb_array_length($17::jsonb) = 0)
+						THEN ''
+					ELSE COALESCE(NULLIF(settings.value->>'guest_room_id', ''), $51::text, '') END,
+				'revoked_guest_room_id', CASE
+					WHEN (jsonb_typeof(settings.value->'guest') = 'array' AND jsonb_array_length(settings.value->'guest') = 0)
+						OR (jsonb_typeof($17::jsonb) = 'array' AND jsonb_array_length($17::jsonb) = 0)
+						THEN COALESCE(NULLIF(settings.value->>'revoked_guest_room_id', ''), NULLIF(settings.value->>'guest_room_id', ''), NULLIF($57::text, ''), NULLIF($51::text, ''), '')
+					ELSE COALESCE(NULLIF(settings.value->>'revoked_guest_room_id', ''), $57::text, '') END,
 				'remote_agent', COALESCE((settings.value->>'remote_agent')::boolean, false) OR $38::boolean,
 				'runtime_assistant', COALESCE((settings.value->>'runtime_assistant')::boolean, false) OR $41::boolean,
 				'external_resume', COALESCE((settings.value->>'external_resume')::boolean, $43::boolean),
@@ -189,8 +233,13 @@ const putNodeSessionSQL = `WITH saved AS (
 				'parent_machine_id', COALESCE(NULLIF(settings.value->>'parent_machine_id', ''), $49::text),
 				'subagent_origin', COALESCE(NULLIF(settings.value->>'subagent_origin', ''), $50::text),
 				'segment_operation', COALESCE(NULLIF(settings.value->>'segment_operation', ''), $52::text),
-				'automatic_compacts', COALESCE($54::jsonb, settings.value->'automatic_compacts'),
-				'inherited_title', COALESCE(NULLIF($56::text, ''), settings.value->>'inherited_title', ''))
+				'automatic_compacts', COALESCE($53::jsonb, settings.value->'automatic_compacts'),
+				'codex_goal_pause', COALESCE($58::jsonb, settings.value->'codex_goal_pause'),
+				'side_of', CASE WHEN COALESCE((settings.value->>'side_promoted')::boolean, false) OR COALESCE((EXCLUDED.value->>'side_promoted')::boolean, false)
+					THEN '' ELSE COALESCE(NULLIF($62::text, ''), settings.value->>'side_of', '') END,
+				'side_promoted', COALESCE((settings.value->>'side_promoted')::boolean, false) OR $63::boolean,
+				'inherited_title', COALESCE(NULLIF($55::text, ''), settings.value->>'inherited_title', ''),
+				'todo_creation_id', COALESCE(NULLIF(settings.value->>'todo_creation_id', ''), $56::text))
 			-- start_op_id is immutable once recorded: any later update keeps the original op id.
 			|| CASE WHEN COALESCE(settings.value->>'start_op_id', '') <> ''
 				THEN jsonb_build_object('start_op_id', settings.value->'start_op_id')
@@ -255,8 +304,9 @@ func (d *DB) PutNodeSession(ctx context.Context, machine, id string, s NodeSessi
 		modelRecovery, s.FollowsSetting, string(s.StopCause), s.StopCauseAt, s.AwaitingFirstMessage, jsonOrNil(s.IdleCompaction), s.Origin, s.OriginKnown,
 		s.EngineRuntime, jsonOrNil(s.ModelSource), s.DesktopPendingModel, s.DesktopPendingEffort, s.AppModeExplicit, s.RanAt, s.StartOpID, s.RemoteAgent,
 		jsonOrNil(segmentInputs), jsonOrNil(s.OrcaTerminal), s.RuntimeAssistant, jsonOrNil(s.AgyIdleUncompactable), s.ExternalResume, s.LaunchTranscript, s.AppModeAt,
-		jsonOrNil(s.AgyIdleCompacted), s.IsSubagent, s.ParentSessionID, s.ParentMachineID, s.SubagentOrigin, s.GuestRoomID, s.SegmentOperation, s.SegmentRetired, s.AutomaticCompacts,
-		s.FreshFork, s.InheritedTitle)
+		jsonOrNil(s.AgyIdleCompacted), s.IsSubagent, s.ParentSessionID, s.ParentMachineID, s.SubagentOrigin, s.GuestRoomID, s.SegmentOperation, s.AutomaticCompacts,
+		s.FreshFork, s.InheritedTitle, s.TodoCreationID, s.RevokedGuestRoomID, jsonOrNil(s.CodexGoalPause), s.RecoveryPending,
+		s.RecoveryHookPending, s.SegmentRetired, s.SideOf, s.SidePromoted)
 	return err
 }
 
@@ -272,10 +322,15 @@ const nodeSessionsSQL = `SELECT n.session_id, n.pane, n.launcher, n.cwd, n.start
 
 // nodeModel is the node_model.<machine>.<session> settings value PutNodeSession writes.
 type nodeModel struct {
-	Model                string          `json:"model"`
-	ModelFingerprint     string          `json:"model_fingerprint"`
-	ModelEffort          string          `json:"model_effort"`
-	InheritedTitle       string          `json:"inherited_title"`
+	CodexGoalPause   json.RawMessage `json:"codex_goal_pause"`
+	Model            string          `json:"model"`
+	TodoCreationID   string          `json:"todo_creation_id"`
+	ModelFingerprint string          `json:"model_fingerprint"`
+	ModelEffort      string          `json:"model_effort"`
+	InheritedTitle   string          `json:"inherited_title"`
+	// SideOf and SidePromoted keep side membership and explicit promotion across node restarts.
+	SideOf               string          `json:"side_of"`
+	SidePromoted         bool            `json:"side_promoted"`
 	Origin               string          `json:"origin"`
 	OriginKnown          bool            `json:"origin_known"`
 	AppMode              string          `json:"app_mode"`
@@ -295,6 +350,7 @@ type nodeModel struct {
 	Guest                []string        `json:"guest"`
 	GuestKind            string          `json:"guest_kind"`
 	GuestRoomID          string          `json:"guest_room_id"`
+	RevokedGuestRoomID   string          `json:"revoked_guest_room_id"`
 	PendingSwitch        json.RawMessage `json:"pending_switch"`
 	EngineHistory        json.RawMessage `json:"engine_history"`
 	PendingHandoff       json.RawMessage `json:"pending_handoff"`
@@ -325,6 +381,9 @@ type nodeModel struct {
 	SegmentInputs    []string        `json:"segment_inputs"`
 	SegmentRetired   bool            `json:"segment_retired"`
 	OrcaTerminal     json.RawMessage `json:"orca_terminal"`
+	// The pending compaction checkpoint; a row written before it was kept has none (#24652).
+	RecoveryPending     string `json:"recovery_pending"`
+	RecoveryHookPending bool   `json:"recovery_hook_pending"`
 }
 
 // jsonOrNil is raw, or nil when it holds nothing (empty, or a JSON null).
@@ -351,22 +410,25 @@ func (d *DB) NodeSessions(ctx context.Context, machine string) (map[string]NodeS
 			return nil, err
 		}
 		s.Model, s.ModelFingerprint, s.ModelEffort, s.AppMode, s.AppEffort = m.Model, m.ModelFingerprint, m.ModelEffort, m.AppMode, m.AppEffort
+		s.TodoCreationID = m.TodoCreationID
 		s.InheritedTitle = m.InheritedTitle
 		s.AppModeExplicit = m.AppModeExplicit
 		s.AppModeAt = m.AppModeAt
 		s.DesktopPendingModel, s.DesktopPendingEffort = m.DesktopPendingModel, m.DesktopPendingEffort
 		s.Origin = m.Origin
 		s.OriginKnown = m.OriginKnown
+		s.SideOf, s.SidePromoted = m.SideOf, m.SidePromoted
 		s.ExternalResume = m.ExternalResume
 		s.LaunchTranscript = m.LaunchTranscript
 		s.ModelSource = jsonOrNil(m.ModelSource)
-		s.Guest, s.GuestKind, s.GuestRoomID = m.Guest, m.GuestKind, m.GuestRoomID
+		s.Guest, s.GuestKind, s.GuestRoomID, s.RevokedGuestRoomID = m.Guest, m.GuestKind, m.GuestRoomID, m.RevokedGuestRoomID
 		s.ConfigDir = m.ConfigDir
 		s.UltracodeProcess, s.PendingSwitch, s.EngineHistory = jsonOrNil(m.UltracodeProcess), jsonOrNil(m.PendingSwitch), jsonOrNil(m.EngineHistory)
 		s.PendingHandoff = jsonOrNil(m.PendingHandoff)
 		s.ModelRecovery = jsonOrNil(m.ModelRecovery)
 		s.IdleCompaction = jsonOrNil(m.IdleCompaction)
 		s.AutomaticCompacts = jsonOrNil(m.AutomaticCompacts)
+		s.CodexGoalPause = jsonOrNil(m.CodexGoalPause)
 		s.AgyIdleUncompactable = jsonOrNil(m.AgyIdleUncompactable)
 		s.AgyIdleCompacted = jsonOrNil(m.AgyIdleCompacted)
 		s.IsSubagent = m.IsSubagent
@@ -384,6 +446,7 @@ func (d *DB) NodeSessions(ctx context.Context, machine string) (map[string]NodeS
 		s.SegmentInputs = m.SegmentInputs
 		s.SegmentRetired = m.SegmentRetired
 		s.OrcaTerminal = jsonOrNil(m.OrcaTerminal)
+		s.RecoveryPending, s.RecoveryHookPending = m.RecoveryPending, m.RecoveryHookPending
 		s.StopCause, s.StopCauseAt = m.StopCause, m.StopCauseAt
 		s.RanAt = m.RanAt
 		if m.StartedAtUnknown {

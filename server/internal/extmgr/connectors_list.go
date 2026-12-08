@@ -8,6 +8,7 @@ import (
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/imessagewire"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // legacyConnectors had rows of their own in Settings › Connectors before the app drew them from GET /api/v1/connectors
@@ -23,11 +24,6 @@ func (h *Manager) listedConnectors(ctx context.Context, all bool) []connector.In
 		if info.ID == "github" && info.Options != nil {
 			info.Options = h.withGitHubMutes(ctx, info.Options)
 		}
-		if info.ExtensionID == "" && h.extensions != nil {
-			if c := h.connectors.Get(info.ID); c != nil {
-				info.ExtensionID = h.extensions.extensionIDFor(c)
-			}
-		}
 		if info.ID == "mail" {
 			info.SyncHealth = h.projectMailSync(h.mailSync(ctx), info.Enabled, info.Inbox, info.Archive)
 		} else {
@@ -40,26 +36,6 @@ func (h *Manager) listedConnectors(ctx context.Context, all bool) []connector.In
 		}
 	}
 	return out
-}
-
-// extensionIDFor returns the id of the extension that currently owns connector c, or "" for built-in connectors.
-func (ps *extensions) extensionIDFor(c connector.Connector) string {
-	if ps == nil || c == nil {
-		return ""
-	}
-	ps.mu.Lock()
-	defer ps.mu.Unlock()
-	for eid, hp := range ps.byID {
-		for _, own := range hp.conns {
-			if connector.Connector(own) == c {
-				if hp.id != "" {
-					return hp.id
-				}
-				return eid
-			}
-		}
-	}
-	return ""
 }
 
 // presentIMessageHold keeps the Settings › Connectors Messages row truthful while only the Hand-to-Persona hold
@@ -110,7 +86,11 @@ func (h *Manager) enrichConnectorInfo(info *connector.Info) {
 			extID, extSource = ident.Extension, ident.Source
 		}
 	}
+	extID = strings.TrimSpace(extID)
 	if extID != "" {
+		// The hosting extension, so a client lists this connector once under it (a tools-only extension's connector
+		// often has an id of its own, such as an extension "example-phone" hosting connector "examplephone").
+		info.ExtensionID = wireids.ExtensionID(extID)
 		var ext *extension.Extension
 		if h.extensions != nil && h.extensions.reg != nil {
 			ext = h.extensions.reg.Snapshot(extID)

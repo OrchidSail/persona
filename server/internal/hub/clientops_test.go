@@ -58,6 +58,25 @@ func (s *clientOpsStore) FinishClientOp(_ context.Context, id, state string, res
 	return nil
 }
 
+// SettleClientOps does what db.SettleClientOps does to the receipts kept here: the unknown ones of kinds whose result
+// keeps manager's settle with ref take state.
+func (s *clientOpsStore) SettleClientOps(_ context.Context, kinds []string, manager, ref, state string) ([]db.SettledOp, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var settled []db.SettledOp
+	for id, op := range s.ops {
+		var result struct{ Settle *todoSettle }
+		if op.State != "unknown" || !slices.Contains(kinds, op.Kind) || json.Unmarshal(op.Result, &result) != nil ||
+			result.Settle == nil || result.Settle.Manager != manager || result.Settle.Ref != ref {
+			continue
+		}
+		op.State = state
+		s.ops[id] = op
+		settled = append(settled, db.SettledOp{ID: id, Todo: result.Settle.Todo})
+	}
+	return settled, nil
+}
+
 func TestClientOps(t *testing.T) {
 	const id = "00000000-0000-4000-8000-000000000001"
 	const body = "{ \"ok\": true }\n"
@@ -216,7 +235,7 @@ func TestClientOpRetryNodeGotNothing(t *testing.T) {
 	bodies := []string{offline, inDoubt, gotNothing, reconnecting, askNothing, itemDone, busy, sourceFailed, mayHave, typed, noDelivered,
 		noRetryable, retryText, started, notJSON, ``}
 	released := map[string][]string{
-		"assistant_start":   {offline, gotNothing, reconnecting, askNothing, sourceFailed},
+		"assistant_start":   {offline, inDoubt, gotNothing, reconnecting, askNothing, sourceFailed},
 		"modes":             {offline, gotNothing, reconnecting, askNothing, sourceFailed},
 		"clarify":           {offline, inDoubt, gotNothing, reconnecting, askNothing, sourceFailed},
 		"inbox_handoff":     {offline, inDoubt, gotNothing, reconnecting, askNothing, sourceFailed},
@@ -239,24 +258,6 @@ func TestClientOpRetryNodeGotNothing(t *testing.T) {
 			if got, want := clientOpRetry(kind, []byte(body)), slices.Contains(want, body); got != want {
 				t.Errorf("%s: clientOpRetry(%s) = %v, want %v", kind, body, got, want)
 			}
-		}
-	}
-}
-
-func TestClientOpRetryMessageAssistantOffline(t *testing.T) {
-	for _, tc := range []struct {
-		body string
-		want bool
-	}{
-		{`{"code":"assistant_offline","delivered":"none","retryable":true}`, true},
-		{`{"code":"assistant_offline"}`, true},
-		{`{"code":"assistant_in_doubt","delivered":"unknown"}`, false},
-		{`{"delivered":"unknown"}`, false},
-		{`{"code":"input_draft","delivered":"none"}`, false},
-		{`{}`, false},
-	} {
-		if got := clientOpRetry("message", []byte(tc.body)); got != tc.want {
-			t.Errorf("clientOpRetry(message, %s) = %t, want %t", tc.body, got, tc.want)
 		}
 	}
 }

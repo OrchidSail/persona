@@ -239,8 +239,7 @@ internal fun AgentsScreen(
     val creation = creationModel?.state?.collectAsStateWithLifecycle()?.value
     val allRequestsState = rememberSaveable { mutableStateOf(false) }
     var allRequests by allRequestsState
-    // On Glass the requests and their history are a page in ⋯, after Machines and Terminals where iOS keeps its pages
-    // (#4338 A1), not a row in the list; Brief and Board keep the row (decision 8).
+    // Requests history lives in ⋯ across every style, after Machines and Terminals (#4338 A1).
     val requestsInMenu = true
     val requestDetailState = remember(model) { mutableStateOf<Interaction?>(null) }
     var requestDetail by requestDetailState
@@ -431,8 +430,9 @@ internal fun AgentsScreen(
     // "By machine" shows a herdr tab's agents as a group (#2320), as the web's sidebar; the other groupings list one agent a row
     val tabs = page.preferences.grouping == AgentGrouping.MachineSpace
     var expandedTasks by remember { mutableStateOf(emptySet<String>()) }
-    // By Repository draws the shared repository tree across every style (#4338 A7, A8): repository header, worktree
-    // lines, agents under their worktree, idle agents behind one quiet line, and each computer's Idle Repositories.
+    // By Repository draws the repository tree across every style (#4338 A7, A8): each repository a card, its header
+    // and working trees' lines in it, the agents' rows under their line and the idle ones behind one quiet line;
+    // each computer's idle repositories a row each in its Idle Repositories.
     val repoTree = page.preferences.grouping == AgentGrouping.Repo
     // By project and By Machine fold opened idle agents again with "Hide N Idle" across every style (#4338 A8 / #9319).
     val hideIdle = page.preferences.grouping == AgentGrouping.Machine ||
@@ -1221,11 +1221,9 @@ internal fun AgentsListSettingsMenu(
     var showArchives by showArchivesState
     var searchVisible by searchVisibleState
     var allRequests by allRequestsState
-    val glassRows = PersonaTheme.style == AppStyle.Glass
     val compareHost = persona.feature.agents.compareruns.LocalCompareRunsHost.current
     val compareGroups = compareHost?.store?.groups?.collectAsStateWithLifecycle()?.value.orEmpty()
     AgentsListSettingsSheet {
-
         JActionSheet(buildList {
         if (compareGroups.isNotEmpty()) {
             add(JAction(stringResource(R.string.agents_compare_menu_action), PersonaIcons.pullRequest,
@@ -1249,7 +1247,7 @@ internal fun AgentsListSettingsMenu(
         if (!hideSort) AgentSort.entries.forEachIndexed { index, sort ->
             add(JAction(stringResource(R.string.agents_menu_sort, sort.label), icon = sort.icon,
                 checked = page.preferences.sort == sort, separatorBefore = index == 0, onClick = { model.sort(sort) })) }
-        // Shared across every style: iOS's ⋯ › Display with all four layouts (#4338 A9).
+        // iOS's ⋯ › Display: the three row styles and Compact List, one choice across every style (#4338 A9).
         val display = stringResource(R.string.agents_menu_display)
         AgentListDisplay.entries.forEachIndexed { index, choice ->
             add(JAction(choice.label, checked = page.preferences.display == choice, section = display.takeIf { index == 0 },
@@ -1395,9 +1393,7 @@ internal fun SlotRow(
     val rowTitle = session.displayTitle(preferHerdrTabName)
     val titleDetail = session.displayTitleDetail(preferHerdrTabName)
     val source = session.source
-    val glass = PersonaTheme.style == AppStyle.Glass
-    // Glass always draws RowPlace; Brief and Board use RowPlace for TwoLines / StateCards and keep inline facts for their default Avatar / Compact skins.
-    val usesPlaceLine = glass || (!compact && style != AgentRowStyle.Avatar)
+    val usesPlaceLine = agentRowUsesPlaceLine(style, compact)
     val content = row.rowContent(AgentRowContext(located = located, machine = machine.takeIf { mixesComputers }, host = showHost,
         // Under its tab's row the agent is named by its agent and whether it started the tab; the tab's row names the tab.
         pane = if (launcher || branch) AgentPane(session.agentLabel, launcher) else null, slot = slotLabel, stateSection = hideState,
@@ -1433,7 +1429,7 @@ internal fun SlotRow(
         facts = buildList {
             // Where its closeout stands on merged and deployed (#3612), first: the facts' line is cut at its end.
             session.closeoutFacts.forEach { add(RowFact(it.text.text(), caution = it.contradicted)) }
-            // Layouts that draw RowPlace keep where it runs, its source, model and to-do on that line; view only stays a fact.
+            // Place-line layouts say where it runs, its source, model and to-do on the third line ([place]); view only stays a fact.
             if (usesPlaceLine && source?.readOnly == true) add(RowFact(stringResource(R.string.agents_row_view_only), caution = true))
             if (!usesPlaceLine) {
                 titleDetail?.let { add(RowFact(it)) }
@@ -1471,7 +1467,7 @@ internal fun SlotRow(
             // Claude Code's ultracode on (#582, iOS UltracodeMark): the workflow mark right after the title.
             if (ultracodeMark(session)) add(RowFlag(stringResource(R.string.agents_row_ultracode), PersonaIcons.workflow, ai = true))
             if (pinned) add(RowFlag(stringResource(R.string.agents_row_pinned), PhIcons.PushPin))
-            // Layouts with RowPlace ring the bell at that line's end instead.
+            // Place-line layouts ring the bell at the third line's end instead.
             if (muted && !usesPlaceLine) add(RowFlag(stringResource(R.string.agents_row_muted), PhIcons.Prohibit))
             // Its closeout (#3612): the hub found a claim untrue (the line says which), or the turn is not finished.
             when (session.closeoutMark) {
@@ -1480,7 +1476,7 @@ internal fun SlotRow(
                 null -> Unit
             }
         },
-        // Layouts with RowPlace say "Started it" on the third line instead of the tag after the title.
+        // Place-line layouts say "Started it" on the third line instead of the tag after the title.
         launcher = launcher && !usesPlaceLine, branch = branch, source = origin,
         // Which agent runs there and in which client (#6390): its mark before the state mark (Glass: in its well).
         agentMark = session.agentMark,

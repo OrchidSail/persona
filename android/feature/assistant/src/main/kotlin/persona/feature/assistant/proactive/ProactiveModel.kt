@@ -62,7 +62,13 @@ internal fun AssistantManagement.proactive(): ProactiveApi = object : ProactiveA
     override suspend fun freshTask(id: String) = api.freshTask(id)
     override suspend fun runs() = api.runs()
     override suspend fun assistantMachine() = api.notes().machineId
-    override suspend fun assistantTimezone(): String? = try { api.config().timezone?.takeIf(String::isNotBlank) } catch (_: Exception) { null }
+    override suspend fun assistantTimezone(): String? = try {
+        api.config().timezone?.takeIf(String::isNotBlank)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        null
+    }
     override suspend fun previewCron(expression: String) = api.previewCron(expression)
     override suspend fun revokeTaskStartGrant(id: String, kind: String?) = api.revokeTaskStartGrant(id, kind)
 }
@@ -87,11 +93,6 @@ internal enum class TaskRepeat(val wire: String) {
     Once(ScheduledTask.ONCE), Daily(ScheduledTask.DAILY), Interval(ScheduledTask.INTERVAL), Cron(ScheduledTask.CRON);
     companion object { fun of(wire: String?) = entries.firstOrNull { it.wire == wire } ?: Once }
 }
-
-internal const val DefaultCron = DefaultCronExpression
-
-internal fun normalizeCron(expr: String): String =
-    expr.trim().split(Regex("\\s+")).filter(String::isNotEmpty).joinToString(" ")
 
 /** The intervals the editor offers, in minutes (iOS AssistantScheduleText.intervals); the hub takes 5 minutes to 7 days. */
 internal val TaskIntervals = listOf(5, 10, 15, 20, 30, 45, 60, 90, 120, 180, 240, 360, 480, 720, 1440)
@@ -208,21 +209,18 @@ internal fun ScheduledTask.applying(draft: TaskDraft): ScheduledTask = draft.nor
         title = it.title, prompt = it.prompt, repeats = it.repeat.wire,
         at = when (it.repeat) { TaskRepeat.Once -> it.at?.toString(); TaskRepeat.Interval -> at; TaskRepeat.Daily, TaskRepeat.Cron -> null },
         time = it.time.takeIf { _ -> it.repeat == TaskRepeat.Daily }, weekdays = if (it.repeat == TaskRepeat.Daily) it.weekdays else emptyList(),
-        everyMinutes = if (it.repeat == TaskRepeat.Interval) it.everyMinutes else 0,
-        cron = when {
-            it.repeat == TaskRepeat.Cron -> it.cron
-            repeat == TaskRepeat.Cron || !cron.isNullOrBlank() -> ""
-            else -> null
-        },
-        cronText = cronText.takeIf { _ -> it.repeat == TaskRepeat.Cron && cron?.trim() == it.cron },
-        nextRuns = if (it.repeat == TaskRepeat.Cron && cron?.trim() == it.cron) nextRuns else emptyList(),
-        enabled = it.enabled,
+        everyMinutes = if (it.repeat == TaskRepeat.Interval) it.everyMinutes else 0, enabled = it.enabled,
         sessionId = sessionId.takeIf { _ -> it.continues && !it.pushesOnlyAsked }, permissionMode = it.permissionMode.ifBlank { null },
         push = it.push.takeIf { p ->
             if (id.isBlank()) it.repeat != TaskRepeat.Once || p.isNotEmpty()
             else p.isNotEmpty() || push != null
         },
         inbox = it.inbox.takeIf { p -> p.isNotEmpty() || inbox != null },
+        cron = when {
+            it.repeat == TaskRepeat.Cron -> it.cron
+            repeats == ScheduledTask.CRON || cron != null -> ""
+            else -> null
+        },
     )
 }
 
@@ -308,7 +306,7 @@ internal data class ProactiveState(
     val busy: Set<String> = emptySet(),
     val refreshing: Boolean = false,
     val assistantMachine: String? = null,
-    val assistantTimezone: String? = null,
+    val hubTimezone: String? = null,
     /** When the tasks were last read: what is due after this is worth reading again for. */
     val readAt: Instant? = null,
 ) {
@@ -328,7 +326,6 @@ internal data class ProactiveState(
     fun busy(id: String) = "task:$id" in busy || running(id)
     fun freshening(id: String) = "fresh:$id" in busy
     fun revokingGrant(id: String, kind: String) = "grant:$id:$kind" in busy
-    fun revokingAnyGrant(id: String) = busy.any { it.startsWith("grant:$id:") }
     /** True once something has been read, so the page can tell "nothing scheduled" from "not loaded yet". */
     val loaded: Boolean get() = tasks.value != null
 
@@ -408,11 +405,10 @@ internal class ProactiveStore(
 
     private suspend fun loadMachine() {
         attempt { api.assistantMachine() }.onSuccess { id -> mutable.update { it.copy(assistantMachine = id.ifBlank { null }) } }
-        attempt { api.assistantTimezone() }.onSuccess { tz ->
-            if (!tz.isNullOrBlank()) mutable.update { it.copy(assistantTimezone = tz) }
-        }
+        attempt { api.assistantTimezone() }.onSuccess { tz -> mutable.update { it.copy(hubTimezone = tz?.takeIf(String::isNotBlank)) } }
     }
 
+    /** Validates and previews a cron expression via the hub (`GET /api/v1/assistant/tasks/cron`). */
     suspend fun previewCron(expression: String): Result<CronPreview> = attempt { api.previewCron(expression) }
 
     /** Revokes one pre-authorized start-grant kind; updates only the saved task so unsaved editor changes stay intact. */

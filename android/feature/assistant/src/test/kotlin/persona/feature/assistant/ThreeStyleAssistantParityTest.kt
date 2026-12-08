@@ -1,5 +1,6 @@
 package persona.feature.assistant
 
+import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -10,8 +11,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.unit.dp
 import androidx.navigation3.runtime.NavKey
@@ -20,12 +25,14 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
 import persona.core.contracts.api.AssistantManagerChoice
@@ -35,23 +42,33 @@ import persona.core.contracts.api.DraftSnapshot
 import persona.core.contracts.api.MainConversationSender
 import persona.core.contracts.api.MessageSender
 import persona.core.contracts.api.OutboxMessage
+import persona.core.designsystem.AppAppearance
 import persona.core.designsystem.AppStyle
+import persona.core.designsystem.ColorSchemeChoice
 import persona.core.designsystem.PersonaTheme
 import persona.core.designsystem.icons.PersonaIcons
 import persona.core.navigation.AppTab
 import persona.core.navigation.Navigator
+import java.io.File
 
 /**
- * Verifies S-13 (single source of truth for Assistant Home Needs You + terminal-waiting subtitle parity)
- * and S-17 (dated hub title parsing in active/archived lists and unified menu icons) across Glass, Brief, and Board.
+ * Verifies three-style parity on Assistant across Glass, Brief, and Board:
+ * - Single source of truth for Assistant Home Needs You (`needsYouFromLines`) + terminal-waiting subtitle parity
+ * - Dated hub title parsing in active/archived lists and unified conversation menu icons
  */
 @RunWith(AndroidJUnit4::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [35], qualifiers = "en-w400dp-h1100dp-xhdpi")
 class ThreeStyleAssistantParityTest {
     @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
 
     @Before fun setup() = AssistantManagerChoice.choose("hub", null, "assistant")
-    @After fun cleanup() = AssistantManagerChoice.reset()
+    @After fun cleanup() {
+        AppAppearance.scheme = ColorSchemeChoice.Default
+        AssistantManagerChoice.reset()
+    }
+
+    private fun out(): File = File(System.getProperty("persona.shots") ?: "build/assistant-parity-shots").also { it.mkdirs() }
 
     private val navigator = object : Navigator {
         override fun navigate(key: NavKey) = Unit
@@ -90,9 +107,10 @@ class ThreeStyleAssistantParityTest {
             NeedsYouLine.Inbox("i1", lark = false, itemKind = "mail", who = "Alex", what = "Sign off release"),
         )
         var style by mutableStateOf(AppStyle.Glass)
+        var dark by mutableStateOf(false)
         rule.setContent {
-            PersonaTheme(style = style, darkTheme = false, reduceMotion = true) {
-                Box(Modifier.width(400.dp).height(1100.dp).background(PersonaTheme.palette.background)) {
+            PersonaTheme(style = style, darkTheme = dark, reduceMotion = true) {
+                Box(Modifier.testTag("assistant-home-shot").width(400.dp).height(1100.dp).background(PersonaTheme.palette.background)) {
                     // Omit explicit `needsYou` so Brief/Board exercise the shared `needsYouFromLines(shellNeedsYou)` path.
                     AssistantScreen(
                         navigator, hub, hub, hub::start,
@@ -110,12 +128,25 @@ class ThreeStyleAssistantParityTest {
         rule.waitForIdle()
 
         for (current in AppStyle.entries) {
-            rule.runOnIdle { style = current }
-            rule.waitForIdle()
-            rule.onNodeWithText("Terminal build", substring = true).assertIsDisplayed()
-            rule.onNodeWithText("Terminal needs you", substring = true).assertIsDisplayed()
-            rule.onNodeWithText("Alex", substring = true).assertIsDisplayed()
-            rule.onNodeWithText("Sign off release", substring = true).assertIsDisplayed()
+            val cornerPixels = mutableMapOf<Boolean, Int>()
+            for (d in listOf(false, true)) {
+                rule.runOnIdle {
+                    AppAppearance.scheme = if (d) ColorSchemeChoice.Dark else ColorSchemeChoice.Light
+                    style = current
+                    dark = d
+                }
+                rule.waitForIdle()
+                rule.onNodeWithText("Terminal build", substring = true).assertIsDisplayed()
+                rule.onNodeWithText("Terminal needs you", substring = true).assertIsDisplayed()
+                rule.onNodeWithText("Alex", substring = true).assertIsDisplayed()
+                rule.onNodeWithText("Sign off release", substring = true).assertIsDisplayed()
+                val bitmap = rule.onNodeWithTag("assistant-home-shot").captureToImage().asAndroidBitmap()
+                cornerPixels[d] = bitmap.getPixel(4, 4)
+                File(out(), "assistant-home-${current.name.lowercase()}-${if (d) "dark" else "light"}.png").outputStream().use {
+                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
+                }
+            }
+            assertNotEquals("$current light and dark captures must render distinct backgrounds", cornerPixels[false], cornerPixels[true])
         }
     }
 

@@ -29,12 +29,10 @@ import persona.core.domain.models.SessionSpeed
 import persona.core.domain.models.SpeedOption
 import persona.core.domain.sort.canChangeEffortOnly
 import persona.core.domain.sort.canChangeModes
-import persona.core.domain.sort.canChangeServiceTier
 import persona.core.domain.sort.canSend
 import persona.core.domain.sort.canSwitchListedModes
 import persona.core.domain.sort.canTerminal
 import persona.core.domain.sort.canTypeClaudeCommands
-import persona.core.domain.sort.hasFastServiceTier
 import persona.core.domain.sort.hasSource
 import persona.core.domain.sort.listedModes
 
@@ -187,7 +185,8 @@ object SessionModes {
     /** Brief/Board mode sheet visibility: modes, effort, listed modes, live speed, or node-switched models. */
     fun hasModeSheet(session: Session?, hasWorktrees: Boolean): Boolean = session != null && (
         session.canChangeModes || session.canChangeEffortOnly || session.canSwitchListedModes ||
-            SessionSpeed.canSwitch(session) || (hasWorktrees && listsModels(session))
+            SessionSpeed.canSwitch(session) || SessionSpeed.canSwitchAssistant(session) ||
+            (hasWorktrees && listsModels(session))
     )
 
     /** Allow Everything shown but not offered, saying why, where the agent cannot take it while it runs (iOS `bypassUnavailable`). */
@@ -429,10 +428,9 @@ internal fun ChatModeBar(
     onOpenHandled: () -> Unit = {},
     /** The computer's launchers and their models (the hub's `launchers/{name}/models`); null: no model list is offered. */
     creation: (() -> AgentCreationService?)? = null,
-    onFastChanged: () -> Unit = {},
 ) {
     var open by remember { mutableStateOf(false) }
-    LaunchedEffect(openRequested) { if (openRequested) { open = true; onOpenHandled() } }
+    LaunchedEffect(openRequested) { if (openRequested) { open = true; onOverlay(true); onOpenHandled() } }
     val resources = LocalResources.current
     LaunchedEffect(open) { onOverlay(open) }
     DisposableEffect(Unit) { onDispose { onOverlay(false) } }
@@ -440,10 +438,8 @@ internal fun ChatModeBar(
     val listsModels = session != null && creation != null && SessionModes.listsModels(session)
     // The two modes a provider lists (#8261): a switch of their own, beside its efforts and models.
     val listedModes = session?.canSwitchListedModes == true
-    val canSpeed = SessionSpeed.canSwitch(session)
-    val canFast = !canSpeed && session?.canChangeServiceTier == true
-    val editable = session != null && state.available && online && (session.canChangeModes || effortOnly || listsModels || listedModes || canSpeed || canFast)
-    var fastBusy by remember(session?.key) { mutableStateOf(false) }
+    val canSpeed = SessionSpeed.canSwitch(session) || SessionSpeed.canSwitchAssistant(session)
+    val editable = session != null && state.available && online && (session.canChangeModes || effortOnly || listsModels || listedModes || canSpeed)
     // The launcher's own models, read again each time the sheet opens, as Glass's pill reads them for its panel.
     val scope = rememberCoroutineScope()
     val lists = remember(session?.key) { ModelLists(scope) { operationFeedback(it).text.resolve(resources) } }
@@ -474,7 +470,7 @@ internal fun ChatModeBar(
     }
     if (open) JSheet(onDismiss = { open = false }, title = stringResource(R.string.chat_modes_title), scrollable = true) {
         Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
-            if (!editable) Text(stringResource(if (session?.canChangeModes == false && !effortOnly && !listsModels && !listedModes && !canSpeed && !canFast) R.string.chat_modes_locked else R.string.chat_modes_offline),
+            if (!editable) Text(stringResource(if (session?.canChangeModes == false && !effortOnly && !listsModels && !listedModes && !canSpeed) R.string.chat_modes_locked else R.string.chat_modes_offline),
                 style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2)
             if (session != null) {
                 // Claude Code's permission modes, for an agent that takes them: not a Paseo provider whose model is all
@@ -524,30 +520,8 @@ internal fun ChatModeBar(
                 if (canSpeed) {
                     ModeSheetSpeed(session, editable) { tier ->
                         open = false
-                        state.run(session, ChatAction.Modes(serviceTier = tier)) { ok ->
-                            if (ok) onFastChanged()
-                        }
+                        state.run(session, ChatAction.Modes(serviceTier = tier))
                     }
-                } else if (session.hasFastServiceTier) {
-                    // Assistant Codex Fast toggle (`service_tier = "priority"` / `"default"`): sent alone, never optimistically flipped.
-                    JSwitchRow(
-                        title = stringResource(persona.core.designsystem.R.string.designsystem_modelpanel_fast_short),
-                        checked = session.serviceTier == "priority",
-                        onCheckedChange = { on ->
-                            if (!fastBusy) {
-                                fastBusy = true
-                                state.run(session, ChatAction.Modes(serviceTier = if (on) "priority" else "default")) { ok ->
-                                    fastBusy = false
-                                    if (ok) onFastChanged()
-                                }
-                            }
-                        },
-                        modifier = Modifier.testTag("chat-modes-fast-switch"),
-                        subtitle = stringResource(persona.core.designsystem.R.string.designsystem_modelpanel_fast),
-                        leadingIcon = FastModeIcon,
-                        enabled = editable && !fastBusy,
-                        subtitleLines = Int.MAX_VALUE,
-                    )
                 }
                 // Applies at once, its own request (never with the effort); the sheet stays open to show what the node says.
                 if (ultracodeOffered) {
@@ -703,7 +677,7 @@ internal fun HeaderModeButton(
 ) {
     val resources = LocalResources.current
     var open by remember { mutableStateOf(false) }
-    LaunchedEffect(openRequested) { if (openRequested) { open = true; onOpenHandled() } }
+    LaunchedEffect(openRequested) { if (openRequested) { open = true; onOverlay(true); onOpenHandled() } }
     var asked by remember(session.key) { mutableStateOf<Pair<SessionModes.Confirmation, String>?>(null) }
     var changing by remember(session.key) { mutableStateOf(false) }
     LaunchedEffect(open, asked) { onOverlay(open || asked != null) }

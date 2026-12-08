@@ -27,8 +27,6 @@ data class PanelModel(
     val custom: Boolean = false,
     /** It stands for whatever its provider runs when no model is given (a launcher's default entry). */
     val providerDefault: Boolean = false,
-    /** Supports Codex Fast (`service_tier = "priority"`). */
-    val fast: Boolean = false,
     /** The current Desktop model reports its session value independently of saved choices. */
     val sessionEffortOnly: Boolean = false,
     /** Ordered live speed choices offered for this model (#14495); empty on older hubs or when unsupported. */
@@ -257,7 +255,7 @@ object ModelPanel {
         val effort = if (now && model.sessionEffortOnly) current?.effort
             else if (now) takes(model, current?.effort) ?: (if (state.starting) null else takes(model, override?.effort))
             else takes(model, override?.effort) ?: takes(model, current?.effort)
-        val fast = if (!model.fast) null else if (now) current?.fast else override?.fast
+        val fast = if (now) current?.fast else override?.fast
         val speed = if (now) takesSpeed(model, current?.effectiveSpeed ?: SessionSpeed.STANDARD)
             else takesSpeed(model, override?.effectiveSpeed)
         return PanelConfig(provider.id, model.id, effort, fast, speed).clean()
@@ -267,7 +265,7 @@ object ModelPanel {
     fun copySetup(copy: PanelConfig, model: PanelModel, listed: Boolean): PanelConfig =
         if (!listed) copy.clean() else PanelConfig(
             copy.provider, model.id, takes(model, copy.effort),
-            if (model.fast && model.speeds.isEmpty()) copy.fast else null,
+            copy.fast.takeIf { model.speeds.isEmpty() },
             takesSpeed(model, copy.effectiveSpeed ?: SessionSpeed.STANDARD),
         ).clean()
 
@@ -298,7 +296,7 @@ object ModelPanel {
     fun rowCustomizable(row: PanelRow, state: PanelState, live: Boolean): Boolean = when {
         row.kind == PanelRow.Kind.Recent || row.kind == PanelRow.Kind.Typed -> false
         row.kind == PanelRow.Kind.Model && row.current && live -> true
-        else -> rowBlock(row.provider, state) == null && (row.model.efforts.isNotEmpty() || row.model.fast || row.model.speeds.isNotEmpty())
+        else -> rowBlock(row.provider, state) == null && (row.model.efforts.isNotEmpty() || row.model.speeds.isNotEmpty())
     }
 
     /** The search (every word, any case) over the model's names, folded aliases, description and provider's name. */

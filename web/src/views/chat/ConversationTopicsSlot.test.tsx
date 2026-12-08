@@ -3,7 +3,6 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initI18n } from "../../i18n";
-import { conversationTopicsBarShown, setConversationTopicsBarShown } from "../../lib/conversation-topics-bar";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -46,6 +45,7 @@ import { ConversationTopicsSlot } from "./ConversationTopicsSlot";
 
 let host: HTMLDivElement;
 let root: Root;
+const storageKey = "persona.conversation-topics-bar";
 
 const readyBoardResponse = {
   capability: "available" as const,
@@ -73,89 +73,68 @@ const readyBoardResponse = {
 beforeEach(async () => {
   await initI18n("en");
   localStorage.clear();
-  setConversationTopicsBarShown(false);
-  mocks.state.features = [];
+  mocks.state.features = ["conversation_topics"];
   mocks.fetchConversationTopics.mockReset();
+  mocks.fetchConversationTopics.mockResolvedValue(readyBoardResponse);
   host = document.createElement("div");
-  document.body.append(host);
+  document.body.appendChild(host);
   root = createRoot(host);
 });
 
 afterEach(() => {
   act(() => root.unmount());
   host.remove();
-  localStorage.clear();
-  setConversationTopicsBarShown(false);
 });
 
-async function flush() {
+async function renderSlot(sid = "chat-1") {
   await act(async () => {
-    for (let i = 0; i < 10; i++) await Promise.resolve();
+    root.render(
+      <ConversationTopicsSlot
+        key={sid}
+        sid={sid}
+        mid="m1"
+        onJumpToItem={vi.fn()}
+        onOpenTodo={vi.fn()}
+      />,
+    );
   });
+  await act(async () => { await vi.dynamicImportSettled(); });
 }
 
 describe("ConversationTopicsSlot", () => {
-  it("defaults to hidden and makes no request even when the hub advertises conversation_topics", async () => {
-    expect(conversationTopicsBarShown()).toBe(false);
-    expect(localStorage.getItem("persona.conversation-topics-bar")).toBeNull();
-    mocks.state.features = ["conversation_topics"];
-    mocks.fetchConversationTopics.mockResolvedValue(readyBoardResponse);
-    await act(async () => {
-      root.render(
-        <ConversationTopicsSlot
-          sid="chat-1"
-          mid="m1"
-          onJumpToItem={vi.fn()}
-          onOpenTodo={vi.fn()}
-        />,
-      );
-    });
-    await flush();
-    expect(host.innerHTML).toBe("");
-    expect(mocks.fetchConversationTopics).not.toHaveBeenCalled();
-  });
-
-  it("stays completely absent and makes no request when the hub does not advertise conversation_topics", async () => {
-    setConversationTopicsBarShown(true);
+  it("stays unmounted when enabled but the hub does not advertise conversation_topics", async () => {
+    localStorage.setItem(storageKey, "true");
     mocks.state.features = ["sessions_list"];
-    await act(async () => {
-      root.render(
-        <ConversationTopicsSlot
-          sid="chat-1"
-          mid="m1"
-          onJumpToItem={vi.fn()}
-          onOpenTodo={vi.fn()}
-        />,
-      );
-    });
-    await flush();
+    await renderSlot();
     expect(host.innerHTML).toBe("");
     expect(mocks.fetchConversationTopics).not.toHaveBeenCalled();
   });
 
-  it("renders immediately when turned on, persists in localStorage, and hides immediately via the Hide button", async () => {
-    mocks.state.features = ["conversation_topics"];
-    mocks.fetchConversationTopics.mockResolvedValue(readyBoardResponse);
-    await act(async () => {
-      root.render(
-        <ConversationTopicsSlot
-          sid="chat-1"
-          mid="m1"
-          onJumpToItem={vi.fn()}
-          onOpenTodo={vi.fn()}
-        />,
-      );
-    });
-    await flush();
+  it.each([null, "invalid", "false", "0"])("stays unmounted with stored preference %j", async (stored) => {
+    if (stored !== null) localStorage.setItem(storageKey, stored);
+    await renderSlot();
     expect(host.innerHTML).toBe("");
+    expect(mocks.fetchConversationTopics).not.toHaveBeenCalled();
+  });
 
-    await act(async () => {
-      setConversationTopicsBarShown(true);
+  it("stays unmounted when browser storage is blocked", async () => {
+    const storage = vi.spyOn(window, "localStorage", "get").mockImplementation(() => {
+      throw new DOMException("The operation is insecure.", "SecurityError");
     });
-    expect(localStorage.getItem("persona.conversation-topics-bar")).toBe("1");
-    await act(async () => { await import("./ConversationTopicsBar"); });
-    await flush();
+    try {
+      await renderSlot();
+      expect(host.innerHTML).toBe("");
+      expect(mocks.fetchConversationTopics).not.toHaveBeenCalled();
+    } finally {
+      storage.mockRestore();
+    }
+  });
+
+  it.each(["true", "1"])("mounts for stored preference %j and returns to the default when hidden", async (stored) => {
+    localStorage.setItem(storageKey, stored);
+    await renderSlot();
     expect(host.querySelector('[data-conversation-topics-bar="ready"]')).not.toBeNull();
+    expect(mocks.fetchConversationTopics).toHaveBeenCalledTimes(1);
 
     const hideBtn = host.querySelector<HTMLButtonElement>('[data-testid="topics-bar-hide"]');
     expect(hideBtn).not.toBeNull();
@@ -163,62 +142,50 @@ describe("ConversationTopicsSlot", () => {
     await act(async () => {
       hideBtn!.click();
     });
-    await flush();
-    expect(conversationTopicsBarShown()).toBe(false);
-    expect(localStorage.getItem("persona.conversation-topics-bar")).toBeNull();
+    expect(localStorage.getItem(storageKey)).toBeNull();
+    expect(host.innerHTML).toBe("");
+
+    // Remounting while hidden stays unmounted and makes zero /topics requests.
+    mocks.fetchConversationTopics.mockClear();
+    await renderSlot("chat-2");
+    expect(host.innerHTML).toBe("");
+    expect(mocks.fetchConversationTopics).not.toHaveBeenCalled();
+  });
+
+  it("mounts and unmounts when another tab enables and removes the preference", async () => {
+    await renderSlot();
+    expect(host.innerHTML).toBe("");
+
+    localStorage.setItem(storageKey, "true");
+    await act(async () => {
+      dispatchEvent(new StorageEvent("storage", { key: storageKey, newValue: "true" }));
+    });
+    await act(async () => { await vi.dynamicImportSettled(); });
+    expect(host.querySelector('[data-conversation-topics-bar="ready"]')).not.toBeNull();
+
+    localStorage.removeItem(storageKey);
+    await act(async () => {
+      dispatchEvent(new StorageEvent("storage", { key: storageKey, oldValue: "true" }));
+    });
     expect(host.innerHTML).toBe("");
   });
 
-  it("reacts to cross-tab storage changes and falls back to unavailable if the feature drops while enabled", async () => {
-    mocks.state.features = ["conversation_topics"];
-    mocks.fetchConversationTopics.mockResolvedValue(readyBoardResponse);
-    await act(async () => {
-      root.render(
-        <ConversationTopicsSlot
-          sid="chat-1"
-          mid="m1"
-          onJumpToItem={vi.fn()}
-          onOpenTodo={vi.fn()}
-        />,
-      );
-    });
-    await flush();
-    expect(host.innerHTML).toBe("");
-
-    // Enable from another tab via storage event
-    localStorage.setItem("persona.conversation-topics-bar", "1");
-    await act(async () => {
-      dispatchEvent(new StorageEvent("storage", { key: "persona.conversation-topics-bar" }));
-    });
-    await act(async () => { await import("./ConversationTopicsBar"); });
-    await flush();
+  it("shows the unavailable state when the hub feature drops while enabled and can still be hidden", async () => {
+    localStorage.setItem(storageKey, "true");
+    await renderSlot();
     expect(host.querySelector('[data-conversation-topics-bar="ready"]')).not.toBeNull();
-
-    // Rolling upgrade: feature disappears from hello.features
     mocks.state.features = ["sessions_list"];
-    await act(async () => {
-      root.render(
-        <ConversationTopicsSlot
-          sid="chat-1"
-          mid="m1"
-          onJumpToItem={vi.fn()}
-          onOpenTodo={vi.fn()}
-        />,
-      );
-    });
-    await flush();
+    await renderSlot();
     const unavailable = host.querySelector('[data-conversation-topics-bar="unavailable"]');
     expect(unavailable).not.toBeNull();
     expect(unavailable?.textContent).not.toMatch(/\b0\b/);
 
-    // Hide button also works in unavailable state
     const hideBtn = host.querySelector<HTMLButtonElement>('[data-testid="topics-bar-hide"]');
     expect(hideBtn).not.toBeNull();
     await act(async () => {
       hideBtn!.click();
     });
-    await flush();
     expect(host.innerHTML).toBe("");
-    expect(localStorage.getItem("persona.conversation-topics-bar")).toBeNull();
+    expect(localStorage.getItem(storageKey)).toBeNull();
   });
 });

@@ -16,8 +16,6 @@
     <string name="assistant_governance_workspace_existing">优先复用现有</string>
     <string name="assistant_governance_workspace_new">优先新建隔离</string>
     <string name="assistant_governance_workspace_caption">决定可写 Git 任务默认复用空闲工作区还是创建独立工作目录。</string>
-    <string name="assistant_governance_auto_supervision">自动督办消息</string>
-    <string name="assistant_governance_auto_supervision_caption">允许督办者自动发送跟进提示和进展汇报。</string>
     <string name="assistant_governance_task_lessons">从验收通过的任务沉淀经验</string>
     <string name="assistant_governance_task_lessons_caption">从已完成任务中提取简短可复用经验，供后续同类任务参考。</string>
     <string name="assistant_governance_agent_tasks">督办 Agent 任务</string>

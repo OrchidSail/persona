@@ -487,6 +487,15 @@ private fun AgentFoldRow(icon: PhIcon, words: String, onClick: () -> Unit, modif
  * styles ([style], iOS `AgentRowStyle`) as their parts say (`rowParts` in core/domain): Two Lines ([TwoLineRow]) and
  * State Cards ([StateCardRow]); Brief and Board ignore it.
  */
+/**
+ * Whether [AgentRow] renders the dedicated third-line [RowPlace] strip for the current theme style and layout:
+ * Glass uses it across all layouts, while Brief and Board use it when the user picks Two-line or State Card layout
+ * (leaving Brief/Board's default Avatar/Compact rows with their existing inline facts layout).
+ */
+@Composable
+fun agentRowUsesPlaceLine(style: AgentRowStyle, compact: Boolean): Boolean =
+    PersonaTheme.style == AppStyle.Glass || (!compact && style != AgentRowStyle.Avatar)
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun AgentRow(
@@ -518,7 +527,7 @@ fun AgentRow(
     place: RowPlace? = null,
     /** It only waits in the background (#6045): Glass's well shows the clock on its corner instead of the dot. */
     waiting: Boolean = false,
-    /** Glass's row style while not [compact] (iOS `AgentRowStyle`); Brief and Board keep their row. */
+    /** Chosen row style while not [compact] (iOS `AgentRowStyle`); honored across every theme style. */
     style: AgentRowStyle = AgentRowStyle.Avatar,
     /** A folded child's request must stay visible even when Board's metadata normally takes the preview's line. */
     showPreviewWithMetadata: Boolean = false,
@@ -537,7 +546,7 @@ fun AgentRow(
     val glass = PersonaTheme.style == AppStyle.Glass
     val parts = AgentListDisplay.of(style, compact).rowParts
     val avatar = glass && parts.leading == AgentRowLeading.Well && agentMark != null
-    val placeLine = glass && parts.placeLine && place != null
+    val placeLine = agentRowUsesPlaceLine(style, compact) && parts.placeLine && place != null
     val mark = if (avatar) AvatarWell else markSize
     // Avatar's words take two lines, as iOS's; every other row keeps one.
     val wordLines = if (avatar) parts.wordLines else 1

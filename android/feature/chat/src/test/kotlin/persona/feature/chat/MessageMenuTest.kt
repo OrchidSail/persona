@@ -46,8 +46,8 @@ class MessageMenuTest {
         assertEquals(listOf(Copy, Select, Quote, Share, Context), messageActions(MessageTarget("line3", "回复", user = false), true, false, extras))
         assertEquals(listOf(Copy, Select, Quote, Share, Context, Edit, Rewind), messageActions(mine, true, false, extras))
         assertEquals(listOf(Copy, Select, Share), messageActions(mine, writes = false, forward = false, extras))
-        // Only on this phone (#4645): Copy, Select, Share, Edit (when outbox allows editing), then Delete ("Cancel send"
-        // while it waits) where the page deletes; nothing that treats it as a transcript line (Quote, Context, Rewind).
+        // Only on this phone (#4645): Copy, Select, Share, Edit (when editable and editPending is enabled), then Delete
+        // ("Cancel send" while it waits) where the page deletes; nothing that treats it as a transcript line (Quote, Context, Rewind).
         val deletes = MessageExtras(fork = true, rewind = true, delete = true)
         val editsAndDeletes = MessageExtras(fork = true, rewind = true, delete = true, editPending = true)
         for (state in listOf(DeliveryState.Queued, DeliveryState.WaitingForNetwork, DeliveryState.Refused, DeliveryState.Rejected)) {

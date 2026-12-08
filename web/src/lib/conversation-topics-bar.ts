@@ -17,7 +17,7 @@ export function conversationTopicsBarShown(): boolean {
   try {
     if (typeof localStorage === "undefined") return fallback;
     const raw = localStorage.getItem(KEY);
-    return raw === "1" || raw === "true";
+    return raw === "true" || raw === "1";
   } catch {
     return fallback;
   }
@@ -27,7 +27,7 @@ export function setConversationTopicsBarShown(shown: boolean) {
   fallback = shown;
   try {
     if (typeof localStorage !== "undefined") {
-      if (shown) localStorage.setItem(KEY, "1");
+      if (shown) localStorage.setItem(KEY, "true");
       else localStorage.removeItem(KEY);
     }
   } catch {

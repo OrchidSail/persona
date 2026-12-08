@@ -412,18 +412,12 @@ fun ChatListEffects(
             try { state.list.scrollToItem(0) } finally { state.programmaticScroll = false }
         }
     }
-    // Key on rowIds rather than loadingOlder or state.epoch, and emit the drag epoch inside snapshotFlow
-    // so a single drag fires prefetch once (never looping when a failed read toggles loadingOlder or
-    // wobbles visible indices), while new rows, a fresh drag, or an explicit retry still advance paging.
-    LaunchedEffect(state, hasOlder, rowIds, foreground) {
+    LaunchedEffect(state, hasOlder, loadingOlder, rowIds, foreground) {
         if (!foreground) return@LaunchedEffect
-        snapshotFlow {
-            val last = state.list.layoutInfo.visibleItemsInfo.maxOfOrNull { it.index } ?: -1
-            val trigger = shouldPrefetch(state.dragged, older, loading = false, last, latestRows.size, prefetchRows)
-            if (trigger) state.epoch else -1
-        }.distinctUntilChanged().collect { epoch ->
-            if (epoch >= 0 && !loading) load()
-        }
+        snapshotFlow { state.dragged to (state.list.layoutInfo.visibleItemsInfo.maxOfOrNull { it.index } ?: -1) }
+            .distinctUntilChanged().collect { (dragged, last) ->
+                if (shouldPrefetch(dragged, older, loading, last, latestRows.size, prefetchRows)) load()
+            }
     }
     LaunchedEffect(state) {
         snapshotFlow { state.position }.debounce(250).distinctUntilChanged().collect { state.persist() }
@@ -441,7 +435,16 @@ fun ChatList(
     modifier: Modifier = Modifier,
     contentPadding: PaddingValues = PaddingValues(12.dp),
     content: LazyListScope.() -> Unit,
+) = ChatList(state, modifier, contentPadding, Arrangement.spacedBy(8.dp), content)
+
+@Composable
+fun ChatList(
+    state: ChatListState,
+    modifier: Modifier,
+    contentPadding: PaddingValues,
+    verticalArrangement: Arrangement.Vertical,
+    content: LazyListScope.() -> Unit,
 ) {
     LazyColumn(state = state.list, reverseLayout = true, modifier = modifier,
-        contentPadding = contentPadding, verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
+        contentPadding = contentPadding, verticalArrangement = verticalArrangement, content = content)
 }

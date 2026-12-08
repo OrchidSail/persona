@@ -77,7 +77,6 @@ class AssistantGovernanceTest {
             startRequestedTasks = true,
             deliveryGate = "merged",
             taskWorkspacePreference = "prefer-existing",
-            autoSupervisionMessages = true,
             taskLessons = false,
             agentAutoNaming = true,
             agentAutoNamingMax = 3,
@@ -95,6 +94,7 @@ class AssistantGovernanceTest {
         )
         val updates = mutableListOf<AssistantConfigUpdate>()
         var echoOverride: ((AssistantConfigUpdate, AssistantConfig) -> AssistantConfig)? = null
+        var beforeUpdate: (suspend () -> Unit)? = null
         var trustList = mutableListOf(
             TaskTrustKind(key = "mac|/repo/app|edit", machine = "mac", cwd = "/repo/app", readonly = false),
             TaskTrustKind(key = "box|/docs|readonly", machine = "box", cwd = "/docs", readonly = true, ambiguous = true),
@@ -126,13 +126,13 @@ class AssistantGovernanceTest {
         override suspend fun warm() = Unit
         override suspend fun config(): AssistantConfig = config
         override suspend fun updateConfig(update: AssistantConfigUpdate): AssistantConfig {
+            beforeUpdate?.invoke()
             updates += update
             val next = config.copy(
                 readonlyMode = update.readonlyMode ?: config.readonlyMode,
                 startRequestedTasks = update.startRequestedTasks ?: config.startRequestedTasks,
                 deliveryGate = update.deliveryGate ?: config.deliveryGate,
                 taskWorkspacePreference = update.taskWorkspacePreference ?: config.taskWorkspacePreference,
-                autoSupervisionMessages = update.autoSupervisionMessages ?: config.autoSupervisionMessages,
                 taskLessons = update.taskLessons ?: config.taskLessons,
                 agentAutoNaming = update.agentAutoNaming ?: config.agentAutoNaming,
                 agentAutoNamingMax = update.agentAutoNamingMax ?: config.agentAutoNamingMax,
@@ -172,14 +172,22 @@ class AssistantGovernanceTest {
             revokedTrust += key
             trustList.removeAll { it.key == key }
         }
+        private var directionNotesVersion = 0
         override suspend fun leaders(): List<DirectionLeader> = leaderList.toList()
         override suspend fun updateDirectionNotes(id: String, notes: String, notesAt: String?): DirectionNotesResult {
             conflictOnce?.let { err ->
                 conflictOnce = null
+                leaderList = leaderList.map {
+                    if (it.id == id) it.copy(notes = err.currentNotes, notesAt = err.currentNotesAt) else it
+                }.toMutableList()
                 throw err
             }
+            val current = leaderList.firstOrNull { it.id == id }
+            if (current != null && current.notesAt != notesAt) {
+                throw DirectionNotesConflictException("notes_changed", current.notes, current.notesAt)
+            }
             savedDirectionNotes += Triple(id, notes, notesAt)
-            val newAt = "2026-11-02T12:00:00Z"
+            val newAt = java.lang.String.format(java.util.Locale.ROOT, "2026-11-02T12:%02d:00Z", ++directionNotesVersion)
             leaderList = leaderList.map { if (it.id == id) it.copy(notes = notes, notesAt = newAt) else it }.toMutableList()
             return DirectionNotesResult(notes = notes, notesAt = newAt)
         }
@@ -257,9 +265,24 @@ class AssistantGovernanceTest {
         assertTrue(state.setReadonlyMode("prompt"))
         assertEquals("prompt", state.state.value.config?.readonlyMode)
 
-        // Legacy done_needs_delivery fallback maps to effectiveDeliveryGate.
+        // Legacy done_needs_delivery fallback stays read-only via effectiveDeliveryGate; setDeliveryGate rejects legacy hubs without delivery_gate.
         val legacy = AssistantConfig(doneNeedsDelivery = true)
         assertEquals("live", legacy.effectiveDeliveryGate)
+        val legacyHub = FakeGovernanceManagement().apply {
+            config = AssistantConfig(
+                machineId = "mac",
+                timezone = "Asia/Shanghai",
+                manager = "assistant",
+                doneNeedsDelivery = true,
+                deliveryGate = null,
+            )
+        }
+        val legacyState = AssistantSettingsState(legacyHub.settingsApi(), FakeZone())
+        legacyState.load()
+        legacyHub.updates.clear()
+        assertFalse(legacyState.setDeliveryGate("off"))
+        assertTrue(legacyHub.updates.isEmpty())
+
         assertTrue(state.setDeliveryGate("live"))
         assertEquals("live", state.state.value.config?.deliveryGate)
 
@@ -270,14 +293,19 @@ class AssistantGovernanceTest {
         assertFalse(state.setCacheKeepalive(minutes = 0))
         assertFalse(state.setCacheKeepalive(minutes = 56))
         assertFalse(state.setCacheKeepalive(max = 145))
-        assertFalse(state.setIdleCloseHours(-1))
-        assertFalse(state.setArchiveClosedDays(4000))
+        assertFalse(state.setSessionCleanup(idleCloseHours = -1))
+        assertFalse(state.setSessionCleanup(archiveClosedDays = 4000))
         assertEquals(beforeCount, hub.updates.size)
 
         assertTrue(state.setAgentAutoNaming(max = 5, intervalHours = 24))
         assertTrue(state.setCacheKeepalive(minutes = 15, max = 12))
-        assertTrue(state.setIdleCloseHours(0))
-        assertTrue(state.setArchiveClosedDays(14))
+        val beforeCleanup = hub.updates.size
+        assertTrue(state.setSessionCleanup(idleCloseHours = 0, archiveClosedDays = 14))
+        assertEquals(beforeCleanup + 1, hub.updates.size)
+        assertEquals(0, hub.updates.last().idleCloseHours)
+        assertEquals(14, hub.updates.last().archiveClosedDays)
+        assertEquals(0, state.state.value.config?.idleCloseHours)
+        assertEquals(14, state.state.value.config?.archiveClosedDays)
         assertEquals(5, state.state.value.config?.agentAutoNamingMax)
         assertEquals(15, state.state.value.config?.cacheKeepaliveMinutes)
 
@@ -297,9 +325,11 @@ class AssistantGovernanceTest {
         state.loadLeaders()
         assertEquals(listOf("dir-1"), state.state.value.directionNotes.leaders?.map { it.id })
         hub.conflictOnce = DirectionNotesConflictException("changed", "Server latest", "2026-11-01T15:00:00Z")
-        assertFalse(state.saveDirectionNotes("dir-1", "My draft", "2026-11-01T10:00:00Z"))
+        assertNull(state.saveDirectionNotes("dir-1", "My draft", "2026-11-01T10:00:00Z"))
         assertEquals("Server latest", state.state.value.directionNotes.conflict?.currentNotes)
-        assertTrue(state.saveDirectionNotes("dir-1", "My draft", "2026-11-01T10:00:00Z", forceOverwrite = true))
+        val overwritten = state.saveDirectionNotes("dir-1", "My draft", "2026-11-01T10:00:00Z", forceOverwrite = true)
+        assertNotNull(overwritten)
+        assertEquals("2026-11-02T12:01:00Z", overwritten?.notesAt)
         assertNull(state.state.value.directionNotes.conflict)
         assertEquals("2026-11-01T15:00:00Z", hub.savedDirectionNotes.last().third)
 
@@ -439,7 +469,23 @@ class AssistantGovernanceTest {
         rule.onNodeWithTag("direction-notes-row-dir-1").assertIsDisplayed().performClick()
         rule.waitForIdle()
 
+        // (a) Two consecutive saves in the same editor session advance baseNotesAt without spurious 409 conflict.
         rule.runOnIdle { style = AppStyle.Brief }
+        rule.onNode(hasSetTextAction() and hasAnyAncestor(hasTestTag("direction-notes-field")))
+            .performTextReplacement("First revision")
+        rule.onNodeWithTag("direction-notes-save").assertIsEnabled().performClick()
+        rule.waitForIdle()
+        assertEquals(Triple("dir-1", "First revision", "2026-11-01T10:00:00Z"), hub.savedDirectionNotes.last())
+        rule.onNodeWithTag("direction-notes-conflict").assertDoesNotExist()
+
+        rule.onNode(hasSetTextAction() and hasAnyAncestor(hasTestTag("direction-notes-field")))
+            .performTextReplacement("Second revision")
+        rule.onNodeWithTag("direction-notes-save").assertIsEnabled().performClick()
+        rule.waitForIdle()
+        assertEquals(Triple("dir-1", "Second revision", "2026-11-02T12:01:00Z"), hub.savedDirectionNotes.last())
+        rule.onNodeWithTag("direction-notes-conflict").assertDoesNotExist()
+
+        // (b) After 409 conflict + Overwrite, continuing to edit and clicking Save uses Overwrite's fresh notesAt.
         rule.onNode(hasSetTextAction() and hasAnyAncestor(hasTestTag("direction-notes-field")))
             .performTextReplacement("Updated direction guidelines")
         hub.conflictOnce = DirectionNotesConflictException("changed", "Server notes", "2026-11-01T15:00:00Z")
@@ -449,7 +495,117 @@ class AssistantGovernanceTest {
 
         rule.onNodeWithTag("direction-notes-overwrite").performClick()
         rule.waitForIdle()
-        assertEquals("Updated direction guidelines", hub.savedDirectionNotes.last().second)
-        assertEquals("2026-11-01T15:00:00Z", hub.savedDirectionNotes.last().third)
+        assertEquals(Triple("dir-1", "Updated direction guidelines", "2026-11-01T15:00:00Z"), hub.savedDirectionNotes.last())
+        rule.onNodeWithTag("direction-notes-conflict").assertDoesNotExist()
+
+        rule.onNode(hasSetTextAction() and hasAnyAncestor(hasTestTag("direction-notes-field")))
+            .performTextReplacement("Follow-up after overwrite")
+        rule.onNodeWithTag("direction-notes-save").assertIsEnabled().performClick()
+        rule.waitForIdle()
+        assertEquals(Triple("dir-1", "Follow-up after overwrite", "2026-11-02T12:03:00Z"), hub.savedDirectionNotes.last())
+        rule.onNodeWithTag("direction-notes-conflict").assertDoesNotExist()
+    }
+
+    @Test fun sessionCleanupCommitsBothNumericEditsInSingleUpdate() {
+        val hub = FakeGovernanceManagement().apply {
+            beforeUpdate = { kotlinx.coroutines.yield() }
+        }
+        val roster = ManagerRoster(listOf(HubManager("assistant", "Persona", online = true, isDefault = true)), "assistant")
+
+        rule.setContent {
+            PersonaTheme(darkTheme = false, reduceMotion = true, style = AppStyle.Glass) {
+                CompositionLocalProvider(LocalManagerRoster provides roster) {
+                    AssistantSettingsScreen(management = hub, machines = emptyList(), onBack = {})
+                }
+            }
+        }
+        rule.waitForIdle()
+        hub.updates.clear()
+
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("governance-cleanup-card"))
+        rule.onNode(hasSetTextAction() and hasAnyAncestor(hasTestTag("governance-idle-close-hours")))
+            .performTextReplacement("12")
+        rule.onNode(hasSetTextAction() and hasAnyAncestor(hasTestTag("governance-archive-closed-days")))
+            .performTextReplacement("30")
+        rule.waitForIdle()
+
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("governance-cleanup-save"))
+        rule.onNodeWithTag("governance-cleanup-save").assertIsEnabled().performClick()
+        rule.waitForIdle()
+
+        assertEquals(1, hub.updates.size)
+        assertEquals(12, hub.updates.single().idleCloseHours)
+        assertEquals(30, hub.updates.single().archiveClosedDays)
+        assertEquals(12, hub.config.idleCloseHours)
+        assertEquals(30, hub.config.archiveClosedDays)
+        rule.onNodeWithTag("governance-cleanup-save").assertDoesNotExist()
+    }
+
+    @Test fun legacyHubWithOnlyDoneNeedsDeliveryHidesCompletionGateControl() {
+        val hub = FakeGovernanceManagement().apply {
+            config = AssistantConfig(
+                machineId = "mac",
+                launcher = "claude",
+                cwd = "/home/me/.persona/assistant",
+                timezone = "Asia/Shanghai",
+                manager = "assistant",
+                doneNeedsDelivery = true,
+                deliveryGate = null,
+                readonlyMode = null,
+                startRequestedTasks = null,
+                taskWorkspacePreference = null,
+                taskLessons = null,
+                agentTasks = null,
+                foldRoutineRelayReplies = null,
+                claudeInteractive = null,
+                inboxSignals = null,
+                inboxTodoForward = null,
+                agentAutoNaming = null,
+                cacheKeepalive = null,
+                idleCloseHours = 24,
+                archiveClosedDays = null,
+            )
+            trustUnsupported = true
+            leaderList.clear()
+            repos.clear()
+        }
+        val roster = ManagerRoster(listOf(HubManager("assistant", "Persona", online = true, isDefault = true)), "assistant")
+
+        rule.setContent {
+            PersonaTheme(darkTheme = false, reduceMotion = true, style = AppStyle.Glass) {
+                CompositionLocalProvider(LocalManagerRoster provides roster) {
+                    AssistantSettingsScreen(management = hub, machines = emptyList(), onBack = {})
+                }
+            }
+        }
+        rule.waitForIdle()
+
+        // Scroll past where Task governance would sit into Session lifecycle so LazyColumn composes the whole region.
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("governance-cleanup-card"))
+        rule.onNodeWithTag("governance-cleanup-card").assertIsDisplayed()
+        rule.onNodeWithTag("governance-delivery-gate").assertDoesNotExist()
+        rule.onNodeWithText("Task governance").assertDoesNotExist()
+    }
+
+    @Test fun legacyHubWithOtherTaskControlsStillHidesCompletionGateCard() {
+        val hub = FakeGovernanceManagement().apply {
+            config = config.copy(doneNeedsDelivery = true, deliveryGate = null)
+        }
+        val roster = ManagerRoster(listOf(HubManager("assistant", "Persona", online = true, isDefault = true)), "assistant")
+
+        rule.setContent {
+            PersonaTheme(darkTheme = false, reduceMotion = true, style = AppStyle.Glass) {
+                CompositionLocalProvider(LocalManagerRoster provides roster) {
+                    AssistantSettingsScreen(management = hub, machines = emptyList(), onBack = {})
+                }
+            }
+        }
+        rule.waitForIdle()
+
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("governance-readonly-mode"))
+        rule.onNodeWithTag("governance-readonly-mode").assertIsDisplayed()
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("governance-workspace-pref"))
+        rule.onNodeWithTag("governance-workspace-pref").assertIsDisplayed()
+        rule.onNodeWithTag("governance-delivery-gate").assertDoesNotExist()
     }
 }

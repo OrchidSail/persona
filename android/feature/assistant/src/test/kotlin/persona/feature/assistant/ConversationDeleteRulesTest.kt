@@ -24,7 +24,7 @@ import persona.core.contracts.api.Run
 import persona.core.contracts.api.ScheduledTask
 
 /**
- * Pure unit tests for W-C01 permanent conversation deletion rules, hard protections,
+ * Pure unit tests for permanent conversation deletion rules, hard protections,
  * re-entry prevention, and state refresh handling.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -42,6 +42,7 @@ class ConversationDeleteRulesTest {
             idle.copy(waiting = true),
             idle.copy(pendingInteractions = 1),
             idle.copy(queued = listOf("next message")),
+            idle.copy(queuedRelayed = 2),
             idle.copy(compaction = SessionCompaction(state = "running")),
             idle.copy(backgroundWorking = true),
             idle.copy(backgroundWaiting = true),

@@ -9,9 +9,7 @@ import persona.core.contracts.api.LauncherModels
 import persona.core.contracts.generated.ReasonBackground
 import persona.core.domain.sort.canChangeEffortOnly
 import persona.core.domain.sort.canChangeModes
-import persona.core.domain.sort.canChangeServiceTier
 import persona.core.domain.sort.canSend
-import persona.core.domain.sort.hasFastServiceTier
 import persona.core.domain.sort.hasSource
 
 /** One launcher's model list as read: [read] once an answer came ([list] null from an older hub without lists). */
@@ -35,8 +33,6 @@ data class PillSetup(
     val effort: String? = null,
     /** Non-standard acknowledged live speed (`fast`, `ultrafast`, …); null for Standard or unreported. */
     val speed: String? = null,
-    /** Legacy Codex Fast flag for Persona assistant / starter pill; defaults from [speed]. */
-    val fast: Boolean = speed == SessionSpeed.FAST,
 )
 
 /** What the pill says: what runs ([setup]), and while the list is read the first time ([loading]) or that failed ([failed]). */
@@ -119,12 +115,8 @@ object AgentModelPanel {
         return s.capabilities?.model ?: (!s.hasSource && s.isClaude)
     }
 
-    /** Live Codex session advertising `"priority"` in `service_tiers`. */
-    fun hasFast(s: Session): Boolean = s.hasFastServiceTier
-
     /** What the pill and the panel can change now: its model, its effort. Neither: the pill is a label. */
-    fun switches(s: Session): Pair<Boolean, Boolean> =
-        canSwitchModel(s) to (s.isLive && (s.canChangeModes || s.canChangeEffortOnly))
+    fun switches(s: Session): Pair<Boolean, Boolean> = canSwitchModel(s) to (s.isLive && (s.canChangeModes || s.canChangeEffortOnly))
 
     /**
      * Working only because background commands wait (aligned with Web `backgroundWaiting` in `web/src/lib/format.ts`):

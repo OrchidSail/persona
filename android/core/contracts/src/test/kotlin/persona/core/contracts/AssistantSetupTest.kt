@@ -171,6 +171,33 @@ class AssistantSetupTest {
         assertFalse("auto_supervision_messages" in emptyUpdate)
     }
 
+    @Test fun supervisionDigestFieldsDecodeOnlyWhenPresentAndWriteSparseUpdates() {
+        val older = JsonCodec.decodeFromJsonElement<AssistantConfig>(buildJsonObject { })
+        assertNull(older.supervisionDigestEnabled)
+        assertNull(older.supervisionBatchMinutes)
+        assertNull(older.supervisionTodoIntervalMinutes)
+        assertNull(older.supervisionDedupWindowMinutes)
+
+        val read = JsonCodec.decodeFromJsonElement<AssistantConfig>(buildJsonObject {
+            put("supervision_digest_enabled", true)
+            put("supervision_batch_minutes", 15)
+            put("supervision_todo_interval_minutes", 7)
+            put("supervision_dedup_window_minutes", 9)
+        })
+        assertEquals(true, read.supervisionDigestEnabled)
+        assertEquals(15, read.supervisionBatchMinutes)
+        assertEquals(7, read.supervisionTodoIntervalMinutes)
+        assertEquals(9, read.supervisionDedupWindowMinutes)
+
+        val update = JsonCodec.encodeToJsonElement(
+            AssistantConfigUpdate(supervisionDigestEnabled = true, supervisionBatchMinutes = 15),
+        ).jsonObject
+        assertEquals(setOf("supervision_digest_enabled", "supervision_batch_minutes"), update.keys)
+        assertEquals(true, update.getValue("supervision_digest_enabled").jsonPrimitive.boolean)
+        assertEquals(15, update.getValue("supervision_batch_minutes").jsonPrimitive.int)
+        assertFalse("supervision_todo_interval_minutes" in update)
+    }
+
     @Test fun standingMemoryBytesDecodesKnownUnknownAbsentAndWritesExactBytes() {
         val older = JsonCodec.decodeFromJsonElement<AssistantConfig>(buildJsonObject { })
         assertNull(older.memoryExtensionStandingBytes)
@@ -244,6 +271,12 @@ class AssistantSetupTest {
         assertEquals(OrchestrationPolicy.ModelLed, modelLed.orchestrationPolicy)
         assertEquals(OrchestrationPolicy.ModelLed, modelLed.effectiveOrchestrationPolicy)
 
+        val autonomous = JsonCodec.decodeFromJsonElement<AssistantConfig>(buildJsonObject {
+            put("orchestration_policy", "autonomous")
+        })
+        assertEquals(OrchestrationPolicy.Autonomous, autonomous.orchestrationPolicy)
+        assertEquals(OrchestrationPolicy.Autonomous, autonomous.effectiveOrchestrationPolicy)
+
         val future = JsonCodec.decodeFromJsonElement<AssistantConfig>(buildJsonObject {
             put("orchestration_policy", "custom_future")
         })
@@ -256,8 +289,16 @@ class AssistantSetupTest {
             assertEquals(policy.wire, update.getValue("orchestration_policy").jsonPrimitive.content)
         }
 
+        val confirmedAutonomous = JsonCodec.encodeToJsonElement(
+            AssistantConfigUpdate(orchestrationPolicy = OrchestrationPolicy.Autonomous, confirmAutonomous = true),
+        ).jsonObject
+        assertEquals(setOf("orchestration_policy", "confirm_autonomous"), confirmedAutonomous.keys)
+        assertEquals("autonomous", confirmedAutonomous.getValue("orchestration_policy").jsonPrimitive.content)
+        assertEquals("true", confirmedAutonomous.getValue("confirm_autonomous").jsonPrimitive.content)
+
         val emptyUpdate = JsonCodec.encodeToJsonElement(AssistantConfigUpdate()).jsonObject
         assertFalse("orchestration_policy" in emptyUpdate)
+        assertFalse("confirm_autonomous" in emptyUpdate)
     }
 
     @Test fun modelLedBundleContractsRoundTripAndUnmetCounter() {

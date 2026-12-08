@@ -291,8 +291,8 @@ func (h *Hub) features() []string {
 	out = append(out, h.assistantStartServiceTierFeatures()...)
 	out = append(out, h.todoViewFeatures()...)
 	out = append(out, h.todoRevisionFeatures()...)
+	out = append(out, h.todoListNotesFeatures()...)
 	out = append(out, h.todoAsksFeatures()...)
-	out = append(out, h.todoCriterionReviewFeatures()...)
 	out = append(out, h.todoTimelineFeatures()...)
 	out = append(out, h.todoImageFeatures()...)
 	out = append(out, h.previewOriginFeatures()...)
@@ -306,12 +306,12 @@ func (h *Hub) features() []string {
 			continue // only the default manager's hello and its approved providers (reportedModules) publish module presence
 		}
 		switch f {
-		case assistantwire.CapabilityTaskContracts, assistantwire.CapabilityTaskWriteRoutes:
+		case assistantwire.CapabilityTaskContracts, assistantwire.CapabilityTaskWriteRoutes, assistantwire.CapabilityTaskSearch, assistantwire.CapabilityTodoListNotes:
 			continue // reserved for negotiation with the live managers
 		case assistantwire.CapabilityExecutionPools, assistantwire.CapabilityEntityLinks,
 			assistantwire.CapabilityHealthTell, assistantwire.CapabilityHealthItems, assistantwire.CapabilityHealthStrength, assistantwire.CapabilityHealthIntake, assistantwire.CapabilityAssistantSegments, assistantwire.CapabilityAssistantDirectionClear, featureAgentSessionArchives, featureAgentSessionArchiveClose, featureAgentSessionIdleArchive, featureAgentAutoname, featureMeetingAttendance, featureMeetingConversation,
 			featureMeetingPhotos, featureMeetingLiveView, featureMeetingHighlights, featureMeetingNotes, featureMeetingEcho, featureMeetingTranscription, featureMeetingSpeakers, featureRecordingDay,
-			assistantwire.CapabilityTaskInput, featureAssistantSearch, featureConversationTopics, featureAssistantPages, featureDirectionSessions, featureQuietExternalMessages, featureAssistantStartServiceTier, featureSessionsSideFold, featureSessionsSpaceOrder, featureRemoteImages, featureTodoView, featureTodoRevision, featureTodoPlaces, featureTodoAsks, assistantwire.CapabilityCriterionReview, featureTodoTimeline, featurePreviewOrigin, featureSandboxOrigin:
+			assistantwire.CapabilityTaskInput, featureAssistantSearch, featureConversationTopics, featureAssistantPages, featureDirectionSessions, featureQuietExternalMessages, featureAssistantStartServiceTier, featureSessionsSideFold, featureSessionsSpaceOrder, featureRemoteImages, featureTodoView, featureTodoRevision, featureTodoPlaces, featureTodoAsks, featureTodoTimeline, featurePreviewOrigin, featureSandboxOrigin:
 			continue // only manager hello can promise fleet archives, requested names, meetings, all-day recordings, chat search, dashboards, direction sessions, start speed, the side-session fold, the space order, remote images, the To-dos view, its answers and its history
 		}
 		if !slices.Contains(out, f) {
@@ -336,7 +336,7 @@ func (h *Hub) appendDefaultManagerFeatures(out []string) []string {
 		}
 		for _, f := range manager.Features {
 			switch f {
-			case assistantwire.CapabilityExecutionPools, assistantwire.CapabilityEntityLinks, assistantwire.CapabilityTaskContracts, assistantwire.CapabilityTaskWriteRoutes:
+			case assistantwire.CapabilityExecutionPools, assistantwire.CapabilityEntityLinks, assistantwire.CapabilityTaskContracts, assistantwire.CapabilityTaskWriteRoutes, assistantwire.CapabilityTaskSearch, assistantwire.CapabilityTodoListNotes:
 				continue // publish these from negotiated manager capabilities
 			}
 			if !slices.Contains(out, f) {
@@ -668,11 +668,10 @@ func (h *Hub) relayTo(w http.ResponseWriter, r *http.Request, admin bool, id str
 		rec = &keptRecorder{ResponseWriter: w, status: http.StatusOK}
 		w = rec
 	}
-	// What may change the manager's inbox or todos, as in relayHTTP: before it goes, and when it is answered (inbox_answers.go, todo_answers.go).
+	// What may change the manager's inbox, as in relayHTTP: before it goes, and when it is answered (inbox_answers.go).
 	changes := r.Method != http.MethodGet && r.Method != http.MethodHead
 	if changes {
 		h.inboxAnswers.changed(id)
-		h.todoAnswers.changed(id)
 	}
 	pool := h.relayPool(id)
 	defer pool.settle()
@@ -710,7 +709,6 @@ func (h *Hub) relayTo(w http.ResponseWriter, r *http.Request, admin bool, id str
 		ModifyResponse: func(res *http.Response) error {
 			if changes {
 				h.inboxAnswers.changed(id)
-				h.todoAnswers.changed(id)
 			}
 			if apps, _ := computerAppsRoute(r); apps {
 				res.Header.Del(computerAppsOwnerHeader)
@@ -725,7 +723,6 @@ func (h *Hub) relayTo(w http.ResponseWriter, r *http.Request, admin bool, id str
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			if changes {
 				h.inboxAnswers.changed(id)
-				h.todoAnswers.changed(id)
 			}
 			if errors.Is(origCtx.Err(), context.Canceled) {
 				w.WriteHeader(statusClientClosedRequest)

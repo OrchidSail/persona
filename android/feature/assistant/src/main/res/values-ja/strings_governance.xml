@@ -16,8 +16,6 @@
     <string name="assistant_governance_workspace_existing">既存を優先</string>
     <string name="assistant_governance_workspace_new">新規を優先</string>
     <string name="assistant_governance_workspace_caption">書き込み可能な Git タスクが空きワークスペースを再利用するか、独立チェックアウトを作成するかを選びます。</string>
-    <string name="assistant_governance_auto_supervision">自動監督メッセージ</string>
-    <string name="assistant_governance_auto_supervision_caption">スーパーバイザーがフォローアップや進捗報告を自動送信できるようにします。</string>
     <string name="assistant_governance_task_lessons">完了タスクから学習</string>
     <string name="assistant_governance_task_lessons_caption">承認済みタスクから再利用可能な知見を記録し、今後の作業に添付します。</string>
     <string name="assistant_governance_agent_tasks">Agent タスクを監督</string>

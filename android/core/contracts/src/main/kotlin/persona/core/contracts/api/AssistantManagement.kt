@@ -233,8 +233,33 @@ interface AssistantManagement {
     suspend fun setExtensionTrust(id: String, trust: ExtensionTrust): ExtensionTrust =
         throw UnsupportedOperationException("Extension trust unavailable")
 
-    // High-frequency governance & repository catalog routes (W-E02).
-    /** Remembered task-start approval kinds (GET /api/v1/task-trust). */
+    /**
+     * Reads one logical conversation's review board (`GET /api/v1/assistant/conversations/{id}/topics`,
+     * feature `conversation_topics`). Older or unready managers return `capability = Unavailable`, never zero counts.
+     */
+    suspend fun conversationTopics(session: SessionKey): persona.core.contracts.ConversationTopicsRead =
+        persona.core.contracts.ConversationTopicsRead(capability = persona.core.contracts.ConversationTopicsCapability.Unavailable)
+
+    /** Schedules an asynchronous incremental organization pass (`POST …/topics/refresh`, 202 Accepted). */
+    suspend fun refreshConversationTopics(session: SessionKey): Unit =
+        throw UnsupportedOperationException("Conversation topics unavailable")
+
+    /** Adds an owner-authored topic synchronously without a model call (`POST …/topics/items`). */
+    suspend fun addConversationTopic(
+        session: SessionKey,
+        input: persona.core.contracts.ConversationTopicAddInput,
+    ): persona.core.contracts.ConversationTopicsRead =
+        throw UnsupportedOperationException("Conversation topics unavailable")
+
+    /** Applies an owner correction or deletion tombstone synchronously (`PATCH …/topics/items/{item_id}`). */
+    suspend fun patchConversationTopic(
+        session: SessionKey,
+        itemId: String,
+        input: persona.core.contracts.ConversationTopicPatchInput,
+    ): persona.core.contracts.ConversationTopicsRead =
+        throw UnsupportedOperationException("Conversation topics unavailable")
+
+    /** Remembered task-start approval kinds for the current assistant (GET /api/v1/task-trust). */
     suspend fun taskTrust(): List<TaskTrustKind> = throw UnsupportedOperationException("Task trust unavailable")
     /** Forgets one remembered task-start approval kind (DELETE /api/v1/task-trust?key=...). */
     suspend fun revokeTaskTrust(key: String): Unit = throw UnsupportedOperationException("Task trust unavailable")
@@ -265,32 +290,6 @@ interface AssistantManagement {
     /** Restores a recently removed repository using its undo receipt (POST /api/v1/assistant/repositories/{id}/restore). */
     suspend fun restoreRepository(id: String, receipt: String): RepositoryBinding =
         throw UnsupportedOperationException("Repositories unavailable")
-
-    /**
-     * Reads one logical conversation's review board (`GET /api/v1/assistant/conversations/{id}/topics`,
-     * feature `conversation_topics`). Older or unready managers return `capability = Unavailable`, never zero counts.
-     */
-    suspend fun conversationTopics(session: SessionKey): persona.core.contracts.ConversationTopicsRead =
-        persona.core.contracts.ConversationTopicsRead(capability = persona.core.contracts.ConversationTopicsCapability.Unavailable)
-
-    /** Schedules an asynchronous incremental organization pass (`POST …/topics/refresh`, 202 Accepted). */
-    suspend fun refreshConversationTopics(session: SessionKey): Unit =
-        throw UnsupportedOperationException("Conversation topics unavailable")
-
-    /** Adds an owner-authored topic synchronously without a model call (`POST …/topics/items`). */
-    suspend fun addConversationTopic(
-        session: SessionKey,
-        input: persona.core.contracts.ConversationTopicAddInput,
-    ): persona.core.contracts.ConversationTopicsRead =
-        throw UnsupportedOperationException("Conversation topics unavailable")
-
-    /** Applies an owner correction or deletion tombstone synchronously (`PATCH …/topics/items/{item_id}`). */
-    suspend fun patchConversationTopic(
-        session: SessionKey,
-        itemId: String,
-        input: persona.core.contracts.ConversationTopicPatchInput,
-    ): persona.core.contracts.ConversationTopicsRead =
-        throw UnsupportedOperationException("Conversation topics unavailable")
 }
 
 /** One message a chat was found by (`docs/protocol/protocol.md` "Assistant chat search"). `ranges` are UTF-16 `[start, end)` in [snippet]. */
@@ -338,15 +337,14 @@ data class AlwaysGrant(
     @SerialName("created_at") val createdAt: String? = null,
 )
 
-/** Pre-authorized task kinds a scheduled task may start without asking (`ScheduledTask.startGrant`). */
+/** Pre-authorized task-start kinds remembered for one scheduled task (`server/internal/assistant/schedule/schedule_grant.go`). */
 @Serializable
-data class TaskStartGrant(
+data class StartGrant(
     val kinds: List<String> = emptyList(),
-    val basis: String = "",
     @SerialName("granted_at") val grantedAt: String? = null,
 )
 
-/** Preview of a cron expression returned by `GET /api/v1/assistant/tasks/cron`. */
+/** Live validation & next-run preview for a cron expression (`GET /api/v1/assistant/tasks/cron?cron=…`). */
 @Serializable
 data class CronPreview(
     val cron: String = "",
@@ -373,14 +371,6 @@ data class ScheduledTask(
     /** daily: 1 = Monday … 7 = Sunday; empty = every day. */
     val weekdays: List<Int> = emptyList(),
     @SerialName("every_minutes") val everyMinutes: Int = 0,
-    /** cron: 5-field expression or alias evaluated in the assistant's hub time zone. */
-    val cron: String? = null,
-    /** Server-computed localized summary of [cron]; view-only, never sent on POST/PUT. */
-    @SerialName("cron_text") val cronText: String? = null,
-    /** Server-computed upcoming runs for enabled cron tasks; view-only, never sent on POST/PUT. */
-    @SerialName("next_runs") val nextRuns: List<String> = emptyList(),
-    /** Pre-authorized task kinds this routine may start without asking; read-only on POST/PUT. */
-    @SerialName("start_grant") val startGrant: TaskStartGrant? = null,
     val enabled: Boolean = false,
     /** The conversation it came from (on [machineId]): runs go into it. Empty = the task's own conversation. */
     @SerialName("machine_id") val machineId: String? = null,
@@ -408,6 +398,12 @@ data class ScheduledTask(
      * [INBOX_EVERY] = after every answered run. Independent of [push]; the hub offers it with [INBOX_FEATURE].
      */
     val inbox: String? = null,
+    /** cron: "minute hour day-of-month month day-of-week" (or @daily…) in the user's time zone; null on older hubs or non-cron tasks. */
+    val cron: String? = null,
+    /** Read-only hub wording for [cron] in the reader's language; never written back in [editable]. */
+    @SerialName("cron_text") val cronText: String? = null,
+    /** Read-only pre-authorized start-grant kinds; revoked via `DELETE …/tasks/{id}/start-grant`, never written back in [editable]. */
+    @SerialName("start_grant") val startGrant: StartGrant? = null,
 ) {
     val pushesOnlyAsked: Boolean get() = push == PUSH_ASKED
 

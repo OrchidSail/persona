@@ -33,7 +33,7 @@ func TestNodeAwaitingFirstMessageIsPersisted(t *testing.T) {
 }
 
 func TestNodeSegmentOperationAndRetiredArePersisted(t *testing.T) {
-	d, ctx := open(t), context.Background()
+	d, ctx := open(t), t.Context()
 	initial := NodeSession{
 		Launcher: "agy", Cwd: "/tmp/.persona/assistant",
 		AwaitingFirstMessage: true, SegmentOperation: "switch-op-1", SegmentRetired: false,

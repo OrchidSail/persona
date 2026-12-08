@@ -172,7 +172,7 @@ func TestConversationHistoryTailInvalidationAndStaleRevision(t *testing.T) {
 
 func TestConversationHistoryNonTailOlderRevisionMergesWithoutLosingTail(t *testing.T) {
 	d, _ := historyDB(t)
-	ctx := context.Background()
+	ctx := t.Context()
 	tailPage := ConversationPage{
 		MachineID: "box", SessionID: "chat", History: "h1", Revision: 200,
 		FromSeq: 5, ThroughSeq: 10, Tail: true,

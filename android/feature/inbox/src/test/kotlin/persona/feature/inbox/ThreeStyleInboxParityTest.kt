@@ -1,12 +1,20 @@
 package persona.feature.inbox
 
+import android.graphics.Bitmap
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -31,6 +39,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import persona.core.contracts.api.ConnectionState
 import persona.core.contracts.api.InboxBulkAction
 import persona.core.contracts.api.InboxDoneTarget
@@ -44,13 +53,15 @@ import persona.core.domain.inbox.InboxItem
 import persona.core.inbox.*
 import persona.core.navigation.AppTab
 import persona.core.navigation.Navigator
+import java.io.File
 
 /**
- * Verifies S-16 three-style parity in Inbox: every style (Glass, Brief, Board) shares the inline source/kind
+ * Verifies three-style parity in Inbox: every style (Glass, Brief, Board) shares the inline source/kind
  * filter strip (`GlassInboxFilterStrip`) and the unified agent interaction row (`GlassInboxAgentRow` /
  * `projectInboxAgentRow`) with machine name, timestamp, request-kind badge, and >=48dp touch targets.
  */
 @RunWith(AndroidJUnit4::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [35], qualifiers = "en-w400dp-h1200dp-xhdpi")
 class ThreeStyleInboxParityTest {
     @get:Rule val rule = createComposeRule()
@@ -64,6 +75,8 @@ class ThreeStyleInboxParityTest {
     }
 
     @After fun tearDown() { owner.cancel() }
+
+    private fun out(): File = File(System.getProperty("persona.shots") ?: "build/inbox-parity-shots").also { it.mkdirs() }
 
     private class FakeInbox(snapshotValue: InboxSnapshot) : InboxRepository {
         override val entries = MutableStateFlow(emptyList<InboxEntry>())
@@ -167,9 +180,19 @@ class ThreeStyleInboxParityTest {
         inbox.conversationInbox.value = InboxConversations(inbox, "synthetic-pairing", owner, ReplyComposers(inbox, owner))
 
         var style by mutableStateOf(AppStyle.Glass)
+        var dark by mutableStateOf(false)
+        var activeFill = Color.Unspecified
+        var activeInk = Color.Unspecified
+        var iconWell = Color.Unspecified
+        var iconInk = Color.Unspecified
         rule.setContent {
-            PersonaTheme(style = style, darkTheme = false, reduceMotion = true) {
-                Box(Modifier.background(PersonaTheme.palette.background)) {
+            PersonaTheme(style = style, darkTheme = dark, reduceMotion = true) {
+                val p = PersonaTheme.palette
+                activeFill = p.accent
+                activeInk = p.onAccent
+                iconWell = p.needsYou.tint.compositeOver(p.surfaceOpaque)
+                iconInk = p.needsYou.text
+                Box(Modifier.testTag("inbox-parity-shot").fillMaxSize().background(p.background)) {
                     OnAll { InboxScreen(inbox, navigator) }
                 }
             }
@@ -179,8 +202,30 @@ class ThreeStyleInboxParityTest {
         val minTouchPx = with(rule.density) { Tokens.MinTouch.android.toPx() }
         val inFilterStrip = hasAnyAncestor(hasTestTag("inbox-filter-strip"))
 
+        fun contrastRatio(a: Color, b: Color): Float {
+            val l1 = maxOf(a.luminance(), b.luminance())
+            val l2 = minOf(a.luminance(), b.luminance())
+            return (l1 + 0.05f) / (l2 + 0.05f)
+        }
+
         for (current in AppStyle.entries) {
-            rule.runOnIdle { style = current }
+            for (d in listOf(false, true)) {
+                rule.runOnIdle { style = current; dark = d }
+                rule.waitForIdle()
+                assertTrue(
+                    "$current dark=$d active filter pill ink contrasts with accent fill",
+                    contrastRatio(activeInk, activeFill) >= 3.5f,
+                )
+                assertTrue(
+                    "$current dark=$d agent row icon ink contrasts with needsYou tint well",
+                    contrastRatio(iconInk, iconWell) >= 3.0f,
+                )
+                val bitmap = rule.onNodeWithTag("inbox-parity-shot").captureToImage().asAndroidBitmap()
+                File(out(), "inbox-parity-${current.name.lowercase()}-${if (d) "dark" else "light"}.png").outputStream().use {
+                    bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
+                }
+            }
+            rule.runOnIdle { style = current; dark = false }
             rule.waitForIdle()
 
             // Inline source/kind filter strip exists across all 3 styles with >=48dp touch height.

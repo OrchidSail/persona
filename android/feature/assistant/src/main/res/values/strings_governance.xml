@@ -16,8 +16,6 @@
     <string name="assistant_governance_workspace_existing">Prefer existing</string>
     <string name="assistant_governance_workspace_new">Prefer new</string>
     <string name="assistant_governance_workspace_caption">Whether writable Git tasks reuse an idle workspace or create an isolated checkout by default.</string>
-    <string name="assistant_governance_auto_supervision">Automatic supervision messages</string>
-    <string name="assistant_governance_auto_supervision_caption">Allow the supervisor to send follow-up prompts and status reports automatically.</string>
     <string name="assistant_governance_task_lessons">Learn from accepted tasks</string>
     <string name="assistant_governance_task_lessons_caption">Record short reusable lessons from accepted tasks and attach them to future work.</string>
     <string name="assistant_governance_agent_tasks">Supervise Agent tasks</string>

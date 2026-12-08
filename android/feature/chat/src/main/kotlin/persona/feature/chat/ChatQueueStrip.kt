@@ -262,7 +262,7 @@ internal fun ChatQueueStrip(
     val shownTotal = visibleOwnIndices.size + relayedItems.size
     val title = if (relayedItems.any { it.note != null }) resources.getString(R.string.chat_queue_count, shownTotal)
         else queueTitle(shownTotal, persona ?: session.agentLabel, resources)
-    // A new session's queue starts folded (Glass), as each chat's does on iOS. The title counts everything waiting;
+    // A new session's queue starts folded across every style, as each chat's does on iOS. The title counts everything waiting;
     // inside, the owner's own rows stay editable and the relayed backlog is the collapsed summary line (#6394).
     key(session.key) {
         QueueStrip(title,

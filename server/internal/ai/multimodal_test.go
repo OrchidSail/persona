@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/modelhttp"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 func testMinimalJPEG() string {
@@ -331,7 +332,35 @@ func TestFailureClassificationImageInputUnsupported(t *testing.T) {
 			}
 		})
 	}
+	// Non-image 422 must stay FailureOther, never matching modelFailureWords.
+	if got := FailureKindFor(http.StatusUnprocessableEntity, []byte(`{"error":{"message":"model foo not found"}}`)); got != FailureOther {
+		t.Fatalf("422 non-image = %v, want FailureOther", got)
+	}
 	if !IsImageInputUnsupported(ErrImageInputUnsupported) {
 		t.Fatal("IsImageInputUnsupported(ErrImageInputUnsupported) = false")
+	}
+	if !HasRecognizedErrorCode([]byte(`{"error":{"code":"image_input_unsupported","message":"no images"}}`)) {
+		t.Fatal("HasRecognizedErrorCode(image_input_unsupported) = false")
+	}
+}
+
+func TestProviderModelNoImageInput(t *testing.T) {
+	boolPtr := func(v bool) *bool { return &v }
+	models := []proto.ProviderModel{
+		{ID: "text-only", ImageInput: boolPtr(false)},
+		{ID: "vision", ImageInput: boolPtr(true)},
+		{ID: "unknown"},
+	}
+	if !ProviderModelNoImageInput(models, "text-only") {
+		t.Fatal("expected text-only to report NoImageInput=true")
+	}
+	if ProviderModelNoImageInput(models, "vision") {
+		t.Fatal("expected vision to report NoImageInput=false")
+	}
+	if ProviderModelNoImageInput(models, "unknown") {
+		t.Fatal("expected unknown to report NoImageInput=false")
+	}
+	if ProviderModelNoImageInput(models, "unlisted") {
+		t.Fatal("expected unlisted to report NoImageInput=false")
 	}
 }

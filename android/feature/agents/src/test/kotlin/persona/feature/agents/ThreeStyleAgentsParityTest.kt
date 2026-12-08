@@ -1,20 +1,24 @@
 package persona.feature.agents
 
+import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertHasClickAction
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
@@ -30,6 +34,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import persona.core.contracts.Interaction
 import persona.core.contracts.JsonCodec
 import persona.core.contracts.Machine
@@ -52,16 +57,18 @@ import persona.core.domain.sort.AgentGrouping
 import persona.core.domain.sort.AgentListDisplay
 import persona.core.navigation.AppTab
 import persona.core.navigation.Navigator
+import java.io.File
 import java.time.Duration
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 
 /**
- * Verifies S-11 three-style parity on Agents:
+ * Verifies three-style parity on Agents across Glass, Brief, and Board:
  * - All 4 `AgentListDisplay` modes (`Avatar`, `TwoLines`, `Cards`, `Compact`) render across Glass, Brief, and Board.
  * - By-Repository tree (`repoTree`) and idle repositories / idle fold line work identically across all 3 styles.
  */
 @RunWith(AndroidJUnit4::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [35], qualifiers = "en-w400dp-h1800dp-xhdpi")
 class ThreeStyleAgentsParityTest {
     @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
@@ -79,7 +86,17 @@ class ThreeStyleAgentsParityTest {
         """"machine_id":"laptop","session_id":"notes2","title":"Plan the week","state":"idle","cwd":"/home/me/notes","slot_id":"n2","slot_name":"planning","updated_at":"${ago(28)}"""",
     ).map { JsonCodec.decodeFromString(Session.serializer(), "{$it}") }
 
-    private fun mount(styleState: () -> AppStyle): AgentsViewModel {
+    private fun out(): File = File(System.getProperty("persona.shots") ?: "build/agents-parity-shots").also { it.mkdirs() }
+
+    private fun saveShot(name: String, style: AppStyle, dark: Boolean) {
+        rule.waitForIdle()
+        val bitmap = rule.onRoot().captureToImage().asAndroidBitmap()
+        File(out(), "$name-${style.name.lowercase()}-${if (dark) "dark" else "light"}.png").outputStream().use {
+            bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
+        }
+    }
+
+    private fun mount(styleState: () -> AppStyle, darkState: () -> Boolean = { false }): AgentsViewModel {
         val store = object : DataStore<Preferences> {
             override val data = MutableStateFlow<Preferences>(emptyPreferences())
             override suspend fun updateData(transform: suspend (Preferences) -> Preferences) =
@@ -115,7 +132,7 @@ class ThreeStyleAgentsParityTest {
             }),
         )
         rule.setContent {
-            PersonaTheme(style = styleState(), darkTheme = false, reduceMotion = true) {
+            PersonaTheme(style = styleState(), darkTheme = darkState(), reduceMotion = true) {
                 CompositionLocalProvider(LocalHomeChrome provides agentsHomeChrome) {
                     AgentsScreen(model, Nowhere, AgentsMetadata())
                 }
@@ -128,12 +145,18 @@ class ThreeStyleAgentsParityTest {
 
     @Test fun repoTreeAndIdleRepositoriesWorkAcrossAllThreeStyles() {
         var style by mutableStateOf(AppStyle.Glass)
-        val model = mount { style }
+        var dark by mutableStateOf(false)
+        val model = mount({ style }, { dark })
         rule.runOnIdle { model.grouping(AgentGrouping.Repo) }
         rule.waitForIdle()
 
         for (current in AppStyle.entries) {
-            rule.runOnIdle { style = current }
+            for (d in listOf(false, true)) {
+                rule.runOnIdle { style = current; dark = d }
+                rule.waitForIdle()
+                saveShot("agents-repotree", current, d)
+            }
+            rule.runOnIdle { style = current; dark = false }
             rule.waitForIdle()
 
             // Repository header & linked worktree lines render identically across Glass, Brief, and Board.
@@ -160,7 +183,8 @@ class ThreeStyleAgentsParityTest {
 
     @Test fun twoLinesAndStateCardsLayoutsRenderAcrossBriefAndBoard() {
         var style by mutableStateOf(AppStyle.Brief)
-        val model = mount { style }
+        var dark by mutableStateOf(false)
+        val model = mount({ style }, { dark })
         fun said(title: String) = rule.onNode(hasText(title) and SemanticsMatcher.keyIsDefined(SemanticsActions.OnLongClick))
             .fetchSemanticsNode().config.let {
                 it.getOrNull(SemanticsProperties.ContentDescription).orEmpty() +
@@ -170,10 +194,17 @@ class ThreeStyleAgentsParityTest {
         for (current in AppStyle.entries) {
             rule.runOnIdle {
                 style = current
+                dark = false
                 model.grouping(AgentGrouping.Repo)
                 model.display(AgentListDisplay.Cards)
             }
             rule.waitForIdle()
+            saveShot("agents-cards", current, false)
+            rule.runOnIdle { dark = true }
+            saveShot("agents-cards", current, true)
+            rule.runOnIdle { dark = false }
+            rule.waitForIdle()
+
             val cards = said("Fix the login bug")
             assertTrue("$current Cards shows Working: $cards", "Working" in cards)
             assertTrue("$current Cards shows To-do: $cards", "To-do: Ship 1.2" in cards)
@@ -181,8 +212,9 @@ class ThreeStyleAgentsParityTest {
 
             rule.runOnIdle { model.display(AgentListDisplay.TwoLines) }
             rule.waitForIdle()
+            saveShot("agents-twolines", current, false)
             val twoLines = said("Fix the login bug")
-            assertTrue("$current TwoLines shows source: $twoLines", "Terminal" in twoLines)
+            assertTrue("$current TwoLines shows source: $twoLines", "In a tab" in twoLines)
             assertTrue("$current TwoLines hides model: $twoLines", twoLines.none { "Sonnet" in it })
 
             // List settings sheet is reached via reselecting Agents tab and offers all 4 displays.

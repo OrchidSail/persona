@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -14,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/overviewdigest"
 	"github.com/nwverse/persona/server/internal/assistant/reconcile"
+	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -147,7 +147,8 @@ func (s *Service) hydrateTodoReadRows(ctx context.Context, list []listedTodo, br
 			list[i].Todo = s.withBriefFrom(list[i].Todo, links)
 		}
 		if a, ok := asks[list[i].ID]; ok {
-			list[i].Ask = &a
+			list[i].Ask = &a // with its card (#24104), worked out from the row as the list projects it
+			a.Card = projection.DecisionCard(projectionFacts(list[i], nil, loc), len(a.Questions) > 0)
 		}
 		if o, ok := s.orphanOf(list[i].ID); ok && list[i].DoneAt == nil {
 			list[i].Orphaned = &o
@@ -168,68 +169,6 @@ func (s *Service) hydrateTodoReadRows(ctx context.Context, list []listedTodo, br
 		return cmp.Or(b.CreatedAt.Compare(a.CreatedAt), strings.Compare(a.ID, b.ID))
 	})
 	return list, nil
-}
-
-// todoListCompactQuery reports whether a GET /api/v1/todos caller opted into compact list rows
-// (omitting embedded task briefs, redundant supervision criteria, and closed intermediate review history).
-func todoListCompactQuery(q url.Values) bool {
-	v := strings.ToLower(strings.TrimSpace(q.Get("compact")))
-	return v == "1" || v == "true"
-}
-
-// compactListedTodos trims large detail-only fields on opt-in compact list reads while preserving
-// lineage, view, counts, notes, asks, latest/accepted review notes, and cumulative checklist state.
-func (s *Service) compactListedTodos(list []listedTodo) {
-	links := s.briefLinksNow()
-	for i := range list {
-		t := &list[i].Todo
-		if briefID := links.of[t.ID]; briefID != "" {
-			t.Lineage = s.lineageOf(t.ID, links.on[briefID])
-		}
-		if t.Supervision == nil {
-			continue
-		}
-		sup := t.Supervision.clone()
-		sup.Criteria = nil
-		if t.closedForGood() && len(sup.Reviews) > 1 {
-			sup.Reviews = compactClosedReviews(sup.Reviews)
-		}
-		t.Supervision = sup
-	}
-}
-
-func compactClosedReviews(reviews []TaskReview) []TaskReview {
-	// Fold checks chronologically so each criterion keeps its latest check in last-seen order,
-	// matching Supervision.checklist() on clients.
-	var order []string
-	latestByCriterion := make(map[string]ReviewCheck)
-	for _, r := range reviews {
-		for _, c := range r.Checks {
-			if _, seen := latestByCriterion[c.Criterion]; seen {
-				if idx := slices.Index(order, c.Criterion); idx >= 0 {
-					order = slices.Delete(order, idx, idx+1)
-				}
-			}
-			order = append(order, c.Criterion)
-			latestByCriterion[c.Criterion] = c
-		}
-	}
-	mergedChecks := make([]ReviewCheck, 0, len(order))
-	for _, crit := range order {
-		mergedChecks = append(mergedChecks, latestByCriterion[crit])
-	}
-	last := reviews[len(reviews)-1]
-	last.Checks = mergedChecks
-	if last.Verdict != reviewAccepted {
-		for i := len(reviews) - 2; i >= 0; i-- {
-			if reviews[i].Verdict == reviewAccepted {
-				accepted := reviews[i]
-				accepted.Checks = nil
-				return []TaskReview{accepted, last}
-			}
-		}
-	}
-	return []TaskReview{last}
 }
 
 // taskPlanMap reads the named plans in one batch and answers every id, nil for one that does not exist. Storeless, the
@@ -589,23 +528,17 @@ func (s *Service) OverviewDigestInput(ctx context.Context) (assistantwire.Overvi
 			item.ReviewAt = overviewdigest.TimeValue(lr.ReviewAt())
 		}
 		if t.Ask != nil {
-			if !t.Ask.AskedAt.IsZero() {
-				item.WaitingSince = t.Ask.AskedAt
-			}
-			item.AskWaiting = true
-			if why := strings.TrimSpace(t.Ask.WhyOwner); why != "" {
-				item.PushLevel = overviewdigest.PushLevelForWhyOwner(why)
-				item.Irreversible, item.Outward = overviewdigest.HintsFromWhyOwner(why)
-			}
+			overviewdigest.ApplyAskHydration(&item, t.ID, t.Ask.TodoDecisionAsk)
 		} else if strings.HasPrefix(t.ID, "todo_od_") && s.outsideBackingPending(t.ID) {
 			// An outside decision's backing to-do may not carry the hydrated ask in this read; the accept book
 			// is the durable pending truth.
 			item.AskWaiting = true
+			item.WaitingKind = assistantwire.OverviewDigestWaitDecision
 			item.Kind = assistantwire.OverviewDigestKindDecision
 		}
 		in.Items = append(in.Items, item)
 	}
-	for _, task := range s.tasksView(ctx, nil) {
+	for _, task := range s.schedule().TasksView(ctx, nil) {
 		in.Tasks = append(in.Tasks, assistantwire.OverviewDigestTask{
 			ID:                  assistantwire.OverviewDigestID(task.ID),
 			Title:               task.Title,

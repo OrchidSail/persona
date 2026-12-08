@@ -10,13 +10,13 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasAnyAncestor
-import androidx.compose.ui.test.hasScrollToNodeAction
+import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
-import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -44,7 +44,7 @@ import persona.core.contracts.SessionKey
 import persona.core.contracts.api.CronPreview
 import persona.core.contracts.api.Run
 import persona.core.contracts.api.ScheduledTask
-import persona.core.contracts.api.TaskStartGrant
+import persona.core.contracts.api.StartGrant
 import persona.core.designsystem.AppStyle
 import persona.core.designsystem.LocalHubFeatures
 import persona.core.designsystem.PersonaTheme
@@ -52,68 +52,152 @@ import persona.core.hub.HubError
 import persona.core.hub.HubFailure
 
 @RunWith(AndroidJUnit4::class)
-@Config(sdk = [35], qualifiers = "en-w411dp-h900dp")
+@Config(sdk = [35], qualifiers = "en-w400dp-h1200dp")
 class CronAndStartGrantTest {
     @get:Rule val rule = createComposeRule()
 
-    private class FakeCronApi(var table: List<ScheduledTask>) : ProactiveApi {
+    private class FakeCronGrantApi(
+        initial: List<ScheduledTask>,
+        var timezone: String? = "Asia/Shanghai",
+        var previewHandler: (String) -> CronPreview = { expr ->
+            if (expr.startsWith("99")) {
+                throw HubFailure(HubError.Server, "minute out of range (0-59)", status = 400)
+            }
+            CronPreview(
+                cron = expr,
+                text = "Runs on $expr",
+                timezone = timezone ?: "UTC",
+                nextRuns = listOf("2026-11-02T01:00:00Z", "2026-11-03T01:00:00Z"),
+            )
+        },
+    ) : ProactiveApi {
+        var table = initial
         val previews = mutableListOf<String>()
-        val revokes = mutableListOf<Pair<String, String?>>()
-        val saved = mutableListOf<ScheduledTask>()
+        val revoked = mutableListOf<Pair<String, String?>>()
 
         override suspend fun tasks(): List<ScheduledTask> = table
-        override suspend fun saveTask(task: ScheduledTask): ScheduledTask {
-            saved += task
-            val stored = task.copy(id = task.id.ifBlank { "task_new" })
-            table = if (table.any { it.id == stored.id }) table.map { if (it.id == stored.id) stored else it } else table + stored
-            return stored
-        }
-        override suspend fun deleteTask(id: String) = Unit
-        override suspend fun runTask(id: String) = SessionKey("server", "run-$id")
+        override suspend fun saveTask(task: ScheduledTask): ScheduledTask = task
+        override suspend fun deleteTask(id: String) {}
+        override suspend fun runTask(id: String) = SessionKey("mac-1", "run-1")
         override suspend fun freshTask(id: String) = table.first { it.id == id }
         override suspend fun runs(): List<Run> = emptyList()
-        override suspend fun assistantMachine(): String = "server"
-        override suspend fun assistantTimezone(): String = "Asia/Shanghai"
+        override suspend fun assistantMachine(): String = "mac-1"
+        override suspend fun assistantTimezone(): String? = timezone
         override suspend fun previewCron(expression: String): CronPreview {
             previews += expression
-            if (expression == "bad") throw HubFailure(HubError.Protocol, "cron must have 5 fields", status = 400)
-            return CronPreview(
-                cron = expression,
-                text = "Runs on $expression",
-                timezone = "Asia/Shanghai",
-                nextRuns = listOf("2026-11-03T01:00:00Z", "2026-11-04T01:00:00Z"),
-            )
+            return previewHandler(expression)
         }
         override suspend fun revokeTaskStartGrant(id: String, kind: String?): ScheduledTask {
-            revokes += id to kind
-            val task = table.first { it.id == id }
-            val next = task.startGrant?.kinds.orEmpty().filterNot { it == kind }
-            val updated = task.copy(startGrant = next.takeIf { it.isNotEmpty() }?.let(::TaskStartGrant))
+            revoked += id to kind
+            val current = table.first { it.id == id }
+            val remaining = if (kind.isNullOrBlank()) emptyList()
+            else current.startGrant?.kinds.orEmpty().filterNot { it == kind }
+            val updated = current.copy(startGrant = remaining.takeIf { it.isNotEmpty() }?.let { StartGrant(kinds = it) })
             table = table.map { if (it.id == id) updated else it }
             return updated
+        }
+    }
+
+    @Test fun liveHubCronPreviewShowsNextRunsBlocksOn400AndDegradesOn404() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        try {
+            val api = FakeCronGrantApi(emptyList())
+            val say = ProactiveText(ApplicationProvider.getApplicationContext())
+            val store = ProactiveStore(api, scope, say)
+            runBlocking { store.refresh() }
+
+            val now = Instant.parse("2026-11-02T02:00:00Z")
+            val zone = ZoneId.of("Asia/Shanghai")
+
+            rule.setContent {
+                PersonaTheme(darkTheme = false, reduceMotion = true, style = AppStyle.Glass) {
+                    val state by store.state.collectAsState()
+                    CompositionLocalProvider(LocalHubFeatures provides setOf(ScheduledTask.CRON_FEATURE)) {
+                        TaskEditorPage(
+                            id = null,
+                            template = TaskDraft(title = "Build patrol", prompt = "Check build"),
+                            state = state,
+                            store = store,
+                            now = now,
+                            zone = zone,
+                            onClose = {},
+                            onOpenConversation = {},
+                            onAllRuns = {},
+                            onRunNow = {},
+                        )
+                    }
+                }
+            }
+
+            fun awaitTag(expectedExpr: String, expectedTag: String) {
+                rule.mainClock.advanceTimeBy(400)
+                ShadowLooper.idleMainLooper(400, TimeUnit.MILLISECONDS)
+                rule.waitUntil(3_000) {
+                    ShadowLooper.idleMainLooper()
+                    api.previews.lastOrNull() == expectedExpr &&
+                        rule.onAllNodesWithTag(expectedTag).fetchSemanticsNodes().isNotEmpty()
+                }
+                rule.waitForIdle()
+            }
+
+            rule.onNodeWithText("Cron").performClick()
+            rule.waitForIdle()
+            // Switch to Custom mode and verify debounced hub preview + next runs + hub 400 validation error.
+            rule.onNodeWithText("Custom").performClick()
+            awaitTag("0 9 * * 1-5", "cron-preview-text")
+            rule.onNodeWithTag("cron-preview-text").assertTextContains("Runs on 0 9 * * 1-5")
+            rule.onNodeWithTag("cron-preview-next-runs").assertIsDisplayed()
+            rule.onNodeWithText("Add").assertIsEnabled()
+
+            // A 5-field expression that passes local check but fails hub range check blocks Save.
+            rule.onNode(hasSetTextAction() and hasAnyAncestor(hasTestTag("cron-expression-field")))
+                .performTextReplacement("99 9 * * *")
+            awaitTag("99 9 * * *", "cron-preview-error")
+            rule.onNodeWithTag("cron-preview-error").assertTextContains("minute out of range", substring = true)
+            rule.onNodeWithText("Add").assertIsNotEnabled()
+
+            // Older hub 404 gracefully falls back to local validation without blocking Save.
+            api.previewHandler = { throw HubFailure(HubError.Server, "Not found", status = 404) }
+            rule.onNodeWithTag("cron-example-0 10 1 * *").performClick()
+            rule.mainClock.advanceTimeBy(400)
+            ShadowLooper.idleMainLooper(400, TimeUnit.MILLISECONDS)
+            rule.waitUntil(3_000) {
+                ShadowLooper.idleMainLooper()
+                api.previews.lastOrNull() == "0 10 1 * *"
+            }
+            rule.waitForIdle()
+            assertTrue(rule.onAllNodesWithTag("cron-preview-error").fetchSemanticsNodes().isEmpty())
+            rule.onNodeWithText("Add").assertIsEnabled()
+        } finally {
+            scope.cancel()
         }
     }
 
     @Test fun startGrantShowsResolvedMachineAndRevokePreservesUnsavedDraftAcrossStyles() {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         try {
-            val existing = ScheduledTask(
-                id = "t1",
+            val task = ScheduledTask(
+                id = "routine-1",
                 title = "Nightly check",
-                prompt = "Inspect build",
+                prompt = "Check repo health",
                 repeats = ScheduledTask.DAILY,
                 time = "09:00",
-                weekdays = listOf(1, 2, 3, 4, 5),
                 enabled = true,
-                startGrant = TaskStartGrant(listOf("mac|/repo/app|edit", "box|/docs|readonly")),
+                startGrant = StartGrant(
+                    kinds = listOf(
+                        "mac-1|/work/persona|readonly",
+                        "mac-1|/work/persona|edit",
+                    ),
+                    grantedAt = "2026-11-01T00:00:00Z",
+                ),
             )
-            val api = FakeCronApi(listOf(existing))
+            val api = FakeCronGrantApi(listOf(task))
             val say = ProactiveText(ApplicationProvider.getApplicationContext())
             val store = ProactiveStore(api, scope, say)
             runBlocking { store.refresh() }
 
+            val machines = listOf(Machine(id = "mac-1~grp1", name = "Studio Mac"))
             var style by mutableStateOf(AppStyle.Glass)
-            val machines = listOf(Machine("mac~g0a1b2c3d", name = "Work Mac"))
             val now = Instant.parse("2026-11-02T02:00:00Z")
             val zone = ZoneId.of("Asia/Shanghai")
 
@@ -121,7 +205,7 @@ class CronAndStartGrantTest {
                 PersonaTheme(darkTheme = false, reduceMotion = true, style = style) {
                     val state by store.state.collectAsState()
                     TaskEditorPage(
-                        id = "t1",
+                        id = "routine-1",
                         template = null,
                         state = state,
                         store = store,
@@ -136,26 +220,26 @@ class CronAndStartGrantTest {
                 }
             }
 
-            // Edit the title without saving, then check start-grant section across styles and revoke one kind.
-            rule.onNode(hasSetTextAction() and hasText("Nightly check")).performTextReplacement("Edited title")
+            // Edit the title (unsaved draft) before revoking a grant.
+            rule.onNode(hasSetTextAction() and hasText("Nightly check")).performTextReplacement("Nightly edited")
+            rule.waitForIdle()
+
             for (nextStyle in AppStyle.entries) {
                 rule.runOnIdle { style = nextStyle }
-                rule.onAllNodes(hasScrollToNodeAction())[0].performScrollToNode(hasText("Starts without asking"))
+                rule.onAllNodes(hasScrollAction()).onFirst().performScrollToNode(hasTestTag("start-grant-revoke-0"))
                 rule.onNodeWithText("Starts without asking").assertIsDisplayed()
-                rule.onAllNodes(hasScrollToNodeAction())[0].performScrollToNode(hasText("Work Mac · /repo/app"))
-                rule.onNodeWithText("Work Mac · /repo/app").assertIsDisplayed()
+                rule.onNodeWithText("Read-only").assertIsDisplayed()
+                rule.onNodeWithText("Can edit files").assertIsDisplayed()
             }
 
-            rule.onAllNodes(hasScrollToNodeAction())[0].performScrollToNode(hasTestTag("start-grant-remove-mac|/repo/app|edit"))
-            rule.onNodeWithTag("start-grant-remove-mac|/repo/app|edit").performClick()
+            // Revoke the first grant kind; verify exact raw kind sent & unsaved title preserved.
+            rule.onNodeWithTag("start-grant-revoke-0").performClick()
             rule.waitForIdle()
-            assertEquals(listOf("t1" to "mac|/repo/app|edit"), api.revokes)
-            assertTrue(rule.onAllNodesWithText("Work Mac · /repo/app").fetchSemanticsNodes().isEmpty())
-            rule.onAllNodes(hasScrollToNodeAction())[0].performScrollToNode(hasText("box · /docs"))
-            rule.onNodeWithText("box · /docs").assertIsDisplayed()
-            // Unsaved title edit survived the grant revocation!
-            rule.onAllNodes(hasScrollToNodeAction())[0].performScrollToNode(hasText("Edited title"))
-            rule.onNode(hasSetTextAction() and hasText("Edited title")).assertIsDisplayed()
+            assertEquals(listOf("routine-1" to "mac-1|/work/persona|readonly"), api.revoked)
+            assertTrue(rule.onAllNodes(hasText("Read-only")).fetchSemanticsNodes().isEmpty())
+            rule.onNodeWithText("Can edit files").assertIsDisplayed()
+            rule.onAllNodes(hasScrollAction()).onFirst().performScrollToNode(hasText("Nightly edited"))
+            rule.onNodeWithText("Nightly edited").assertIsDisplayed()
         } finally {
             scope.cancel()
         }

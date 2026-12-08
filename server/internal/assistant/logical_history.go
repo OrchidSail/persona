@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/assistant/histguard"
+	"github.com/nwverse/persona/server/internal/assistant/views"
 	"github.com/nwverse/persona/server/internal/conversationlog"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -28,7 +30,7 @@ func visibleSegments(c *db.LogicalConversation) []conversationlog.Segment {
 func logicalSegmentContext(ctx context.Context, seg conversationlog.Segment, strict bool) context.Context {
 	if seg.FrozenEnd != nil {
 		// Retired frozen segments cannot receive new sends or late native exports; keep durable history authoritative.
-		ctx = context.WithValue(withoutLiveHistoryRead(ctx), inlineViewSourceKey{}, nil)
+		ctx = context.WithValue(withoutLiveHistoryRead(ctx), views.InlineViewSourceKey{}, nil)
 		if !strict && seg.State == "retired" && seg.SourceHistory != "" {
 			return withFrozenSegmentRead(ctx, seg.SourceHistory, *seg.FrozenEnd)
 		}
@@ -215,18 +217,7 @@ func (s *Service) logicalFullItem(ctx context.Context, c *db.LogicalConversation
 }
 
 func logicalPageLimit(p historyParams) int {
-	switch {
-	case p.Through != nil:
-		return 1000
-	case p.After != nil:
-		return 500
-	case p.Turns > 0:
-		return 2000
-	}
-	if p.Limit > 0 && p.Limit <= 500 {
-		return p.Limit
-	}
-	return 80
+	return histguard.LogicalPageLimit(p.Through != nil, p.After != nil, p.Turns, p.Limit)
 }
 
 func mergeLogicalSpan(coverage []conversationlog.Range, end int, seg conversationlog.Segment, from, to int) ([]conversationlog.Range, int, error) {
@@ -261,9 +252,7 @@ func (s *Service) logicalHistoryPage(ctx context.Context, st logicalConversation
 	limit := logicalPageLimit(p)
 	var coverage []conversationlog.Range
 	end := floor
-	moreSource := false
-	moreOlder := false
-	const maxSegmentBackwardPages = 8
+	moreSource, moreOlder := false, false
 	strictQueried := 0
 	allStrict := p.Strict
 	var committedToSeq *int
@@ -325,7 +314,7 @@ func (s *Service) logicalHistoryPage(ctx context.Context, st logicalConversation
 		}
 		segCtx := logicalSegmentContext(ctx, seg, p.Strict)
 		stopSegments := false
-		for inner := 0; inner < maxSegmentBackwardPages; inner++ {
+		for inner := 0; inner < histguard.MaxSegmentBackwardPages; inner++ {
 			reqBefore, _ := params["before_seq"].(int)
 			segMeta := &historyPageMeta{}
 			innerCtx := withHistoryPageMeta(segCtx, segMeta)
@@ -386,13 +375,7 @@ func (s *Service) logicalHistoryPage(ctx context.Context, st logicalConversation
 				if !ok {
 					continue
 				}
-				if p.After != nil && projected.Seq <= *p.After {
-					continue
-				}
-				if p.Before != nil && *p.Before > 0 && projected.Seq >= *p.Before {
-					continue
-				}
-				if p.Through != nil && (projected.Seq < intValue(p.From) || projected.Seq > *p.Through) {
+				if p.After != nil && projected.Seq <= *p.After || p.Before != nil && *p.Before > 0 && projected.Seq >= *p.Before || p.Through != nil && (projected.Seq < intValue(p.From) || projected.Seq > *p.Through) {
 					continue
 				}
 				if seg.State == "retired" {
@@ -410,12 +393,12 @@ func (s *Service) logicalHistoryPage(ctx context.Context, st logicalConversation
 			if !forward && source.FromSeq == nil && (source.HasMore == nil || *source.HasMore) {
 				if len(source.Items) > 0 {
 					from = max(0, source.Items[0].Seq-1)
-				} else if source.HasMore != nil && *source.HasMore {
+				} else if sourceHasMore {
 					from = to
 				}
 			}
-			if !forward && source.ToSeq == nil && reqBefore > 1 && to < reqBefore-1 && (inner > 0 || seg.FrozenEnd != nil) {
-				to = reqBefore - 1
+			if !forward {
+				to = histguard.NormalizeBackwardToSeq(to, reqBefore, source.ToSeq == nil, inner > 0 || seg.FrozenEnd != nil)
 			}
 			var err error
 			coverage, end, err = mergeLogicalSpan(coverage, end, seg, from, to)
@@ -436,8 +419,7 @@ func (s *Service) logicalHistoryPage(ctx context.Context, st logicalConversation
 			}
 			page.Partial = page.Partial || source.Partial
 			page.Fallback = page.Fallback || source.Fallback
-			segCoveragePartial := source.Fallback || (source.Partial && (!segMeta.observed || segMeta.coveragePartial))
-			coveragePartial = coveragePartial || segCoveragePartial
+			coveragePartial = coveragePartial || source.Fallback || (source.Partial && (!segMeta.observed || segMeta.coveragePartial))
 			payloadIncomplete = payloadIncomplete || (segMeta.observed && segMeta.payloadIncomplete)
 			moreSource = moreSource || source.MoreAfter || source.More
 			if forward {
@@ -451,36 +433,29 @@ func (s *Service) logicalHistoryPage(ctx context.Context, st logicalConversation
 				}
 				break
 			}
-			segmentHasOlder := sourceHasMore || from > 0
-			if len(page.Items) >= limit {
-				moreOlder = moreOlder || segmentHasOlder || index+1 < len(segs)
-				stopSegments = true
-				break
+			firstSeq := 0
+			if len(source.Items) > 0 {
+				firstSeq = source.Items[0].Seq
 			}
-			if p.Turns > 0 {
-				seen := 0
-				for _, it := range page.Items {
-					if transcript.IsPagePrompt(it) {
-						seen++
+			nextBefore, continueInner, segMoreOlder, stop := histguard.BackwardPageStep(
+				len(page.Items), limit, p.Turns,
+				func() int {
+					seen := 0
+					for _, it := range page.Items {
+						if transcript.IsPagePrompt(it) {
+							seen++
+						}
 					}
-				}
-				if seen >= min(p.Turns, 10) {
-					moreOlder = moreOlder || segmentHasOlder || index+1 < len(segs)
-					stopSegments = true
-					break
-				}
-			}
-			if !segmentHasOlder {
-				break
-			}
-			// This segment still has unread older items. Never skip over them into an older segment:
-			// keep paging backward within this segment for turn-bounded reads, or stop with has_more=true.
-			if p.Turns > 0 && inner+1 < maxSegmentBackwardPages && len(source.Items) > 0 && source.Items[0].Seq > 1 && (reqBefore == 0 || source.Items[0].Seq < reqBefore) {
-				params["before_seq"] = source.Items[0].Seq
+					return seen
+				},
+				inner, reqBefore, firstSeq, sourceHasMore, from, index+1 < len(segs),
+			)
+			moreOlder = moreOlder || segMoreOlder
+			if continueInner {
+				params["before_seq"] = nextBefore
 				continue
 			}
-			moreOlder = true
-			stopSegments = true
+			stopSegments = stop
 			break
 		}
 		if stopSegments {
@@ -568,16 +543,7 @@ func (s *Service) logicalHistoryPage(ctx context.Context, st logicalConversation
 		page.More = page.MoreAfter
 		page.MoreAfter = false
 	}
-	if p.FoldWork && p.After == nil && p.Through == nil {
-		if p.Before == nil || *p.Before <= 0 {
-			page.Items = transcript.FoldWorkLatest(page.Items)
-		} else {
-			page.Items = transcript.FoldWork(page.Items)
-		}
-	}
-	if p.LazyImages {
-		page.Items = proto.WithoutImageData(page.Items)
-	}
+	page.Items = finalizeHistoryItems(page.Items, p)
 	if err := s.checkLogicalRead(ctx, st, c); err != nil {
 		return page, err
 	}
@@ -620,7 +586,7 @@ func (s *Service) logicalUserInputs(ctx context.Context, st logicalConversationS
 			if len(p.PendingToolUseIDs) > 0 {
 				params["pending_tool_use_ids"] = p.PendingToolUseIDs
 			}
-			if segStars := segmentStarredItemIDs(seg, p.StarredItemIDs); len(segStars) > 0 {
+			if segStars := views.SegmentStarredItemIDs(seg, p.StarredItemIDs); len(segStars) > 0 {
 				params["starred_item_ids"] = segStars
 			}
 		}

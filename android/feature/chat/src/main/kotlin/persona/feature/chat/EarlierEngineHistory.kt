@@ -27,7 +27,6 @@ import persona.core.contracts.api.ChatSnapshot
 import persona.core.designsystem.JLoading
 import persona.core.designsystem.JNotice
 import persona.core.designsystem.JTextButton
-import persona.core.designsystem.PersonaTheme
 import persona.core.domain.lines.ChatLine
 import persona.core.domain.lines.EngineChanges
 import persona.core.domain.lines.EngineHistoryWindow

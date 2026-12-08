@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,7 +51,7 @@ internal data class InboxSourceOption(
 )
 
 /**
- * Horizontal source and kind filter pills under the Glass Inbox section capsule (matching iOS `InboxView.plainFilters`).
+ * Horizontal source and kind filter pills under the Inbox section controls across every style (matching iOS `InboxView.plainFilters`).
  * Uses [Role.Button] rather than selection semantics so section-bar tab queries remain unambiguous.
  */
 @Composable
@@ -121,13 +122,13 @@ private fun GlassInboxFilterPill(
     onClick: () -> Unit,
 ) {
     val palette = PersonaTheme.palette
-    val fill = if (active) palette.accent else palette.sunken
-    val ink = if (active) palette.needsYou.onDot else palette.ink
-    val shape = PersonaTheme.shapes.chipShape
+    val fill = if (active) palette.accent else palette.surfaceStrong
+    val ink = if (active) palette.onAccent else palette.ink
     Row(
         Modifier
             .heightIn(min = JChipTokens.height)
-            .clip(shape)
+            .minimumInteractiveComponentSize()
+            .clip(PersonaTheme.shapes.chipShape)
             .background(fill)
             .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = Tokens.Space.m, vertical = Tokens.Space.sm),
@@ -238,7 +239,7 @@ internal fun GlassInboxAgentRow(
                     model.icon,
                     null,
                     size = Tokens.Size.iconXS,
-                    tint = palette.needsYou.dot,
+                    tint = palette.needsYou.text,
                     selected = true,
                     decorative = true,
                 )

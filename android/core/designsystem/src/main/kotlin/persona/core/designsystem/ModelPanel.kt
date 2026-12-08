@@ -90,12 +90,9 @@ fun JModelPanel(
     onPick: (PanelConfig) -> Unit,
     onDismiss: () -> Unit,
     picking: Boolean = false,
-    fastBusy: Boolean = false,
     header: (@Composable () -> Unit)? = null,
     /** An effort set on the model that runs, applied at once (the page stays open); null: its effort goes with a pick. */
     onApplyCurrent: ((String) -> Unit)? = null,
-    /** Codex Fast (`service_tier`) toggled on the current model (never optimistically mutated on live sessions). */
-    onApplyCurrentFast: ((Boolean) -> Unit)? = null,
     /** Live speed pick on the running model (`session.speed`, #14495); keeps the panel open. */
     onApplySpeed: ((String) -> Unit)? = null,
     speedApplying: Boolean = false,
@@ -116,21 +113,10 @@ fun JModelPanel(
     JSheet(onDismiss = onDismiss, showDragHandle = true, contentPadding = Tokens.Space.flush) {
         val open = customizing?.let { key -> rows.firstOrNull { it.key == key } }
         if (open != null) {
-            SetupPage(
-                row = open,
-                prefs = prefs,
-                onPrefs = onPrefs,
-                words = words,
-                liveEffort = onApplyCurrent != null && open.current,
-                liveFast = onApplyCurrentFast != null && open.current,
-                fastBusy = fastBusy,
+            SetupPage(open, prefs, onPrefs, words, live = onApplyCurrent != null && open.current, starting = state.starting,
                 onApplyCurrent = onApplyCurrent,
-                onApplyCurrentFast = onApplyCurrentFast,
-                onApplySpeed = if (open.current) onApplySpeed else null,
-                speedApplying = speedApplying,
-                extra = if (open.current) currentExtra else null,
-                onBack = { customizing = null },
-            )
+                onApplySpeed = if (open.current) onApplySpeed else null, speedApplying = speedApplying,
+                extra = if (open.current) currentExtra else null, onBack = { customizing = null })
             return@JSheet
         }
         header?.invoke()
@@ -153,7 +139,7 @@ fun JModelPanel(
             Rail(providers, view, query.isNotBlank(), onView = { view = it; query = "" })
             Box(Modifier.width(Tokens.Size.line).fillMaxHeight().background(PersonaTheme.palette.line))
             ModelList(sections, view, query, state, prefs, onPrefs, words, picking, onPick,
-                onCustomize = { customizing = it.key }, live = onApplyCurrent != null || onApplyCurrentFast != null || onApplySpeed != null, onReload = onReload,
+                onCustomize = { customizing = it.key }, live = onApplyCurrent != null || onApplySpeed != null, onReload = onReload,
                 modifier = Modifier.weight(1f), catalog = if (refreshFailure != null) cached?.copy(failure = null) else catalog,
                 onRetryCatalog = onRetryCatalog)
         }
@@ -301,10 +287,12 @@ private fun ModelRow(
         row.reportsSessionEffort || row.model.efforts.isNotEmpty() -> row.shownEffort.takeIf(String::isNotEmpty)?.let(words.effort)
         else -> null
     }
-    val shownSpeed = row.setup.effectiveSpeed?.takeUnless { it == SessionSpeed.STANDARD }
-    val speedLabel = shownSpeed?.let { words.speed(SpeedOption(it)) }
-    val setupWords = listOfNotNull(words.engine(row.provider.engine), effort, speedLabel).joinToString(" · ")
-
+    val rowSpeed = row.setup.effectiveSpeed?.takeUnless { it == SessionSpeed.STANDARD }
+    val speedWord = rowSpeed?.let { speed ->
+        val option = row.model.speeds.firstOrNull { it.id == speed } ?: SpeedOption(speed)
+        words.speed(option)
+    }
+    val setupWords = listOfNotNull(words.engine(row.provider.engine), effort, speedWord).joinToString(" · ")
     Row(Modifier.fillMaxWidth().padding(horizontal = Tokens.Space.xs).clip(RoundedCornerShape(Tokens.Radius.control))
         .then(if (row.current) Modifier.background(palette.surfaceStrong) else Modifier)
         .clickable(enabled = !off, role = Role.Button, onClick = onPick)
@@ -322,8 +310,7 @@ private fun ModelRow(
             modifier = Modifier.semantics { contentDescription = setupWords }) {
             words.mark(row.provider.engine)?.let { JAgentMark(it, size = Tokens.Size.markXS) }
             effort?.let { Text(it, style = PersonaTheme.type.micro, color = palette.ink3, maxLines = 1, softWrap = false) }
-            shownSpeed?.let { JSpeedMark(it, size = Tokens.Size.markXS, tint = palette.ink2) }
-
+            rowSpeed?.let { JSpeedMark(it, size = Tokens.Size.markXS, tint = palette.ink2) }
         }
         if (row.kind != PanelRow.Kind.Typed) JIconButton(PhIcons.Star,
             stringResource(if (starred) R.string.designsystem_modelpanel_remove_favorite else R.string.designsystem_modelpanel_save_favorite),
@@ -343,26 +330,14 @@ private const val DIMMED = 0.5f
  */
 @Composable
 private fun SetupPage(
-    row: PanelRow,
-    prefs: PanelPrefs,
-    onPrefs: (PanelPrefs) -> Unit,
-    words: ModelPanelWords,
-    liveEffort: Boolean,
-    liveFast: Boolean,
-    fastBusy: Boolean,
-    onApplyCurrent: ((String) -> Unit)?,
-    onApplyCurrentFast: ((Boolean) -> Unit)?,
-    onApplySpeed: ((String) -> Unit)?,
-    speedApplying: Boolean,
-    extra: (@Composable () -> Unit)?,
-    onBack: () -> Unit,
+    row: PanelRow, prefs: PanelPrefs, onPrefs: (PanelPrefs) -> Unit, words: ModelPanelWords, live: Boolean, starting: Boolean,
+    onApplyCurrent: ((String) -> Unit)?, onApplySpeed: ((String) -> Unit)?, speedApplying: Boolean,
+    extra: (@Composable () -> Unit)?, onBack: () -> Unit,
 ) {
     val palette = PersonaTheme.palette
     val model: PanelModel = row.model
-    val override = prefs.overrides[PanelPrefs.overrideKey(row.provider.id, model.id)]
     val shown = row.shownEffort
-    val edit = row.effortEdit(liveEffort)
-    val live = liveEffort || liveFast || onApplySpeed != null
+    val edit = row.effortEdit(live)
     val shownSpeed = row.setup.effectiveSpeed ?: SessionSpeed.STANDARD
     Column(Modifier.padding(horizontal = pagePadding).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(Tokens.Space.m)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -394,7 +369,6 @@ private fun SetupPage(
                     val effort = model.efforts[value.toInt().coerceIn(0, model.efforts.lastIndex)]
                     if (effort == shown) return@JSlider
                     if (edit == PanelRow.EffortEdit.Live) onApplyCurrent?.invoke(effort)
-
                     else onPrefs(prefs.setOverride(row.provider.id, model.id, PanelOverride(effort = effort)))
                 }, valueRange = 0f..model.efforts.lastIndex.toFloat(), step = 1f,
                     contentDescription = stringResource(R.string.designsystem_modelpanel_effort))
@@ -404,25 +378,14 @@ private fun SetupPage(
                 }
             }
         }
-        if (model.speeds.isNotEmpty() && onApplySpeed != null) {
-            SpeedSection(row.provider.engine, model.speeds, shownSpeed, !speedApplying, words, onApplySpeed)
-        } else if (model.fast) {
-            JSwitchRow(
-                title = stringResource(R.string.designsystem_modelpanel_fast_short),
-                checked = row.setup.fast == true,
-                onCheckedChange = { enabled ->
-                    if (liveFast) {
-                        onApplyCurrentFast?.invoke(enabled)
-                    } else {
-                        onPrefs(prefs.setOverride(row.provider.id, model.id, PanelOverride(fast = enabled)))
-                    }
-                },
-                modifier = Modifier.testTag("model-panel-fast-switch"),
-                subtitle = stringResource(R.string.designsystem_modelpanel_fast),
-                leadingIcon = PhIcons.Lightning,
-                enabled = !fastBusy && (!live || onApplyCurrentFast != null),
-                subtitleLines = Int.MAX_VALUE,
-            )
+        val speedAction: ((String) -> Unit)? = when {
+            model.speeds.isEmpty() -> null
+            onApplySpeed != null -> onApplySpeed
+            starting -> { chosen -> onPrefs(prefs.setOverride(row.provider.id, model.id, PanelOverride(speed = chosen))) }
+            else -> null
+        }
+        if (speedAction != null) {
+            SpeedSection(row.provider.engine, model.speeds, shownSpeed, onApplySpeed == null || !speedApplying, words, speedAction)
         }
         extra?.invoke()
         JDivider()

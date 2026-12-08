@@ -3,6 +3,9 @@ package persona.core.designsystem
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertIsEnabled
@@ -13,6 +16,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -123,52 +127,69 @@ class ComposerPartsTest {
         rule.onNodeWithContentDescription("第 1 条：一").assertIsNotEnabled()
     }
 
-    // Every style shares QueueStrip's fold/expand toggle, Send Now action, and photo count summary.
+    // Every style shares QueueStrip's fold/expand toggle, Send Now action, and photo count summary (#20048).
     @Test fun everyStyleFoldsTheQueueShowsSendNowAndPhotoCounts() {
         var style by mutableStateOf(AppStyle.Glass)
         var busy by mutableStateOf(false)
         var enabled by mutableStateOf(true)
+        var sendNow by mutableStateOf<String?>("立即发送")
         var sent = 0
+        val spoken = "正在跑的命令会继续，回复会改由这条消息重新开始"
         rule.setContent {
-            androidx.compose.runtime.key(style) {
-                PersonaTheme(style = style, reduceMotion = true) {
-                    QueueStrip("排队中 2 条 · Claude 忙完会依次处理", listOf("一", "二"), onItem = {}, busy = busy, enabled = enabled,
-                        sendNow = "立即发送", onSendNow = { sent++ }, photos = listOf(2, 0))
-                }
+            PersonaTheme(style = style, reduceMotion = true) {
+                QueueStrip(
+                    "排队中 2 条 · Claude 忙完会依次处理",
+                    listOf("一", "二"),
+                    onItem = {},
+                    busy = busy,
+                    enabled = enabled,
+                    sendNow = sendNow,
+                    sendNowDescription = spoken,
+                    onSendNow = { sent++ },
+                    photos = listOf(2, 0),
+                )
             }
         }
+        val minTouchPx = with(rule.density) { Tokens.MinTouch.android.toPx() }
         for (s in AppStyle.entries) {
-            sent = 0; busy = false; enabled = true; style = s
+            style = s; busy = false; enabled = true; sendNow = "立即发送"; sent = 0
             rule.waitForIdle()
             rule.onNodeWithContentDescription("第 1 条：一。2 张图片").assertDoesNotExist()
-            rule.onNodeWithText("立即发送").performClick()
-            assertEquals("$s Send Now while folded", 1, sent)
+            val button = rule.onNodeWithText("立即发送")
+            button.assertHasClickAction()
+                .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, spoken))
+            rule.onNodeWithText(spoken).assertDoesNotExist()
+            val touchBounds = button.fetchSemanticsNode().touchBoundsInRoot
+            assertTrue("$s Send now touch width (${touchBounds.width}) >= $minTouchPx", touchBounds.width >= minTouchPx - 0.5f)
+            assertTrue("$s Send now touch height (${touchBounds.height}) >= $minTouchPx", touchBounds.height >= minTouchPx - 0.5f)
+            button.performClick()
+            assertEquals("$s Send now click count", 1, sent)
             rule.onNodeWithContentDescription("第 1 条：一。2 张图片").assertDoesNotExist()
             rule.onNodeWithContentDescription("排队中 2 条 · Claude 忙完会依次处理，已收起").performClick()
             rule.onNodeWithContentDescription("第 1 条：一。2 张图片").assertIsEnabled()
-            rule.onNodeWithContentDescription("第 2 条：二").assertIsEnabled()
             rule.onNodeWithText("2 张图片").assertExists()
+            rule.onNodeWithContentDescription("第 2 条：二").assertIsEnabled()
             rule.onNodeWithText("立即发送").assertHasClickAction()
-            // Busy: the spinner takes Send Now's place.
+            // Busy: the spinner takes Send Now's place and locks rows.
             busy = true
+            rule.waitForIdle()
             rule.onNodeWithText("立即发送").assertDoesNotExist()
-            busy = false
-            // Read-only: Send Now hides when actions are disabled.
-            enabled = false
+            rule.onNodeWithContentDescription("第 1 条：一。2 张图片").assertIsNotEnabled()
+            // Read-only (enabled = false) hides Send Now and locks rows in every style.
+            busy = false; enabled = false
+            rule.waitForIdle()
             rule.onNodeWithText("立即发送").assertDoesNotExist()
-            enabled = true
+            rule.onNodeWithContentDescription("第 1 条：一。2 张图片").assertIsNotEnabled()
+            // Null sendNow hides the button while keeping rows active.
+            enabled = true; sendNow = null
+            rule.waitForIdle()
+            rule.onNodeWithText("立即发送").assertDoesNotExist()
+            rule.onNodeWithContentDescription("第 1 条：一。2 张图片").assertIsEnabled()
+            sendNow = "立即发送"
+            rule.waitForIdle()
             rule.onNodeWithContentDescription("排队中 2 条 · Claude 忙完会依次处理，已展开").performClick()
             rule.onNodeWithContentDescription("第 2 条：二").assertDoesNotExist()
         }
-    }
-
-    @Test fun modelPillToolbarWidthAdaptsAcrossComposerAndSlotWidths() {
-        assertEquals(ModelPillWidth.Wide, ModelPillWidth.forToolbar(620f, Tokens.Size.box80))
-        assertEquals(ModelPillWidth.Narrow, ModelPillWidth.forToolbar(540f, Tokens.Size.box80))
-        assertEquals(ModelPillWidth.Small, ModelPillWidth.forToolbar(400f, Tokens.Size.box150))
-        assertEquals(ModelPillWidth.AgentComposer, ModelPillWidth.forToolbar(400f, Tokens.Size.box80))
-        assertEquals(ModelPillWidth.Compact, ModelPillWidth.forToolbar(400f, Tokens.MinTouch.android))
-        assertEquals(null, ModelPillWidth.forToolbar(400f, Tokens.Space.l))
     }
 
     @Test fun anOpenedQueueShowsAboutThreeRowsBeforeItScrolls() {

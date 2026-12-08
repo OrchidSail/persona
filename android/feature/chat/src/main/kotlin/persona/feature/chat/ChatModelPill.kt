@@ -289,9 +289,8 @@ internal fun pillContent(view: PillView, pending: PillSetup?, ultracode: Boolean
     val mark = engineMark(shown.engine, names[shown.engine])
     val handoff = pending != null && pending.engine != view.setup.engine
     val provider = if (handoff) mark.name else shown.provider
-    val activeSpeed = (shown.speed ?: if (shown.fast) SessionSpeed.FAST else null)?.takeIf { pending == null }
+    val activeSpeed = shown.speed?.takeIf { pending == null }
     val content = ModelPillContent(provider, model, mark, shown.effort?.let { pillEffort(it, res) },
-        fast = shown.fast && pending == null,
         ultracode = ultracode && pending == null, pending = pending != null, pendingEngine = handoff,
         loading = res.getString(R.string.chat_modelpill_loading).takeIf { view.loading && pending == null },
         failed = view.failed && pending == null, speed = activeSpeed, runtime = runtimeName)
@@ -345,7 +344,6 @@ internal fun AgentModelPill(
     openRequested: Boolean = false,
     onOpenHandled: () -> Unit = {},
     onConfigure: (() -> Unit)? = null,
-    onFastChanged: () -> Unit = {},
 ) {
     val res = LocalResources.current
     val features = LocalHubFeatures.current
@@ -362,7 +360,7 @@ internal fun AgentModelPill(
     val context = LocalContext.current.applicationContext
     val panelSettings = remember(context) { PanelPrefsStore(context, PanelScope.Agent) }
     var skipConfirmation by remember(panelSettings) { mutableStateOf(panelSettings.skipsEngineConfirmation()) }
-    LaunchedEffect(openRequested) { if (openRequested) { open = true; onOpenHandled() } }
+    LaunchedEffect(openRequested) { if (openRequested) { open = true; onOverlay(true); onOpenHandled() } }
     LaunchedEffect(open) { onOverlay(open) }
     DisposableEffect(Unit) { onDispose { onOverlay(false) } }
     LaunchedEffect(machine, own, ownHost, creation) {
@@ -467,10 +465,7 @@ internal fun AgentModelPill(
             if (!speedApplying) {
                 SessionSpeed.step(latest, chosen, always = true)?.let { s ->
                     speedApplying = true
-                    state.run(latest, ChatAction.Modes(serviceTier = s.serviceTier)) { ok ->
-                        speedApplying = false
-                        if (ok) onFastChanged()
-                    }
+                    state.run(latest, ChatAction.Modes(serviceTier = s.serviceTier)) { speedApplying = false }
                 }
             }
         }) else null,
@@ -565,15 +560,16 @@ fun PersonaModelPill(
     leaderConversations: Set<String> = emptySet(),
     /** Called after a confirmed cross-engine conversation switch so the page can refresh authoritative state. */
     onSwitched: () -> Unit = {},
-    /** Starter Fast speed state on the new-chat page (null session only). */
-    pageFast: Boolean = false,
-    onPageFast: ((Boolean) -> Unit)? = null,
-    /** Whether starting a new Codex conversation with `service_tier="priority"` is allowed here (default manager + feature). */
-    startFastSupported: Boolean = false,
-    /** Toggles `service_tier` (`"priority"` or `"default"`) on a live Codex assistant session; invokes callback on finish. */
-    onServiceTier: ((String, (Boolean) -> Unit) -> Unit)? = null,
     /** Four-dimension execution catalog & validation API; null or 404 falls back directly to JModelPanel. */
     execution: ExecutionConfig? = null,
+    /** Draft wire `service_tier` (`priority`, `ultrafast`, …) selected on the new-chat starter. */
+    pageServiceTier: String? = null,
+    /** Updates the draft wire `service_tier` on the new-chat starter (null for Standard / unsupported). */
+    onPageServiceTier: ((String?) -> Unit)? = null,
+    /** True when the new-chat caller can forward `service_tier` to `POST /api/v1/assistant/conversations`. */
+    startSpeedSupported: Boolean = false,
+    /** Sends a standalone live `POST …/modes {service_tier}` on a running Assistant session. */
+    onServiceTier: ((String, (Boolean) -> Unit) -> Unit)? = null,
 ) {
     val res = LocalResources.current
     val features = LocalHubFeatures.current
@@ -592,12 +588,13 @@ fun PersonaModelPill(
     var switchError by remember(session?.key) { mutableStateOf<String?>(null) }
     var switching by remember(session?.key) { mutableStateOf(false) }
     var switchUncertain by remember(session?.key) { mutableStateOf(false) }
-    var fastBusy by remember(session?.key) { mutableStateOf(false) }
+    var speedApplying by remember(session?.key) { mutableStateOf(false) }
+    val latestSession by rememberUpdatedState(session)
     // A runtime switch this page asked for, drawn on the pill at once until the conversation runs on it (or a while passed).
     var requestedSwitch by remember(session?.key) { mutableStateOf<ModelPick?>(null) }
     LaunchedEffect(open) { onOverlay(open); if (!open) forceClassicPanel = false }
     LaunchedEffect(openRequested) {
-        if (openRequested) { open = true; onOpenHandled() }
+        if (openRequested) { open = true; onOverlay(true); onOpenHandled() }
     }
     DisposableEffect(Unit) { onDispose { onOverlay(false) } }
     LaunchedEffect(management) {
@@ -654,10 +651,11 @@ fun PersonaModelPill(
         }
     }
     val shownSession = session?.let { s -> drawn?.takeIf { it.rev == s.rev }?.let { s.copy(modelPick = it.pick) } ?: s }
-    val starterFastAllowed = shownSession == null && startFastSupported && PersonaModelPanel.START_SERVICE_TIER in features
+    val starterSpeedAllowed = shownSession == null && startSpeedSupported && PersonaModelPanel.START_SERVICE_TIER in features
     val chat = PersonaModelPanel.Chat(shownSession, isMain = isMain, kept = kept,
         config = config?.launcher, pagePick = pagePick, followsDefault = followsDefault,
-        pageFast = pageFast, startFastSupported = starterFastAllowed)
+        pageSpeed = pageServiceTier?.let(SessionSpeed::speedId)?.takeIf(String::isNotEmpty),
+        startSpeedSupported = starterSpeedAllowed)
     val catalog = lists.assistantCatalog(machineId, main = isMain)
     val info = (catalog as? JLoadable.Loaded)?.value
     val setup = PersonaModelPanel.setup(chat, info)
@@ -694,7 +692,26 @@ fun PersonaModelPill(
         }
     }
     LaunchedEffect(clearRequested) {
-        if (clearRequested) { keep(null); onClearHandled() }
+        if (!clearRequested) return@LaunchedEffect
+        val s = session
+        if (s == null || !kept) {
+            onPagePick(null)
+            onClearHandled()
+            return@LaunchedEffect
+        }
+        val before = drawn
+        drawn = DrawnPick(null, s.rev)
+        try {
+            management?.clearModelPick(s.key)
+        } catch (cancelled: CancellationException) {
+            drawn = before
+            throw cancelled
+        } catch (error: Exception) {
+            drawn = before
+            onNotice(operationFeedback(error).text.resolve(res))
+        } finally {
+            onClearHandled()
+        }
     }
     val executionCatalog = rememberExecutionCatalog(execution, machineId, enabled = open && execution != null)
     val recommended = remember(executionCatalog) { ExecutionRules.recommendedPicks(executionCatalog) }
@@ -710,7 +727,7 @@ fun PersonaModelPill(
         switching = canSwitch && kept && session != null,
         supervision = supervisionRequired,
         session = shownSession,
-        startFastSupported = starterFastAllowed,
+        starting = starterSpeedAllowed,
     )
     val named = listOfNotNull(info?.launchers?.firstOrNull { it.name == setup.provider }?.title ?: setup.provider,
         panel.providers.firstOrNull { it.id == setup.provider }?.models?.firstOrNull { it.id == panel.state.current?.model }?.name ?: view.setup.model)
@@ -853,9 +870,9 @@ fun PersonaModelPill(
             val targetList = lists.list(machineId, picked.provider).list
             val pick = PersonaModelPanel.pickOf(picked, targetList, panel.state.current)
             if (pick == null) {
-                if (shownSession == null && onPageFast != null) {
+                if (shownSession == null && onPageServiceTier != null) {
                     val row = targetList?.models?.firstOrNull { it.id == picked.model }
-                    onPageFast(if (PersonaModelPanel.modelSupportsFast(row)) picked.fast == true else false)
+                    onPageServiceTier(if (starterSpeedAllowed) PersonaModelPanel.startServiceTier(row, picked.effectiveSpeed) else null)
                 }
                 open = false
                 return@JModelPanel
@@ -870,9 +887,9 @@ fun PersonaModelPill(
             }
             prefs = prefs.pushRecent(picked)
             keep(pick)
-            if (shownSession == null && onPageFast != null) {
+            if (shownSession == null && onPageServiceTier != null) {
                 val row = targetList?.models?.firstOrNull { it.id == picked.model }
-                onPageFast(if (PersonaModelPanel.modelSupportsFast(row)) picked.fast == true else false)
+                onPageServiceTier(if (starterSpeedAllowed) PersonaModelPanel.startServiceTier(row, picked.effectiveSpeed) else null)
             }
             // an older hub keeps the effort on the session (what the effort chip did)
             if ((!kept || session == null) && pick.effort != null && pick.effort != session?.effort) onEffort?.invoke(pick.effort!!)
@@ -885,11 +902,10 @@ fun PersonaModelPill(
             }
         },
         picking = switching,
-        fastBusy = fastBusy,
         header = {
             PickStrip(chat, setup, named) {
                 keep(null)
-                if (shownSession == null) onPageFast?.invoke(false)
+                if (shownSession == null) onPageServiceTier?.invoke(null)
             }
         },
         onApplyCurrent = panel.state.current?.let { now -> { effort: String ->
@@ -907,24 +923,29 @@ fun PersonaModelPill(
                 }
             }
         } },
-        onApplyCurrentFast = when {
-            shownSession != null && PersonaModelPanel.hasFast(shownSession) && enabled && onServiceTier != null -> ({ fast: Boolean ->
-                if (!fastBusy) {
-                    fastBusy = true
-                    onServiceTier(if (fast) "priority" else "default") { fastBusy = false }
-                }
-            })
-            shownSession == null && starterFastAllowed && onPageFast != null -> ({ fast: Boolean ->
-                // Enabling Fast on a new-chat draft pins the chosen launcher/model/effort so a cleared main cannot hijack it.
-                if (fast && pagePick == null) {
-                    panel.state.current?.let { now ->
-                        PersonaModelPanel.pickOf(now, lists.list(machineId, now.provider).list, null)?.let(onPagePick)
+        onApplySpeed = when {
+            shownSession != null && SessionSpeed.canSwitchAssistant(shownSession) && enabled && onServiceTier != null -> ({ chosen ->
+                val currentSession = latestSession ?: shownSession
+                if (!speedApplying) {
+                    SessionSpeed.assistantStep(currentSession, chosen, always = true)?.let { step ->
+                        speedApplying = true
+                        onServiceTier(step.serviceTier) { speedApplying = false }
                     }
                 }
-                onPageFast(fast)
+            })
+            shownSession == null && starterSpeedAllowed && onPageServiceTier != null -> ({ chosen ->
+                val now = panel.state.current
+                val list = now?.let { lists.list(machineId, it.provider).list }
+                val row = now?.let { AgentModelPanel.currentModelRow(list?.models.orEmpty(), it.model) }
+                val wireTier = PersonaModelPanel.startServiceTier(row, chosen)
+                if (wireTier != null && pagePick == null && now != null) {
+                    PersonaModelPanel.pickOf(now, list, null)?.let(onPagePick)
+                }
+                onPageServiceTier(wireTier)
             })
             else -> null
         },
+        speedApplying = speedApplying,
         onReload = { readModels(it, again = true) },
         onConfigure = onConfigure,
         catalog = when {

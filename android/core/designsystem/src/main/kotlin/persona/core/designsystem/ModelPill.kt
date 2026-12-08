@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -31,11 +32,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import persona.core.designsystem.icons.PersonaIcons
-import persona.core.designsystem.icons.PhIcon
 import persona.core.designsystem.icons.PhIcons
-
-/** Shared lightning badge icon for Codex Fast (`service_tier = "priority"`) surfaces. */
-val FastModeIcon: PhIcon get() = PhIcons.Lightning
 
 /**
  * How much of the model pill the composer has room for (the web's container rules on the composer card, #5032): from 600
@@ -55,16 +52,43 @@ enum class ModelPillWidth {
 
         /** Picks the widest pill that fits inside a Brief/Board expanded toolbar slot without crowding leading controls. */
         fun forToolbar(composerDp: Float, availableWidth: Dp): ModelPillWidth? = when {
-            composerDp >= NARROW -> of(composerDp)
+            availableWidth < Tokens.MinTouch.android -> null
+            composerDp >= NARROW && availableWidth >= Tokens.Size.box150 -> of(composerDp)
             availableWidth >= Tokens.Size.box150 -> Small
             availableWidth >= Tokens.Size.box80 -> AgentComposer
-            availableWidth >= Tokens.MinTouch.android -> Compact
-            else -> null
+            else -> Compact
         }
 
         private const val WIDE = 600f
         private const val NARROW = 520f
         private const val SMALL = 420f
+    }
+}
+
+/**
+ * Places a composer's model pill inside [ComposerFrame]'s expanded toolbar according to the active style:
+ * Glass measures from [composerDp] (or the compact shell slot when [compactShell] is true); Brief and Board
+ * measure against the remaining toolbar width via [ModelPillWidth.forToolbar].
+ */
+@Composable
+fun ComposerModelPillSlot(
+    composerDp: Float,
+    compactShell: Boolean,
+    modifier: Modifier = Modifier,
+    content: @Composable (ModelPillWidth) -> Unit,
+) {
+    when {
+        PersonaTheme.style == AppStyle.Glass && !compactShell -> content(ModelPillWidth.of(composerDp))
+        compactShell -> BoxWithConstraints(modifier, contentAlignment = Alignment.CenterEnd) {
+            when {
+                maxWidth >= Tokens.Size.box80 -> content(ModelPillWidth.AgentComposer)
+                maxWidth >= Tokens.MinTouch.android -> content(ModelPillWidth.Compact)
+                else -> Unit
+            }
+        }
+        else -> BoxWithConstraints(modifier, contentAlignment = Alignment.CenterEnd) {
+            ModelPillWidth.forToolbar(composerDp, maxWidth)?.let { content(it) }
+        }
     }
 }
 
@@ -78,7 +102,6 @@ data class ModelPillContent(
     val model: String? = null,
     val engine: AgentMarkSpec? = null,
     val effort: String? = null,
-    val fast: Boolean = false,
     val ultracode: Boolean = false,
     val pending: Boolean = false,
     /** The words for a list being read with no model known yet ("Loading model…"); null: not loading. */
@@ -138,7 +161,6 @@ fun JModelPill(
     val mark = if (small) Tokens.Size.markXS else Tokens.Size.markS
     val chevron = if (small) Tokens.Size.markXS else Tokens.Size.markS
     val shape = if (PersonaTheme.style == AppStyle.Board) PersonaTheme.shapes.controlShape else CircleShape
-    val activeSpeed = content.speed ?: if (content.fast) "fast" else null
     Row(
         modifier.heightIn(min = Tokens.Size.wellXS)
             .then(if (onClick != null) Modifier.minimumInteractiveComponentSize() else Modifier)
@@ -162,7 +184,7 @@ fun JModelPill(
                 // only the tile: a spinner, warning, or active speed mark stays inside the compact pill
                 if (content.loading != null) JSpinner(Modifier.size(mark))
                 else if (content.failed) JIcon(PhIcons.Warning, null, size = mark, tint = palette.danger.dot)
-                else if (!content.pending) activeSpeed?.let { speed ->
+                else if (!content.pending) content.speed?.let { speed ->
                     JSpeedMark(speed, size = mark, tint = palette.ink2, modifier = Modifier.testTag("pill-speed-$speed"))
                 }
             }
@@ -189,7 +211,7 @@ fun JModelPill(
                 }
                 if (!agentComposer || content.pendingEngine && content.runtime.isNullOrBlank()) content.engine?.let { JAgentMark(it, size = Tokens.Size.markXS) }
                 content.effort?.let { Text(it, style = text, color = if (agentComposer) palette.ink2 else palette.ink, maxLines = 1, softWrap = false) }
-                if (!content.pending) activeSpeed?.let { speed ->
+                if (!content.pending) content.speed?.let { speed ->
                     JSpeedMark(speed, size = Tokens.Size.markXS, tint = palette.ink2, modifier = Modifier.testTag("pill-speed-$speed"))
                 }
                 if (content.ultracode) JIcon(PhIcons.Stack, null, size = Tokens.Size.markXS, tint = palette.ink2)

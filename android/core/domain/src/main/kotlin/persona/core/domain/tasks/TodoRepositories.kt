@@ -7,7 +7,7 @@ import persona.core.contracts.api.TaskRepositoryInput
 import persona.core.contracts.api.TaskRepositorySet
 
 /**
- * Manager-scoped read/write seam for a to-do's bound repositories and Issue/PR links (W-D04):
+ * Manager-scoped read/write seam for a to-do's bound repositories and Issue/PR links:
  * [TasksStore] on the paired hub, a lightweight fake in UI tests.
  */
 interface TodoRepositoriesSource {

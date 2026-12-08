@@ -133,7 +133,7 @@ func (c *Client) geminiGenerateContent(ctx context.Context, hc *http.Client, key
 	}
 	cand := out.Candidates[0]
 	switch strings.ToUpper(cand.FinishReason) {
-	case "SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII":
+	case "SAFETY", "IMAGE_SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII":
 		return reply, true, &RefusalError{StopReason: "content_filter"}
 	case "MAX_TOKENS":
 		reply.Truncated = true

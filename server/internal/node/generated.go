@@ -55,7 +55,8 @@ func hookSettingsForOS(goos, bin, dir string, assistant bool) map[string]any {
 		return h
 	}
 	blocking := func(matcher string) map[string]any {
-		return map[string]any{"matcher": matcher, "hooks": []any{hook(86400)}}
+		h := hook(86400)
+		return map[string]any{"matcher": matcher, "hooks": []any{h}}
 	}
 	notify := map[string]any{"hooks": []any{hook(10)}}
 	postQuestion := map[string]any{"matcher": "AskUserQuestion", "hooks": notify["hooks"]}
@@ -63,6 +64,7 @@ func hookSettingsForOS(goos, bin, dir string, assistant bool) map[string]any {
 	if assistant {
 		pre = append(pre, blocking("Bash"))
 	}
+
 	if goos == "darwin" {
 		// An Agent's own Cua Driver never operates System Settings or a permission prompt (cua_gate.go, #4349), and its
 		// own `op` calls never ask 1Password for a per-process approval nobody may be able to answer (op_gate.go,
@@ -80,7 +82,7 @@ func hookSettingsForOS(goos, bin, dir string, assistant bool) map[string]any {
 			pre = append(pre, quick("Bash", cmd+" "+nodeclient.GateWordsFlag+" cua-driver,op"))
 		}
 	}
-	return map[string]any{"hooks": map[string]any{
+	settings := map[string]any{"hooks": map[string]any{
 		"PreToolUse":        pre,
 		"PostToolUse":       []any{postQuestion},
 		"PermissionRequest": []any{blocking("*")},
@@ -90,6 +92,11 @@ func hookSettingsForOS(goos, bin, dir string, assistant bool) map[string]any {
 		"UserPromptSubmit":  []any{notify},
 		"SessionStart":      []any{notify},
 	}}
+	if goos == "windows" {
+		settings["env"] = map[string]any{claudePowerShellToolEnv: "1"}
+		settings["defaultShell"] = "powershell"
+	}
+	return settings
 }
 
 // displayHooks is the MessageDisplay hook of the Agents Persona starts, the live replies plugin's (hooksplugin.go,
@@ -158,8 +165,9 @@ func generatedFiles(bin, dir string, legacy bool) ([]generatedFile, error) {
 // agentMCPGeneratedFile builds the shared mcp.json the Claude Agent start and herdr resume commands pass with
 // --mcp-config (Node.agentMCPConfig), and the same file the Paseo bridge reads beside the runtime socket. The
 // namespace set follows the negotiated snapshot: a capable hub gets the single canonical persona registration;
-// the legacy policy keeps the identical built-in handler under both persona and compat.MCPServer so old hubs and automatic
-// resumes stay compatible. The file path is unchanged by the policy.
+// the legacy policy keeps the same built-in handler under both persona and compat.MCPServer so old hubs and automatic
+// resumes stay compatible, and the alias entry's env carries PERSONA_MCP_ALIAS=1 so that process advertises only the
+// two fold meta-tools instead of duplicating the catalog (ST3c, #23568). The file path is unchanged by the policy.
 func agentMCPGeneratedFile(bin, dir string, legacy bool) (generatedFile, error) {
 	server := map[string]any{"command": bin, "args": []string{"mcp"}}
 	if dir != "" {

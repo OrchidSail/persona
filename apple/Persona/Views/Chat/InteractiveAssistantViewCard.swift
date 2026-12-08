@@ -9,6 +9,20 @@ nonisolated struct AssistantCardLocation: Hashable, Sendable {
 
 extension EnvironmentValues {
     @Entry var assistantCardConversation: SessionKey? = nil
+    /// The card is drawn in the Summary entry's tray (#25535, the pinned look of #23000), whose header and status line
+    /// already say its title and status: on its first page it leaves out its title row and a leading section keyed
+    /// `status`, and draws no card frame of its own; the shared components take the pinned look (`ExtensionSectionHead`,
+    /// `ExtensionComponentRowLabel`, a button's `pinnedCardButton()`).
+    @Entry var assistantCardPinned = false
+}
+
+/// A card's page without its leading section keyed `status`, the line the Summary tray says over it instead (#25535);
+/// a `status` section anywhere else stays.
+func withoutLeadingStatus(_ view: ExtensionView) -> ExtensionView {
+    guard view.sections.first?.key == "status" else { return view }
+    var v = view
+    v.sections.removeFirst()
+    return v
 }
 
 /// Hosts the shared Extension components, card-local navigation and one native confirmation.
@@ -28,6 +42,7 @@ struct InteractiveAssistantViewCard: View {
     @Environment(\.openLink) private var openLink
     /// The conversation's stack: an Agent a card links to is pushed on it, with Back to the card (#12006).
     @Environment(\.pushInboxChat) private var pushChat
+    @Environment(\.assistantCardPinned) private var inPinnedBar
 
     init(view: ExtensionView, version: Int64 = 1, complete: Bool = true, registered: Bool,
          location: AssistantCardLocation, deps: AssistantViewModel.Deps) {
@@ -97,15 +112,26 @@ struct InteractiveAssistantViewCard: View {
             hasAttempt: model.attempt != nil
         )
     }
-    var body: some View {
+    /// The card's surface and type follow main chat's editorial look (#23611).
+    private var useEditorialV35: Bool { app.intelligentUIV1Enabled || hasRichVisuals || model.root.model != nil }
+    private var standaloneHTML: Bool { AssistantRichMarkdown.supports(model.root) && isStandaloneSeamlessHTML }
+
+    /// On its first page in the Summary tray, the tray's header and status line say the title and the status
+    /// (`assistantCardPinned`).
+    private var headless: Bool { inPinnedBar && model.page == nil }
+    /// What the sections draw: without a leading `status` section where the count row says it.
+    private var shown: ExtensionView { headless ? withoutLeadingStatus(model.view) : model.view }
+
+    /// The card's title row, sections, fallback and answer, top to bottom.
+    private var content: some View {
         let supported = AssistantRichMarkdown.supports(model.root)
         let density = app.visualAnswersDensity
         let textOnly = density == .textOnly
-        let standaloneHTML = supported && isStandaloneSeamlessHTML
+        let standaloneHTML = self.standaloneHTML
         let compactCollapsed = !standaloneHTML && density == .compact && hasRichVisuals && !compactExpanded
-        let useEditorialV35 = app.intelligentUIV1Enabled || hasRichVisuals || model.root.model != nil
-        VStack(alignment: .leading, spacing: useEditorialV35 ? EditorialV35.sectionGap : Theme.Space.m) {
-            if !standaloneHTML, let title = model.view.title, !title.isEmpty {
+        let useEditorialV35 = self.useEditorialV35
+        return VStack(alignment: .leading, spacing: useEditorialV35 ? EditorialV35.sectionGap : Theme.Space.m) {
+            if !standaloneHTML, !headless, let title = model.view.title, !title.isEmpty {
                 HStack(spacing: Theme.Space.s) {
                     if model.page != nil {
                         Button { model.back() } label: { ThemedIcon(Theme.Icon.back) }
@@ -141,7 +167,7 @@ struct InteractiveAssistantViewCard: View {
                     .themedButton()
             }
             if supported && !textOnly && !compactCollapsed {
-                ExtensionViewStack(view: model.view, model: model, cards: false, titles: true, link: link)
+                ExtensionViewStack(view: shown, model: model, cards: false, titles: true, link: link)
                     .environment(\.pluginUICompact, true)
                     .environment(\.extensionV14Runtime, model.v14Runtime)
                     .environment(\.assistantHTMLRendering, htmlRenderingContext)
@@ -191,8 +217,20 @@ struct InteractiveAssistantViewCard: View {
                 .themedButton().accessibilityIdentifier("assistant-view-retry")
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .modifier(AssistantCardSurface(editorial: useEditorialV35, bare: standaloneHTML))
+    }
+
+    /// The card in its frame, or, in the Summary tray, on the tray's own surface.
+    @ViewBuilder private var framed: some View {
+        if inPinnedBar {
+            content.frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            content.frame(maxWidth: .infinity, alignment: .leading)
+                .modifier(AssistantCardSurface(editorial: useEditorialV35, bare: standaloneHTML))
+        }
+    }
+
+    var body: some View {
+        framed
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("assistant-view-card")
         .accessibilityValue(model.pending != nil ? String(localized: "Waiting for confirmation") : model.record != nil ? String(localized: "Selected [Interactive Assistant View Card 3f4ebc]") : String(localized: "Ready [Interactive Assistant View Card 1ee890]"))

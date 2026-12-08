@@ -22,6 +22,18 @@ const agentSessions: Session[] = [
 ];
 
 describe("buildUnifiedNotifications", () => {
+  it.each(["plan", "elicitation"] as const)("keeps the original kind of a resolved %s interaction", (kind) => {
+    const [item] = buildUnifiedNotifications({
+      notifications: [], pendingInteractions: [], todos: [],
+      interactionHistory: [{
+        interaction: { id: "ix_resolved", kind, machine_id: "m1", session_id: "agent-1", created_at: "2026-12-01T09:00:00Z" },
+        status: "resolved",
+        resolution: { allow: true },
+      }],
+    });
+    expect(item).toMatchObject({ kind: "interaction", interactionKind: kind, status: "handled" });
+  });
+
   it("keeps a permission card's allow or decline and where it was answered (#22663)", () => {
     const card = (id: string): Interaction => ({
       id,
@@ -185,7 +197,7 @@ describe("buildUnifiedNotifications", () => {
         supervision: { supervisor: "dir-release", state: "needs_user", reviews: [{ at: "2026-12-01T12:55:00Z", verdict: "needs_user", reason: "Waiting on permission" }] },
         view: { phase: "needs_you", section: "needs_you", reason: "agent_asks", rank: 0 },
       },
-      // Held for_briefing to-do: still waiting, so not drawn, and must NOT appear as handled.
+      // Deferred owner decision: visible in Needs you, never duplicated in History while pending.
       {
         id: "todo_briefing",
         title: "Defer cleanup",

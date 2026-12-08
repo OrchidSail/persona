@@ -74,7 +74,8 @@ class HttpChatActions internal constructor(
                 }
                 is ChatAction.Rename -> buildJsonObject { put("title", action.title.trim()) }
                 is ChatAction.Modes -> buildJsonObject {
-                    action.serviceTier?.takeIf(String::isNotBlank)?.let { tier ->
+                    action.serviceTier?.let { tier ->
+                        require(tier.isNotBlank()) { "service_tier must be non-empty" }
                         require(
                             action.launcher == null && action.from == null && action.model == null &&
                                 action.permissionMode == null && action.effort == null &&

@@ -91,6 +91,15 @@ class AgentsListLayoutShotsTest {
         // Brief and Board expose the same Agents list layout section and persist the shared display setting.
         for (other in listOf(AppStyle.Brief, AppStyle.Board)) {
             rule.runOnIdle { store.setStyle(other); style = other }
+            for (d in listOf(false, true)) {
+                rule.runOnIdle { dark = d }
+                rule.waitForIdle()
+                val bitmap = rule.onNodeWithTag("shot").captureToImage().asAndroidBitmap()
+                out.resolve("interface-style-${other.name.lowercase()}-${if (d) "dark" else "light"}.png").outputStream().use {
+                    bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+                }
+            }
+            rule.runOnIdle { dark = false }
             rule.waitForIdle()
             assertEquals(1, rule.onAllNodesWithText("Agents list layout").fetchSemanticsNodes().size)
             rule.onNodeWithTag("layout-agents-Cards").assertIsSelected()

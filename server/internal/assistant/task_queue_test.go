@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/startfailure"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -262,9 +264,7 @@ func failedSignalled(s *Service, id string) bool {
 func passGateThenFail(t *testing.T, s *Service, f *fakeHub, d *resourceDevs, p *TaskPlan, todoID string) {
 	t.Helper()
 	busyHealthy(d)
-	f.mu.Lock()
-	f.failStart = errors.New("Failed to authenticate")
-	f.mu.Unlock()
+	f.setFailStart(errors.New("Failed to authenticate"))
 	if err := s.patchPlanTask(context.Background(), p.ID, 0, func(pt *PlanTask) { pt.Queue.NextAt = time.Now().Add(-time.Second) }); err != nil {
 		t.Fatal(err)
 	}
@@ -314,17 +314,13 @@ func TestAdmissionQueueRetryThatFailsPastTheGateIsTold(t *testing.T) {
 func TestAdmissionQueueRetriedStartThatFailsPastTheGateKeepsOneReceipt(t *testing.T) {
 	s, f, d := admissionHub(t)
 	busyHealthy(d)
-	f.mu.Lock()
-	f.failStart = errors.New("Failed to authenticate")
-	f.mu.Unlock()
+	f.setFailStart(errors.New("Failed to authenticate"))
 	p, todo := queuedStart(t, s, "busy") // the gate is open; the launcher fails: a failed first start, told
 	if todo.DoneAt == nil || strings.Count(feedKinds(s, "conv1"), feedReceipt) != 1 {
 		t.Fatalf("precondition: a failed first start with its receipt: %+v, feed = %q", todo, feedKinds(s, "conv1"))
 	}
 	busyOverloaded(d)
-	f.mu.Lock()
-	f.failStart = nil
-	f.mu.Unlock()
+	f.setFailStart(nil)
 	if _, err := s.retryTask(context.Background(), todo.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -484,7 +480,7 @@ func TestAdmissionQueueTimesOutAfterLookbackDowntime(t *testing.T) {
 		return todoNow(s, p.Tasks[0].TodoID).StartError != ""
 	})
 	wantError := i18n.T(s.lang(context.Background()), "assistant-tasks.admission_queue_timeout", i18n.Args{
-		"limit": admissionQueueMaxWait.Round(time.Minute).String(), "reason": p.Tasks[0].Queue.Reason})
+		"limit": startfailure.WaitWords(s.lang(context.Background()), admissionQueueMaxWait), "reason": p.Tasks[0].Queue.Reason})
 	todo := todoNow(s, p.Tasks[0].TodoID)
 	if todo.DoneAt == nil || todo.StartError != wantError {
 		t.Fatalf("the durable queue must end with its ordinary timeout: %+v, want %q", todo, wantError)
@@ -966,17 +962,17 @@ func TestAdmissionQueueTierGroupRespectsResolvedLauncher(t *testing.T) {
 	busyHealthy(d)
 
 	// Active profile maps tier "capped" to launcher "work", while default launcher "claude" is NOT in any group.
-	if err := st.PutSetting(ctx, modelProfilesKey, modelProfiles{
+	if err := st.PutSetting(ctx, models.ModelProfilesKey, models.ModelProfiles{
 		Revision: 1,
-		Profiles: []ModelProfile{{
+		Profiles: []models.ModelProfile{{
 			ID:    "perf",
 			Name:  "Performance",
-			Tiers: map[string]ModelTier{"capped": {Launcher: "work"}},
+			Tiers: map[string]models.ModelTier{"capped": {Launcher: "work"}},
 		}},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.PutSetting(ctx, modelProfileStateKey, modelProfileState{Active: "perf"}); err != nil {
+	if err := st.PutSetting(ctx, models.ModelProfileStateKey, models.ModelProfileState{Active: "perf"}); err != nil {
 		t.Fatal(err)
 	}
 	one := testPool
@@ -1376,7 +1372,7 @@ func TestAdmissionQueueRecoversStaleClaimAfterRestart(t *testing.T) {
 						NextAt:   now.Add(-time.Second),
 						Claimed:  true,
 						Gateway: &taskGatewayWait{
-							Pool:     GatewayQuotaPool{Source: "gw1", Provider: "claude"},
+							Pool:     models.GatewayQuotaPool{Source: "gw1", Provider: "claude"},
 							Launcher: "work",
 							Since:    now.Add(-time.Minute),
 							Deadline: now.Add(time.Hour),
@@ -1664,9 +1660,7 @@ func TestAdmissionQueueHandoffEarlyReturnReleasesClaim(t *testing.T) {
 		s, f, d := admissionHubWithStore(t, st)
 		p, _, handoff := queuedHandoffStart(t, s, d, "plan_handoff_unconfirmed", nil)
 
-		f.mu.Lock()
-		f.failStart = context.DeadlineExceeded
-		f.mu.Unlock()
+		f.setFailStart(context.DeadlineExceeded)
 		busyHealthy(d)
 
 		s.sweepAdmissionQueue(ctx)
@@ -1685,9 +1679,7 @@ func TestAdmissionQueueHandoffEarlyReturnReleasesClaim(t *testing.T) {
 		}
 
 		// Even after clearing the failure, subsequent sweeps must never replay the unconfirmed handoff.
-		f.mu.Lock()
-		f.failStart = nil
-		f.mu.Unlock()
+		f.setFailStart(nil)
 		s.sweepAdmissionQueue(ctx)
 		queueSettle(t, s)
 

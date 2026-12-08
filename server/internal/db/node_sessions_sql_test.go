@@ -78,13 +78,9 @@ func extractJSONBBuildObjectArgs(sql string) ([][]string, error) {
 }
 
 // TestPutNodeSessionSQLParameterConsistency runs without a Postgres fixture so merge shifts in
-// PutNodeSession's placeholder numbering (e.g. $53::boolean vs $53::jsonb) fail immediately in unit tests.
+// PutNodeSession's placeholder numbering (e.g. $53::boolean vs $53::jsonb) or exceeding
+// PostgreSQL's 100-argument function limit fail immediately in unit tests.
 func TestPutNodeSessionSQLParameterConsistency(t *testing.T) {
-	type paramRef struct {
-		num int
-		typ string
-	}
-
 	castRe := regexp.MustCompile(`\$(\d+)::([a-zA-Z_]+)`)
 	anyParamRe := regexp.MustCompile(`\$(\d+)`)
 	optCastRe := regexp.MustCompile(`\$(\d+)(?:::([a-zA-Z_]+))?`)
@@ -117,82 +113,83 @@ func TestPutNodeSessionSQLParameterConsistency(t *testing.T) {
 		}
 	}
 	if maxParam == 0 {
-		t.Fatal("putNodeSessionSQL has no SQL parameters")
+		t.Fatal("putNodeSessionSQL contains no positional parameters")
 	}
 	for i := 1; i <= maxParam; i++ {
 		if !seen[i] {
-			t.Fatalf("putNodeSessionSQL skips placeholder $%d (max=$%d)", i, maxParam)
+			t.Fatalf("putNodeSessionSQL is missing parameter $%d (max=$%d)", i, maxParam)
 		}
 	}
 
-	// 3. The Exec call in PutNodeSession must pass exactly maxParam arguments after (ctx, putNodeSessionSQL).
+	// 3. The d.pool.Exec call inside PutNodeSession must pass exactly maxParam SQL arguments.
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, "node_sessions.go", nil, 0)
 	if err != nil {
 		t.Fatalf("parse node_sessions.go: %v", err)
 	}
-	foundExec := false
-	ast.Inspect(file, func(n ast.Node) bool {
-		call, ok := n.(*ast.CallExpr)
-		if !ok || len(call.Args) < 2 {
-			return true
+	execArgs := -1
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Name.Name != "PutNodeSession" {
+			continue
 		}
-		sel, ok := call.Fun.(*ast.SelectorExpr)
-		if !ok || sel.Sel.Name != "Exec" {
-			return true
-		}
-		ident, ok := call.Args[1].(*ast.Ident)
-		if !ok || ident.Name != "putNodeSessionSQL" {
-			return true
-		}
-		foundExec = true
-		gotArgs := len(call.Args) - 2
-		if gotArgs != maxParam {
-			t.Fatalf("PutNodeSession Exec passes %d SQL args, want %d", gotArgs, maxParam)
-		}
-		return false
-	})
-	if !foundExec {
-		t.Fatal("could not locate d.pool.Exec(ctx, putNodeSessionSQL, ...) in node_sessions.go")
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok || sel.Sel.Name != "Exec" {
+				return true
+			}
+			// Exec(ctx, putNodeSessionSQL, arg1, ..., argN)
+			execArgs = len(call.Args) - 2
+			return false
+		})
+	}
+	if execArgs != maxParam {
+		t.Fatalf("PutNodeSession Exec passes %d SQL arguments, but putNodeSessionSQL references $1..$%d", execArgs, maxParam)
 	}
 
-	// 4. Every settings JSON key updated in ON CONFLICT (key) DO UPDATE must reference the exact
-	// placeholder and canonical type assigned to that key in the INSERT jsonb_build_object.
-	parts := strings.Split(putNodeSessionSQL, "ON CONFLICT (key) DO UPDATE")
+	// 4. Every ON CONFLICT jsonb_build_object key must reference only parameters belonging to that key in INSERT.
+	parts := strings.SplitN(putNodeSessionSQL, "ON CONFLICT (key)", 2)
 	if len(parts) != 2 {
-		t.Fatalf("expected one ON CONFLICT (key) DO UPDATE clause, found %d splits", len(parts))
+		t.Fatal("putNodeSessionSQL missing ON CONFLICT (key) clause")
 	}
 	insertCalls, err := extractJSONBBuildObjectArgs(parts[0])
-	if err != nil || len(insertCalls) != 1 {
-		t.Fatalf("expected 1 INSERT jsonb_build_object call, got %d (err=%v)", len(insertCalls), err)
+	if err != nil || len(insertCalls) == 0 {
+		t.Fatalf("expected INSERT jsonb_build_object call(s), got %d (err=%v)", len(insertCalls), err)
 	}
-	insertArgs := insertCalls[0]
-	if len(insertArgs)%2 != 0 {
-		t.Fatalf("INSERT jsonb_build_object has odd arg count %d", len(insertArgs))
-	}
-	insertFields := map[string]paramRef{}
-	paramOwners := map[int]string{}
-	for i := 0; i < len(insertArgs); i += 2 {
-		key := strings.Trim(insertArgs[i], "'")
-		m := castRe.FindStringSubmatch(insertArgs[i+1])
-		if m == nil {
-			t.Fatalf("INSERT key %q value %q does not match $N::type", key, insertArgs[i+1])
+
+	insertFields := map[string]map[int]string{}
+	for callIdx, args := range insertCalls {
+		if len(args)%2 != 0 {
+			t.Fatalf("INSERT jsonb_build_object[%d] has odd arg count %d", callIdx, len(args))
 		}
-		num, _ := strconv.Atoi(m[1])
-		typ := canonicalPGType(m[2])
-		if prev, dup := insertFields[key]; dup {
-			t.Fatalf("duplicate INSERT key %q ($%d::%s and $%d::%s)", key, prev.num, prev.typ, num, typ)
+		if len(args) > 100 {
+			t.Fatalf("INSERT jsonb_build_object[%d] has %d arguments, exceeding PostgreSQL's 100-argument limit", callIdx, len(args))
 		}
-		if prevKey, dup := paramOwners[num]; dup {
-			t.Fatalf("INSERT placeholder $%d reused by %q and %q", num, prevKey, key)
+		for i := 0; i < len(args); i += 2 {
+			key := strings.Trim(args[i], "'")
+			if _, dup := insertFields[key]; dup {
+				t.Fatalf("INSERT jsonb_build_object duplicates key %q", key)
+			}
+			refs := castRe.FindAllStringSubmatch(args[i+1], -1)
+			if len(refs) == 0 {
+				t.Fatalf("INSERT jsonb_build_object key %q value %q has no typed $N::type cast", key, args[i+1])
+			}
+			params := make(map[int]string, len(refs))
+			for _, ref := range refs {
+				num, _ := strconv.Atoi(ref[1])
+				params[num] = canonicalPGType(ref[2])
+			}
+			insertFields[key] = params
 		}
-		insertFields[key] = paramRef{num: num, typ: typ}
-		paramOwners[num] = key
 	}
 
 	for _, required := range []string{
 		"segment_operation", "segment_retired", "automatic_compacts", "fresh_fork", "inherited_title",
-		"segment_inputs", "stop_cause", "stop_cause_at",
+		"segment_inputs", "recovery_pending", "recovery_hook_pending", "stop_cause", "stop_cause_at",
 	} {
 		if _, ok := insertFields[required]; !ok {
 			t.Fatalf("INSERT jsonb_build_object missing expected key %q", required)
@@ -203,9 +200,12 @@ func TestPutNodeSessionSQLParameterConsistency(t *testing.T) {
 	if err != nil || len(updateCalls) == 0 {
 		t.Fatalf("expected ON CONFLICT jsonb_build_object calls, got %d (err=%v)", len(updateCalls), err)
 	}
-	for _, args := range updateCalls {
+	for callIdx, args := range updateCalls {
 		if len(args)%2 != 0 {
-			t.Fatalf("ON CONFLICT jsonb_build_object has odd arg count %d: %v", len(args), args)
+			t.Fatalf("ON CONFLICT jsonb_build_object[%d] has odd arg count %d: %v", callIdx, len(args), args)
+		}
+		if len(args) > 100 {
+			t.Fatalf("ON CONFLICT jsonb_build_object[%d] has %d arguments, exceeding PostgreSQL's 100-argument limit", callIdx, len(args))
 		}
 		for i := 0; i < len(args); i += 2 {
 			key := strings.Trim(args[i], "'")
@@ -218,25 +218,36 @@ func TestPutNodeSessionSQLParameterConsistency(t *testing.T) {
 				}
 				continue
 			}
-			want, ok := insertFields[key]
+			allowed, ok := insertFields[key]
 			if !ok {
 				t.Fatalf("ON CONFLICT updates unknown key %q not present in INSERT jsonb_build_object", key)
 			}
 			for _, ref := range refs {
 				num, _ := strconv.Atoi(ref[1])
-				if num != want.num {
-					t.Fatalf("ON CONFLICT key %q references $%d, want $%d (%s)", key, num, want.num, want.typ)
+				wantTyp, ok := allowed[num]
+				if !ok {
+					t.Fatalf("ON CONFLICT key %q references $%d, allowed params from INSERT: %v", key, num, allowed)
 				}
-				if ref[2] != "" && canonicalPGType(ref[2]) != want.typ {
-					t.Fatalf("ON CONFLICT key %q casts $%d as %s, want %s", key, num, canonicalPGType(ref[2]), want.typ)
+				if ref[2] != "" && canonicalPGType(ref[2]) != wantTyp {
+					t.Fatalf("ON CONFLICT key %q casts $%d as %s, want %s", key, num, canonicalPGType(ref[2]), wantTyp)
 				}
 			}
 		}
 	}
 
 	// Verify stop_cause / stop_cause_at tie-breaker in the CASE header references the right params.
-	stopAtRef := "$" + strconv.Itoa(insertFields["stop_cause_at"].num)
-	stopCauseRef := "$" + strconv.Itoa(insertFields["stop_cause"].num)
+	singleParam := func(key string) string {
+		params := insertFields[key]
+		if len(params) != 1 {
+			t.Fatalf("expected single param for %q, got %v", key, params)
+		}
+		for num := range params {
+			return "$" + strconv.Itoa(num)
+		}
+		return ""
+	}
+	stopAtRef := singleParam("stop_cause_at")
+	stopCauseRef := singleParam("stop_cause")
 	if !strings.Contains(parts[1], "stop_cause_at')::bigint, 0) > "+stopAtRef) {
 		t.Fatalf("ON CONFLICT stop_cause_at comparison does not use %s", stopAtRef)
 	}

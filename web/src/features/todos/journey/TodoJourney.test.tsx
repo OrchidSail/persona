@@ -53,6 +53,8 @@ function adaptiveJourney(stale = false) {
     sections: [{ items: [{ type: "diagram", alt: "Verification progress", view_box: [0, 0, 120, 40], nodes: [
       { kind: "rect", x: 4, y: 4, w: { $expr: ["get", "progress"] }, h: 12, fill_color: "blue" },
       { kind: "text", x: 4, y: 32, text: "Verified" },
+    ] }, { type: "control_bar", kind: "pills", label: "Progress", bind: "progress", options: [
+      { label: "32", value: 32 }, { label: "64", value: 64 },
     ] }] }],
   } as unknown as UIView;
   return journeyFixture({ adaptive_visual: { view, summary: "Verified conclusion", stale, updated_at: "2026-12-05T09:00:00Z", sensitivity: "sensitive" } });
@@ -66,6 +68,30 @@ describe("todo journey components", () => {
     expect(view.querySelectorAll("[data-stage]")).toHaveLength(6);
     await click(view.querySelector("[data-testid='todo-journey-action']"));
     expect(onFocus).toHaveBeenCalledWith("plan");
+  });
+
+  it("renders a recorded wait with its reason and wake, and focuses the existing wait chip", async () => {
+    const onFocus = vi.fn(() => true);
+    const journey = journeyFixture({
+      next_action: {
+        action: "review_wait", reason: "supervision_parked", target: "wait", age_seconds: 93_600,
+        wait: { reason: "Waiting for an upstream result", wake_at: "2026-12-06T14:00:00Z" },
+      },
+    });
+    const view = await render(<TodoJourneySummary journey={journey} onFocus={onFocus} />);
+    expect(view.querySelector("[data-action='review_wait']")).toBeTruthy();
+    expect(view.textContent).toContain("Review wait");
+    expect(view.querySelector("[data-testid='todo-journey-wait-detail']")?.textContent).toContain("Waiting for an upstream result");
+    expect(view.querySelector("[data-testid='todo-journey-wait-detail']")?.textContent).toContain("Wake");
+    await click(view.querySelector("[data-testid='todo-journey-action']"));
+    expect(onFocus).toHaveBeenCalledWith("wait");
+
+    const chip = document.createElement("button");
+    chip.dataset.testid = "todo-detail-focus-chip-wait";
+    chip.scrollIntoView = vi.fn();
+    document.body.append(chip);
+    expect(focusJourneyTarget("wait")).toBe(true);
+    expect(chip.scrollIntoView).toHaveBeenCalled();
   });
 
   it("scroll-focuses an existing decision control with the decisions fallback", () => {
@@ -159,6 +185,9 @@ describe("todo journey components", () => {
     expect(view.querySelector("[data-testid='todo-visual-canvas-mode-relationships']")).toBeTruthy();
     await act(async () => { await vi.dynamicImportSettled(); });
     expect(view.querySelector("[data-v14-component='diagram'] svg")).not.toBeNull();
+    expect(view.querySelector("[data-v14-component='diagram'] rect")?.getAttribute("width")).toBe("32");
+    await click(Array.from(view.querySelectorAll("button")).find((button) => button.textContent === "64"));
+    expect(view.querySelector("[data-v14-component='diagram'] rect")?.getAttribute("width")).toBe("64");
     expect(view.textContent).toContain("AI generated");
     await click(view.querySelector("[data-testid='todo-adaptive-back-facts']"));
     expect(view.querySelector("[data-testid='todo-visual-canvas']")?.getAttribute("data-mode")).toBe("facts");

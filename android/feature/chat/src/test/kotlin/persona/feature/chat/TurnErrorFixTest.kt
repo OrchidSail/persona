@@ -238,7 +238,7 @@ class TurnErrorFixTest {
         assertEquals("team-relay", repaired)
     }
 
-    @Test fun modelRouteOpensOnlyTheChatsOwnBriefPicker() {
+    @Test fun modelRouteOpensOnlyTheChatsOwnUnifiedPickerOnBrief() {
         val fixed = mutableListOf<ReadinessActionId>()
         showTurnErrorChat(AppStyle.Brief, mainConversation = "main", onFix = fixed::add)
 
@@ -249,7 +249,29 @@ class TurnErrorFixTest {
         assertEquals("no legacy Main-chat purpose navigation", emptyList<ReadinessActionId>(), fixed)
     }
 
-    @Test fun modelRouteOpensANonMainChatsOwnBriefPicker() {
+    @Test fun modelRouteOpensOnlyTheChatsOwnUnifiedPickerOnBoard() {
+        val fixed = mutableListOf<ReadinessActionId>()
+        showTurnErrorChat(AppStyle.Board, mainConversation = "main", onFix = fixed::add)
+
+        rule.onNodeWithText("Fix it").performClick()
+
+        rule.waitUntil(10_000) { rule.onAllNodesWithText("Search models…").fetchSemanticsNodes().isNotEmpty() }
+        assertEquals("only the unified model panel opens on Board", 1, rule.onAllNodes(isDialog()).fetchSemanticsNodes().size)
+        assertEquals("no legacy Main-chat purpose navigation", emptyList<ReadinessActionId>(), fixed)
+    }
+
+    @Test fun modelRouteOpensOnlyTheChatsOwnUnifiedPickerOnGlassWhileUnfocused() {
+        val fixed = mutableListOf<ReadinessActionId>()
+        showTurnErrorChat(AppStyle.Glass, mainConversation = "main", onFix = fixed::add)
+
+        rule.onNodeWithText("Fix it").performClick()
+
+        rule.waitUntil(10_000) { rule.onAllNodesWithText("Search models…").fetchSemanticsNodes().isNotEmpty() }
+        assertEquals("only the unified model panel opens on Glass", 1, rule.onAllNodes(isDialog()).fetchSemanticsNodes().size)
+        assertEquals("no legacy Main-chat purpose navigation", emptyList<ReadinessActionId>(), fixed)
+    }
+
+    @Test fun modelRouteOpensANonMainChatsOwnUnifiedPicker() {
         val fixed = mutableListOf<ReadinessActionId>()
         showTurnErrorChat(AppStyle.Brief, mainConversation = "main", sessionId = "leader", onFix = fixed::add)
 

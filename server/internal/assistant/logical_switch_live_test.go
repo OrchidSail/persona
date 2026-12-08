@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
@@ -65,7 +66,7 @@ func TestLogicalAdoptedConversationRowIsReadFromTheFleet(t *testing.T) {
 	if calls := raw.callsTo("server", DeviceSessionGet); len(calls) != 0 {
 		t.Fatalf("session.get reached the node: %s", calls)
 	}
-	if !s.keepsPickOn(ctx, "side-chat", "server") {
+	if !s.models().KeepsPickOn(ctx, "side-chat", "server") {
 		t.Fatal("adopted conversation lost its pick (segments state refuses it)")
 	}
 	// Switched: the public root reads as its active segment, and the private segment stays hidden.
@@ -75,7 +76,7 @@ func TestLogicalAdoptedConversationRowIsReadFromTheFleet(t *testing.T) {
 	if !ok || row.SessionID != "side-chat" || row.Agent != "codex" {
 		t.Fatalf("switched conversation row: %+v %v", row, ok)
 	}
-	if !s.keepsPickOn(ctx, "side-chat", "server") {
+	if !s.models().KeepsPickOn(ctx, "side-chat", "server") {
 		t.Fatal("switched conversation lost its pick (a switch back is refused)")
 	}
 	if _, ok := s.session(ctx, "server", "target-chat"); ok {
@@ -400,7 +401,7 @@ func TestFollowingConversationHandsOffOnItsNextMessage(t *testing.T) {
 			if !e.s.followsDefaultsOn(ctx, "server", sid, a.ID) {
 				t.Fatal("the new segment is not marked as following the defaults")
 			}
-			picks, ok := e.s.modelPicksSet()
+			picks, ok := e.s.models().ModelPicksSet()
 			if _, own := picks[sid]; !ok || own {
 				t.Fatalf("the conversation shows a model of its own: %+v", picks[sid])
 			}
@@ -435,15 +436,15 @@ func TestOnlyMarkedOrdinaryConversationsHandOff(t *testing.T) {
 	if p["launcher"] != "claude" {
 		t.Fatalf("an unmarked ordinary conversation left its launcher: %v", p["launcher"])
 	}
-	if err := e.s.setModelPick(ctx, "plain-chat", &modelPick{MachineID: "server", Launcher: "claude", Model: "opus"}); err != nil {
+	if err := e.s.models().SetModelPick(ctx, "plain-chat", &models.ModelPick{MachineID: "server", Launcher: "claude", Model: "opus"}); err != nil {
 		t.Fatal(err)
 	}
 	// Switch all models with "Let all current conversations follow the defaults": its host takes the pick away.
 	unlock := []assistantwire.ModelConversationPickOverride{{SessionID: "plain-chat", MachineID: "server"}}
-	if err := (modelBulkHost{e.s}).ClearConversationPicks(ctx, unlock); err != nil {
+	if err := e.s.models().NewModelBulkHost(modelBulkServiceHost{e.s}).ClearConversationPicks(ctx, unlock); err != nil {
 		t.Fatalf("switch all: %v", err)
 	}
-	if _, own := e.s.modelPickOf(ctx, "server", "plain-chat"); own {
+	if _, own := e.s.models().ModelPickOf(ctx, "server", "plain-chat"); own {
 		t.Fatal("the pick was kept")
 	}
 	if !e.s.followsDefaultsOn(ctx, "server", "plain-chat", "") {

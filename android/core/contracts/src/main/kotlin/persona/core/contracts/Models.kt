@@ -2,6 +2,7 @@
 
 package persona.core.contracts
 
+import persona.core.contracts.generated.TodoCardLink
 import persona.core.contracts.CoreText.Key
 import persona.core.contracts.CoreText
 import persona.core.contracts.api.ExtensionView
@@ -588,7 +589,7 @@ data class ModeChange(
 /** Advertised running-session speed tier or native catalog speed tier (`proto.ServiceTier`, #14495). */
 @Serializable
 data class ServiceTier(
-    val id: String = "",
+    val id: String,
     val name: String = "",
     val description: String? = null,
 )
@@ -1440,6 +1441,8 @@ data class Question(
     @SerialName("header") val header: String? = null,
     @SerialName("multi_select") val multiSelect: Boolean = false,
     @SerialName("options") val options: List<QuestionOption> = emptyList(),
+    val body: String? = null,
+    @SerialName("body_format") val bodyFormat: String? = null,
 )
 
 @KeepGeneratedSerializer
@@ -1519,6 +1522,7 @@ data class Delegate(
     @SerialName("cost") val cost: String? = null,
     @SerialName("reason") val reason: String? = null,
     @WireTime @SerialName("deadline") val deadline: String? = null,
+    val links: List<TodoCardLink>? = null,
 )
 
 @KeepGeneratedSerializer
@@ -1612,7 +1616,22 @@ data class Interaction(
     @SerialName("can_queue_answer") val canQueueAnswer: Boolean? = null,
     /** The delivery state of the answer to this terminal Codex question. See [AnswerDelivery] (#18270). */
     @SerialName("answer_delivery") val answerDelivery: String? = null,
+    /** Opt-in card rendering format (e.g. `"markdown"`); absent keeps literal text. */
+    @SerialName("format") val format: String? = null,
+    /** Explicit independent review card report markdown (`tool_name == "persona_session_review"`). */
+    @SerialName("review_report") val reviewReport: String? = null,
+    @SerialName("review_count") val reviewCount: Int? = null,
+    @SerialName("blocking_count") val blockingCount: Int? = null,
+    @SerialName("reviewer_session_id") val reviewerSessionId: String? = null,
+    @SerialName("reviewer_launcher") val reviewerLauncher: String? = null,
+    @SerialName("reviewer_model") val reviewerModel: String? = null,
+    @SerialName("review_kind") val reviewKind: ReviewKind? = null,
+    @SerialName("review_content_hash") val reviewContentHash: String? = null,
+    /** Optional display evidence for a question. Kept as JSON so invalid evidence cannot discard the question. */
+    @SerialName("context_view") val contextView: JsonElement? = null,
 ) {
+    /** True when this card is an independent review card (`persona_session_review`). */
+    val isSessionReview: Boolean get() = kind == "question" && toolName == SESSION_REVIEW_TOOL
     val answerDeliveryState: AnswerDelivery? get() = AnswerDelivery.entries.firstOrNull { it.wire == answerDelivery }
     val answerLocked: Boolean get() = answerDeliveryState?.locksAnswer == true
 

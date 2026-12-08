@@ -9,27 +9,27 @@ import persona.core.contracts.api.AssistantConfig
 import persona.core.contracts.api.AssistantConfigUpdate
 import persona.core.contracts.api.AssistantGovernanceBounds
 import persona.core.contracts.api.AutoSupervisionMode
+import persona.core.contracts.api.DefaultRepositoryProviders
+import persona.core.contracts.api.DirectionLeader
+import persona.core.contracts.api.DirectionNotesConflictException
+import persona.core.contracts.api.DirectionNotesResult
 import persona.core.contracts.api.ModelLedBundleApplyRequest
 import persona.core.contracts.api.ModelLedBundleApplyResult
 import persona.core.contracts.api.ModelLedBundlePreview
 import persona.core.contracts.api.ModelLedBundleSettingKey
 import persona.core.contracts.api.OrchestrationPolicy
-import persona.core.contracts.api.StandingMemoryBytes
-import persona.core.contracts.api.AssistantManagement
-import persona.core.contracts.api.AssistantRefused
-import persona.core.contracts.api.AssistantSkills
-import persona.core.contracts.api.DefaultRepositoryProviders
-import persona.core.contracts.api.DirectionLeader
-import persona.core.contracts.api.DirectionNotesConflictException
-import persona.core.contracts.api.DirectionNotesResult
-import persona.core.contracts.api.MemoryEdit
-import persona.core.contracts.api.MemoryFile
 import persona.core.contracts.api.RepositoryBinding
 import persona.core.contracts.api.RepositoryCatalog
 import persona.core.contracts.api.RepositoryInput
 import persona.core.contracts.api.RepositoryPreview
 import persona.core.contracts.api.RepositoryProvider
 import persona.core.contracts.api.RepositoryRemoval
+import persona.core.contracts.api.StandingMemoryBytes
+import persona.core.contracts.api.AssistantManagement
+import persona.core.contracts.api.AssistantRefused
+import persona.core.contracts.api.AssistantSkills
+import persona.core.contracts.api.MemoryEdit
+import persona.core.contracts.api.MemoryFile
 import persona.core.contracts.api.SavedPlace
 import persona.core.contracts.api.TaskTrustKind
 import persona.core.contracts.parseTime
@@ -47,6 +47,19 @@ import java.time.Instant
 import java.time.ZoneId
 import java.util.Locale
 import java.util.TimeZone
+
+/** The three bounded minute windows in the routine supervision digest (#24025). */
+internal enum class SupervisionDigestMinutesField {
+    Batch,
+    TodoInterval,
+    DedupWindow;
+
+    fun value(config: AssistantConfig): Int? = when (this) {
+        Batch -> config.supervisionBatchMinutes
+        TodoInterval -> config.supervisionTodoIntervalMinutes
+        DedupWindow -> config.supervisionDedupWindowMinutes
+    }
+}
 
 /** The calls Settings › Assistant makes: narrower than [AssistantManagement], so it stays put while that one grows. */
 internal interface AssistantSettingsApi {
@@ -206,6 +219,13 @@ internal data class SkillsState(
     val empty: Boolean get() = !loading && (failed || list != null) && list?.skills.isNullOrEmpty()
 }
 
+internal data class ModelLedBundleUiState(
+    val preview: ModelLedBundlePreview? = null,
+    val loading: Boolean = false,
+    val applying: Boolean = false,
+    val error: String? = null,
+)
+
 internal data class TaskTrustState(
     val kinds: List<TaskTrustKind>? = null,
     val supported: Boolean = false,
@@ -243,13 +263,6 @@ internal data class RepositoriesState(
     val undo: RemovedRepositoryUndo? = null,
 )
 
-internal data class ModelLedBundleUiState(
-    val preview: ModelLedBundlePreview? = null,
-    val loading: Boolean = false,
-    val applying: Boolean = false,
-    val error: String? = null,
-)
-
 internal data class AssistantSettingsUiState(
     val config: AssistantConfig? = null,
     val loading: Boolean = false,
@@ -261,6 +274,7 @@ internal data class AssistantSettingsUiState(
     val places: PlacesState = PlacesState(),
     val skills: SkillsState = SkillsState(),
     val modelLedBundle: ModelLedBundleUiState = ModelLedBundleUiState(),
+    val pendingAutonomousConfirmation: Boolean = false,
     val followPhone: Boolean = true,
     val taskTrust: TaskTrustState = TaskTrustState(),
     val directionNotes: DirectionNotesState = DirectionNotesState(),
@@ -516,26 +530,38 @@ internal class AssistantSettingsState(
         if (!ok) set { copy(config = this.config?.copy(mainSupervisesOwnTasks = !on)) }
     }
 
-    /** Task orchestration policy (#18766): confirmed by hub echo. */
-    suspend fun setOrchestrationPolicy(policy: OrchestrationPolicy) {
+    /** Task orchestration policy (#18766): confirmed by hub echo. Autonomous always requires explicit confirmation. */
+    suspend fun setOrchestrationPolicy(policy: OrchestrationPolicy, confirmAutonomous: Boolean = false) {
         val config = state.value.config ?: return
         val current = config.effectiveOrchestrationPolicy ?: return
         if (state.value.busy || current == policy || policy !in OrchestrationPolicy.OPTIONS) return
+        if (policy == OrchestrationPolicy.Autonomous && !confirmAutonomous) return
+        val update = if (policy == OrchestrationPolicy.Autonomous) {
+            AssistantConfigUpdate(orchestrationPolicy = policy, confirmAutonomous = true)
+        } else {
+            AssistantConfigUpdate(orchestrationPolicy = policy)
+        }
         confirmConfigUpdate(
-            AssistantConfigUpdate(orchestrationPolicy = policy),
+            update,
             SettingsText(R.string.assistant_settings_orchestration_policy_unconfirmed),
         ) { it.effectiveOrchestrationPolicy == policy }
     }
 
     /**
-     * Picks an orchestration policy from the settings UI. Switching into Model-led first previews the
-     * recommended companion bundle; older hubs (404 -> null) or already-satisfied hubs switch directly.
+     * Picks an orchestration policy from the settings UI:
+     * - Switching into Autonomous opens an explicit confirmation dialog first (never writes immediately).
+     * - Upgrading into Model-led (Balanced) previews the recommended companion bundle first.
+     * - Stepping down from Autonomous to Model-led or Guided saves immediately in one tap.
      */
     suspend fun chooseOrchestrationPolicy(policy: OrchestrationPolicy) {
         val config = state.value.config ?: return
         val current = config.effectiveOrchestrationPolicy ?: return
         if (state.value.busy || state.value.modelLedBundle.loading || current == policy || policy !in OrchestrationPolicy.OPTIONS) return
-        if (policy != OrchestrationPolicy.ModelLed) {
+        if (policy == OrchestrationPolicy.Autonomous) {
+            set { copy(pendingAutonomousConfirmation = true, notice = null) }
+            return
+        }
+        if (policy != OrchestrationPolicy.ModelLed || current == OrchestrationPolicy.Autonomous) {
             setOrchestrationPolicy(policy)
             return
         }
@@ -563,6 +589,17 @@ internal class AssistantSettingsState(
         }
         set { copy(busy = false, modelLedBundle = ModelLedBundleUiState()) }
         setOrchestrationPolicy(policy)
+    }
+
+    fun cancelAutonomousConfirmation() {
+        if (state.value.busy) return
+        set { copy(pendingAutonomousConfirmation = false) }
+    }
+
+    suspend fun confirmAutonomousPolicy() {
+        if (!state.value.pendingAutonomousConfirmation || state.value.busy) return
+        set { copy(pendingAutonomousConfirmation = false) }
+        setOrchestrationPolicy(OrchestrationPolicy.Autonomous, confirmAutonomous = true)
     }
 
     /** Opens the recommended companion bundle while already in Model-led mode. */
@@ -667,6 +704,30 @@ internal class AssistantSettingsState(
         }
         confirmConfigUpdate(update, SettingsText(R.string.assistant_settings_auto_supervision_mode_unconfirmed)) {
             it.effectiveSupervisionMode == mode
+        }
+    }
+
+    /** Routine supervision digest (#24025): one switch and three 0–1440 minute windows, confirmed by hub echo. */
+    suspend fun setSupervisionDigestEnabled(on: Boolean) {
+        val config = state.value.config ?: return
+        val current = config.supervisionDigestEnabled ?: return
+        if (state.value.busy || current == on) return
+        confirmConfigUpdate(
+            AssistantConfigUpdate(supervisionDigestEnabled = on),
+            SettingsText(R.string.assistant_settings_supervision_digest_unconfirmed),
+        ) { it.supervisionDigestEnabled == on }
+    }
+
+    suspend fun setSupervisionDigestMinutes(field: SupervisionDigestMinutesField, minutes: Int) {
+        val config = state.value.config ?: return
+        if (state.value.busy || minutes !in 0..1440 || field.value(config) == minutes) return
+        val update = when (field) {
+            SupervisionDigestMinutesField.Batch -> AssistantConfigUpdate(supervisionBatchMinutes = minutes)
+            SupervisionDigestMinutesField.TodoInterval -> AssistantConfigUpdate(supervisionTodoIntervalMinutes = minutes)
+            SupervisionDigestMinutesField.DedupWindow -> AssistantConfigUpdate(supervisionDedupWindowMinutes = minutes)
+        }
+        confirmConfigUpdate(update, SettingsText(R.string.assistant_settings_supervision_digest_unconfirmed)) {
+            field.value(it) == minutes
         }
     }
 
@@ -899,7 +960,32 @@ internal class AssistantSettingsState(
         return deleted
     }
 
-    // ------------------------------------------------------------------ High-frequency governance (W-E02)
+    private fun done(text: SettingsText) = set { copy(notice = SettingsNotice(text, error = false)) }
+
+    private suspend fun perform(
+        failure: SettingsText,
+        preferMessage: Boolean = false,
+        block: suspend () -> Unit,
+    ): Boolean {
+        if (state.value.busy) return false
+        set { copy(busy = true, notice = null) }
+        return try { block(); true }
+        catch (error: CancellationException) { throw error }
+        catch (error: Exception) {
+            val text = if (preferMessage) {
+                error.message?.trim()?.takeIf { it.isNotEmpty() }?.let(SettingsText::plain) ?: failure
+            } else failure
+            set { copy(notice = SettingsNotice(text, error = true)) }
+            false
+        }
+        finally { set { copy(busy = false) } }
+    }
+
+    private suspend fun quietly(block: suspend () -> Unit) {
+        try { block() } catch (error: CancellationException) { throw error } catch (_: Exception) { }
+    }
+
+    // ------------------------------------------------------------------ High-frequency governance
 
     private suspend fun updateGovernanceConfig(
         requireOwnerMatch: Boolean = false,
@@ -952,13 +1038,13 @@ internal class AssistantSettingsState(
 
     suspend fun setDeliveryGate(gate: String): Boolean {
         val config = state.value.config ?: return false
-        val was = config.effectiveDeliveryGate ?: return false
+        val was = config.deliveryGate ?: return false
         if (was == gate || gate !in AssistantGovernanceBounds.DELIVERY_GATES) return false
         return updateGovernanceConfig(
             optimistic = { it.copy(deliveryGate = gate) },
-            rollback = { it.copy(deliveryGate = config.deliveryGate, doneNeedsDelivery = config.doneNeedsDelivery) },
+            rollback = { it.copy(deliveryGate = was) },
             update = AssistantConfigUpdate(deliveryGate = gate),
-            verify = { it.effectiveDeliveryGate == null || it.effectiveDeliveryGate == gate },
+            verify = { it.deliveryGate == null || it.deliveryGate == gate },
         )
     }
 
@@ -971,18 +1057,6 @@ internal class AssistantSettingsState(
             rollback = { it.copy(taskWorkspacePreference = was) },
             update = AssistantConfigUpdate(taskWorkspacePreference = pref),
             verify = { it.taskWorkspacePreference == null || it.taskWorkspacePreference == pref },
-        )
-    }
-
-    suspend fun setAutoSupervisionMessages(on: Boolean): Boolean {
-        val config = state.value.config ?: return false
-        val was = config.autoSupervisionMessages ?: return false
-        if (was == on) return false
-        return updateGovernanceConfig(
-            optimistic = { it.copy(autoSupervisionMessages = on) },
-            rollback = { it.copy(autoSupervisionMessages = was) },
-            update = AssistantConfigUpdate(autoSupervisionMessages = on),
-            verify = { it.autoSupervisionMessages == null || it.autoSupervisionMessages == on },
         )
     }
 
@@ -1141,27 +1215,43 @@ internal class AssistantSettingsState(
         )
     }
 
-    suspend fun setIdleCloseHours(hours: Int): Boolean {
+    suspend fun setSessionCleanup(
+        idleCloseHours: Int? = null,
+        archiveClosedDays: Int? = null,
+    ): Boolean {
         val config = state.value.config ?: return false
-        val was = config.idleCloseHours ?: return false
-        if (was == hours || hours !in AssistantGovernanceBounds.IDLE_CLOSE_HOURS) return false
+        if (idleCloseHours != null && (config.idleCloseHours == null || idleCloseHours !in AssistantGovernanceBounds.IDLE_CLOSE_HOURS)) {
+            return false
+        }
+        if (archiveClosedDays != null && (config.archiveClosedDays == null || archiveClosedDays !in AssistantGovernanceBounds.ARCHIVE_CLOSED_DAYS)) {
+            return false
+        }
+        val nextIdle = idleCloseHours?.takeIf { it != config.idleCloseHours }
+        val nextArchive = archiveClosedDays?.takeIf { it != config.archiveClosedDays }
+        if (nextIdle == null && nextArchive == null) return false
+        val wasIdle = config.idleCloseHours
+        val wasArchive = config.archiveClosedDays
         return updateGovernanceConfig(
-            optimistic = { it.copy(idleCloseHours = hours) },
-            rollback = { it.copy(idleCloseHours = was) },
-            update = AssistantConfigUpdate(idleCloseHours = hours),
-            verify = { it.idleCloseHours == null || it.idleCloseHours == hours },
-        )
-    }
-
-    suspend fun setArchiveClosedDays(days: Int): Boolean {
-        val config = state.value.config ?: return false
-        val was = config.archiveClosedDays ?: return false
-        if (was == days || days !in AssistantGovernanceBounds.ARCHIVE_CLOSED_DAYS) return false
-        return updateGovernanceConfig(
-            optimistic = { it.copy(archiveClosedDays = days) },
-            rollback = { it.copy(archiveClosedDays = was) },
-            update = AssistantConfigUpdate(archiveClosedDays = days),
-            verify = { it.archiveClosedDays == null || it.archiveClosedDays == days },
+            optimistic = {
+                it.copy(
+                    idleCloseHours = nextIdle ?: it.idleCloseHours,
+                    archiveClosedDays = nextArchive ?: it.archiveClosedDays,
+                )
+            },
+            rollback = {
+                it.copy(
+                    idleCloseHours = wasIdle,
+                    archiveClosedDays = wasArchive,
+                )
+            },
+            update = AssistantConfigUpdate(
+                idleCloseHours = nextIdle,
+                archiveClosedDays = nextArchive,
+            ),
+            verify = { updated ->
+                (nextIdle == null || updated.idleCloseHours == null || updated.idleCloseHours == nextIdle) &&
+                    (nextArchive == null || updated.archiveClosedDays == null || updated.archiveClosedDays == nextArchive)
+            },
         )
     }
 
@@ -1219,9 +1309,9 @@ internal class AssistantSettingsState(
         notes: String,
         expectedNotesAt: String?,
         forceOverwrite: Boolean = false,
-    ): Boolean {
-        if (leaderId.isBlank() || notes.codePointCount(0, notes.length) > AssistantGovernanceBounds.DIRECTION_NOTES_MAX) return false
-        if (state.value.busy) return false
+    ): DirectionNotesResult? {
+        if (leaderId.isBlank() || notes.codePointCount(0, notes.length) > AssistantGovernanceBounds.DIRECTION_NOTES_MAX) return null
+        if (state.value.busy) return null
         val conflictAt = state.value.directionNotes.conflict?.takeIf { it.leaderId == leaderId }?.currentNotesAt
         set { copy(busy = true, notice = null, directionNotes = directionNotes.copy(conflict = null)) }
         return try {
@@ -1238,7 +1328,7 @@ internal class AssistantSettingsState(
                     notice = SettingsNotice(SettingsText(R.string.assistant_governance_direction_notes_saved), error = false),
                 )
             }
-            true
+            saved
         } catch (error: CancellationException) {
             throw error
         } catch (conflict: DirectionNotesConflictException) {
@@ -1253,12 +1343,12 @@ internal class AssistantSettingsState(
                     ),
                 )
             }
-            false
+            null
         } catch (error: Exception) {
             val text = error.message?.trim()?.takeIf { it.isNotEmpty() }?.let(SettingsText::plain)
                 ?: SettingsText(R.string.assistant_settings_save_failed)
             set { copy(notice = SettingsNotice(text, error = true)) }
-            false
+            null
         } finally {
             set { copy(busy = false) }
         }
@@ -1395,31 +1485,6 @@ internal class AssistantSettingsState(
     }
 
     fun dismissRepositoryUndo() = set { copy(repositories = repositories.copy(undo = null)) }
-
-    private fun done(text: SettingsText) = set { copy(notice = SettingsNotice(text, error = false)) }
-
-    private suspend fun perform(
-        failure: SettingsText,
-        preferMessage: Boolean = false,
-        block: suspend () -> Unit,
-    ): Boolean {
-        if (state.value.busy) return false
-        set { copy(busy = true, notice = null) }
-        return try { block(); true }
-        catch (error: CancellationException) { throw error }
-        catch (error: Exception) {
-            val text = if (preferMessage) {
-                error.message?.trim()?.takeIf { it.isNotEmpty() }?.let(SettingsText::plain) ?: failure
-            } else failure
-            set { copy(notice = SettingsNotice(text, error = true)) }
-            false
-        }
-        finally { set { copy(busy = false) } }
-    }
-
-    private suspend fun quietly(block: suspend () -> Unit) {
-        try { block() } catch (error: CancellationException) { throw error } catch (_: Exception) { }
-    }
 }
 
 internal const val MEMORY_INDEX = "MEMORY.md"

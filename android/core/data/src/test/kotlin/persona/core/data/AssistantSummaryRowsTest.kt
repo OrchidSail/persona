@@ -106,21 +106,6 @@ class AssistantSummaryRowsTest {
         repository.assistant.first { it.conversations.any { c -> c.sessionId == "n1" } }
     }
 
-    @Test fun deletedTombstonesAreDroppedOnDecodeAndLiveSessionUpdates() = runTest {
-        val transport = Transport()
-        val sessions = Sessions()
-        val connection = object : InboxAssistantConnection { override val current = MutableStateFlow<InboxAssistantTransport?>(transport) }
-        val repository = RealAssistantRepository(connection, sessions, backgroundScope)
-        runCurrent()
-        repository.refresh()
-        runCurrent()
-        assertEquals(listOf("c1"), repository.assistant.value.conversations.map { it.sessionId })
-
-        sessions.sessions.value = listOf(JsonCodec.decodeFromString("""{"machine_id":"mac","session_id":"c1","assistant":true,"deleted":true}"""))
-        runCurrent()
-        assertEquals(emptyList<String>(), repository.assistant.value.conversations.map { it.sessionId })
-    }
-
     @Test fun compactionRunningConvergesToDoneOnSessionsListHintAndHelloReconnect() = runTest {
         var payload = """{"machine_id":"mac","session_id":"c1","assistant":true,"status":"idle","state":"idle",
             "compaction":{"state":"running","started_at":"2026-11-28T10:00:00Z"}}"""
@@ -239,5 +224,32 @@ class AssistantSummaryRowsTest {
         assertNull(settled.queued)
         assertNull(settled.queuedRelayed)
         assertEquals(0, settled.ownQueued)
+    }
+
+    @Test fun deletedTombstonesAreDroppedOnDecodeLiveUpdatesAndCompleteRowEvents() = runTest {
+        val transport = Transport()
+        val sessions = Sessions()
+        val events = MutableSharedFlow<ServerEvent>(extraBufferCapacity = 8)
+        val connection = object : InboxAssistantConnection { override val current = MutableStateFlow<InboxAssistantTransport?>(transport) }
+        val repository = RealAssistantRepository(connection, sessions, backgroundScope, events = events)
+        runCurrent()
+        repository.refresh()
+        runCurrent()
+        assertEquals(listOf("c1"), repository.assistant.value.conversations.map { it.sessionId })
+
+        sessions.sessions.value = listOf(JsonCodec.decodeFromString("""{"machine_id":"mac","session_id":"c1","assistant":true,"deleted":true}"""))
+        runCurrent()
+        assertEquals(emptyList<String>(), repository.assistant.value.conversations.map { it.sessionId })
+
+        // Re-populate via refresh and verify a complete SessionRowEvent with deleted=true removes it immediately too.
+        repository.refresh()
+        runCurrent()
+        assertEquals(listOf("c1"), repository.assistant.value.conversations.map { it.sessionId })
+        val deletedRow = JsonCodec.decodeFromString<Session>(
+            """{"machine_id":"mac","session_id":"c1","assistant":true,"deleted":true}""",
+        )
+        events.tryEmit(SessionRowEvent(deletedRow))
+        runCurrent()
+        assertEquals(emptyList<String>(), repository.assistant.value.conversations.map { it.sessionId })
     }
 }

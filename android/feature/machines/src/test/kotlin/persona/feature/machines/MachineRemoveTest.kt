@@ -9,13 +9,11 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
-import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.dp
@@ -53,7 +51,7 @@ import persona.core.navigation.AppTab
 import persona.core.navigation.Navigator
 
 /**
- * Interactive UI coverage for removing a paired computer (W-E01) across Glass, Brief, and Board:
+ * Interactive UI coverage for removing a paired computer across Glass, Brief, and Board:
  * feature/kind gating, confirmation dialog cancel vs confirm, online/offline support, error retention,
  * touch target sizing, and list/navigation refresh.
  */

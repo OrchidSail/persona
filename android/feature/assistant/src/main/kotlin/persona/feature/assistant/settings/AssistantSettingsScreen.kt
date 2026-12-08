@@ -112,6 +112,9 @@ private fun AssistantSettingsDetails(
         "proactive" -> SettingsPart.Proactive
         "skills" -> SettingsPart.Skills
         "prompts" -> SettingsPart.Prompts
+        "task-trust" -> SettingsPart.TaskTrust
+        "direction-notes" -> SettingsPart.DirectionNotes
+        "repositories" -> SettingsPart.Repositories
         else -> SettingsPart.Home
     }) }
     var memoryName by rememberSaveable { mutableStateOf<String?>(null) }
@@ -206,7 +209,6 @@ private fun AssistantSettingsDetails(
         onStartRequestedTasks = { on -> scope.launch { val _ = controller.setStartRequestedTasks(on) } },
         onDeliveryGate = { gate -> scope.launch { val _ = controller.setDeliveryGate(gate) } },
         onWorkspacePreference = { pref -> scope.launch { val _ = controller.setTaskWorkspacePreference(pref) } },
-        onAutoSupervisionMessages = { on -> scope.launch { val _ = controller.setAutoSupervisionMessages(on) } },
         onTaskLessons = { on -> scope.launch { val _ = controller.setTaskLessons(on, expectedOwner = owner) } },
         onAgentTasks = { on -> scope.launch { val _ = controller.setAgentTasks(on) } },
         onFoldRoutineRelayReplies = { on -> scope.launch { val _ = controller.setFoldRoutineRelayReplies(on) } },
@@ -215,8 +217,7 @@ private fun AssistantSettingsDetails(
         onInboxTodoForward = { on -> scope.launch { val _ = controller.setInboxTodoForward(on) } },
         onAgentAutoNaming = { en, max, interval -> scope.launch { val _ = controller.setAgentAutoNaming(en, max, interval) } },
         onCacheKeepalive = { en, mins, max -> scope.launch { val _ = controller.setCacheKeepalive(en, mins, max) } },
-        onIdleCloseHours = { hrs -> scope.launch { val _ = controller.setIdleCloseHours(hrs) } },
-        onArchiveClosedDays = { days -> scope.launch { val _ = controller.setArchiveClosedDays(days) } },
+        onSessionCleanup = { hrs, days -> scope.launch { val _ = controller.setSessionCleanup(hrs, days) } },
     )
     when (part) {
         SettingsPart.Home -> SettingsHome(shown, machine, machineName, controller.phoneZone, onBack, ::refresh,
@@ -232,6 +233,8 @@ private fun AssistantSettingsDetails(
             orchestrationPolicy = { scope.launch { controller.chooseOrchestrationPolicy(it) } },
             openModelLedBundle = { scope.launch { controller.openModelLedBundle() } },
             autoSupervisionMode = { scope.launch { controller.setAutoSupervisionMode(it) } },
+            digestEnabled = { scope.launch { controller.setSupervisionDigestEnabled(it) } },
+            digestMinutes = { field, minutes -> scope.launch { controller.setSupervisionDigestMinutes(field, minutes) } },
             standingMemory = { scope.launch { controller.setStandingMemoryBytes(it) } },
             closeEndedTerminals = { scope.launch { controller.setCloseEndedTerminals(it) } },
             ownerApproval = { scope.launch { controller.setOwnerReplyApproval(it) } },
@@ -291,13 +294,20 @@ private fun AssistantSettingsDetails(
             state = shown,
             onBack = { part = SettingsPart.Home },
             onRefresh = { scope.launch { controller.loadLeaders() } },
-            onOpen = { id -> leaderId = id; controller.clearDirectionConflict(); part = SettingsPart.DirectionNotesEditor },
+            onOpen = { id ->
+                leaderId = id
+                controller.clearDirectionConflict()
+                part = SettingsPart.DirectionNotesEditor
+            },
         )
         SettingsPart.DirectionNotesEditor -> DirectionNotesEditorPart(
             state = shown,
             leaderId = leaderId,
-            onBack = { part = SettingsPart.DirectionNotes },
-            onSave = { id, text, notesAt, overwrite -> controller.saveDirectionNotes(id, text, notesAt, overwrite) },
+            onBack = {
+                controller.clearDirectionConflict()
+                part = SettingsPart.DirectionNotes
+            },
+            onSave = { id, notes, expectedAt, force -> controller.saveDirectionNotes(id, notes, expectedAt, force) },
             onClearConflict = controller::clearDirectionConflict,
         )
         SettingsPart.Repositories -> RepositoriesListPart(
@@ -332,6 +342,13 @@ private fun AssistantSettingsDetails(
         JDialog(onDismiss = controller::cancelMove, title = move.title(resources), text = move.text(resources),
             confirm = stringResource(R.string.assistant_settings_move_confirm) to { scope.launch { controller.confirmMove() }; Unit },
             dismiss = stringResource(R.string.assistant_settings_cancel) to controller::cancelMove)
+    }
+    if (state.pendingAutonomousConfirmation) {
+        AssistantAutonomousConfirmDialog(
+            busy = state.busy,
+            onConfirm = { scope.launch { controller.confirmAutonomousPolicy() } },
+            onDismiss = controller::cancelAutonomousConfirmation,
+        )
     }
     if (state.modelLedBundle.preview != null) {
         AssistantModelLedBundleSheet(
@@ -400,6 +417,8 @@ private fun SettingsHome(
     orchestrationPolicy: (OrchestrationPolicy) -> Unit = {},
     openModelLedBundle: () -> Unit = {},
     autoSupervisionMode: (AutoSupervisionMode) -> Unit = {},
+    digestEnabled: (Boolean) -> Unit = {},
+    digestMinutes: (SupervisionDigestMinutesField, Int) -> Unit = { _, _ -> },
     standingMemory: (StandingMemoryBytes) -> Unit = {},
     closeEndedTerminals: (Boolean) -> Unit = {},
     ownerApproval: (Boolean) -> Unit = {},
@@ -596,31 +615,55 @@ private fun SettingsHome(
             val policy = config.effectiveOrchestrationPolicy
             if (config.mainSupervisesOwnTasks != null || supervisionMode != null || policy != null) {
                 item("supervise") { JSectionHeader(stringResource(R.string.assistant_settings_supervise_header)) }
+                if (policy != null) {
+                    item("orchestration-policy") {
+                        AssistantOrchestrationPolicyCard(policy, ownerReady, orchestrationPolicy)
+                    }
+                }
                 val superviseRows = mutableListOf<@Composable () -> Unit>()
+                if (policy == OrchestrationPolicy.ModelLed) {
+                    superviseRows += {
+                        AssistantModelLedBundleRow(
+                            config = config,
+                            enabled = ownerReady,
+                            loading = state.modelLedBundle.loading,
+                            onOpen = openModelLedBundle,
+                        )
+                    }
+                }
                 config.mainSupervisesOwnTasks?.let { own ->
                     superviseRows += {
                         JSwitchRow(stringResource(R.string.assistant_settings_supervise_own), own, superviseOwn,
                             leadingIcon = PersonaIcons.todo, enabled = !state.busy)
                     }
                 }
-                if (policy != null) {
-                    superviseRows += {
-                        AssistantOrchestrationPolicyRow(policy, ownerReady, orchestrationPolicy)
-                    }
-                    if (policy == OrchestrationPolicy.ModelLed) {
-                        superviseRows += {
-                            AssistantModelLedBundleRow(
-                                config = config,
-                                enabled = ownerReady,
-                                loading = state.modelLedBundle.loading,
-                                onOpen = openModelLedBundle,
-                            )
-                        }
-                    }
-                }
                 if (supervisionMode != null) {
                     superviseRows += {
                         AssistantSupervisionModeRow(supervisionMode, config.supervisionModeChoices, ownerReady, autoSupervisionMode)
+                    }
+                }
+                if (config.supervisionDigestEnabled != null) {
+                    superviseRows += {
+                        JSwitchRow(
+                            stringResource(R.string.assistant_settings_supervision_digest),
+                            config.supervisionDigestEnabled == true,
+                            digestEnabled,
+                            leadingIcon = PersonaIcons.notifications,
+                            subtitle = stringResource(R.string.assistant_settings_supervision_digest_hint),
+                            subtitleLines = 4,
+                            enabled = ownerReady,
+                            modifier = Modifier.testTag("assistant-supervision-digest"),
+                        )
+                    }
+                    if (config.supervisionDigestEnabled == true) {
+                        for (field in SupervisionDigestMinutesField.entries) {
+                            val value = field.value(config)
+                            if (value != null) {
+                                superviseRows += {
+                                    AssistantDigestMinutesRow(field, value, ownerReady) { minutes -> digestMinutes(field, minutes) }
+                                }
+                            }
+                        }
                     }
                 }
                 if (config.mainSupervisesOwnTasks != null && supervisorModel != null) {
@@ -629,12 +672,12 @@ private fun SettingsHome(
                             leadingIcon = PersonaIcons.model, enabled = ready, onClick = supervisorModel)
                     }
                 }
+                if (policy != null && superviseRows.isNotEmpty()) {
+                    item("orchestration-policy-spacer") { Spacer(Modifier.height(Tokens.Space.s)) }
+                }
                 rows("supervise", superviseRows)
                 if (config.mainSupervisesOwnTasks != null) {
                     item("supervise-caption") { Caption(stringResource(R.string.assistant_settings_supervise_caption)) }
-                }
-                if (policy != null) {
-                    item("orchestration-policy-caption") { Caption(stringResource(R.string.assistant_settings_orchestration_policy_caption)) }
                 }
                 if (supervisionMode != null) {
                     item("supervision-mode-caption") { Caption(stringResource(R.string.assistant_settings_auto_supervision_mode_caption)) }
