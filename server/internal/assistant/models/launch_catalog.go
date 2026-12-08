@@ -486,6 +486,11 @@ func (c *Component) ResolveLaunch(ctx context.Context, req LaunchResolveReq) (as
 		}
 	}
 
+	// Balanced mode: a start that chose nothing itself joins the default balanced pool (balanced_default_tier.go).
+	if defTier := c.autoBalancedPreset(ctx, req, draftIn, spaceDefs); defTier != "" {
+		draftIn.Preset = defTier
+	}
+
 	var pick *TierPick
 	var presetInput *assistantwire.LaunchPresetInput
 	if draftIn.Preset != "" {

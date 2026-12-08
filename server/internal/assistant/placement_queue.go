@@ -679,23 +679,19 @@ func (s *Service) sweepPendingPlacement(ctx context.Context) time.Duration {
 	return nextWake
 }
 
-// fallbackTaskLauncher is the launcher a deferred task would start on machine: the task's own launcher when it names
-// one, else the candidate its tier picks on that machine (the same per-machine pick applyStartTier runs at dispatch),
-// else the configured default (model settings' agent.new, then claude). The fallback's candidate filter must judge
-// this launcher so a task without an explicit launcher never gets recommended a computer whose resolved launcher is
-// missing or unhealthy, which would reject the assignment every 30s until the 30m queue deadline.
+// fallbackTaskLauncher is the launcher a deferred task would start on machine, judged as ResolveLaunch will start it
+// (models.TaskStartLauncher: own launcher, tier pick, direction pin or space default, balanced default tier, agent.new).
+// The fallback's candidate filter must judge this launcher so a task without an explicit launcher never gets
+// recommended a computer whose resolved launcher is missing or unhealthy (else a 30s reject loop until the deadline).
 func (s *Service) fallbackTaskLauncher(ctx context.Context, pt PlanTask, machine string) (string, error) {
-	if pt.Launcher != "" {
-		return s.models().StartLauncher(ctx, pt.Launcher), nil
-	}
-	if pt.Tier != "" {
-		pick, err := s.models().PickTierCandidate(ctx, pt.Tier, models.TierFacts{Machine: machine})
-		if err != nil {
-			return "", err
+	dir, space := "", ""
+	if pt.Launcher == "" && pt.Tier == "" {
+		dir = s.planTaskDirectionID(ctx, &pt, "")
+		if pt.Supervisor != "" && s.settings(ctx).Main != pt.Supervisor {
+			space, _ = s.selfSpace(ctx, pt.Supervisor)
 		}
-		return s.models().StartLauncher(ctx, pick.Tier.Launcher), nil
 	}
-	return s.models().StartLauncher(ctx, ""), nil
+	return s.models().TaskStartLauncher(ctx, pt.Launcher, pt.Tier, machine, dir, space)
 }
 
 func (s *Service) runPlacementFallback(ctx context.Context, p *TaskPlan, idx int, pt PlanTask, version int, now time.Time) {
@@ -1031,7 +1027,7 @@ func (s *Service) assignPendingPlacementWith(
 	// Name the resolved launcher, not the task's possibly empty field: a default-launcher task must never format a
 	// blank launcher in fixed_launcher_unhealthy.
 	checkedLauncher := s.models().StartLauncher(ctx, cmp.Or(candidate.Launcher, resolvedLauncher))
-	if candidate.Launcher == "" && candidate.Tier == "" && candidate.Runtime == "" && candidate.Channel == "" {
+	if candidate.Launcher == "" && candidate.Tier == "" && candidate.Runtime == "" && candidate.Channel == "" && s.models().DefaultBalancedTier(ctx) == "" {
 		if def := s.models().StartLauncher(ctx, ""); def != "" && def != checkedLauncher {
 			if _, bad := s.models().LauncherUnusable(ctx, m.ID, def); bad {
 				checkedLauncher = def
