@@ -1576,7 +1576,7 @@ func (s *Service) logicalSwitchHandoff(ctx context.Context, st logicalSwitchStor
 	h.FromLauncher, h.FromModel = logicalHandoffExecution(row, c, nil)
 	previousSummary := sanitizeLogicalHandoffText(h.Summary)
 	if len(previousSummary) > logicalHandoffSummaryMaxBytes {
-		previousSummary = clipUTF8Bytes(previousSummary, logicalHandoffSummaryMaxBytes)
+		previousSummary = segmentrotate.ClipSummaryUTF8Bytes(previousSummary, logicalHandoffSummaryMaxBytes)
 		h.Partial = true
 	}
 	h.Summary = ""

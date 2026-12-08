@@ -840,6 +840,10 @@ on-demand model panel, not the everyday Assistant home (#6887).
   can distinguish them. Prefix a local link with a text-sized, decorative 24-unit file-type or folder glyph (#25265).
   Keep it with the first letter and let the link wrap as inline text in prose, tables and user bubbles. Use the link
   color with a stronger ink mix on tinted bubbles, and reveal the underline on hover or keyboard focus.
+- Web reply links (#25774) reuse that inline glyph and hover or keyboard underline for to-dos, Agent chats, Assistant
+  conversations and documents recognized by the existing link router. A bare to-do ID or URL shows the title from the
+  existing cache when available and keeps the ID in the tooltip. Authored and code labels keep their wording. Linked
+  code uses a subtle accent tint and the chip radius without an underline. Ordinary web links keep a fine underline.
 - Web Markdown tables in replies: a column is as narrow as its words. Headers never wrap and have no minimum width; a
   cell whose words fit one line in about 5.5em stays on one line with no minimum; only longer cells keep 7em, so a
   squeezed table never stacks a sentence a word per line. The copy button (hover or keyboard focus; always on a screen
@@ -1468,8 +1472,8 @@ Android's `JMenu` takes a choice list in groups: an action can open a group with
 ### 3.5 Navigation
 
 - Shell (compact width): Assistant and Agents as pages on a strip, a drawer sidebar, no tab bar. Top bar: persona button, `ShellSwitch`, circle button (`apple/Persona/DesignSystem/ShellComponents.swift:24,739,775`). Both destinations of the switch across the top look tappable at rest (#13450): the chosen one sits on the pill, and each other one is outlined, a hairline capsule where it is (`Size.hairline`: Liquid Glass in `Theme.cardStroke`, as the app's other glass capsules are edged; BeautifulUI in `lineStrong`, lighter than the chosen capsule's ring), faded by how far the pill is from it, so the pill takes it in as it glides with the strip. While tapping the chosen one again opens its menu, its name is followed by the pull-down mark (`Theme.Icon.pullDown`, small, in the name's quieter color, not read by VoiceOver: the menu says what it is), and the name gives way to the mark within the segment's 72 pt; a segment with no menu has no mark, and the bar that stands in while the strip slides marks what the page's bar marks at rest. A finger on a segment fills it with `Theme.Fill.pressed`. Each segment is hit the capsule's whole height, 44 pt at the default text size: the capsule's padding above and below is inside the segment's button or menu, and the capsule is drawn as before; the Agents count hangs off the corner of that hit frame, clear of the mark. iPhone Duo's tab bar keeps its own look. Re-tapping Assistant opens its menu. Explicitly selecting Agents opens its list, clearing any retained detail navigation; re-tapping Agents from a detail returns to the list. Re-tapping Agents while already at the list opens the existing list-options menu. A card, notification or session link remains a targeted open and goes directly to that Agent, not through the list. This list-first rule serves people moving between their everyday Assistant conversation and Agent work, without a setting or a new visual style.
-- **Phone tab bar (iOS, #24480, `ShellTabBar`)**: the iPhone's places along the foot — Agents, Assistant, the pages
-  pinned there (at most two) and More, in that order (the owner, 2026-12-06). Symbols only, flat, with no capsule and
+- **Phone tab bar (iOS, #24480, `ShellTabBar`)**: the iPhone's places along the foot — Assistant, Agents, the pages
+  pinned there (at most two) and More, in that order (the owner, 2026-12-08, #25980; Agents came first from 12-06). Symbols only, flat, with no capsule and
   no box round the chosen one (the owner, 2026-12-06): the chosen place is `Color.primary` and the others
   `Color.secondary`, and chosen Assistant shows the persona's still face as the iPhone Duo's bar does. Counts sit at a
   symbol's corner (`TabBarCount`), and More carries a dot while a page under it waits on the owner. The page fades out
@@ -1669,7 +1673,10 @@ Android's `JMenu` takes a choice list in groups: an action can open a group with
   panel's own controls on the same row, above the tabs when the row is too narrow. One keyboard stop: Arrow keys, Home
   and End move along the row and show that panel at once, skipping a disabled tab; each tab names its panel and the
   panel its tab; the row has a name. The page keeps which tab is chosen (in its route, in the browser, or for the
-  visit).
+  visit). Tabs the user opens and closes (the side panel's side questions, #25791) pass `onClose`: a 20 px × in
+  `--ink-3` after each tab's words, outside the tab so the row stays one keyboard stop; Delete closes the focused tab
+  and the tab the page chooses next takes the focus. The chosen tab's bar runs under its ×, and its words (a title)
+  are cut at 12 rem, the whole title on hover.
   A tab bar is only for panels of one page. Choosing a value (a view such as List / Board, a filter, a mode) is
   `Segmented`, a radio group; going to another page is a link marked `aria-current`. No page writes its own
   `role="tablist"`: `web/src/ui/Tabs.guard.test.ts` refuses one, and its list of places still to move only shrinks (three
@@ -3283,7 +3290,7 @@ known Codex launches omit this Claude Code control.
 - **Waiting for a computer** (#18034): when an approved task waits for automatic placement, the hand-off card and In Progress row show the hub's latest placement reason in the existing secondary line. A capacity or connection wait keeps its usual place in In Progress. Starting and failure take over once the wait ends. The Assistant snapshot and `todo_get` use the same reason.
 - **Sending a finished result** (#19478): the web hand-off card and In Progress row show the hub's current reporting state. When the owner's recent message holds a ready result, both give the same reason and offer **Send result now** as a separate button under the task. The button immediately shows sending feedback. Confirmation in the parent conversation, a retryable failure or an uncertain delivery replaces that feedback when the hub knows the outcome.
 - **Rows that act** (#8237; folded on the web since #24685 and on iOS since #25010): a task row in Needs You folds to its line like the tray's other rows, the line still saying why it stopped, and opens in place onto its buttons: Retry and Remove for a failed start, Continue for an interrupted one, Mark Done for finished work held for the owner's OK (two taps, the second saying it closes without shipping while a pull request holds it; Undo on the toast), and Open Task on every one. They are buttons of their own, aligned with the row's words, never inside the row's tap. A usage limit nothing continues by itself keeps Continue right under its words in In Progress. An unrecoverable conversation is the exception: its row says Invalid conversation, shows the full new-conversation guidance and has no Continue.
-- **Finished** (#10922, replacing #8237's Just Finished group under In Progress): an entry of its own after the unfinished work's (on the web after Parked and Persona reviewing; zh-Hans 已完成, ja 完了, the To-dos page's word for Done) listing the handed-out tasks that finished in the last 24 hours, seen or not, newest finished first: a row each with the done mark, the title, Done and what it did (its accepting review's note, why it closed, its receipt's summary, else its Agent's last words). A row nobody has opened since it finished (the To-dos page's Just Finished) is new: the unread green as a plain dot and the state word Just finished, as the Agents list's Just finished rows. Opening a row opens the task and counts as seeing it; it stays, as Done, until its 24 hours pass. On the web and Android the entry is there while it has rows or its tray is open, drawn quiet (secondary words; the done check's green as its mark). Android counts all of these rows; the web counts only unseen rows. Neither adds them to the open-work counts of section 4.8. On iOS Assistant conversations (#16165), the collapsed bar keeps **Needs You** always visible (the only blue capsule on the collapsed row when non-zero), **In Progress**, and a neutral **Wrap Up** capsule (`WrapUpEntry` + `WrapUpTray`, folding main-chat Inbox hand-off wrap-up items into the same row and shared tray slot instead of a second row of blue chips); **Finished** is no longer persistent on the collapsed bar and opens from a quiet capsule in any open tray's header (`action-tray.finished-link`, showing the unread green dot while any finished row is unseen) while appearing on the bar only while its tray is open. Why not keep the group: it listed only the unseen rows, so opening one took it out of the tray and only the board had it. Why 24 hours: the window the To-dos page keeps Just finished by, so tasks have one "recent". The entries' row scrolls sideways when they do not fit, on every client (iOS since #10922).
+- **Finished** (#10922, replacing #8237's Just Finished group under In Progress): an entry of its own after the unfinished work's (on the web after Parked and Persona reviewing; zh-Hans 已完成, ja 完了, the To-dos page's word for Done) listing the handed-out tasks that finished in the last 24 hours, seen or not, newest finished first: a row each with the done mark, the title, Done and what it did (its accepting review's note, why it closed, its receipt's summary, else its Agent's last words). A row nobody has opened since it finished (the To-dos page's Just Finished) is new: the unread green as a plain dot and the state word Just finished, as the Agents list's Just finished rows. Opening a row opens the task and counts as seeing it; it stays, as Done, until its 24 hours pass. On the web and Android the entry is there while it has rows or its tray is open, drawn quiet (secondary words; the done check's green as its mark). Android counts all of these rows; the web and iOS (since #25668) count only unseen rows (the hub's `seen_at`). Neither adds them to the open-work counts of section 4.8. On iOS Assistant conversations (#16165), the collapsed bar keeps **Needs You** always visible (the only blue capsule on the collapsed row when non-zero), **In Progress**, and a neutral **Wrap Up** capsule (`WrapUpEntry` + `WrapUpTray`, folding main-chat Inbox hand-off wrap-up items into the same row and shared tray slot instead of a second row of blue chips); **Finished** is no longer persistent on the collapsed bar and opens from a quiet capsule in any open tray's header (`action-tray.finished-link`, showing the unread green dot while any finished row is unseen) while appearing on the bar only while its tray is open. Why not keep the group: it listed only the unseen rows, so opening one took it out of the tray and only the board had it. Why 24 hours: the window the To-dos page keeps Just finished by, so tasks have one "recent". The entries' row scrolls sideways when they do not fit, on every client (iOS since #10922).
 - **Web tray counts and row ownership** (#23302): Parked counts the visible groups after related waiting steps fold
   under their parent. Finished counts only new completions, but the quiet capsule still opens the seen history.
   **Clear seen** hides just those completion rounds in this browser, with Undo; it neither changes the to-do nor hides
@@ -3663,6 +3670,15 @@ When something happened reads one way on every screen and client (the card audit
 - **A time ahead** (the owner chose this on 2026-12-06): one that asks the owner to act or to wait says how long is
   left ("in 2 hr.") — a decision's deadline, how long a question is kept, when an allowance resets; a span kept for the
   long term says its date instead. Apple: `WhenText.ahead`. Durations keep their own wording.
+- **Three kinds of time keep the clock time** (the owner chose this on 2026-12-08), because the minute itself is what
+  the reader needs there:
+  - The time separators inside a conversation (a Feishu chat, Messages) mark where a stretch of it starts; "3 hr. ago"
+    would change while the chat stays open and would not say when that was. They keep the chat apps' form (14:32,
+    Yesterday 21:30, a weekday or a date with the time). Apple: `LarkChatLayout.dayLabel`, `MessagesTime.separator`.
+  - An approval card's calendar event, alarm or reminder times are what is being approved, so the card says the exact
+    date and time. Apple: `CardTime`.
+  - The steps of an Inbox item's processing chain are a log read for its order; several steps within one hour would
+    all read "2 hr. ago". Apple: `LarkTime.short`.
 
 The rule fixes the form, not the letters: relative words within today, the date before today, the exact time on hover
 or long-press. Each client writes those words in its own localization style, and the case table pins the form only.
@@ -3676,7 +3692,8 @@ mistake to fix.
 uses it first (on the web also the Inbox list and its detail); the other time formats move over in batches, each with
 its own issue. In the iPhone app every past moment that `Fmt.relative` said is now said through `WhenText.text(of:)` (#23844);
 `Fmt.relative` is left for the targets that cannot see `WhenText` (the share extension, modules, Shared) and for a time
-ahead marked `// when-ok:`, and `scripts/test/test_apple_when_text.py` keeps the rest of the app off it.
+ahead marked `// when-ok:`, and `scripts/test/test_apple_when_text.py` keeps the rest of the app off it. The Inbox,
+Feishu document and Messages lists (#25677) and code review comments (#25679) followed.
 
 ## 6. Dark mode, Dynamic Type, accessibility baseline
 
@@ -4344,6 +4361,36 @@ conversation nor changes supervision. The lifted row and the drop line add no co
 All chats keeps its automatic row of one chip per tag in use until the user chooses **Customize tag filters…** in the existing display-options menu. Editing happens above the same list, not in a detached settings page: an exact-tag field and **Add filter**, a small × beside each chosen chip, **Reset to all in-use tags**, and **Done**. Chips still filter the list by exact tag while editing. Removing the selected chip also clears that filter rather than leaving an invisible selection; Reset restores the automatic chips. A deliberately empty custom row says **No tag filters** instead of silently refilling itself. Saves are optimistic and a refusal restores the previous entries and reports the error. The hub stores the exact entries and their order for every client; null means automatic and an empty array remains a real choice.
 
 The filter bar is a controlled component: its caller owns the entries, order, selection and editing state, and the bar owns only its draft and pending action. It can therefore move into another pane without moving conversation-list state with it. Default chips have no persistent editing controls, a fresh install with no tags has no empty row, and no sidebar structure, navigation pattern, token or dialog is added.
+
+## Conversation groups in the sidebar (web, #25940)
+
+Who it serves: anyone who keeps several Persona chats about the same thing and wants them together in the sidebar. The
+groups work like a browser's tab groups (the owner, 2026-12-08: no tag button on the rows; right-click a chat to make a
+group, drag chats in, or move them from the menu). A group **is a tag**: a chat is in "planning" exactly when it carries
+the tag "planning". A chat is in one group at a time, which the hub keeps on every tag write (`docs/assistant/assistant.md`,
+"Conversation tags"): moving it replaces its group tag and keeps its other tags. The list, its order and its colors are the hub's
+`conversation_groups`, separate from All chats' filter entries (#12018), which stand in until it is set.
+
+- **A group** is a capsule (`rounded-full`, the group's `--hue-*` at 18 % over the sidebar, `text-label` semibold in
+  `--ink`) that folds the group, followed by its count and, folded, the same state tally as the other groups. Its chats
+  sit a level in with a 2 px bar of its color on their left; the rows are Recent's rows. An empty group stays, saying
+  "Drag chats here". The colors are eight of the existing `--hue-*` (gray, blue, green, amber, orange, pink, purple,
+  teal); red is left for errors, and white text on a solid color would be under 4.5:1 for seven of them.
+- **On a group**: ✎ at the end of its row on hover (always on a touch screen) edits its name and color in place; a right
+  click (a long press) opens Edit group…, Move up, Move down and Ungroup. Ungroup removes only the group: its chats keep
+  the tag and go back to Recent, and the toast's Undo puts it back. A capsule is dragged to reorder the groups, with the
+  pinned directions' 2 px accent drop line.
+- **On a chat** (Recent's or a group's; not the main chat, a pinned direction or the built-in supervisor): its menu starts
+  with **New group…**, **Move to group ›** (each group with its color dot, the current one checked, New group… last) and
+  **Remove from group** while it is in one. A held chat (300 ms, as in "Arranging conversations in place") lands in a
+  group when dropped on its capsule (a 2 px accent ring) or among its rows, and leaves its group when dropped on Recent.
+- **New group / Edit group** is a small card beside what opened it, a bottom sheet on a phone: a name field (the search
+  field's look), the eight colors as a radio group, and for a new group the in-use tags that are not groups yet as one-click
+  names; a name ungrouped chats already carry says they join too (one already in a group stays there). Enter creates; a color applies at once; a rename reaches
+  every chat carrying the old name. The row hover card closes while it is open.
+- Every change shows at once and is put back with a toast when the hub refuses it. Without groups the sidebar is as before
+  apart from the menu items; a hub without groups draws its filter entries as groups without editing them. No token,
+  color or component is added; the tag icon and "Pinned tag groups" panel of #20349 are gone.
 
 ## Values a form fills in by itself (#4975)
 

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/nwverse/persona/server/internal/assistant/convtags"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/recordingwire"
 	"net/http"
@@ -157,10 +158,10 @@ type Settings struct {
 	SentinelRecovery *bool `json:"sentinel_recovery,omitempty"`
 	// SentinelRecoveryMaxNudges caps the automatic resume nudges per recovery episode (default 2, clamped to [1,3]).
 	SentinelRecoveryMaxNudges *int `json:"sentinel_recovery_max_nudges,omitempty"`
-	// AutopullIdleDirections is opt-in (nil/false by default): only when
-	// orchestration_policy is "model_led" or "autonomous" and this flag is true, Persona periodically
-	// scans active directions with open capacity and quietly wakes idle direction
-	// leaders that have unattended-eligible ready to-dos.
+	// AutopullIdleDirections is opt-in (nil/false by default): active when
+	// orchestration_policy is "model_led" or "autonomous", auto_supervision_mode is
+	// "all" or "outcomes", and this flag is true; periodically wakes idle direction
+	// leaders with open capacity and unattended-eligible ready to-dos.
 	AutopullIdleDirections *bool `json:"autopull_idle_directions,omitempty"`
 	// AutopullReplenishIdleDirections is opt-in (nil/false by default): only when
 	// orchestration_policy is "model_led" or "autonomous", auto_supervision_mode == "all",
@@ -205,6 +206,9 @@ type Settings struct {
 	// ConversationTagFilters is the user's exact filter-entry order above the conversation list (#12018). Nil keeps
 	// the automatic all-in-use-tag row; a non-nil empty list is a deliberately customized empty row.
 	ConversationTagFilters []string `json:"conversation_tag_filters"`
+	// ConversationGroups are the sidebar's groups of chats in their order, each a tag and its color (#25940). Nil is
+	// never set, and the filter entries stand in (convtags.Groups); an empty list is no group.
+	ConversationGroups []assistantwire.ConversationGroup `json:"conversation_groups"`
 	// WorkGuide enables the on-demand work guide and tools. Nil defaults to on.
 	WorkGuide *bool `json:"work_guide,omitempty"`
 	// PromptRuntimeSlim selects runtime-specific Assistant instructions. An unset preference is off.
@@ -752,6 +756,7 @@ func (s *Service) settings(ctx context.Context) Settings {
 
 func (s *Service) effective(ctx context.Context, v Settings) Settings {
 	def := s.hello(ctx).Assistant
+	v.ConversationGroups = convtags.Groups(v.ConversationGroups, v.ConversationTagFilters)
 	if v.MachineID == "" || !slices.Contains(def.Machines, v.MachineID) {
 		v.MachineID = def.MachineID
 	}
@@ -1579,7 +1584,7 @@ func (s *Service) profileRoutes() {
 			out.Conversations = filterConversationsByTopics(out.Conversations, topicsFilter)
 		}
 		if tag := strings.TrimSpace(r.URL.Query().Get("tag")); tag != "" {
-			out.Conversations = slices.DeleteFunc(out.Conversations, func(c proto.Session) bool { return !hasTag(c, tag) })
+			out.Conversations = slices.DeleteFunc(out.Conversations, func(c proto.Session) bool { return !convtags.HasTag(c, tag) })
 		}
 		if isExt {
 			out.StartDefaults = nil // read with its own scope (GET /api/v1/assistant/start-defaults), not assistant.ask

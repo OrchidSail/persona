@@ -76,6 +76,8 @@ class PersonaVoiceInteractionSession(context: Context) : VoiceInteractionSession
     private val uiContext: Context by lazy { AppLanguages.wrap(context) }
     private val sessionScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val lifecycleOwner = AssistSessionLifecycleOwner(fallbackOnBackPressed = ::dismissOverlay)
+    /** This session's entry in [AssistOverlayPresence]; unique per instance so an old session cannot clear a new one. */
+    private val presenceToken = nextPresenceToken.incrementAndGet()
 
     private lateinit var bridge: AssistHubBridge
     private lateinit var controller: AssistOverlayController
@@ -248,6 +250,13 @@ class PersonaVoiceInteractionSession(context: Context) : VoiceInteractionSession
             }
         }
         lifecycleOwner.onShow()
+        // Visible over an unlocked phone: phone tools may run and the connection keeps its live cadence.
+        // A session still suspended for a Mode B fullscreen handover is not on screen, so it does not count.
+        if (!locked && !suspendedForFullscreenHandover) {
+            AssistOverlayPresence.shown(presenceToken)
+        } else {
+            AssistOverlayPresence.hidden(presenceToken)
+        }
         if (::bridge.isInitialized && ::controller.isInitialized) {
             if (!locked) bridge.start()
             controller.beginSession(
@@ -338,6 +347,7 @@ class PersonaVoiceInteractionSession(context: Context) : VoiceInteractionSession
         if (suspendedForFullscreenHandover) {
             applyFullscreenHandoverSuspension(suspended = false)
         }
+        AssistOverlayPresence.hidden(presenceToken)
         hideKeyboard()
         if (::controller.isInitialized) controller.endSession()
         if (::bridge.isInitialized) bridge.stop()
@@ -351,6 +361,7 @@ class PersonaVoiceInteractionSession(context: Context) : VoiceInteractionSession
         suspendedForFullscreenHandover = false
         handoverObserverJob?.cancel()
         handoverObserverJob = null
+        AssistOverlayPresence.hidden(presenceToken)
         hideKeyboard()
         if (::controller.isInitialized) controller.endSession()
         if (::bridge.isInitialized) bridge.stop()
@@ -368,8 +379,11 @@ class PersonaVoiceInteractionSession(context: Context) : VoiceInteractionSession
         if (suspended) {
             Log.i(ASSIST_LOG_TAG, "Suspending assistant overlay for Mode B fullscreen handover (session preserved)")
             hideKeyboard()
+            // The overlay steps aside for the fullscreen app: it no longer counts as Persona in the foreground.
+            AssistOverlayPresence.hidden(presenceToken)
         } else {
             Log.i(ASSIST_LOG_TAG, "Restoring assistant overlay after Mode B fullscreen handover")
+            if (isShowingSession && !isDeviceLocked(context)) AssistOverlayPresence.shown(presenceToken)
         }
         applyAssistWindowSuspension(
             window = sessionWindow(),
@@ -471,6 +485,7 @@ class PersonaVoiceInteractionSession(context: Context) : VoiceInteractionSession
     companion object {
         private const val SECURE_ASSIST_SCREENSHOT_ENABLED = "assist_screenshot_enabled"
         private const val SECURE_ASSIST_STRUCTURE_ENABLED = "assist_structure_enabled"
+        private val nextPresenceToken = java.util.concurrent.atomic.AtomicInteger()
     }
 }
 

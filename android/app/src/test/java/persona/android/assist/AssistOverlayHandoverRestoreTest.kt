@@ -227,6 +227,81 @@ class AssistOverlayHandoverRestoreTest {
     }
 
     @Test
+    fun modeBSuspensionAndRestoreDriveAssistOverlayPresence() {
+        val hostActivityController = Robolectric.buildActivity(Activity::class.java).create()
+        val app = ApplicationProvider.getApplicationContext<Application>()
+
+        val session = PersonaVoiceInteractionSession(app)
+        session.windowOverrideForTest = hostActivityController.get().window
+        session.onCreate()
+        val _ = session.onCreateContentView()
+        assertFalse(AssistOverlayPresence.visible.value)
+
+        // Shown over an unlocked phone: the overlay counts as Persona in the foreground.
+        session.onShow(null, 0)
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(AssistOverlayPresence.visible.value)
+
+        // Mode B steps aside for the fullscreen app: presence is withdrawn while the session is kept.
+        AssistOverlayHandoverBus.suspendForFullscreen("presence-owner")
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(session.isSuspendedForFullscreenHandover)
+        assertFalse(AssistOverlayPresence.visible.value)
+
+        // Mode B ends while the session is still showing: presence comes back.
+        AssistOverlayHandoverBus.releaseFullscreen("presence-owner")
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        assertFalse(session.isSuspendedForFullscreenHandover)
+        assertTrue(AssistOverlayPresence.visible.value)
+
+        // Suspended again, then hidden: restoring on the way out must not report the hidden session as shown.
+        AssistOverlayHandoverBus.suspendForFullscreen("presence-owner")
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        assertFalse(AssistOverlayPresence.visible.value)
+        session.onHide()
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        assertFalse(session.isSuspendedForFullscreenHandover)
+        assertFalse(AssistOverlayPresence.visible.value)
+
+        // A release after the session was hidden does not bring presence back either.
+        AssistOverlayHandoverBus.releaseFullscreen("presence-owner")
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        assertFalse(AssistOverlayPresence.visible.value)
+
+        session.onDestroy()
+        assertFalse(AssistOverlayPresence.visible.value)
+        hostActivityController.destroy()
+    }
+
+    @Test
+    fun onShowWhileModeBIsActiveDoesNotReportPresenceUntilRestored() {
+        val hostActivityController = Robolectric.buildActivity(Activity::class.java).create()
+        val app = ApplicationProvider.getApplicationContext<Application>()
+
+        val session = PersonaVoiceInteractionSession(app)
+        session.windowOverrideForTest = hostActivityController.get().window
+        session.onCreate()
+        val _ = session.onCreateContentView()
+
+        // A fullscreen handover is already running when the assistant is invoked.
+        AssistOverlayHandoverBus.suspendForFullscreen("presence-early")
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        session.onShow(null, 0)
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(session.isSuspendedForFullscreenHandover)
+        assertFalse(AssistOverlayPresence.visible.value)
+
+        AssistOverlayHandoverBus.releaseFullscreen("presence-early")
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        assertFalse(session.isSuspendedForFullscreenHandover)
+        assertTrue(AssistOverlayPresence.visible.value)
+
+        session.onDestroy()
+        assertFalse(AssistOverlayPresence.visible.value)
+        hostActivityController.destroy()
+    }
+
+    @Test
     fun assistActivityMovesToBackgroundOnModeBAndBringsLiveInstanceBackWithDraftIntact() {
         val activityController = Robolectric.buildActivity(AssistActivity::class.java, Intent(Intent.ACTION_ASSIST))
             .create()
