@@ -9,7 +9,6 @@
     <string name="settings_model_bulk_reset_entry_none">All conversations and scheduled tasks follow defaults</string>
     <string name="settings_model_bulk_reset_entry_summary">%1$d conversations · %2$d scheduled tasks</string>
     <string name="settings_model_bulk_page_title">Switch all models</string>
-    <string name="settings_model_bulk_intro">Choose a switch mode and model source(s). Incompatible items are skipped automatically and pinned directions stay untouched.</string>
     <string name="settings_model_bulk_top_undo_action">Undo last</string>
     <string name="settings_model_bulk_step_mode">1. Choose switch mode</string>
     <string name="settings_model_bulk_mode_smooth">Smooth switch</string>
@@ -25,7 +24,6 @@
     <string name="settings_model_bulk_group_native">Local sign-in</string>
     <string name="settings_model_bulk_group_managed">Managed gateways</string>
     <string name="settings_model_bulk_group_direct">Direct API &amp; extensions</string>
-    <string name="settings_model_bulk_current_default_badge">Current default</string>
     <string name="settings_model_bulk_cap_all_purposes">All uses</string>
     <string name="settings_model_bulk_cap_background_only">Background text only</string>
     <string name="settings_model_bulk_cap_conversation">Chat only</string>
@@ -37,12 +35,11 @@
     <string name="settings_model_bulk_health_failing">Unavailable</string>
     <string name="settings_model_bulk_quota_left">%1$s %2$d%% left</string>
     <string name="settings_model_bulk_quota_left_reset">%1$s %2$d%% left (%3$s)</string>
-    <string name="settings_model_bulk_quota_payg_badge">Pay-as-you-go fallback</string>
+    <string name="settings_model_bulk_quota_payg_badge">Pay-as-you-go</string>
     <string name="settings_model_bulk_ext_live">Extension synced</string>
     <string name="settings_model_bulk_ext_degraded">Cached fallback</string>
     <string name="settings_model_bulk_ext_detached">Detached</string>
     <string name="settings_model_bulk_entry_picker_label">Entry</string>
-    <string name="settings_model_bulk_tuning_header">Model &amp; reasoning effort</string>
     <string name="settings_model_bulk_target_section">Target model</string>
     <string name="settings_model_bulk_provider_label">Provider</string>
     <string name="settings_model_bulk_provider_pick_title">Choose provider</string>
@@ -86,9 +83,6 @@
     <string name="settings_model_bulk_dir_pins_saved_busy">Pinned %1$s to %2$s; cross-engine switch finishes after the current turn.</string>
     <string name="settings_model_bulk_dir_pins_cleared">%1$s now follows global defaults</string>
     <string name="settings_model_bulk_sticky_ready">Ready to preview impact</string>
-    <string name="settings_model_bulk_sticky_smooth_hint">Regular chats switch smoothly on next message</string>
-    <string name="settings_model_bulk_sticky_immediate_hint">Hands off main &amp; unpinned leads now · regular chats next turn</string>
-    <string name="settings_model_bulk_sticky_balanced_hint">Quota-paced pool across selected sources</string>
     <string name="settings_model_bulk_sticky_balanced_autocreate">Auto-creates Balanced profile</string>
     <string name="settings_model_bulk_sticky_pinned_note">Skips %1$d pinned direction(s)</string>
     <string name="settings_model_bulk_preview_button">Preview &amp; switch</string>
@@ -159,4 +153,26 @@
     <string name="settings_model_bulk_pick_meta">%1$s · %2$s</string>
     <string name="settings_model_bulk_follow_engine_badge">Hands off next turn</string>
     <string name="settings_model_bulk_follow_engine_hint">“Hands off next turn”: it runs another kind of agent than the new default (Claude Code and Codex, say). Once unlocked it follows the defaults: with its next message, Persona hands a summary and the latest turns to the new default\'s agent, which carries on in the same conversation, at the cost of one more summary call each. The old agent\'s tool details and cache don\'t carry over, a turn under way isn\'t interrupted, and it isn\'t given a model of its own.</string>
+    <string name="settings_model_bulk_entry_subtitle_current">Now: %1$s · tap to switch</string>
+    <string name="settings_model_bulk_entry_subtitle_current_pinned">Now: %1$s · %2$d pinned</string>
+    <string name="settings_model_bulk_mode_smooth_short">Smooth</string>
+    <string name="settings_model_bulk_mode_immediate_short">Switch now</string>
+    <string name="settings_model_bulk_mode_balanced_short">Balanced</string>
+    <string name="settings_model_bulk_mode_smooth_hint">Existing chats switch on their next message.</string>
+    <string name="settings_model_bulk_mode_immediate_hint">Main chat and unpinned leads hand off right away.</string>
+    <string name="settings_model_bulk_mode_balanced_hint">Pick 2–3 sources to share the work by quota.</string>
+    <string name="settings_model_bulk_group_native_hint">Official tools signed in on your computers.</string>
+    <string name="settings_model_bulk_group_managed_hint">Shared channels with their runnable entries.</string>
+    <string name="settings_model_bulk_group_direct_hint">Direct HTTP API connections and extensions.</string>
+    <string name="settings_model_bulk_quota_short">%1$s %2$d%%</string>
+    <string name="settings_model_bulk_sources_other">Other %1$d · signed out or unavailable</string>
+    <string name="settings_model_bulk_more_options">More options</string>
+    <string name="settings_model_bulk_more_defaults">Default settings</string>
+    <string name="settings_model_bulk_more_sub_off">Sub-uses left out</string>
+    <string name="settings_model_bulk_more_tiers_off">Presets kept</string>
+    <string name="settings_model_bulk_more_routines_on">Resets %1$d task overrides</string>
+    <string name="settings_model_bulk_more_pinned_skip">Will skip %1$d pinned direction(s)</string>
+    <string name="settings_model_bulk_sticky_pinned_short">Skips %1$d pinned</string>
+    <string name="settings_model_bulk_sticky_details_note">Preview lists every change before anything switches.</string>
+    <string name="settings_model_bulk_current_default_short">Default</string>
 </resources>

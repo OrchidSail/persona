@@ -23,15 +23,21 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextOverflow
 import java.time.Instant
 import kotlin.math.roundToInt
@@ -51,7 +57,6 @@ import persona.core.contracts.api.ModelSwitchBatchItemState
 import persona.core.contracts.api.ModelSwitchBatchState
 import persona.core.contracts.api.ModelSwitchBatchStatus
 import persona.core.contracts.api.ModelSwitchCapability
-import persona.core.contracts.api.ModelSwitchGroupKind
 import persona.core.contracts.api.ModelSwitchHealth
 import persona.core.contracts.api.ModelSwitchMode
 import persona.core.contracts.api.ModelSwitchRuntimeEntry
@@ -67,12 +72,15 @@ import persona.core.designsystem.JCheckbox
 import persona.core.designsystem.JChip
 import persona.core.designsystem.JDivider
 import persona.core.designsystem.JGroupItem
+import persona.core.designsystem.JIcon
 import persona.core.designsystem.JListPage
 import persona.core.designsystem.JLoading
 import persona.core.designsystem.JNotice
 import persona.core.designsystem.JRadio
 import persona.core.designsystem.JRow
 import persona.core.designsystem.JSectionHeader
+import persona.core.designsystem.JSegment
+import persona.core.designsystem.JSegmented
 import persona.core.designsystem.JSheet
 import persona.core.designsystem.JSwitchRow
 import persona.core.designsystem.JTag
@@ -81,6 +89,7 @@ import persona.core.designsystem.PersonaTheme
 import persona.core.designsystem.Status
 import persona.core.designsystem.Tokens
 import persona.core.designsystem.Tone
+import persona.core.designsystem.foldToggle
 import persona.core.designsystem.icons.PersonaIcons
 import persona.core.designsystem.stableAlpha
 
@@ -102,12 +111,7 @@ internal fun LazyListScope.modelBulkSection(
     } else {
         res.getString(R.string.settings_model_bulk_reset_entry_summary, picks, routines)
     }
-    val pinnedCount = state.sourcesData?.directionPins?.count(DirectionModelPinView::pinned) ?: 0
-    val switchSubtitle = when {
-        state.sourcesData?.balancedActive == true -> res.getString(R.string.settings_model_bulk_entry_subtitle_balanced)
-        pinnedCount > 0 -> res.getString(R.string.settings_model_bulk_entry_subtitle_pinned, pinnedCount)
-        else -> res.getString(R.string.settings_model_bulk_entry_subtitle)
-    }
+    val switchSubtitle = switchEntrySubtitle(res, state.sourcesData)
     item("model-bulk-header") {
         JSectionHeader(stringResource(R.string.settings_model_bulk_section_title))
     }
@@ -116,6 +120,7 @@ internal fun LazyListScope.modelBulkSection(
             JRow(
                 title = stringResource(R.string.settings_model_bulk_entry_title),
                 subtitle = switchSubtitle,
+                subtitleLines = 1,
                 leadingIcon = PersonaIcons.ai,
                 modifier = Modifier.testTag("model-switch-all-entry"),
                 onClick = onOpenSwitchAll,
@@ -150,6 +155,9 @@ internal fun ModelSwitchAllPage(
     val res = LocalResources.current
     val scope = rememberCoroutineScope()
     var activePicker by remember { mutableStateOf<String?>(null) }
+    var moreOptionsOpen by rememberSaveable { mutableStateOf(false) }
+    var otherSourcesOpen by rememberSaveable { mutableStateOf(false) }
+    var barDetailsOpen by rememberSaveable { mutableStateOf(false) }
 
     val nativeLabel = stringResource(R.string.settings_model_bulk_group_native)
     val managedLabel = stringResource(R.string.settings_model_bulk_group_managed)
@@ -165,9 +173,11 @@ internal fun ModelSwitchAllPage(
     val pinnableOptions = remember(effectiveSources) { pinnableSourceOptions(effectiveSources) }
     val canUndo = state.lastUndo != null || rollbackUndo != null
     val profileLabel = activeProfile?.displayName ?: effectiveSources.activeProfileName
+    val hasActiveProfile = activeProfile != null || !effectiveSources.activeProfileId.isNullOrBlank()
+    val pinnedCount = effectiveSources.directionPins.count(DirectionModelPinView::pinned)
 
     LaunchedEffect(effectiveSources, activeProfile?.id) {
-        bulkModel.syncDefaults(effectiveSources, activeProfile != null || !effectiveSources.activeProfileId.isNullOrBlank())
+        bulkModel.syncDefaults(effectiveSources, hasActiveProfile)
     }
     LaunchedEffect(state.mode, selectedSource?.id, activeEntry?.providerId) {
         if (state.mode != ModelSwitchMode.Balanced) {
@@ -245,13 +255,12 @@ internal fun ModelSwitchAllPage(
                 activeEntry = activeEntry,
                 hasActiveProfile = !profileLabel.isNullOrBlank(),
                 canPreview = canPreview,
+                detailsOpen = barDetailsOpen,
+                onToggleDetails = { barDetailsOpen = !barDetailsOpen },
                 onPreview = { scope.launch { bulkModel.previewSwitch(effectiveSources) } },
             )
         },
     ) {
-        item("intro") {
-            SettingsCaption(stringResource(R.string.settings_model_bulk_intro), Modifier.padding(top = Tokens.Space.s))
-        }
         state.lastUndo?.let { undo ->
             item("undo-banner") {
                 JNotice(
@@ -287,6 +296,8 @@ internal fun ModelSwitchAllPage(
             res = res,
             state = state,
             effectiveSources = effectiveSources,
+            othersOpen = otherSourcesOpen,
+            onToggleOthers = { otherSourcesOpen = !otherSourcesOpen },
             onSelectSource = { src -> bulkModel.selectSource(src.id, src.selectable) },
             onToggleBalanced = { src -> bulkModel.toggleBalancedSource(src.id, src.selectable) },
             onSelectEntry = { src, entry ->
@@ -300,30 +311,37 @@ internal fun ModelSwitchAllPage(
             onOpenEffortPicker = { activePicker = "effort" },
             onCustomModelChange = bulkModel::setCustomModelText,
         )
-        modelDirectionPinsSection(
-            res = res,
-            directionPins = effectiveSources.directionPins,
-            pinnableOptions = pinnableOptions,
-            unpinningId = state.unpinningDirectionId,
-            onOpenAdd = { bulkModel.openAddDirectionPinSheet(effectiveSources) },
-            onOpenEdit = { dir -> bulkModel.openEditDirectionPinSheet(dir, effectiveSources) },
-            onUnpin = { dir ->
-                scope.launch {
-                    val resPin = bulkModel.clearDirectionPin(dir.directionId)
-                    if (resPin != null) {
-                        onDirectionPinChanged(res.getString(R.string.settings_model_bulk_dir_pins_cleared, dir.name))
+        modelMoreOptionsToggle(
+            summary = moreOptionsSummary(res, state, hasActiveProfile, pinnedCount),
+            open = moreOptionsOpen,
+            onToggle = { moreOptionsOpen = !moreOptionsOpen },
+        )
+        if (moreOptionsOpen) {
+            modelSwitchOptionsSection(
+                res = res,
+                state = state,
+                profileLabel = profileLabel,
+                onSubPurposes = bulkModel::setIncludeSubPurposes,
+                onIncludeTiers = bulkModel::setIncludeTiers,
+                onClearRoutines = bulkModel::setClearRoutineOverrides,
+            )
+            modelDirectionPinsSection(
+                res = res,
+                directionPins = effectiveSources.directionPins,
+                pinnableOptions = pinnableOptions,
+                unpinningId = state.unpinningDirectionId,
+                onOpenAdd = { bulkModel.openAddDirectionPinSheet(effectiveSources) },
+                onOpenEdit = { dir -> bulkModel.openEditDirectionPinSheet(dir, effectiveSources) },
+                onUnpin = { dir ->
+                    scope.launch {
+                        val resPin = bulkModel.clearDirectionPin(dir.directionId)
+                        if (resPin != null) {
+                            onDirectionPinChanged(res.getString(R.string.settings_model_bulk_dir_pins_cleared, dir.name))
+                        }
                     }
-                }
-            },
-        )
-        modelSwitchOptionsSection(
-            res = res,
-            state = state,
-            profileLabel = profileLabel,
-            onSubPurposes = bulkModel::setIncludeSubPurposes,
-            onIncludeTiers = bulkModel::setIncludeTiers,
-            onClearRoutines = bulkModel::setClearRoutineOverrides,
-        )
+                },
+            )
+        }
         state.error?.let { err ->
             item("error") {
                 JNotice(err.resolve(res), Modifier.padding(top = Tokens.Space.m), status = Status.NeedsYou)
@@ -395,24 +413,32 @@ private fun LazyListScope.modelSwitchModeSection(
             }
         }
     }
-    val modes = listOf(
-        Triple(ModelSwitchMode.Smooth, R.string.settings_model_bulk_mode_smooth, R.string.settings_model_bulk_mode_smooth_desc),
-        Triple(ModelSwitchMode.Immediate, R.string.settings_model_bulk_mode_immediate, R.string.settings_model_bulk_mode_immediate_desc),
-        Triple(ModelSwitchMode.Balanced, R.string.settings_model_bulk_mode_balanced, R.string.settings_model_bulk_mode_balanced_desc),
-    )
-    itemsIndexed(modes, key = { _, item -> "mode-${item.first}" }) { idx, (modeId, titleRes, descRes) ->
-        val active = selectedMode == modeId
-        JGroupItem(GroupPosition.of(idx, modes.size)) {
-            JRow(
-                title = stringResource(titleRes),
-                subtitle = stringResource(descRes),
-                subtitleLines = 4,
-                selected = active,
-                chevron = false,
-                role = Role.RadioButton,
-                leading = { JRadio(selected = active, onClick = null) },
-                modifier = Modifier.testTag("model-bulk-mode-$modeId"),
-                onClick = { onSelectMode(modeId) },
+    item("mode-segmented") {
+        val labels = listOf(
+            stringResource(R.string.settings_model_bulk_mode_smooth_short),
+            stringResource(R.string.settings_model_bulk_mode_immediate_short),
+            stringResource(R.string.settings_model_bulk_mode_balanced_short),
+        )
+        val hint = when (selectedMode) {
+            ModelSwitchMode.Immediate -> stringResource(R.string.settings_model_bulk_mode_immediate_hint)
+            ModelSwitchMode.Balanced -> stringResource(R.string.settings_model_bulk_mode_balanced_hint)
+            else -> stringResource(R.string.settings_model_bulk_mode_smooth_hint)
+        }
+        Column(modifier = Modifier.fillMaxWidth()) {
+            JSegmented(
+                options = labels.map { JSegment(it) },
+                selected = SwitchModeOrder.indexOf(selectedMode),
+                onSelect = { idx -> SwitchModeOrder.getOrNull(idx)?.let(onSelectMode) },
+                compact = true,
+                modifier = Modifier.fillMaxWidth().testTag("model-bulk-mode-segmented"),
+            )
+            Text(
+                text = hint,
+                style = PersonaTheme.type.caption,
+                color = PersonaTheme.palette.ink2,
+                modifier = Modifier
+                    .padding(top = Tokens.Space.xs, start = Tokens.Space.xs)
+                    .testTag("model-bulk-mode-desc-$selectedMode"),
             )
         }
     }
@@ -422,6 +448,8 @@ private fun LazyListScope.modelSwitchSourceGroupsSection(
     res: Resources,
     state: ModelSwitchAllUiState,
     effectiveSources: ModelSwitchSourcesResponse,
+    othersOpen: Boolean,
+    onToggleOthers: () -> Unit,
     onSelectSource: (ModelSwitchSource) -> Unit,
     onToggleBalanced: (ModelSwitchSource) -> Unit,
     onSelectEntry: (ModelSwitchSource, ModelSwitchRuntimeEntry) -> Unit,
@@ -449,33 +477,29 @@ private fun LazyListScope.modelSwitchSourceGroupsSection(
             }
         }
     }
-    val visibleGroups = effectiveSources.groups.filter { it.sources.isNotEmpty() }
-    visibleGroups.forEach { group ->
-        val fallbackLabel = when (group.kind) {
-            ModelSwitchGroupKind.Native -> res.getString(R.string.settings_model_bulk_group_native)
-            ModelSwitchGroupKind.Managed -> res.getString(R.string.settings_model_bulk_group_managed)
-            else -> res.getString(R.string.settings_model_bulk_group_direct)
-        }
+    val keepIds = if (isBalanced) state.balancedSourceIds.toSet() else setOf(state.selectedSourceId)
+    val split = splitSwitchSources(effectiveSources, keepIds)
+    split.groups.forEach { group ->
         item("source-group-header-${group.kind}") {
-            Column(
+            Text(
+                text = buildAnnotatedString {
+                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = PersonaTheme.palette.ink2)) {
+                        append(switchGroupLabel(res, group.kind, group.label))
+                    }
+                    val hint = switchGroupHint(res, group.kind, group.hint)
+                    if (hint.isNotBlank()) {
+                        append("  ")
+                        withStyle(SpanStyle(color = PersonaTheme.palette.ink3)) { append(hint) }
+                    }
+                },
+                style = PersonaTheme.type.micro,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = Tokens.Space.s, bottom = Tokens.Space.xs)
+                    .padding(start = Tokens.Space.xs, top = Tokens.Space.s, bottom = Tokens.Space.xs)
                     .testTag("model-bulk-group-${group.kind}"),
-            ) {
-                Text(
-                    text = group.label.ifBlank { fallbackLabel },
-                    style = PersonaTheme.type.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = PersonaTheme.palette.ink2,
-                )
-                if (group.hint.isNotBlank()) {
-                    Text(
-                        text = group.hint,
-                        style = PersonaTheme.type.micro,
-                        color = PersonaTheme.palette.ink3,
-                    )
-                }
-            }
+            )
         }
         itemsIndexed(group.sources, key = { _, src -> "src-${src.id}" }) { idx, src ->
             val isSelected = if (isBalanced) src.id in state.balancedSourceIds else state.selectedSourceId == src.id
@@ -503,9 +527,60 @@ private fun LazyListScope.modelSwitchSourceGroupsSection(
             }
         }
     }
+    if (split.others.isNotEmpty()) {
+        val total = 1 + if (othersOpen) split.others.size else 0
+        item("source-others-toggle") {
+            JGroupItem(GroupPosition.of(0, total), Modifier.padding(top = Tokens.Space.s)) {
+                JRow(
+                    title = stringResource(R.string.settings_model_bulk_sources_other, split.others.size),
+                    subtitle = split.others.joinToString(" · ") { it.label },
+                    subtitleLines = 1,
+                    chevron = false,
+                    trailing = { FoldCaret(othersOpen) },
+                    modifier = Modifier.foldToggle(othersOpen, onToggleOthers).testTag("model-bulk-sources-others"),
+                )
+            }
+        }
+        if (othersOpen) {
+            itemsIndexed(split.others, key = { _, src -> "src-other-${src.id}" }) { idx, src ->
+                JGroupItem(GroupPosition.of(idx + 1, total)) {
+                    UnavailableSourceRow(res, src)
+                }
+            }
+        }
+    }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun FoldCaret(open: Boolean) {
+    JIcon(
+        PersonaIcons.disclosure,
+        null,
+        size = Tokens.Space.l,
+        tint = PersonaTheme.palette.ink3,
+        modifier = Modifier.rotate(if (open) 90f else 0f),
+        decorative = true,
+    )
+}
+
+@Composable
+private fun UnavailableSourceRow(res: Resources, source: ModelSwitchSource) {
+    val reason = source.disabledReason?.takeIf(String::isNotBlank)
+        ?: source.machines.joinToString(" · ") { it.machineName }.takeIf(String::isNotBlank)
+    JRow(
+        title = source.label,
+        subtitle = reason,
+        subtitleLines = 1,
+        chevron = false,
+        enabled = false,
+        trailing = sourceHealthBadge(res, source.health)?.let { (label, tone) -> { JTag(label, tone) } },
+        modifier = Modifier
+            .stableAlpha(DISABLED_SOURCE_ALPHA)
+            .testTag("model-bulk-source-${source.id}"),
+    )
+}
+
+/** One line per source: name, a state tag only when it matters, and the tightest quota on the right. */
 @Composable
 private fun ModelSwitchSourceRow(
     res: Resources,
@@ -523,13 +598,18 @@ private fun ModelSwitchSourceRow(
 ) {
     val palette = PersonaTheme.palette
     val enabled = source.selectable && !maxReached
-    val hBadge = sourceHealthBadge(res, source.health)
-    val capTone = if (source.capability == ModelSwitchCapability.BackgroundOnly) Tone.Caution else Tone.Neutral
-    val capText = when (source.capability) {
+    val hBadge = sourceHealthBadge(res, source.health)?.takeIf { source.health.state?.trim() != "ok" }
+    val limitedCap = when (source.capability) {
         ModelSwitchCapability.BackgroundOnly -> stringResource(R.string.settings_model_bulk_cap_background_only)
         ModelSwitchCapability.Conversation -> stringResource(R.string.settings_model_bulk_cap_conversation)
-        else -> stringResource(R.string.settings_model_bulk_cap_all_purposes)
+        else -> null
     }
+    val trailingText = compactQuotaLabel(res, source)
+        ?: if (isBalanced && !source.hasWindowQuota && source.selectable) {
+            stringResource(R.string.settings_model_bulk_quota_payg_badge)
+        } else {
+            null
+        }
 
     Column(
         modifier = Modifier
@@ -542,6 +622,17 @@ private fun ModelSwitchSourceRow(
             chevron = false,
             role = if (isBalanced) Role.Checkbox else Role.RadioButton,
             onClick = if (enabled) onClick else null,
+            trailing = trailingText?.let { text ->
+                {
+                    Text(
+                        text = text,
+                        style = PersonaTheme.type.micro,
+                        color = palette.ink3,
+                        maxLines = 1,
+                        modifier = Modifier.testTag("model-bulk-source-quota-${source.id}"),
+                    )
+                }
+            },
             modifier = Modifier
                 .stableAlpha(if (source.selectable) 1f else DISABLED_SOURCE_ALPHA)
                 .testTag("model-bulk-source-row-${source.id}"),
@@ -551,62 +642,106 @@ private fun ModelSwitchSourceRow(
             } else {
                 JRadio(selected = isSelected, onClick = null, enabled = enabled)
             }
-            Column(modifier = Modifier.weight(1f)) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
-                    verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
-                    itemVerticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = source.label,
-                        style = PersonaTheme.type.body.copy(fontWeight = FontWeight.Medium),
-                        color = if (source.selectable) palette.ink else palette.ink3,
-                    )
-                    if (source.currentDefault) {
-                        JTag(stringResource(R.string.settings_model_bulk_current_default_badge), Tone.Positive)
-                    }
-                    JTag(capText, capTone)
-                    hBadge?.let { (label, tone) -> JTag(label, tone) }
-                    source.extensionSync?.let { ext ->
-                        val (extLabel, extTone) = when {
-                            ext.healthState == "cached_degraded" ->
-                                stringResource(R.string.settings_model_bulk_ext_degraded) to Tone.Caution
-                            ext.mode == "detached" ->
-                                stringResource(R.string.settings_model_bulk_ext_detached) to Tone.Neutral
-                            else ->
-                                stringResource(R.string.settings_model_bulk_ext_live) to Tone.Positive
-                        }
-                        JTag(extLabel, extTone)
-                    }
-                    if (isBalanced && !source.hasWindowQuota && source.selectable) {
-                        JTag(stringResource(R.string.settings_model_bulk_quota_payg_badge), Tone.Neutral)
-                    }
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
+            ) {
+                Text(
+                    text = source.label,
+                    style = PersonaTheme.type.body.copy(fontWeight = FontWeight.Medium),
+                    color = if (source.selectable) palette.ink else palette.ink3,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (source.currentDefault) {
+                    JTag(stringResource(R.string.settings_model_bulk_current_default_short), Tone.Positive)
                 }
+                limitedCap?.let { JTag(it, Tone.Caution) }
+                hBadge?.let { (label, tone) -> JTag(label, tone) }
+                if (source.extensionSync?.healthState == "cached_degraded") {
+                    JTag(stringResource(R.string.settings_model_bulk_ext_degraded), Tone.Caution)
+                }
+            }
+        }
 
-                val metaParts = buildList {
-                    if (source.machines.isNotEmpty()) {
-                        add(source.machines.joinToString(" · ") { it.machineName })
-                    }
-                    if (!source.selectable && !source.disabledReason.isNullOrBlank()) {
-                        add(source.disabledReason.orEmpty())
-                    } else if (!source.subtitle.isNullOrBlank() && source.entries.size <= 1) {
-                        add(source.subtitle.orEmpty())
-                    }
-                }
-                if (metaParts.isNotEmpty()) {
-                    Text(
-                        text = metaParts.joinToString(" · "),
-                        style = PersonaTheme.type.caption,
-                        color = palette.ink3,
-                        modifier = Modifier.padding(top = Tokens.Space.xxs),
-                    )
-                }
+        if (isSelected && source.selectable) {
+            SelectedSourceDetails(
+                res = res,
+                source = source,
+                chosenEntry = chosenEntry,
+                isBalanced = isBalanced,
+                state = state,
+                onSelectEntry = onSelectEntry,
+                onOpenModelPicker = onOpenModelPicker,
+                onOpenEffortPicker = onOpenEffortPicker,
+                onCustomModelChange = onCustomModelChange,
+            )
+        }
+    }
+}
 
-                if (source.quotaWindows.isNotEmpty()) {
+/**
+ * Opens under the chosen source only: where it runs and every quota window, the runtime entry, then the model and
+ * reasoning effort. A balanced pick shows only its entry choice, so a pool of three stays short.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SelectedSourceDetails(
+    res: Resources,
+    source: ModelSwitchSource,
+    chosenEntry: ModelSwitchRuntimeEntry?,
+    isBalanced: Boolean,
+    state: ModelSwitchAllUiState,
+    onSelectEntry: (ModelSwitchRuntimeEntry) -> Unit,
+    onOpenModelPicker: () -> Unit,
+    onOpenEffortPicker: () -> Unit,
+    onCustomModelChange: (String) -> Unit,
+) {
+    val palette = PersonaTheme.palette
+    val hasEntries = source.entries.size > 1
+    if (isBalanced && !hasEntries) return
+    val capText = when (source.capability) {
+        ModelSwitchCapability.BackgroundOnly -> stringResource(R.string.settings_model_bulk_cap_background_only)
+        ModelSwitchCapability.Conversation -> stringResource(R.string.settings_model_bulk_cap_conversation)
+        else -> stringResource(R.string.settings_model_bulk_cap_all_purposes)
+    }
+    val metaParts = buildList {
+        add(capText)
+        if (source.machines.isNotEmpty()) add(source.machines.joinToString(" · ") { it.machineName })
+        if (!source.subtitle.isNullOrBlank() && source.entries.size <= 1) add(source.subtitle.orEmpty())
+        source.extensionSync?.let { ext ->
+            add(
+                when {
+                    ext.healthState == "cached_degraded" -> stringResource(R.string.settings_model_bulk_ext_degraded)
+                    ext.mode == "detached" -> stringResource(R.string.settings_model_bulk_ext_detached)
+                    else -> stringResource(R.string.settings_model_bulk_ext_live)
+                },
+            )
+        }
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(palette.sunken)
+            .testTag("model-bulk-source-details-${source.id}"),
+    ) {
+        JDivider()
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = Tokens.Space.l, vertical = Tokens.Space.xs),
+            verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
+        ) {
+            if (!isBalanced) {
+                Text(
+                    text = metaParts.joinToString(" · "),
+                    style = PersonaTheme.type.micro,
+                    color = palette.ink3,
+                )
+                if (source.quotaWindows.size > 1 || source.quotaWindows.any { !it.resetsAt.isNullOrBlank() }) {
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
                         verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
-                        modifier = Modifier.padding(top = Tokens.Space.xs),
                     ) {
                         source.quotaWindows.forEach { w ->
                             val reset = formatResetClock(w.resetsAt)
@@ -620,37 +755,34 @@ private fun ModelSwitchSourceRow(
                         }
                     }
                 }
-
-                if (source.entries.size > 1) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
-                        verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
-                        itemVerticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(top = Tokens.Space.xs),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.settings_model_bulk_entry_picker_label),
-                            style = PersonaTheme.type.micro,
-                            color = palette.ink3,
+            }
+            if (hasEntries) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
+                    verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
+                    itemVerticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(R.string.settings_model_bulk_entry_picker_label),
+                        style = PersonaTheme.type.micro,
+                        color = palette.ink3,
+                    )
+                    source.entries.forEach { entry ->
+                        val activeEnt = chosenEntry?.providerId == entry.providerId
+                        JChip(
+                            text = entry.label,
+                            selected = activeEnt,
+                            muted = !entry.selectable,
+                            onClick = if (entry.selectable) ({ onSelectEntry(entry) }) else null,
+                            role = Role.RadioButton,
+                            modifier = Modifier.testTag("model-bulk-entry-${entry.providerId}"),
                         )
-                        source.entries.forEach { entry ->
-                            val activeEnt = chosenEntry?.providerId == entry.providerId
-                            JChip(
-                                text = entry.label,
-                                selected = activeEnt,
-                                muted = !entry.selectable,
-                                onClick = if (entry.selectable) ({ onSelectEntry(entry) }) else null,
-                                role = Role.RadioButton,
-                                modifier = Modifier.testTag("model-bulk-entry-${entry.providerId}"),
-                            )
-                        }
                     }
                 }
             }
         }
-
-        if (!isBalanced && isSelected && source.selectable) {
-            SelectedSourceTuningPanel(
+        if (!isBalanced) {
+            SelectedSourceTuningRows(
                 res = res,
                 source = source,
                 chosenEntry = chosenEntry,
@@ -664,7 +796,7 @@ private fun ModelSwitchSourceRow(
 }
 
 @Composable
-private fun SelectedSourceTuningPanel(
+private fun SelectedSourceTuningRows(
     res: Resources,
     source: ModelSwitchSource,
     chosenEntry: ModelSwitchRuntimeEntry?,
@@ -684,16 +816,8 @@ private fun SelectedSourceTuningPanel(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(PersonaTheme.palette.sunken)
             .testTag("model-bulk-tuning-panel"),
     ) {
-        JDivider()
-        Text(
-            text = stringResource(R.string.settings_model_bulk_tuning_header),
-            style = PersonaTheme.type.micro.copy(fontWeight = FontWeight.SemiBold),
-            color = PersonaTheme.palette.ink3,
-            modifier = Modifier.padding(horizontal = Tokens.Space.l, vertical = Tokens.Space.xs),
-        )
         JRow(
             title = stringResource(R.string.settings_model_bulk_model_label),
             value = modelDisplay,
@@ -716,6 +840,26 @@ private fun SelectedSourceTuningPanel(
                     .fillMaxWidth()
                     .padding(horizontal = Tokens.Space.l, vertical = Tokens.Space.s)
                     .testTag("model-bulk-custom-model-input"),
+            )
+        }
+    }
+}
+
+/** The folded "More options" row: one small line names what differs from the defaults and the pinned skips. */
+private fun LazyListScope.modelMoreOptionsToggle(
+    summary: String,
+    open: Boolean,
+    onToggle: () -> Unit,
+) {
+    item("more-options-toggle") {
+        JGroupItem(GroupPosition.Single, Modifier.padding(top = Tokens.Space.m)) {
+            JRow(
+                title = stringResource(R.string.settings_model_bulk_more_options),
+                subtitle = summary,
+                subtitleLines = 2,
+                chevron = false,
+                trailing = { FoldCaret(open) },
+                modifier = Modifier.foldToggle(open, onToggle).testTag("model-bulk-more-options"),
             )
         }
     }
@@ -915,6 +1059,10 @@ private fun LazyListScope.modelSwitchOptionsSection(
     }
 }
 
+/**
+ * The sticky bar keeps one summary (target, then mode and pinned skips on a short line) beside the button; a tap on
+ * the summary opens the full notes above it, so nothing is cut off at the end on a narrow phone.
+ */
 @Composable
 private fun ModelSwitchStickyBottomBar(
     res: Resources,
@@ -924,6 +1072,8 @@ private fun ModelSwitchStickyBottomBar(
     activeEntry: ModelSwitchRuntimeEntry?,
     hasActiveProfile: Boolean,
     canPreview: Boolean,
+    detailsOpen: Boolean,
+    onToggleDetails: () -> Unit,
     onPreview: () -> Unit,
 ) {
     val allSources = remember(effectiveSources) { effectiveSources.allSources() }
@@ -940,50 +1090,90 @@ private fun ModelSwitchStickyBottomBar(
             else -> selectedSource.label
         }
     }
-    val modeHint = when (state.mode) {
-        ModelSwitchMode.Immediate -> res.getString(R.string.settings_model_bulk_sticky_immediate_hint)
-        ModelSwitchMode.Balanced -> buildList {
-            add(res.getString(R.string.settings_model_bulk_sticky_balanced_hint))
-            if (!hasActiveProfile) add(res.getString(R.string.settings_model_bulk_sticky_balanced_autocreate))
-        }.joinToString(" · ")
-        else -> res.getString(R.string.settings_model_bulk_sticky_smooth_hint)
+    val modeShort = when (state.mode) {
+        ModelSwitchMode.Immediate -> res.getString(R.string.settings_model_bulk_mode_immediate_short)
+        ModelSwitchMode.Balanced -> res.getString(R.string.settings_model_bulk_mode_balanced_short)
+        else -> res.getString(R.string.settings_model_bulk_mode_smooth_short)
     }
-    val fullHint = if (pinnedCount > 0) {
-        "$modeHint · ${res.getString(R.string.settings_model_bulk_sticky_pinned_note, pinnedCount)}"
-    } else {
-        modeHint
+    val shortLine = buildList {
+        add(modeShort)
+        if (pinnedCount > 0) add(res.getString(R.string.settings_model_bulk_sticky_pinned_short, pinnedCount))
+    }.joinToString(" · ")
+    val detailLines = buildList {
+        add(
+            when (state.mode) {
+                ModelSwitchMode.Immediate -> res.getString(R.string.settings_model_bulk_mode_immediate_desc)
+                ModelSwitchMode.Balanced -> res.getString(R.string.settings_model_bulk_mode_balanced_desc)
+                else -> res.getString(R.string.settings_model_bulk_mode_smooth_desc)
+            },
+        )
+        if (state.mode == ModelSwitchMode.Balanced && !hasActiveProfile) {
+            add(res.getString(R.string.settings_model_bulk_sticky_balanced_autocreate))
+        }
+        if (pinnedCount > 0) add(res.getString(R.string.settings_model_bulk_sticky_pinned_note, pinnedCount))
+        add(res.getString(R.string.settings_model_bulk_sticky_details_note))
     }
 
     JBottomBar(modifier = Modifier.testTag("model-bulk-sticky-bar")) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s),
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = summaryTitle,
-                    style = PersonaTheme.type.label,
-                    color = PersonaTheme.palette.ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = fullHint,
-                    style = PersonaTheme.type.caption,
-                    color = PersonaTheme.palette.ink2,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
+        Column(modifier = Modifier.fillMaxWidth()) {
+            if (detailsOpen) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = Tokens.Space.s)
+                        .testTag("model-bulk-sticky-details"),
+                    verticalArrangement = Arrangement.spacedBy(Tokens.Space.xxs),
+                ) {
+                    detailLines.forEach { line ->
+                        Text(text = line, style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2)
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(PersonaTheme.shapes.controlShape)
+                        .foldToggle(detailsOpen, onToggleDetails)
+                        .testTag("model-bulk-sticky-summary"),
+                ) {
+                    Text(
+                        text = summaryTitle,
+                        style = PersonaTheme.type.label,
+                        color = PersonaTheme.palette.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = shortLine,
+                            style = PersonaTheme.type.caption,
+                            color = PersonaTheme.palette.ink2,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        JIcon(
+                            PersonaIcons.disclosure,
+                            null,
+                            size = Tokens.Space.m,
+                            tint = PersonaTheme.palette.ink3,
+                            modifier = Modifier.rotate(if (detailsOpen) 90f else -90f),
+                            decorative = true,
+                        )
+                    }
+                }
+                JButton(
+                    text = stringResource(R.string.settings_model_bulk_preview_button),
+                    onClick = onPreview,
+                    size = JButtonSize.Medium,
+                    loading = state.previewBusy,
+                    enabled = canPreview && !state.previewBusy,
+                    modifier = Modifier.testTag("model-bulk-preview-button"),
                 )
             }
-            JButton(
-                text = stringResource(R.string.settings_model_bulk_preview_button),
-                onClick = onPreview,
-                size = JButtonSize.Medium,
-                loading = state.previewBusy,
-                enabled = canPreview && !state.previewBusy,
-                modifier = Modifier.testTag("model-bulk-preview-button"),
-            )
         }
     }
 }

@@ -4,8 +4,10 @@ import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -344,21 +346,52 @@ class ModelSwitchAllScreenTest {
         }
         rule.waitForIdle()
 
-        // 1. Enter Switch all models: verify 3 groups, disabled unauthenticated source, inline tuning, and 0-pinned collapsed state.
+        // 1. Enter Switch all models: one compact entry line naming the current default, a segmented mode control with
+        //    one line for the chosen mode, usable sources by group, the signed-out source folded under "Other 1".
+        rule.onNodeWithText("Now: Claude Code · tap to switch").assertIsDisplayed()
         rule.onNodeWithTag("model-switch-all-entry").assertIsDisplayed().performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("model-bulk-top-undo-button").assertIsDisplayed().assertIsNotEnabled()
-        rule.onNodeWithTag("model-bulk-mode-smooth").assertIsDisplayed()
-        rule.onNodeWithTag("model-bulk-mode-immediate").assertIsDisplayed()
-        rule.onNodeWithTag("model-bulk-mode-balanced").assertIsDisplayed()
+        rule.onNodeWithTag("model-bulk-mode-segmented").assertIsDisplayed()
+        rule.onNode(hasText("Smooth") and hasAnyAncestor(hasTestTag("model-bulk-mode-segmented"))).assertIsDisplayed()
+        rule.onNode(hasText("Switch now") and hasAnyAncestor(hasTestTag("model-bulk-mode-segmented"))).assertIsDisplayed()
+        rule.onNode(hasText("Balanced") and hasAnyAncestor(hasTestTag("model-bulk-mode-segmented"))).assertIsDisplayed()
+        rule.onNodeWithTag("model-bulk-mode-desc-smooth").assertIsDisplayed()
         rule.onNodeWithTag("model-bulk-group-native").assertIsDisplayed()
         rule.onNodeWithTag("model-bulk-group-managed").assertIsDisplayed()
-        rule.onNodeWithTag("model-bulk-group-direct").assertIsDisplayed()
+        rule.onNodeWithText("5h 82%", useUnmergedTree = true).assertExists()
         rule.onNodeWithTag("model-bulk-tuning-panel").assertIsDisplayed()
+        rule.onNodeWithTag("model-bulk-source-details-native:codex").assertDoesNotExist()
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("model-bulk-group-direct"))
+        rule.onNodeWithTag("model-bulk-group-direct").assertIsDisplayed()
         rule.onNodeWithText("Background text only").assertIsDisplayed()
+        rule.onNodeWithTag("model-bulk-source-native:agy").assertDoesNotExist()
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("model-bulk-sources-others"))
+        rule.onNodeWithText("Other 1 · signed out or unavailable").assertIsDisplayed()
+        rule.onNodeWithTag("model-bulk-sources-others").performClick()
+        rule.waitForIdle()
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("model-bulk-source-native:agy"))
         rule.onNodeWithText("Not signed in").assertIsDisplayed()
 
-        // 2. Compact Direction Pins: 0 pinned => collapsed ("All follow global"), NO unpinned direction rows rendered!
+        // 1b. The sticky bar keeps one summary; its notes open on tap.
+        rule.onNodeWithTag("model-bulk-sticky-details").assertDoesNotExist()
+        rule.onNodeWithTag("model-bulk-sticky-summary").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("model-bulk-sticky-details").assertIsDisplayed()
+        rule.onNodeWithTag("model-bulk-sticky-summary").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("model-bulk-sticky-details").assertDoesNotExist()
+
+        // 2. Options and direction pins sit folded under "More options", whose line says nothing differs from the defaults.
+        rule.onNodeWithTag("model-bulk-opt-sub").assertDoesNotExist()
+        rule.onNodeWithTag("model-bulk-dir-pins-section").assertDoesNotExist()
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("model-bulk-more-options"))
+        rule.onNodeWithText("Default settings").assertIsDisplayed()
+        rule.onNodeWithTag("model-bulk-more-options").performClick()
+        rule.waitForIdle()
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("model-bulk-opt-sub"))
+        rule.onNodeWithTag("model-bulk-opt-sub").assertIsDisplayed()
+        // Compact Direction Pins: 0 pinned => collapsed ("All follow global"), NO unpinned direction rows rendered!
         rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("model-bulk-dir-pins-section"))
         rule.onNodeWithTag("model-bulk-dir-pins-status").assertIsDisplayed()
         rule.onNodeWithText("All follow global").assertIsDisplayed()
@@ -387,6 +420,8 @@ class ModelSwitchAllScreenTest {
         rule.onNodeWithTag("model-bulk-dir-pin-row-dir-1").assertIsDisplayed()
         rule.onNodeWithText("1 pinned").assertIsDisplayed()
         rule.onNodeWithTag("model-bulk-dir-pin-row-dir-2").assertDoesNotExist()
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("model-bulk-more-options"))
+        rule.onNodeWithText("Default settings · Will skip 1 pinned direction(s)").assertIsDisplayed()
 
         // 5. Tap "Edit" on pinned row => opens sheet scoped only to dir-1, then cancel closes it cleanly.
         rule.onNodeWithTag("model-bulk-dir-pin-edit-dir-1").performClick()
@@ -398,9 +433,11 @@ class ModelSwitchAllScreenTest {
         rule.onNodeWithTag("model-bulk-pin-sheet").assertDoesNotExist()
 
         // 6. Switch to Immediate mode, open preview, verify immediate handoff + pinned direction skipped + regular picks.
-        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("model-bulk-mode-immediate"))
-        rule.onNodeWithTag("model-bulk-mode-immediate").performClick()
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("model-bulk-mode-segmented"))
+        rule.onNode(hasText("Switch now") and hasAnyAncestor(hasTestTag("model-bulk-mode-segmented"))).performClick()
         rule.waitForIdle()
+        rule.onNodeWithTag("model-bulk-mode-desc-immediate").assertIsDisplayed()
+        rule.onNodeWithText("Switch now · Skips 1 pinned").assertIsDisplayed()
         rule.onNodeWithTag("model-bulk-preview-button").performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("model-bulk-handoff-main-1").assertIsDisplayed()

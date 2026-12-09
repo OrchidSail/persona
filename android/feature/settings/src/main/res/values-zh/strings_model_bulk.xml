@@ -9,7 +9,6 @@
     <string name="settings_model_bulk_reset_entry_none">所有对话和定时任务均已跟随默认</string>
     <string name="settings_model_bulk_reset_entry_summary">%1$d 个对话 · %2$d 个定时任务</string>
     <string name="settings_model_bulk_page_title">一键切换所有模型</string>
-    <string name="settings_model_bulk_intro">选择切换模式与模型来源，不兼容项会自动跳过，已固定模型的方向主管不受影响。</string>
     <string name="settings_model_bulk_top_undo_action">撤销上次</string>
     <string name="settings_model_bulk_step_mode">1. 选择切换模式</string>
     <string name="settings_model_bulk_mode_smooth">平滑切换</string>
@@ -25,7 +24,6 @@
     <string name="settings_model_bulk_group_native">本机登录</string>
     <string name="settings_model_bulk_group_managed">托管网关</string>
     <string name="settings_model_bulk_group_direct">API 直连与扩展</string>
-    <string name="settings_model_bulk_current_default_badge">当前默认</string>
     <string name="settings_model_bulk_cap_all_purposes">全用途</string>
     <string name="settings_model_bulk_cap_background_only">仅后台文本</string>
     <string name="settings_model_bulk_cap_conversation">仅对话</string>
@@ -42,7 +40,6 @@
     <string name="settings_model_bulk_ext_degraded">缓存降级</string>
     <string name="settings_model_bulk_ext_detached">已脱离扩展</string>
     <string name="settings_model_bulk_entry_picker_label">运行入口</string>
-    <string name="settings_model_bulk_tuning_header">模型与思考力度微调</string>
     <string name="settings_model_bulk_target_section">目标模型</string>
     <string name="settings_model_bulk_provider_label">模型接入</string>
     <string name="settings_model_bulk_provider_pick_title">选择模型接入</string>
@@ -86,9 +83,6 @@
     <string name="settings_model_bulk_dir_pins_saved_busy">已将「%1$s」固定到 %2$s；当前回复结束后将自动完成跨引擎切换。</string>
     <string name="settings_model_bulk_dir_pins_cleared">「%1$s」已恢复跟随全局默认</string>
     <string name="settings_model_bulk_sticky_ready">就绪，点击预览影响</string>
-    <string name="settings_model_bulk_sticky_smooth_hint">普通对话下次发消息平滑切换</string>
-    <string name="settings_model_bulk_sticky_immediate_hint">主对话与未固定主管立即交接 · 普通对话下轮切换</string>
-    <string name="settings_model_bulk_sticky_balanced_hint">跨家族按余量公平配速分流</string>
     <string name="settings_model_bulk_sticky_balanced_autocreate">无方案时自动建方案</string>
     <string name="settings_model_bulk_sticky_pinned_note">跳过 %1$d 个固定方向</string>
     <string name="settings_model_bulk_preview_button">预览并切换</string>
@@ -159,4 +153,26 @@
     <string name="settings_model_bulk_pick_meta">%1$s · %2$s</string>
     <string name="settings_model_bulk_follow_engine_badge">下一轮自动交接</string>
     <string name="settings_model_bulk_follow_engine_hint">「下一轮自动交接」：它跑的 Agent 和新默认不是一种（比如 Claude Code 和 Codex）。解锁后它改为跟随默认：下一次有消息时，Persona 会把对话摘要和最近几轮交给新默认的 Agent，在同一个对话里接着跑，每个会多一次摘要调用。原 Agent 的工具细节和缓存带不过去；正在进行的一轮不会被打断；不会给它单独设模型。</string>
+    <string name="settings_model_bulk_entry_subtitle_current">当前：%1$s · 点按切换</string>
+    <string name="settings_model_bulk_entry_subtitle_current_pinned">当前：%1$s · 已固定 %2$d 个方向</string>
+    <string name="settings_model_bulk_mode_smooth_short">平滑切换</string>
+    <string name="settings_model_bulk_mode_immediate_short">立即全部切换</string>
+    <string name="settings_model_bulk_mode_balanced_short">平衡使用</string>
+    <string name="settings_model_bulk_mode_smooth_hint">已有对话在下一条消息时平滑切换。</string>
+    <string name="settings_model_bulk_mode_immediate_hint">主对话与未固定的主管立即交接。</string>
+    <string name="settings_model_bulk_mode_balanced_hint">选 2–3 个来源，按剩余额度分摊工作。</string>
+    <string name="settings_model_bulk_group_native_hint">电脑上已登录的官方工具。</string>
+    <string name="settings_model_bulk_group_managed_hint">按渠道归组的托管网关与运行入口。</string>
+    <string name="settings_model_bulk_group_direct_hint">HTTP API 直连与扩展渠道。</string>
+    <string name="settings_model_bulk_quota_short">%1$s %2$d%%</string>
+    <string name="settings_model_bulk_sources_other">其他 %1$d 个 · 未登录或不可用</string>
+    <string name="settings_model_bulk_more_options">更多选项</string>
+    <string name="settings_model_bulk_more_defaults">默认设置</string>
+    <string name="settings_model_bulk_more_sub_off">不含子用途</string>
+    <string name="settings_model_bulk_more_tiers_off">不更新方案预设</string>
+    <string name="settings_model_bulk_more_routines_on">重置 %1$d 个定时任务</string>
+    <string name="settings_model_bulk_more_pinned_skip">将跳过 %1$d 个固定方向</string>
+    <string name="settings_model_bulk_sticky_pinned_short">跳过 %1$d 个固定方向</string>
+    <string name="settings_model_bulk_sticky_details_note">预览会列出每一项改动，确认后才真正切换。</string>
+    <string name="settings_model_bulk_current_default_short">当前默认</string>
 </resources>
