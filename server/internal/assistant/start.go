@@ -211,10 +211,8 @@ func (s *Service) prepareSpaceIf(ctx context.Context, machine, space string, onl
 		workGuide := settings.workGuideOn()
 		variants := renderAssistantInstructionVariants(d, workGuide)
 		own, onDemand, viewsGuide = variants.Full, variants.WorkGuide, variants.Views
-		if d.PromptRuntimeSlim {
-			d.NonClaude = true
-			nonClaude = renderAssistantInstructionVariants(d, workGuide)
-		}
+		d.NonClaude = true
+		nonClaude = renderAssistantInstructionVariants(d, workGuide)
 		sum := sha256.Sum256([]byte(own))
 		pluginParams["base_digest"] = hex.EncodeToString(sum[:16])
 	}
@@ -778,6 +776,9 @@ func (s *Service) startConversationOn(ctx context.Context, p StartParams, main b
 	// Keep the manager's authorization and in-flight start space until origin and space are recorded.
 	finishStart := s.beginAssistantStartSpace(machine, p.Space, p.NewSessionID)
 	defer finishStart()
+	if p.Origin == OriginAside { // a runtime side picks its id before originSet can hold it (aside_policy.go)
+		defer s.startingAssistants.BeginAside(s.canonicalMachine(machine), p.OriginRef)()
+	}
 	guestID := ""
 	guestAdopted := false
 	if p.GuestTools != nil {
@@ -892,15 +893,16 @@ type mainHandoff struct {
 	Until     time.Time `json:"until"`
 	// For: the new main conversation it waits in, started without a message (Android starts it empty, then sends).
 	// A cleared external choice reserves this ID before its start, so retries cannot create another conversation.
-	For             string                     `json:"for,omitempty"`
-	FromLauncher    string                     `json:"from_launcher,omitempty"`
-	FromModel       string                     `json:"from_model,omitempty"`
-	Summary         string                     `json:"summary,omitempty"`
-	SummarySource   proto.HandoffSummarySource `json:"summary_source,omitempty"`
-	SummaryFallback string                     `json:"summary_fallback,omitempty"`
-	OpenTodos       string                     `json:"open_todos,omitempty"`
-	Partial         bool                       `json:"partial,omitempty"`
-	Recent          []struct {
+	For               string                     `json:"for,omitempty"`
+	FromLauncher      string                     `json:"from_launcher,omitempty"`
+	FromModel         string                     `json:"from_model,omitempty"`
+	Summary           string                     `json:"summary,omitempty"`
+	SummarySource     proto.HandoffSummarySource `json:"summary_source,omitempty"`
+	SummaryFallback   string                     `json:"summary_fallback,omitempty"`
+	OpenTodos         string                     `json:"open_todos,omitempty"`
+	WorkflowProtocols string                     `json:"workflow_protocols,omitempty"`
+	Partial           bool                       `json:"partial,omitempty"`
+	Recent            []struct {
 		Role string `json:"role"`
 		Text string `json:"text"`
 	} `json:"recent,omitempty"`
@@ -1393,7 +1395,7 @@ func (s *Service) reconcileAppConversationStart(ctx context.Context, lang i18n.L
 	return startops.ReconcileNodeStart(ctx, lang, cmp.Or(app.Start.MachineID, s.settings(ctx).MachineID), opID,
 		app.Start.Space, firstNonEmpty(app.Start.Origin, OriginUser), app.Start.OriginRef, app.OpenedBy,
 		func(cctx context.Context, m string, params proto.StartStatusParams, out *proto.StartStatus) error {
-			return s.call(cctx, m, proto.MethodStartStatus, params, out)
+			return startops.UntilConnected(cctx, func() error { return s.call(cctx, m, proto.MethodStartStatus, params, out) })
 		}, s.session, func(cctx context.Context, sess proto.Session) {
 			s.originSet(cctx, sess.MachineID, sess.SessionID, sess.Origin, sess.OriginRef, sess.OpenedBy)
 			s.noteConversationSpaces(cctx, []db.ConversationSpace{{MachineID: sess.MachineID, SessionID: sess.SessionID, Space: app.Start.Space}})

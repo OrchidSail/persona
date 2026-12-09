@@ -299,7 +299,8 @@ func (s *Service) nodeRequest(ctx context.Context, machine, method string, param
 			return nil, true, err
 		}
 		t, ok := s.openTodoOfAgent(machine, q.SessionID.String())
-		return assistantwire.GoalWaitReply{Waiting: ok && t.Phase == assistantwire.TaskPhaseWaiting && t.WaitState != nil}, true, nil
+		waiting, _ := taskGoalWait(t)
+		return assistantwire.GoalWaitReply{Waiting: ok && waiting}, true, nil
 	case "direction.create":
 		if !s.fleetOn() {
 			return nil, false, nil
@@ -686,12 +687,9 @@ func (s *Service) FleetEvent(ctx context.Context, name string, params json.RawMe
 		if json.Unmarshal(params, &p) == nil && p.InteractionID != "" {
 			s.markInteractionSeen(ctx, string(p.InteractionID))
 		}
-	case assistantwire.EventArtifactDraftSettled:
-		var ev assistantwire.ArtifactDraftSettledEvent
-		if json.Unmarshal(params, &ev) == nil {
-			if wp := s.modules.WebPublish(); wp != nil {
-				wp.OnDraftSettled(ev)
-			}
+	case assistantwire.EventArtifactDraftSettled, assistantwire.EventArtifactStateSettled:
+		if wp := s.modules.WebPublish(); wp != nil {
+			wp.OnHubEvent(name, params)
 		}
 	default:
 		return false

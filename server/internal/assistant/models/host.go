@@ -184,6 +184,7 @@ type Component struct {
 	directionPins      modelbulk.DirectionPinBook
 	gatewayModels      gatewayModelRefreshes
 	purposeHealth      PurposeHealthBook
+	poolPort           PurposePoolPort
 	refPrices          referencePrices
 	tierRank           tierRanker
 	followsDefaultsOn  func(context.Context, string, string, string) bool

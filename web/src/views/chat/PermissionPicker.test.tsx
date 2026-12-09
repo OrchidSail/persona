@@ -23,7 +23,7 @@ vi.mock("../../ui/confirm", () => ({ askConfirm }));
 
 import { PermissionPicker, usePlanMode, type PlanMode } from "./PermissionPicker";
 import { requestPermissionPicker } from "../../lib/permissions-command";
-import { PERMISSION_MODES, switchableModes } from "../../lib/session-actions";
+import { permissionModes, switchableModes } from "../../lib/session-actions";
 import type { Session } from "../../lib/types";
 import { t } from "../../i18n";
 import { Icon } from "../../ui/icons";
@@ -60,14 +60,14 @@ const chip = () => host.querySelector<HTMLButtonElement>('[data-testid="permissi
 const open = () => act(() => chip().click());
 const rows = () => [...document.querySelectorAll<HTMLButtonElement>('[role="menu"] [role="menuitemradio"]')];
 const panel = () => document.querySelector<HTMLElement>('[role="menu"]')!;
-const label = (id: string) => PERMISSION_MODES.find((m) => m.id === id)!.title;
+const label = (id: string) => permissionModes().find((m) => m.id === id)!.title;
 
 describe("the chip (#5324)", () => {
   it("names each mode in cindy's words, with its symbol and a chevron (the assistant's default: its symbol alone), and says what it does on hover", () => {
-    expect(PERMISSION_MODES.map((m) => m.title)).toEqual([
+    expect(permissionModes().map((m) => m.title)).toEqual([
       t("lib-session-actions.mode_default"), t("lib-session-actions.mode_accept_edits"), t("lib-session-actions.mode_plan"), t("lib-session-actions.mode_auto"), t("lib-session-actions.mode_bypass_permissions"),
     ]);
-    for (const m of PERMISSION_MODES) {
+    for (const m of permissionModes()) {
       const html = renderToStaticMarkup(<PermissionPicker session={{ ...session, permission_mode: m.id }} assistant />);
       expect(html).toContain(`aria-label="${t("chat-sessiondialogs.header_mode", { mode: m.title })}"`);
       expect(html).toContain(`title="${m.id === "bypassPermissions" ? t("lib-session-actions.bypass_warning") : m.detail}"`);
@@ -91,12 +91,16 @@ describe("the chip (#5324)", () => {
     expect(odd).toContain(`aria-label="${t("chat-sessiondialogs.header_mode", { mode: "dontAsk" })}"`);
   });
 
-  it("is bare until hovered, tints Full access red, and keeps its symbol in a very narrow box", () => {
+  it("is bare until hovered, renders Full access as a calm neutral badge with tooltip, and highlights red only when action is pending", () => {
     const cls = chip().className.split(/\s+/);
     expect(cls).toEqual(expect.arrayContaining(["h-[30px]", "rounded-full", "border-transparent", "hover:border-line-strong", "hover:bg-hover", "min-w-0", "text-ink"]));
     expect(cls).not.toContain("bg-field");
     const bypass = renderToStaticMarkup(<PermissionPicker session={{ ...session, permission_mode: "bypassPermissions" }} assistant />);
-    expect(bypass).toMatch(/data-testid="permission-picker"[^>]*class="[^"]*text-red/);
+    expect(bypass).toMatch(/data-testid="permission-picker"[^>]*class="[^"]*bg-field/);
+    expect(bypass).not.toMatch(/data-testid="permission-picker"[^>]*class="[^"]*text-red/);
+    expect(bypass).toContain(`title="${t("lib-session-actions.bypass_warning")}"`);
+    const pending = renderToStaticMarkup(<PermissionPicker session={{ ...session, permission_mode: "default", bypass_pending: true }} assistant />);
+    expect(pending).toMatch(/data-testid="permission-picker"[^>]*class="[^"]*text-red/);
     const words = chip().querySelector("span")!;
     expect(words.className).toContain("truncate");
     expect(words.className).toContain("@max-[300px]/composer:hidden");
@@ -413,10 +417,12 @@ describe("a session that lists its modes (#8261)", () => {
     expect(api).toHaveBeenLastCalledWith(expect.stringContaining("/sessions/mac/g1/modes"), expect.objectContaining({ json: { permission_mode: "bypassPermissions" } }));
   });
 
-  it("in Full access: the chip says so in red", () => {
+  it("in Full access: renders a calm neutral badge with tooltip", () => {
     act(() => root.render(<PermissionPicker session={grok("bypassPermissions")} />));
     expect(chip().textContent).toBe(t("lib-session-actions.mode_bypass_permissions"));
-    expect(chip().className).toContain("text-red");
+    expect(chip().className).toContain("bg-field");
+    expect(chip().className).not.toContain("text-red");
+    expect(chip().getAttribute("title")).toBe(t("lib-session-actions.bypass_warning"));
   });
 
   it("opens its listed-modes menu when invoked via /permissions", () => {

@@ -199,6 +199,7 @@ Needs you is blue on every client (`docs/design/DECISIONS.md`, 11-11). Android r
 | `ChatBox` | user `#E3EDFD`/`#1C2F47`, persona `#F0F0F3`/`#2A2A2E` | `apple/Shared/Design/ChatLayoutTokens.swift:18-23` |
 | `UsageColor` | input, output, cache write, cache read; color-blind checked; same on web. `projectOther` (web `--project-other`), By project's non-development projects (#16530, development takes the accent); a By project chart's other columns at `Theme.Heat.unpicked` (55%) | `apple/Shared/Design/UsageColor.swift:8-19`, `web/src/styles.css` |
 | `Syntax` | eight colors, each 4.5:1 on `codeBackground` | `apple/Shared/Design/Theme.swift:888` |
+| `Export` | iOS conversation image export card canvas/fill/border/shadow, irreversible solid & mosaic mask palettes, and diagonal tiled watermark ink (#26837) | `apple/Shared/Design/Theme.swift` (`Theme.Export`) |
 
 Android mirrors `Shell`, `ChatBox` and the roles hex for hex (`android/core/designsystem/src/main/kotlin/persona/core/designsystem/HomeTokens.kt`).
 
@@ -674,7 +675,16 @@ on-demand model panel, not the everyday Assistant home (#6887).
 - User bubble: trailing, radius 20, padding 16 x 12, `ChatBox.user` fill in the unified layout, otherwise the theme's bubble gradient (`apple/Persona/DesignSystem/QuoteViews.swift:295-345`, `apple/Persona/Views/Chat/MessageViews.swift:151`).
 - Assistant text: unboxed in Agents chats; boxed in `ChatBox.persona` in Assistant chats. Streaming text re-parses only the tail.
 - Quotes sit above the words and jump to the original on tap.
-- A message's pictures (web `views/chat/PhotoGrid.tsx`, the owner 2026-12-02: thumbnails sized by their shape left rows of uneven heights, a hole under a short last row, and 25 pictures 1,248 px tall): one block on the user's side above the bubble that is always a rectangle. One picture keeps its shape, between 1:2 and 2:1, in a 240 px box (a 200 px square while its shape is unknown, as with `<attached_images>` paths); two side by side (130 px), three in a row, four 2 × 2, five to nine in rows of three (104 px) with the fuller rows first and every row as wide as the block (5 = 3 + 2); past nine, the ninth is dimmed under "+N" and opens the viewer there. 3 px seams, 3 px inner corners, the outer corners `--radius-card`; the block narrows with its column and keeps its shape, so it is at most 318 px tall. iOS draws the same block with the same numbers (`apple/Persona/Views/Chat/MessagePictures.swift`, #23286): the pictures from the transcript (`SentPhotos`), the paths a message carries (`AttachedImages`) and the ones on a message being sent, no wider than a bubble can be (the bubble's 48 pt gutter on its left), the tiles' thumbnails decoded large enough to fill them; Android still draws a row.
+- A message's pictures (web `views/chat/PhotoGrid.tsx`): one rectangular block on the user's side above the bubble.
+  A single picture's box is at most 320 px wide and 240 px tall, with a ratio between 1:2 and 3:1 and a 200 px square
+  while the ratio is unknown. An attached photo reads its shape from the image, requests a 512 px thumbnail and fits
+  fully within the box (#26930). Two pictures sit side by side (130 px), three in a row, four 2 × 2, and five to nine in
+  rows of three (104 px), with the fuller rows first and every row as wide as the block (5 = 3 + 2). Past nine, the
+  ninth is dimmed under "+N" and opens the viewer there. Seams and inner corners are 3 px, with `--radius-card` for
+  the outer corners. The block narrows with its column and stays at most 318 px tall. iOS uses the same multi-photo
+  layout (`apple/Persona/Views/Chat/MessagePictures.swift`, #23286) for transcript photos (`SentPhotos`), paths a message
+  carries (`AttachedImages`), and photos being sent. Its block stays within the bubble's 48 pt leading gutter, with
+  thumbnails decoded large enough to fill the tiles. Android still draws a row.
 - Web inline references (#15410) help people reading their own messages in Assistant and Agents. A picked reference
   keeps its composer label and 14 px semantic icon in the prose. The label uses accent ink strengthened for the
   bubble's fill, with a subtle tint on hover or while open. Each reference is a focusable button that announces
@@ -890,6 +900,27 @@ on-demand model panel, not the everyday Assistant home (#6887).
   with the newer transcript. The record is read when the chat opens and when its mode or waiting restart
   changes, never on a timer, a refresh or the app back in front.
 
+#### Reply model label
+
+Who it serves: everyone reading a reply, who wants to know which model wrote it without reading an upstream id; the
+real name stays a tap away for the people who need it (#26534, `docs/assistant/model-config.md` "Model names").
+
+- **Where**: under a finished reply's words, before its action bar (web `views/chat/ReplyModel.tsx`), one per exchange;
+  under the work when the reply has no words. Never on a live reply, never in a supervision trace, never on public share
+  pages.
+- **Quiet** (the model answered as picked, or nothing says what was picked): one line, web `text-submeta` `--ink-3`
+  (hover `--ink-2` on `--hover`), the `spark` icon at 12 px, the model's name for people. It is a button: a click or tap
+  opens the detail.
+- **After a switch**: the same line with the `arrowLeftRight` icon, "Switched to {model}". A switch is never drawn as a
+  message nor as a line across the chat.
+- **Not the model picked** (a fallback, a re-route, a swap): never quiet. A note in the warning colour (web
+  `bg-orange-tint` `text-orange`, `text-label`, `rounded-control`, the `warning` icon at 13 px): "Answered by {answered}
+  (you picked {picked})", which may take two lines on a phone, and a one-line **Details** button.
+- **Detail** (loaded when first opened): a `bg-surface` `shadow-overlay` `rounded-card` panel, 320 px at most, under
+  the label (over it with no room): **Model**, then **Answered by** with the name and, in `font-mono text-submeta`, the
+  id exactly as reported with a copy button; **You picked** with name and id where known; and when they differ, why, in
+  the warning colour. A press elsewhere, Escape (focus back on the label) or a scroll closes it.
+
 ### 3.3 Cards and surfaces
 
 Web task acceptance uses one inset card per criterion: readable status, original evidence, dated external observations, and reviewer provenance. Existing authenticated file/HTML viewers and image thumbnails open the evidence. Unknown or old PR observations never imply a current merge. Review-list progress counts the criteria marked met by the current ledger, excluding server-expired evidence. The Needs You panel places decisions above optional owner acceptance, retaining their existing separate count meanings; combined tasks appear once, with a compact acceptance summary below their decision. Full detail uses the same order. Revision-bound per-item Pass/Return reuse Button and Dialog; returning requires a reason, preserves that draft on failure, and never changes another criterion or answers a task-level decision.
@@ -1095,8 +1126,8 @@ on upgrade; existing shared structured-question components and explicit decision
 - A removable chip (web, a conversation's information categories, #13500, `web/src/views/spaces/ConversationCategories.tsx`): the neutral chip with a small remove button after its words, a 44 px finger target through `touch-hit`, and its name in the button's label ("Remove Money"); a chip that cannot be removed shows a lock in that place instead, and what was removed comes back from a + menu after the chips. Why: taking a category away is the user loosening a rule, so it is one deliberate press on the chip itself, never a hidden setting.
 - Status: `StatusDot` (fixed size 9, labelled), `AgentStateBadge`.
 - Row actions: swipe actions and a context menu with the same actions. Agents rows on iOS have no swipe (context menu only, #1244).
-  - The Agent menu (iOS `AgentActionMenu`, #13396; an Agents row's long press and its chat's ⋯ are one inventory, #9278): at most seven items on its top level. Interrupt, Mark as Seen, Rename Agent… and Pin stay there, with Back to Chat first while the chat shows another pane; then **More** (`Theme.Icon.more`); then one destructive item last, Close Agent…, else Delete Chat…. Every other item is in More, in the inventory's order and sections: the panes and pages, the session's own (Mute, the to-do, Move To…, Hand to Persona), copying and the terminal, the pane's actions, and Delete Chat… while Close Agent… is last. Why: a live Agent's menu had grown to about 21 items, and the few used most were lost among them. `AgentActionMenuTests` checks the limit and that every item is drawn once for every mix of what an Agent offers. Android and Web follow the same order (#13396).
-  - A Persona conversation's ⋯ (iOS `AssistantTopBar`; web `groupAssistantMenu` in `web/src/views/agent-menu-layout.ts`, the owner 2026-12-02: "as the phone has it"): its sections in the phone's order, a hairline between them. First the conversation's places: Knowledge, Details (`person`), Background activity in the main one, then what only the web has here (Search in Conversation, the panes a phone's header has no room for), and Back to Main Chat last. Then copying: Copy Directory, Copy Info, Copy Session ID, and the web's Copy Resume Command and Export…. Then the context: Compact Context, Clear Context, New Main Chat…. Then the session: Session Info, the web's Rename…, Interrupt. Archive (and any other way out) closes the menu on its own. An item the layout does not know joins the places, so every item offered is drawn once.
+  - The Agent menu (iOS `AgentActionMenu`, #13396; an Agents row's long press and its chat's ⋯ are one inventory, #9278): at most seven items on its top level. Interrupt, Mark as Seen, Rename Agent… and Pin stay there, with Back to Chat first while the chat shows another pane; then **More** (`Theme.Icon.more`); then one destructive item last, Close Agent…, else Delete Chat…. Every other item is in More, Share… first (#26515, the header's Share button being the main way in), then in the inventory's order and sections: the panes and pages, the session's own (Mute, the to-do, Move To…, Hand to Persona), copying and the terminal, the pane's actions, and Delete Chat… while Close Agent… is last. Why: a live Agent's menu had grown to about 21 items, and the few used most were lost among them. `AgentActionMenuTests` checks the limit and that every item is drawn once for every mix of what an Agent offers. Android and Web follow the same order (#13396).
+  - A Persona conversation's ⋯ (iOS `AssistantTopBar`; web `groupAssistantMenu` in `web/src/views/agent-menu-layout.ts`; #26515 after the owner's 2026-12-02 "as the phone has it"): **Share…** first, then its sections with a hairline between them. The conversation's places: Knowledge, Details (`person`), Background activity in the main one, then what only the web has here (Search in Conversation, the panes a phone's header has no room for), and Back to Main Chat last. Then the context: Ask on the Side, Clear Context, New Main Chat…. Then the conversation: Rename…, Export…, Interrupt. Then one **Developer** submenu (`code`) with what only someone looking under the hood needs: Session Info, Compact Context, Copy Folder Path, Copy Info, Copy Session ID, the web's Copy Resume Command. Archive (and any other way out) closes the menu on its own. An item the layout does not know joins the places, so every item offered is drawn once. Why: the menu had grown to 14 items with Share in the middle and developer copies at the top level. iOS follows (#26515's list).
   - The Inbox's rows (iOS `InboxView`, Android `InboxItemRow` and `InboxConversationItemRow`, #4210 T1): one trailing swipe, from the end, and nothing from the start. It is **Done** in the positive color, or **Move Back** with the undo arrow (`Theme.Icon.undo`) in the accent color on a done item, so the rows of the Done section move back with the same swipe; there is none while a write for the row is out or items are being picked. The hand-off to the assistant is not a swipe: it is in the row's long-press menu (on Android, where a long press on an open row starts a selection, in the picked row's More). Android's swipe component (`JSwipeActions`) takes a tone (`SwipeTone`, accent or positive), which Glass draws as a fill of that color under the row, as iOS tints the action; Brief and Board keep their neutral backing and the action's status color. Every action of a swipe is also a custom accessibility action on the row (`swipeActionSemantics`, which `MessageItem` applies), so TalkBack and switch access reach it without swiping.
   - The assistant's conversation history (iOS `AssistantSidebar`): a row swipes left to Archive (not the main conversation); its long press shows what the conversation last said and when above the menu, whose items are Pin, Move To… (while the hub files sessions, #11516: next to Pin, the other item about where the chat belongs), Rename…, Archive, Copy Session ID, Copy Diagnostics and End…; "Archived (N)" ends the list while there are any and opens them, where a tap opens one and Unarchive brings it back (in the iPhone Tab Bar layout's drawer, which ends with View All Chats as the web's sidebar does, they are All Chats' Archived filter instead, #25970). Android shows the preview in the action sheet (`JActionSheet`'s `preview` and `previewCaption`, six lines at most), and the archived rows keep a visible Unarchive as its Agents archive does. An explicitly outside direction is not a conversation: it reuses this row's name, counts and running treatment but has no conversation swipe, menu or read-state label; only a complete Agent target is tappable, and a targetless row has no navigation chevron.
   - An outside reporting direction (#8236) has no Persona conversation, so it inherits none of those conversation actions. Its Pinned row keeps the same name, tree counts and running treatment; a complete Agent target opens that Agent, while a targetless row is not a button and has no chevron. Neither outside kind gets a conversation menu or swipe action, and neither fabricates a conversation route from its opaque direction id.
@@ -1464,6 +1495,13 @@ On the web a list keeps no standing search field of its own beside the app's one
 - **iOS Agents filter capsule** (#7033, owner-approved final E; whole labels, #9121): `CapsuleFilterBar` below search is one fully rounded surface (`Theme.card`, `Theme.cardStroke`, `Theme.Size.hairline`). Android's `JAgentFilterCapsule` (`AgentFilterCapsule.kt`, #7034) follows the same rule. Only the existing quick filters scroll horizontally; their availability, counts and defaults are unchanged. **Every filter shows its whole name, always**, in every language and at every text size: never two characters and an ellipsis, never a name cut to fit, and a chip is as wide chosen as not (no focus or width animation). A strip whose names do not fit scrolls; the web's quick filters show whole names too, wrapping onto more lines. An edge with more past it fades out over `Theme.Size.fadeEdge` (`.edgeFade()`, a mask, as the space tab strip's): the trailing edge while content lies past it, the leading edge once the strip has scrolled from its start, so a cut-off chip reads as "more"; where nothing is hidden the chips are drawn as they are. The chosen filter keeps its highlight (`Theme.FilterCapsule.selection`, `Theme.Motion.standard`) and scrolls to the strip's middle where it can; counts never truncate. Reduce Motion turns the highlight's animation and the scroll to a chosen filter into plain changes, and the fade has no animation of its own, so it snaps. At the trailing end, a 44 pt `Theme.Icon.capsuleGrouping` control stays fixed behind a hairline of `Theme.FilterCapsule.separatorHeight` (22 pt); its menu contains only `DevGrouping.offeredNow` and checks the current grouping. The former separate grouping pill is removed. Personal Agents keeps its separate navigation entry, outside the capsule. Spoken filter labels remain complete, including counts and selection. Why: the owner requested one compact row without mixing grouping choices into state filters; this serves people monitoring Agents, not Assistant. #9121 dropped the two-character label of #7033 and #7034: in Chinese and Japanese it saved no width and could change the meaning (完成未看, "done, not seen yet", read 完成…, "done"). The Mac's segmented control and the web are unchanged.
 - **iOS Agents Search In** (#7443): the list's ⋯ menu (beside Group By, Sort and Display) has a Search In submenu, its row naming the current scope under it, with the web's Filter › Search in scopes in its order and words, Full Text checked by default. A scope other than Full Text lives inside the search field as a system search token (`UISearchToken` on the phone's field, `searchable(tokens:)` on the iPad's), its scope's symbol and name at the field's start in place of the prompt, so a narrowed search shows at rest and while typing; deleting the token, as in any search field, or picking Full Text sets it back; × with words typed clears only the words. It narrows only a search: the closed search's list is whole. No chip, no change to the header's layout. The Sidebar layout's field searches chats and Agents together and cannot hold the token: it stays Full Text and its menu leaves Search In out.
 - **Inbox section bar** (#9053, `docs/assistant/inbox.md` "Section bar"; the To-dos list draws the same states as a Filter at its foot, 3.4, since it lands on all of them): a filter of states, drawn with each client's quick-filter component (iOS `CapsuleFilterBar`, Android `QuickFilterBar`, the web Agents filter bar's look) with Needs you, In progress, FYI, Done and All. Needs you and All always show; the others while they have rows or are chosen; Collapsed stays under All. Needs you carries the `.needs` `CountBadge`, In progress and FYI the neutral one, Done and All none. It opens on Needs you on each entry and is not kept across visits; All is the stacked page as before, the filter's reset. Grouping sits in the bar's trailing menu, not in a row of its own; on Android it is "Group by" in the Inbox's ⋯ sheet, since `QuickFilterBar` has no trailing control and its five choices already run past a phone's width (hidden while In progress or Done is chosen, as the menu is). Why: the stacked page put FYI and Done several screens below a long Needs you; a bar that lands on Needs you keeps what needs the user first and one tap from everything else (3.4 "Sessions that need the user": the Needs you count stays in sight from every choice).
+- The **Web Inbox** (#26818) shows one standard row per conversation in each Needs you and FYI section. The row opens
+  the newest matching item. Its labeled open-item count is distinct from the message count on that item.
+  For a conversation with several items in the current section and filters, the detail pane gives each item a link
+  labeled by sender and subject or time. The current link is highlighted and announced. The links scroll sideways
+  on touch and with a mouse wheel, with **Mark all done** fixed at the end. The row's checkbox and the detail action
+  cover the same set of items, and completion offers Undo. A single-item detail skips the strip so it opens directly
+  on what needs attention.
 - **Inbox | History** (#22964, `docs/assistant/inbox.md` "History tab"): the Inbox's two views, a segmented control (web `Segmented`, iOS `SegmentedChoice`) where the page's title was; the title stays for assistive technology (web `h1` `sr-only`, iOS `navigationTitle`). History replaces the list, its search and its own actions (Select, New email, the scope) and has one refresh of its own; each view is an address (`/inbox`, `/inbox?view=history`), and entering the Inbox shows the list. On iPhone the shell's floating pill says the hub's link while the switch has the title spot. Why a page switch and not a bar choice: the section bar filters the Inbox's items; History is another list, with its own filters, of what Persona told you.
 - **Resources tiles and sections (iPhone / iPad)** (#23628, the layout picked for #21802; `apple/Persona/Views/Machines/ResourcesSummaryViews.swift`): three equal-height summary tiles side by side (`.card`, `Theme.Space.m` inside, `Theme.Space.s` apart): today's usage (tokens) with a sparkline of today so far and its pace against a usual day, the computers (online of total, core-weighted CPU and used/total memory as two thin `MeterBar`s, how many are busy or offline) and the tightest subscription quota (what is left in its tone, its account and window, when it resets). Under them a `SegmentedChoice` (Usage | Computers | Quotas; Usage, not Tokens, as beginner copy names no tokens, #23679) shows one section at a time; a tile's tap selects its section, and VoiceOver reads the chosen tile as selected. Why not the web's stacked cards: on a phone the quotas sat more than a screen down; the tiles keep all three in view and each detail is one tap away. The web keeps its stacked layout.
 - **Inbox scope (web)** (#21259, `docs/assistant/inbox.md` "Channels and scopes"): a Scope control from the table above, for the channels an extension groups (such as what one Agent handles): a quiet button beside the Inbox title that names what the list shows (**All channels** or the scope) with the `chevron`, opening a menu of radio rows, All channels first, then each provider's scopes under a heading row when there are several. It shows only while the hub offers scopes, or one is picked, so an Inbox without such an extension is unchanged, and hides with the Select button where an opened item has the list's place. It narrows the rows; the section bar, the filters and the search work inside it and keep their own looks. A scope that cannot be checked keeps the rows shown and says so in the unread notice's look (`bg-field`, the `info` mark, `role="status"`) with **Retry** and **All channels**, and the button carries the `alertCircle` mark in the attention color; nothing open in a scope has its own neutral empty state with **All channels**, never the green All caught up. By channel joins By source and By time in the bar's grouping menu once an item names its channel. Why a menu and not a chip or a pill of the bar: a scope decides which part of the Inbox the list is ("Scope": a menu that names what is shown), not a state filter, and it combines with the bar's choices instead of replacing one.
@@ -1484,8 +1522,9 @@ Android's `JMenu` takes a choice list in groups: an action can open a group with
 
 - Shell (compact width): Assistant and Agents as pages on a strip, a drawer sidebar, no tab bar. Top bar: persona button, `ShellSwitch`, circle button (`apple/Persona/DesignSystem/ShellComponents.swift:24,739,775`). Both destinations of the switch across the top look tappable at rest (#13450): the chosen one sits on the pill, and each other one is outlined, a hairline capsule where it is (`Size.hairline`: Liquid Glass in `Theme.cardStroke`, as the app's other glass capsules are edged; BeautifulUI in `lineStrong`, lighter than the chosen capsule's ring), faded by how far the pill is from it, so the pill takes it in as it glides with the strip. While tapping the chosen one again opens its menu, its name is followed by the pull-down mark (`Theme.Icon.pullDown`, small, in the name's quieter color, not read by VoiceOver: the menu says what it is), and the name gives way to the mark within the segment's 72 pt; a segment with no menu has no mark, and the bar that stands in while the strip slides marks what the page's bar marks at rest. A finger on a segment fills it with `Theme.Fill.pressed`. Each segment is hit the capsule's whole height, 44 pt at the default text size: the capsule's padding above and below is inside the segment's button or menu, and the capsule is drawn as before; the Agents count hangs off the corner of that hit frame, clear of the mark. iPhone Duo's tab bar keeps its own look. Re-tapping Assistant opens its menu. Explicitly selecting Agents opens its list, clearing any retained detail navigation; re-tapping Agents from a detail returns to the list. Re-tapping Agents while already at the list opens the existing list-options menu. A card, notification or session link remains a targeted open and goes directly to that Agent, not through the list. This list-first rule serves people moving between their everyday Assistant conversation and Agent work, without a setting or a new visual style.
 - **Phone tab bar (iOS, #24480, `ShellTabBar`)**: the iPhone's places along the foot — Assistant, Agents, the pages
-  pinned there (at most two) and More, in that order (the owner, 2026-12-08, #25980; Agents came first from 12-06). Symbols only, flat, with no capsule and
-  no box round the chosen one (the owner, 2026-12-06): the chosen place is `Color.primary` and the others
+  pinned there (at most two) and More, in that order (the owner, 2026-12-08, #25980; Agents came first from 12-06). Symbols only, each in a fixed
+  slot, the row narrower than the screen and centred, the chosen place on a button's capsule in `Theme.Fill.pressed`
+  (the user's decision of 2026-12-08, #26731, which replaced 12-06's no-box bar): the chosen place is `Color.primary` and the others
   `Color.secondary`, and chosen Assistant shows the persona's still face as the iPhone Duo's bar does. Counts sit at a
   symbol's corner (`TabBarCount`), and More carries a dot while a page under it waits on the owner. The page fades out
   under the bar (no bar of its own, 3.12). It is a bar of fixed items (6.2) and shows only on each place's root, never
@@ -2218,13 +2257,19 @@ One fold on every web page. It serves everyone reading a card, a notice, a list 
 - **A header that names its section** keeps its own words instead of the four (#23296): a group of form fields the form calls by name ("Advanced options" where a form has several folds), a section named after what it holds, or a list headed by a row of its own (an icon, a title, a count). It is `DisclosureSection` (`web/src/ui/DisclosureSection.tsx`; `DisclosureHeader` and `DisclosureBody` when the caller holds the open state): a full-width button with the same chevron, `aria-expanded` and `Collapse` motion, its body mounted when it opens. Facts in a card or notice and raw text still use the four kinds.
 - New words go in the `ui-disclosure` catalog (en, zh-Hans, ja). It is on the first screen, because `ErrorNotice` is.
 - Guards: `web/src/ui/Disclosure.guard.test.ts` refuses a `<details>`; `web/src/ui/Disclosure.words.guard.test.ts` refuses a new catalog word of a hand-written fold ("Expand", "Collapse", "Show more", "View details" …), and its list of places still to move only shrinks (#23466).
-- **iPhone** (#23900; the owner chose it on 2026-12-06): the same four kinds and words, `DisclosureKind` (`.full`, `.all(n, unit:)` counting rows, lines or files, `.details`, `.raw`) in `apple/Persona/DesignSystem/Disclosure.swift`. `DisclosureLabel` is the chevron and its kind's words in the caption's strong weight, the accent unless the place says otherwise; `DisclosureButton` is that label as a button, and `FoldToggle` the same as the row under folded words in the chat and in cards; a header that names its section keeps its own row with `DisclosureChevron` at its end, in the accent so it never reads as a row that opens another page (the owner chose this on 2026-12-08): `DisclosureSection` in place of the system `DisclosureGroup`, the whole row a button and the rows it opens lined up with it, not indented; the Agents list's group headers (`FoldChevron`) draw the same accent chevron. The chevron points right while folded and turns down open. The relayed message's fold and its context rows use it first (a relayed message's context row stays on the leading side, folded or open); the app's other folds move to it screen by screen.
+- **iPhone** (#23900; the owner chose it on 2026-12-06): the same four kinds and words, `DisclosureKind` (`.full`, `.all(n, unit:)` counting rows, lines or files, `.details`, `.raw`) in `apple/Persona/DesignSystem/Disclosure.swift`. `DisclosureLabel` is the chevron and its kind's words in the caption's strong weight, the accent unless the place says otherwise; `DisclosureButton` is that label as a button, and `FoldToggle` the same as the row under folded words in the chat and in cards; a header that names its section keeps its own row with `DisclosureChevron` at its end, in the accent so it never reads as a row that opens another page (the owner chose this on 2026-12-08): `DisclosureSection` in place of the system `DisclosureGroup`, the whole row a button and the rows it opens lined up with it, not indented; the Agents list's group headers (`FoldChevron`) draw the same accent chevron. One exception, the owner's choice of 2026-12-08: a row header inside a conversation (a tool row, Thinking, a compaction divider, the queue strip, a workflow, a subagent or closeout card, an injected or supervision line) draws the same `DisclosureChevron` in its row's quiet gray (`.tertiary`, or `.secondary` where the row's words are), never the accent: a screen of tool rows would otherwise be full of blue. The chevron points right while folded and turns down open. The relayed message's fold and its context rows use it first (a relayed message's context row stays on the leading side, folded or open); the app's other folds move to it screen by screen.
 
 For the Web Labs trial **Clearer task reviews** (#24097), the review tray states who handles the review and keeps the current
 check count on each row. A quiet button opens the task's conversation. The latest report at the top of that conversation works
 like the iOS folded report: a short text preview stays in view until the reader asks for more. The section title stays visible
 beside **Show full report** / **Show less**, which reuse the quiet button and shared chevron. The full report opens in its
 bounded scroll area below the control. On narrow panes the header and row actions wrap independently of their text.
+
+Compact handoffs (#26447) show the direction and summary first. The reading area uses chat body typography, with a
+capacity meter and the source references grouped underneath it. Execution details open separately. Changing engine
+or rerunning with another role uses outlined secondary buttons with a pressed state and keeps the preview before the
+confirmation. With Collaboration roles on in Labs, delegated roles appear at the same level as supervision.
+Both use the same disclosure row with the role name badge and background status. Other work stays in the work summary.
 
 ### Web skill mentions (#5357)
 
@@ -2237,6 +2282,12 @@ failure status stays secondary and never disables ordinary chat. No new primary 
 native client pattern is introduced. Use the existing surface/hover/ink/accent tokens in light/dark and narrow layouts.
 Ordinary Claude Code and Codex Agent chats use this same picker. The catalog belongs to the actual session;
 unsupported or unavailable environments show the existing quiet failure status while text and other references remain usable.
+
+Collaboration roles (#26447) use the same picker and load when it opens. A typed `@` places roles before attachment
+actions. Each role shows its display name and a line for its purpose, falling back to its model when the purpose is
+empty. A different handle stays visible beside them.
+Queries that match a handle or display name rank ahead of matches in the role's purpose text. The `+` menu keeps its
+attachment actions first, and both entry points insert the same handle into the draft.
 
 #### Inline references in the web composer (#15409)
 
@@ -2279,6 +2330,9 @@ Drawn as Telegram draws them (#2984), with one look on iPhone / iPad, the web an
 | Quote | the accent bar on a faint accent card (iOS `Theme.quoteBackground`, web `--accent` at 8%, Android `accentSoft`), a quote mark at the top end (iOS `Theme.Icon.quoteMark`) | longer than about four lines (iOS `Theme.Size.quoteFold`, scaled with the text) it folds with its end faded; a click or tap opens it, its chevron (at the touch size) folds it again. A reply still being written never folds its quotes. On web, Copy takes the mark's place on hover or keyboard focus and stays visible on touch. It copies the whole quote as plain text and keeps the reader's fold state | iOS `ReplyQuote`, `replyStreaming`; web `ReplyQuote`, `ReplyStreaming`; Android `ReplyQuote`, `LocalReplyStreaming` |
 
 The iOS in-place selection view (`LiftSelection.swift`) draws the quote card under the selection highlight. A code block's title bar is not drawn there yet.
+
+On the web, inline code inside a link sits on the tone's `--hover` fill and switches to `--hover-2` on pointer hover or
+keyboard focus (#26930). The capsule uses the same neutral code ink in each accent and content theme.
 
 ### 3.12 Chat edges under floating chrome
 
@@ -2636,8 +2690,10 @@ requires a new user action. Earlier messages and cards open on request from the 
 oldest edge. An older message link opens a focused window without expanding the default transcript.
 
 For owners clearing routine verifications (#21863), **Accept all N** sits beside **All** in the main conversation's
-To verify tray (iOS: its Needs you tray) only when two or more plain verifications wait. Acceptance cannot be undone
-from the app, so it asks once (`askConfirm` on the web, a confirmation dialog on Apple) with the count in the title, a
+To Verify tray only when two or more plain verifications wait. On iOS (#26839) it sits beside **All Tasks** in the
+dedicated To Verify tray (#23511). The existing title and controls share one row when space permits. On a narrower
+layout, **Accept All N** and **All Tasks** sit together below the title so their labels stay intact. Acceptance cannot be undone
+from the app, so it asks once (`askConfirm` on the web, a native alert with visible Cancel on iOS) with the count in the title, a
 message saying decisions, questions and approvals stay for one-by-one answers, and a button that repeats the verb
 (**Accept all**). The button shows its busy state at once; the result toast says how many were accepted and how many
 are left to look at one by one. The hub decides which items qualify, so the client never widens the set.
@@ -3369,18 +3425,37 @@ the note on where data goes). The start itself stays visible, not primary, until
 
 ### 4.9 Sharing a conversation publicly
 
-Sharing an Agent session follows the user-control rules: everything that widens exposure (more messages, work
-details, future messages, a longer lifetime) goes through a preview and an explicit confirmation of possibly
-sensitive content, plus a transport-risk confirmation on an HTTP sharing origin; narrowing and revoking need no
-preview, and revoking is a destructive confirmation. Defaults are the narrowest: future messages and work details
-off, three days. A paused publication can retain its future-messages preference; resuming it is an explicit action
-that requires a fresh preview and sensitivity confirmation, plus transport-risk confirmation on HTTP, even when
-the preference is already on. Sharing lists describe effective publication: new messages are added only while
-the link is active, publication is live and future messages are enabled; paused, revoked and expired links say
-that no new messages are added. The editor retains the configured preference separately from publication state.
-The link is shown once with a copy action and is never listed again. The public viewer is a
-separate, read-only document with the same palette tokens, plain text only and work details collapsed (section 4.7).
-Web: `web/src/sharing/`, `web/public-share/`; Android: `AgentShareSheet`; server contract in #3604.
+One way in and one dialog for a Persona conversation and an Agent session (#26515): a **Share** button in the
+conversation's header at every width (`share`), and Share… first in a conversation's ⋯ and first in an Agent's More.
+The dialog serves everyday owners: plain words, never enrollment, owners, hubs' roles or engines.
+
+- **Prerequisites at once.** Conversation share links use the hub's own public address by default so a newly installed
+  hub needs no sharing-address setup (#26752); a separate sharing address is optional in Settings › Hub › Sharing links.
+  The dialog reads the links, the conversation and the sharing site together as it opens and lists everything missing in
+  one numbered list ("Before you can share"), each with its fix where the owner can make it: when the hub is only
+  reachable on a private network, a plain notice with a one-click "Use this address" button (when opened through a
+  public reverse-proxy address) or an internet-address field with Save and an explicit disabled-button hint; "It's mine"
+  for an Agent session started outside Persona; Check again for an offline computer or an outdated node. What only an
+  administrator can do (a new device on a hub with more than one person, an assistant without a sharing owner) says who
+  to ask. The form is never shown while a link cannot be made.
+- **Links as rows.** Each active link is one row: the address (one line, truncated), **Copy** and **Stop sharing**,
+  then a quiet line of what it holds and when it expires, and Edit. Stop sharing asks once (4.4 rung 2) and toasts.
+  A new link is copied as it is made and marked. Stopped and expired links fold under one header.
+- **A short form.** Messages (All, From a message, Choose) on the shared segmented track; the latest messages and the
+  picker rows render the message's Markdown (share-preview components, clamped to three lines with a fade), never a
+  stripped copy, so no character is lost. Two switches: Include work details and Keep adding new messages, the same
+  for both kinds. Expiry and where the page opens fold under **Link settings**, whose header says the current
+  choice; creating and editing use the same expiry choices (editing adds Keep, and days past the 30-day cap are off).
+- **Optional preview, no checkboxes.** Preview opens the exact public content; nothing requires it. An HTTP sharing
+  address shows its warning beside the button, and pressing Create link is the go-ahead. A disabled main button
+  always says why beside it (choose a message, pick where to start, nothing changed yet).
+- **Defaults are the narrowest:** all messages, work details and new messages off, three days, the last opening
+  position this browser used. A paused publication keeps its preference; saving with new messages on resumes it.
+
+The public viewer is a separate, read-only document with the same palette tokens and work details collapsed (section
+4.7). Web: `web/src/sharing/`, `web/public-share/`, sizes in `web/src/ui/share-tokens.ts` (`ShareSize.dialog` 560,
+`ShareSize.sheet` 760 for the full preview); Android: `AgentShareSheet`; server contract in
+`docs/server/agent-sharing.md`.
 
 ### 4.10 Web workspace selection and management
 
@@ -4005,6 +4080,18 @@ Who it serves: everyday readers of English text; nothing changes for anyone with
 ## Web text-selection side questions (#24882, #25926)
 
 This serves people asking a related question while their main conversation continues. The selection row uses the shared IconButton and Side sessions icon beside Copy and Translate. Its accessible name is Side question, and the desktop shell adds Ctrl+E or ⌘E to its tooltip. Empty-note Save quotes the selected words in the current composer. Side question opens a draft with a source-message link immediately. Sending creates the saved conversation. The side panel has named, closable tabs, a + action and a saved-question list that can reopen closed tabs. Closing preserves the conversation and draft. Arrow keys and Home/End select tabs, and Delete closes one. The desktop shell binds Ctrl/Cmd+L and Ctrl/Cmd+E while transcript text is selected, and ordinary browsers keep their own shortcuts. Side answers can be quoted into the main composer for the user to send. Promotion preserves the transcript, requires explicit confirmation and waits for an idle side.
+
+## Web update notes (#25903)
+
+People returning after a Hub upgrade see the changes that affect them. The first visit records the running version
+quietly. On later visits, the Hub's preference and visible changes decide whether the shared Dialog opens. The
+Dialog is a card on desktop and a sheet on a phone. A short highlights section leads, and a disclosure keeps the
+full list and its pull request links within reach. While the Hub prepares highlights, the grouped list is already
+readable. Settings › Hub keeps the switch and the manual entry beside the running version.
+
+Reviewed local preferences use a shared Button to turn on and undo. Settings that affect autonomy, permissions or
+external actions open the existing Settings anchor and its normal controls. The modal footer offers one-click
+opt-out with the usual toast and a Got it button.
 
 ## UI change self-check
 
@@ -5154,7 +5241,8 @@ the flat Key points / Decisions lists made them read every line (principle 2).
   sections, then the AI note (`sparkles` in `--ai`, `text-label` `--ink-3`). Key points and Decisions are not shown again.
 - **Action items** use labelled checkboxes and the existing `Button` on both minutes layouts. Before **Add all to
   to-dos**, uncheck any suggestions to leave out. An action already added shows **Added**. The meeting's hand-off
-  dialog uses `SearchField` above its Agent rows to filter by title, computer or workspace.
+  dialog uses `SearchField` above its Agent rows to filter by every word typed in what each row shows (title, computer,
+  workspace), as the to-do's Hand to Agent does; never a folder the row doesn't show (#26991).
 - **Groups.** A titled group is a `section` labelled by its h4 (`text-label` semibold `--ink-2`, a dot in its tint),
   its topics h5. The single untitled group has no heading: a plain grid, each topic an h4. Each topic is an `article`
   labelled by its title.
@@ -5826,6 +5914,11 @@ own model). The everyday answer is the first page; each later page is one step m
   with `shadow-inset-field`, `text-meta`, and the accent ring on focus (`settingsInputClass` across a row,
   `settingsFieldClass` sized by its content, 44 px on touch); switches are `Switch`, choices of two to four are
   `Segmented`, checkboxes take the accent color. A prose box (About me) and a path box (mono) keep their own size.
+- **Collaboration roles (#26447)** sit in By purpose between the everyday model overview and model profiles. The
+  list leads with each role's name, handle and purpose, with execution details in a separate column when the card
+  has room and below the role on narrow screens. The existing Settings dialog opens on request with identity,
+  description, execution and an optional instruction. Backup choices stay collapsed until opened. The built-in
+  supervision role shares its settings with the background supervision purpose.
 
 ## Integrations & Extensions in web Settings
 

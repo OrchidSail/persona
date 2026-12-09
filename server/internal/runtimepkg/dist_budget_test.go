@@ -354,8 +354,54 @@ func TestDistBudget(t *testing.T) {
 	// (465,660 B -> 465,686 B).
 	// Versioning supervision policy metadata (`.policy-meta.json`), refreshing stale templates on `!hasPolicy`
 	// resume while preserving direction notes, and startup/periodic orphan policy directory GC in
-	// `integrations/antigravity/lib/{policy,runtime}.js` (#26423) adds 2,204 B (465,686 B -> 467,890 B).
-	const budget = 467_890
+	// `integrations/antigravity/lib/{policy,runtime}.js` (#26423) was first accounted as +2,204 B
+	// (465,686 B -> 467,890 B). That accounting omitted the already-merged #26520 growth below, and its
+	// increment against the actual #26520-inclusive tree measures 2,206 B.
+	// Scoped Persona tools (`web_publish`) for Antigravity Desktop conversations (#26520, merge 9ffa38e8)
+	// extends `integrations/antigravity/lib/desktop.js` (+243 lines) and
+	// `integrations/runtime-sdk/lib/runtime.js` (+39 lines; the added test files are not packed) by a measured
+	// 3,036 B (465,686 B -> 468,722 B, clean detached worktree, Go 1.27.1); the releasecheck-only gate did not
+	// run in ordinary PR CI so the ceiling was not moved in that PR.
+	// Correcting the chain to the measured generated size at the 2026-12-09 beta.10 preflight source
+	// (622cc99fa7, reproduced at main e263c54547): 468,722 B + 2,206 B = 470,928 B. Raise by the measured
+	// amount rather than weakening the gate (issue #26590).
+	// Clearing stale archivedIds in `integrations/antigravity/lib/desktop.js` when conversations are unarchived
+	// directly in Antigravity Desktop (#26705) adds 91 B (470,928 B -> 471,019 B).
+	// Throttling repeated/oscillating `summary_behind` unknown-status log churn, coalescing concurrent
+	// `createColdStartGate()` waits onto a single-flight window with adaptive cooldown backoff and busy-source
+	// reporting, attributing ACP `SIGTERM`/exit logs with explicit teardown reasons, and adding UTC RFC3339
+	// timestamps to `companion.mjs` (`antigravity/{companion.mjs,lib/{acp,runtime,start-gate}.js}`, #26408)
+	// adds 1,381 B (471,019 B -> 472,400 B, measured with Go 1.27.1).
+	// Settling stale native-working summaries in `integrations/antigravity/lib/runtime.js` when `session.interrupt`
+	// runs with no active turn adds 41 B (472,400 B -> 472,441 B).
+	// Tail-preserving read modes and task-boundary rotation in `integrations/antigravity/mcp-proxy.mjs` (#26505,
+	// commit 3280b58fb3) added 1,468 B without raising the budget (main a360c05565 measures 473,909 B).
+	// Reconciling Antigravity background-only server restart notices while preserving auto-resumed subagents in
+	// `integrations/antigravity/lib/background.js` (#26753) adds 55 B (473,909 B -> 473,964 B).
+	// Aligning Antigravity ACP background task liveness with ACP process lifetime and session load boundaries
+	// (`integrations/antigravity/lib/{acp,background,runtime}.js`, #17132) adds 624 B (473,964 B -> 474,588 B).
+	// Scaling Antigravity companion huge active sessions — O(1) sampled interior anchor verification with
+	// cross-cursor verification sharing, 16 MiB Never-Drop rolling tails with single-pass slideBy and
+	// turn-aware lightweight coldHistory, sparse step checkpoint byte-slice paging with 2-slot paging leases,
+	// 4-tier priority queue, and incremental navHighlightIndex for compact user_inputs/highlights
+	// (`antigravity/lib/{cold-history,map,runtime}.js`) — adds 16,540 B (474,588 B -> 491,128 B, measured
+	// with Go 1.27.1).
+	// Tracking the actual ACP child in `ensureSessionLoaded`, fencing MCP preload retries with `expectedProc`,
+	// and honoring `AbortSignal` in `usageCli` (`integrations/antigravity/lib/acp.js`, #26884) adds 46 B
+	// (491,128 B -> 491,174 B).
+	// Keeping the former product name's file tag and MCP server in the compatibility files (#26967) exports
+	// the shared `fileTagPattern` literal in `integrations/antigravity/lib/compat.js` and builds the nav-index
+	// regex from it in `integrations/antigravity/lib/runtime.js`; the packed regular files grow 79 B
+	// (491,174 B -> 491,253 B, measured with Go 1.27.1; issue #26976).
+	// Auto-allowing Inbox reads of persona data and installed skills for Antigravity (#26947, merged via
+	// #26958) adds the `isInboxKnowledgeReadAllowed` predicate plus its scoped-root helpers to the packed
+	// inbox-policy/runtime ESM; the measured packed total grows 556 B
+	// (491,253 B -> 491,809 B, Go 1.27.1 at c4b7761c9c). The ARK review on #26958 flagged the missing
+	// ceiling raise as its one non-blocking finding.
+	// Excluding Antigravity built-in subagents inside assistant directories from assistant classification and
+	// reporting is_subagent/parent_session_id in listSessions/listHistory adds 381 B (491,809 B -> 492,190 B,
+	// measured with Go 1.27.1).
+	const budget = 492_190
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {

@@ -169,7 +169,7 @@ func TestKBToolsFormatTheData(t *testing.T) {
 	out, err = runTool(s, "c1", "kb_get", map[string]any{"kind": "projects", "id": "Persona 发布"})
 	if err != nil || !strings.HasPrefix(out, "Path: "+dir+"/projects/persona-发布\n\nmeta.json:\n{\n  \"") ||
 		!strings.Contains(out, "}\n\n\nsummary.md:\n在推发布\n") || !strings.Contains(out, "\nlog.md (latest):\n- ") || !strings.Contains(out, "定了周五灰度") ||
-		!strings.Contains(out, "\n公司圈 posts about it (full text: moments/posts/<id>.md):\n- p1 2026-11-04 · 2 comments · 讲发布 — 发布了\n") {
+		!strings.Contains(out, "\n公司圈里关于它的帖子（全文：moments/posts/<id>.md）：\n- p1 2026-11-04 · 2 comments · 讲发布 — 发布了\n") {
 		t.Fatalf("get:\n%s (%v)", out, err)
 	}
 	// A chat's latest messages; meta.json as the file has it.
@@ -254,14 +254,14 @@ func TestKBToolsKnowledgeBaseOff(t *testing.T) {
 func TestInteractionAnswerAnswersAQuestion(t *testing.T) {
 	s, f, q, ix := answerService(t)
 	out, err := runTool(s, "conv-assistant", "interaction_answer", answerArgs(" "+ix.ID+" ", map[string]string{"发吗？": "发"}))
-	if err != nil || out != "Answered for the user:\n- 发吗？ → 发" {
+	if err != nil || !strings.Contains(out, "not as the user's own answer") || !strings.HasSuffix(out, "- 发吗？ → 发") {
 		t.Fatalf("result: %q %v", out, err)
 	}
 	if q.answered[ix.ID]["发吗？"] != "发" {
 		t.Fatalf("answered: %v", q.answered)
 	}
 	if p := f.appParams(AppInteractions, assistantwire.InteractionsAnswer); len(p) != 1 || p[0]["machine_id"] != "mac" ||
-		p[0]["session_id"] != "abcdef12-agent" || p[0]["interaction_id"] != ix.ID {
+		p[0]["session_id"] != "abcdef12-agent" || p[0]["interaction_id"] != ix.ID || p[0]["source_session"] != "conv-assistant" {
 		t.Fatalf("answer params: %v", p)
 	}
 }

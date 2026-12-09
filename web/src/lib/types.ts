@@ -895,8 +895,12 @@ export interface Item {
   /** A notice for a Claude Code model_refusal_* record (#2289), kept as recorded. */
   model_refusal?: ModelRefusal;
   /** The model that wrote this assistant item, as its transcript records it (proto.Item.Model, #5034); absent when the
-   *  transcript does not say and from older nodes. Drawn only as a divider where the replies' model changes. */
+   *  transcript does not say and from older nodes. Named in the reply's footer, the id itself in its detail (#26534). */
   model?: string;
+  /** On the notice Claude Code writes when it confirms a switch of the model ("Set model to …"): the model it went to,
+   *  as the switch named it (proto.Item.ModelSwitch, #26534). Drawn as a marker on the next reply, never as a message;
+   *  absent from older hubs, which reported a switch as a user message "/model <id>". */
+  model_switch?: string;
   /** The language an assistant reply is written in, "zh", "ja" or "en" (proto.Item.TextLang, #21695): set by the hub,
    *  absent when it can't tell and from older hubs. A reply already in the interface language gets no Translate button
    *  (lib/reply-translation.ts offersTranslation). */
@@ -922,6 +926,9 @@ export interface Item {
   branch_ref?: BranchRef;
   /** Client-only promotion evidence transferred from a removed Fold.supervision_user during an overlapping merge. */
   supervisionUser?: boolean;
+  /** The wire field behind it (proto.Item.SupervisionUser, `supervision_user`): a user's visible action folded into this
+   *  work item. Absent from older nodes; either spelling promotes a round. */
+  supervision_user?: boolean;
 }
 
 export type BranchKind = "edit" | "rewind";
@@ -1049,6 +1056,13 @@ export interface MessageSource {
   kind: "conversation" | "patrol" | "followup" | "supervision" | "extension" | (string & {});
   conversation_id?: string;
   title?: string;
+  /** A scheduled input's delivery mode, persisted with it (proto.MessageSource.Push): "asked" suppresses that run's
+   *  normal completion; absent keeps the every-answer behavior. */
+  push?: string;
+  /** Correlates a reference-only prompt with the scheduled run that sent it (proto.MessageSource.ScheduleRunID). */
+  schedule_run_id?: string;
+  /** On a dedicated task result wake in its originating conversation (proto.MessageSource.TaskResultTurnID). */
+  task_result_turn_id?: string;
 }
 
 /** What a message Persona wrote for the model is (docs/protocol/protocol.md "Messages injected by Persona"). */
@@ -1371,6 +1385,8 @@ export interface Launcher {
    *  (`default`, sent as no mode) and, where it has one, Full access. Such a launcher's start also takes only the efforts
    *  its model lists (lib/launcher-models.ts `effortRule`). Absent: Claude Code's five, or none. */
   permission_modes?: string[];
+  /** The resolved permission mode that "Launcher default" runs in on this computer (GET /machines/{mid}/launchers). */
+  default_permission_mode?: string;
   /** A Codex launcher the computer starts in a shell pane the user picked (Run agent here), keeping that pane when the
    *  start fails (#5504); absent from an older computer, where Run agent here offers Claude Code only. */
   run_here?: boolean;
@@ -1486,6 +1502,8 @@ export interface AssistantInfo extends TodoReadMetadata {
   integrations_v2?: boolean;
   /** Experimental chat timeline highlights Labs toggle (#18813, #18863); off by default and absent from older hubs. */
   timeline_highlights?: boolean;
+  /** Experimental collaboration roles and compact handoffs (#26447); off by default and absent from older managers. */
+  collaboration_roles?: boolean;
   /** Experimental Agents Highlights tab Labs toggle (#18803, #18807); off by default and absent from older hubs. */
   agents_highlights?: boolean;
   /** Settings preview Labs toggle (#23352). On by default and absent from older hubs. */

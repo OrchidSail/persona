@@ -227,6 +227,9 @@ func (s *Service) allOwnSettings() []ownSetting {
 		{Setting: settings.ManagerEntry("assistant.main_auto_compact_tokens", getSet),
 			get: func(ctx context.Context) (string, error) { return fmt.Sprint(s.mainAutoCompactTokens(ctx)), nil },
 			set: s.setMainAutoCompactTokens},
+		{Setting: settings.ManagerEntry("assistant.main_auto_compact_turn_end", getSet),
+			get: func(ctx context.Context) (string, error) { return fmt.Sprint(s.mainAutoCompactTurnEnd(ctx)), nil },
+			set: s.setMainAutoCompactTurnEnd},
 		{Setting: settings.ManagerEntry("assistant.agy_idle_auto_compact", getSet),
 			get: func(ctx context.Context) (string, error) { return fmt.Sprint(s.agyIdleAutoCompact(ctx)), nil },
 			set: s.setAgyIdleAutoCompact},
@@ -400,6 +403,11 @@ func (s *Service) allOwnSettings() []ownSetting {
 				return fmt.Sprint(questionTimeoutMinutesOf(s.settings(ctx))), nil
 			},
 			set: s.setQuestionTimeoutMinutes},
+		{Setting: settings.ManagerEntry("assistant.park_watch_auto_approve", getSet),
+			get: func(ctx context.Context) (string, error) {
+				return fmt.Sprint(parkWatchAutoApproveOn(s.settings(ctx))), nil
+			},
+			set: s.setParkWatchAutoApprove},
 		{Setting: settings.ManagerEntry("assistant.background_supervisor_keeps_context", getSet),
 			get: func(ctx context.Context) (string, error) {
 				return fmt.Sprint(backgroundKeepsContext(s.settings(ctx))), nil
@@ -487,9 +495,15 @@ func (s *Service) allOwnSettings() []ownSetting {
 				return fmt.Sprint(s.memoryApplicabilityOn(ctx)), nil
 			},
 			set: s.setMemoryApplicability},
+		{Setting: settings.ManagerEntry(memoryHandoffStandingSettingKey, getSet),
+			get: func(ctx context.Context) (string, error) {
+				return fmt.Sprint(s.memoryHandoffStandingOn(ctx)), nil
+			},
+			set: s.setMemoryHandoffStanding},
 		s.trustSetting(),
 		s.urgentRulesSetting(), // urgent_call_rules.go
 	}
+	settings = append(settings, s.staleTodoOwnSettings()...)
 	settings = append(settings, s.idleAutoRotateSettings(getSet)...)
 	return append(settings, communicationSetting)
 }
@@ -854,6 +868,7 @@ const (
 	memoryExtensionStandingSettingKey    = "assistant.memory_extension_standing_bytes"
 	memoryEntityNonMainSettingKey        = "assistant.memory_entity_non_main"
 	memoryApplicabilitySettingKey        = "assistant.memory_applicability"
+	memoryHandoffStandingSettingKey      = "assistant.memory_handoff_standing"
 )
 
 // memoryExtensionStandingBytesInvalid is the refusal of a standing budget that is not one of
@@ -949,6 +964,17 @@ func (s *Service) setMainAutoCompactTokens(ctx context.Context, raw json.RawMess
 		s.settingsChanged(ctx)
 		return i18n.T(s.lang(ctx), "assistant-settings_tool.main_auto_compact_tokens_saved"), nil
 	}}, nil
+}
+
+func (s *Service) setMainAutoCompactTurnEnd(ctx context.Context, raw json.RawMessage) (*ownChange, error) {
+	var value *bool
+	if err := json.Unmarshal(raw, &value); err != nil || value == nil {
+		return nil, i18n.Err("assistant-settings_tool.bad_main_auto_compact_turn_end")
+	}
+	return s.setBoolSetting(ctx, raw, s.mainAutoCompactTurnEnd, i18n.T(s.lang(ctx), "assistant-settings_tool.main_auto_compact_turn_end_unchanged"), func(l i18n.Lang, before, after string) string {
+		return i18n.T(l, "assistant-settings_tool.change_main_auto_compact_turn_end", i18n.Args{"before": before, "after": after})
+	}, func(v *Settings) **bool { return &v.MainAutoCompactTurnEnd },
+		i18n.T(s.lang(ctx), "assistant-settings_tool.main_auto_compact_turn_end_saved"))
 }
 
 func (s *Service) setAgyIdleAutoCompact(ctx context.Context, raw json.RawMessage) (*ownChange, error) {
@@ -1517,8 +1543,7 @@ func (s *Service) setMemoryDreaming(ctx context.Context, v json.RawMessage) (*ow
 		"assistant.memory_dreaming is %v from the next idle main-chat check on (existing memory notes stay).")
 }
 
-// setMemoryEntityNonMain is the owner switch for entity-triggered memory outside the main conversation
-// (memory_entity.go H6). The generic bool path refuses non-boolean values with "value must be true or false".
+// setMemoryEntityNonMain opens entity-mentioned memory outside the main chat (H6).
 func (s *Service) setMemoryEntityNonMain(ctx context.Context, v json.RawMessage) (*ownChange, error) {
 	return s.setBoolSetting(ctx, v, s.memoryEntityNonMainOn, memoryEntityNonMainSettingKey+" is unchanged", func(l i18n.Lang, before, after string) string {
 		return i18n.T(l, "assistant-settings_tool.change_memory_entity_non_main", i18n.Args{"before": before, "after": after})
@@ -1526,12 +1551,18 @@ func (s *Service) setMemoryEntityNonMain(ctx context.Context, v json.RawMessage)
 		memoryEntityNonMainSettingKey+" is %v from the next message on (entity-mentioned memory also reaches the owner's direction leaders, space/track and ordinary non-main conversations; the main chat is unchanged).")
 }
 
-// setMemoryApplicability sets the H2 triple-check and delivery-journal switch; the generic bool path rejects non-booleans.
 func (s *Service) setMemoryApplicability(ctx context.Context, v json.RawMessage) (*ownChange, error) {
 	return s.setBoolSetting(ctx, v, s.memoryApplicabilityOn, memoryApplicabilitySettingKey+" is unchanged", func(l i18n.Lang, before, after string) string {
 		return i18n.T(l, "assistant-settings_tool.change_memory_applicability", i18n.Args{"before": before, "after": after})
 	}, func(v *Settings) **bool { return &v.MemoryApplicability },
 		memoryApplicabilitySettingKey+" is %v from the next message on (triple-carrying memory entries are checked against the current place, actor and time, and delivered entry ids are journaled without text).")
+}
+
+func (s *Service) setMemoryHandoffStanding(ctx context.Context, v json.RawMessage) (*ownChange, error) {
+	return s.setBoolSetting(ctx, v, s.memoryHandoffStandingOn, memoryHandoffStandingSettingKey+" is unchanged", func(l i18n.Lang, before, after string) string {
+		return i18n.T(l, "assistant-settings_tool.change_memory_handoff_standing", i18n.Args{"before": before, "after": after})
+	}, func(v *Settings) **bool { return &v.MemoryHandoffStanding },
+		memoryHandoffStandingSettingKey+" is %v from the next dispatched task on (it expands the worker's standing rules only while assistant.memory_applicability is on; fact details keep the word match and 1536-byte cap).")
 }
 
 func (s *Service) setCloseEndedTerminals(ctx context.Context, v json.RawMessage) (*ownChange, error) {
@@ -1674,6 +1705,14 @@ func (s *Service) setMainSupervisesOwnTasks(ctx context.Context, v json.RawMessa
 	}, func(v *Settings) **bool { return &v.MainSupervisesOwnTasks },
 		"assistant.main_supervises_own_tasks is %v for the signals raised from now on (open tasks keep running; what the "+
 			"background supervisor was already sent it finishes).")
+}
+
+func (s *Service) setParkWatchAutoApprove(ctx context.Context, v json.RawMessage) (*ownChange, error) {
+	return s.setBoolSetting(ctx, v, func(ctx context.Context) bool { return parkWatchAutoApproveOn(s.settings(ctx)) },
+		"assistant.park_watch_auto_approve is unchanged", func(l i18n.Lang, before, after string) string {
+			return i18n.T(l, "assistant-settings_tool.change_park_watch_auto_approve", i18n.Args{"before": before, "after": after})
+		}, func(v *Settings) **bool { return &v.ParkWatchAutoApprove },
+		"assistant.park_watch_auto_approve is %v from the next watch admission or execution on; commands Persona forbids are still refused.")
 }
 
 func (s *Service) setBackgroundSupervisorKeepsContext(ctx context.Context, v json.RawMessage) (*ownChange, error) {
@@ -2033,6 +2072,6 @@ func (s *Service) setModelTiers(ctx context.Context, raw json.RawMessage) (*ownC
 	}
 	return &ownChange{
 		cardText: proposal.CardText, apply: proposal.Apply,
-		revision: &revision, modelProfileWrite: true, profileAfter: after, applyChecksProposal: true,
+		revision: &revision, modelProfileWrite: !proposal.EditsLiveRoles(), profileAfter: after, applyChecksProposal: true,
 	}, nil
 }

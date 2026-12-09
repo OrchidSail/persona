@@ -25,7 +25,13 @@ Lines left out:
   send`), which cannot prove who wrote them (#22055);
 - the health space: the search index never reads it, and an app send to a health-space session is skipped;
 - Agent sessions' lines that are not the owner's typing: an Agent's, a relay, the system's, the send route's, and one
-  whose sender the node could not look for everywhere (`unverified`);
+  whose sender the node could not look for everywhere (`unverified`). What Persona's conversations send Agents
+  themselves carries its source, so the node marks it (#26538): `agent_send` and `agent_interrupt`'s next instruction
+  a message-source block (`prompts.SentSource`: another conversation's, or a side conversation's), as do the words a
+  task card routes to its Agent (the owner said them in the app, where they are kept once); a task's first prompt and
+  an `agent_send` resume go with a client message id and a `message_source`, as an A2A start does, their text
+  unchanged. A slash command goes bare. A script outside Persona that types into Agents can put the same block in
+  front of its words, naming itself (kind `scheduled_task`);
 - a conversation line without a time, and one older than the retention (the index reads a new conversation's whole
   history).
 
@@ -42,7 +48,7 @@ send the hub's `route` (`app`) and `principal` (`full_device`), the `client_msg_
 | --- | --- |
 | `id`, `at` | the line, and when it arrived (the transcript's time, or the hub's for an app send) |
 | `channel` | `persona` or `terminal` |
-| `machine_id`, `session_id`, `item_id` | where it is; unique together, so each line is kept once however often it is read |
+| `machine_id`, `session_id`, `item_id` | where it is; unique together, so each line is kept once however often it is read. A chat search line with a client message id that a chat search line of the same conversation already holds moves that row to its new item id instead of adding one (a runtime that shows a message first as a live projection and then as its exported line, under another item id); the index also skips items past a page's `committed_to_seq`, the live projection, until they are exported |
 | `tab_title`, `directory`, `conversation_title` | context the triage reads (an Agent's tab, working directory and title; a conversation's name) |
 | `text` | the words, likely secrets masked, at most 8,000 characters |
 | `source`, `evidence` | `owner_app` or `owner_typed`, and what the rule saw |

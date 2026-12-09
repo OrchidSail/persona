@@ -329,6 +329,8 @@ type Component struct {
 	busyBudget     func(repeat string, everyMinutes int) time.Duration
 
 	residentLeaderSilentRecurringAllowedFn func(context.Context, string, string, string, string, bool, bool, bool) bool
+	// transientRetry holds optional policy overrides for bounded exponential-backoff retries on transient 401/429/5xx.
+	transientRetry *transientRetryConfig
 }
 
 // New is the schedule component on h, its books empty as the Service's were.

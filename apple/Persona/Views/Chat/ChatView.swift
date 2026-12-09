@@ -78,9 +78,7 @@ struct ChatView: View {
     @State private var modeChanging = false
     @State private var debugImages: [ImagePayload]?
     @State private var showTodoDetail = false
-    /// A task a hub link in this chat opened (`/todos?id=…`, #2696): its detail rises like a link.
-    @State private var linkedTodo: TodoDetailRoute?
-    /// A knowledge entry or computer a link in this chat opened (#9926); a to-do keeps `linkedTodo`.
+    /// A to-do, knowledge entry or computer opened by a hub link in this chat (#2696, #9926).
     @State private var hubSheet: HubLinkSheet?
     @State private var showLink = false
     @State private var pane: SessionPane = .chat
@@ -195,6 +193,7 @@ struct ChatView: View {
     @Environment(\.splitDetail) private var split
     /// A task's detail goes on the stack's path, not pushed by view from here (#13156).
     @Environment(\.taskDetailByValue) private var taskDetailByValue
+    @Environment(\.splitPush) private var splitPush
     @Environment(\.splitShowList) private var showList
     /// The Persona conversation in the shell (docs/apple/ios.md「New shell」).
     @Environment(\.shellChat) private var shellChat
@@ -778,11 +777,6 @@ struct ChatView: View {
         // Pushed into the detail column in regular width (iPad, #2816), a sheet otherwise.
         .stackSegment()
         .hubLinkSheet($hubSheet)
-        .detailPresentation(item: $linkedTodo) { r in
-            DetailStack {
-                TodoDetailView(todoID: r.id).sheetDone { linkedTodo = nil }
-            }
-        }
         .detailPresentation(isPresented: $showTodoDetail) {
             if let s = session, let todoID = s.todo?.id,
                 TodosLogic.isOnTodosHub(sessionGroup: s.key.group, hubGroup: model.hub?.group) {
@@ -798,7 +792,7 @@ struct ChatView: View {
     /// A page opened from a message covers the main chat even while its underlying view stays mounted.
     private var coveredMainChat: Bool? {
         guard replySpeechContext != nil, style == .assistant, !backgroundActivity, key == model.assistantMain else { return nil }
-        return link != nil || viewingImages != nil || file != nil || openedKnowledge != nil || linkedTodo != nil
+        return link != nil || viewingImages != nil || file != nil || openedKnowledge != nil
             || hubSheet != nil || previewing || planOpen || showAssistantModel || readinessRoute != nil || showTodoDetail
     }
     #endif
@@ -1419,6 +1413,15 @@ struct ChatView: View {
     }
     #endif
 
+    /// Links on the wide Assistant stack are values so a sidebar pick can clear their details.
+    private func openLinkedDetail(_ page: HubLinkSheet) {
+        if taskDetailByValue, let splitPush {
+            splitPush.push(page)
+        } else {
+            hubSheet = page
+        }
+    }
+
     /// Opens a port of this conversation's machine: the phone listens for it and the sheet loads it from there; a
     /// port nothing listens on any more says so (its badge turns gray).
     /// A link to a page of a paired hub the app has itself (HubPageLink, #2696: the assistant's links to an agent, a
@@ -1440,7 +1443,7 @@ struct ChatView: View {
             #else
             Haptics.tap()
             #endif
-            linkedTodo = TodoDetailRoute(id: id)
+            openLinkedDetail(.todo(id))
             return true
         case .agent(let machine, let session, let at):
             target = model.linkedSession(group, machine: machine, session: session)
@@ -1453,7 +1456,7 @@ struct ChatView: View {
             // Any other page of the route table (#9926): where the app has it, a detail over this chat.
             guard let opened = model.openHubPage(page, group: group) else { return false }
             Haptics.tap()
-            if case .sheet(let s) = opened { hubSheet = s }
+            if case .sheet(let page) = opened { openLinkedDetail(page) }
             return true
         }
         Haptics.tap()
@@ -1465,7 +1468,11 @@ struct ChatView: View {
             }
             return true
         }
-        model.openLinked(target, item: item)
+        if case .agent = page {
+            model.openLinkedAgent(target, item: item)
+        } else {
+            model.openLinked(target, item: item)
+        }
         return true
     }
 
@@ -3447,6 +3454,10 @@ struct ChatView: View {
             HistoryReadOnlyComposer {
                 editBranches.returnToCurrent()
             }
+        } else if let session, session.isArchivedAgent {
+            ArchivedAgentNotice(session: session)
+                .padding(.horizontal, Theme.Space.m)
+                .padding(.bottom, Theme.Space.s)
         } else {
             // No room of its own above: the list's margin at its newest end is the room over its first row (`newestGap`).
             mainFooter
@@ -6708,7 +6719,9 @@ struct ChatView: View {
         case .thinking(let i):
             if style == .dev && live { ThinkingRow(item: i) }
         case .tools(let steps):
-            if style == .dev && live { ToolGroupView(steps: steps) } else { AssistantToolsRow(steps: steps) }
+            // Only a linked message's rows (`linkedDirectionMessage`, never live) reach here with tools: a chat's tool
+            // rows are always in a turn's work line (`ChatBlock.build`).
+            AssistantToolsRow(steps: steps)
         case .notice(let i): NoticeRow(item: i)
         case .recap(let i): RecapCard(item: i)
         case .image(let i):
@@ -7374,7 +7387,7 @@ struct Composer: View, Equatable {
         let caret = focused ? PathInsert.range(selection, in: text)?.lowerBound : nil
         let r = MentionToken.typing(in: text, caret: caret ?? text.utf16.count)
         text = r.text
-        selection = .cursor(utf16: r.caret)
+        selection = .cursor(utf16: r.caret, in: text)
         focused = true
     }
 
@@ -7467,7 +7480,7 @@ struct Composer: View, Equatable {
     private func startDirectionClear(_ raw: String) -> Bool {
         guard let action = directionClear, MainClearCommand.isCommand(raw, attachments: ridingAlong) else { return false }
         if action.canRetry { action.retry() } else { action.start() }
-        if text == raw { text = "" }
+        clearSentDraft(ifMatching: raw)
         return true
     }
 
@@ -7486,6 +7499,7 @@ struct Composer: View, Equatable {
     }
 
     private func performMainClear() async {
+        selection = nil
         text = ""
         let ok = await model.clearMainContext()
         if !ok { text = MainClearCommand.word }
@@ -7870,7 +7884,7 @@ struct Composer: View, Equatable {
             guard let draft = UserDefaults.standard.string(forKey: "openMentionMenu") else { return }
             try? await Task.sleep(for: .seconds(4))
             text = draft.hasPrefix("@") ? draft : "@"
-            selection = .cursor(utf16: text.utf16.count)
+            selection = .cursor(utf16: text.utf16.count, in: text)
             focused = true
         }
         .task { // `-showLoopDraft "/loop 10m check CI"`: that draft in the box, with its line (#2601, screenshots)
@@ -8108,13 +8122,19 @@ struct Composer: View, Equatable {
         if let gate { gate.action() } else { Task { await sendText(text) } }
     }
 
+    private func clearSentDraft(ifMatching raw: String) {
+        guard text == raw else { return }
+        selection = nil
+        text = ""
+    }
+
     @discardableResult
     private func sendText(_ raw: String) async -> Bool {
         if startDirectionClear(raw) { return true }
         // `/permissions` typed and sent opens the mode list, as picking it does; nothing goes to the agent (#6513). With
         // anything attached it is a message (#7996 review).
         if SessionModes.opensPermissions(raw, offered: canPickPermissions, attached: hasAttachments) {
-            if raw == text { text = "" }
+            clearSentDraft(ifMatching: raw)
             showPermissions = true
             return true
         }
@@ -8124,6 +8144,7 @@ struct Composer: View, Equatable {
                 return false
             }
             let restoring = raw
+            selection = nil
             text = ""
             let ok = await model.clearMainContext()
             if !ok { text = restoring }
@@ -8156,14 +8177,14 @@ struct Composer: View, Equatable {
         // Routed to a task ("Tell “xx”"): straight to its agent, not to Persona (docs/assistant/unified-entry.md「指向谁」).
         // Not with videos: they are on this conversation's machine, the task's agent may be on another.
         if images.isEmpty, files.isEmpty, key.group == (model.hub?.group ?? ""), TasksStore.shared.sendRouted(key.sessionID, text: message) {
-            if raw == text { text = "" }
+            clearSentDraft(ifMatching: raw)
             model.composerContexts[key] = nil
             model.composerComments[key] = nil
             return true
         }
         // On screen at once; the request runs in the background (a failure turns the bubble into "Resend").
         guard model.sendNow(key, text: message, images: images.map(\.1), isOwnerComposer: true) else { return false }
-        if raw == text { text = "" }
+        clearSentDraft(ifMatching: raw)
         #if os(iOS)
         if text.isEmpty, key == model.assistantMain { replySpeechContext?.sentDraft() }
         #endif
@@ -8589,6 +8610,35 @@ struct CameraPicker: UIViewControllerRepresentable {
         }
 
         func imagePickerControllerDidCancel(_ picker: UIImagePickerController) { parent.dismiss() }
+    }
+}
+
+/// The footer of an archived Agent's transcript.
+private struct ArchivedAgentNotice: View {
+    @Environment(AppModel.self) private var model
+    @State private var restoring = false
+    let session: Session
+
+    var body: some View {
+        NoticeBanner(text: String(localized: "Archived") + "\n" + session.archiveSourceLabel,
+                     tone: .neutral, symbol: Theme.Icon.archive, lineLimit: nil) {
+            Button {
+                restoring = true
+                Task {
+                    await model.restoreArchivedAgent(session.key)
+                    restoring = false
+                }
+            } label: {
+                HStack(spacing: Theme.Space.xs) {
+                    if restoring { ProgressView() }
+                    Text("Restore").lineLimit(1)
+                }
+                .scaledFrame(minHeight: Theme.Size.tapTarget)
+            }
+            .disabled(restoring)
+            .accessibilityIdentifier("archived-agent-restore")
+        }
+        .accessibilityIdentifier("archived-agent-notice")
     }
 }
 
@@ -9309,9 +9359,8 @@ struct WorkLine: View, Equatable {
                             summary(now: end ?? .now)
                         }
                         if !isEmpty {
-                            ThemedIcon(Theme.Icon.disclosure)
+                            DisclosureChevron(open: open)
                                 .font(Theme.Font.labelStrong)
-                                .rotationEffect(.degrees(open ? 90 : 0))
                         }
                     }
                     .font(Theme.Font.caption.monospacedDigit())

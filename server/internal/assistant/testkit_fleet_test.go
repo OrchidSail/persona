@@ -511,16 +511,9 @@ func (m *fleetMem) SavePreparedApproval(_ context.Context, interactionID string,
 		}
 	}
 	m.preparedRows[interactionID] = &memPreparedApproval{
-		interactionID:    interactionID,
-		createdAt:        createdAt.UTC(),
-		expiresAt:        expiresAt.UTC(),
-		family:           family,
-		toolName:         toolName,
-		machineID:        machineID,
-		sessionID:        sessionID,
-		idempotencyToken: idempotencyToken,
-		state:            db.PreparedApprovalPending,
-		envelope:         append([]byte(nil), envelope...),
+		interactionID: interactionID, createdAt: createdAt.UTC(), expiresAt: expiresAt.UTC(), family: family,
+		toolName: toolName, machineID: machineID, sessionID: sessionID, idempotencyToken: idempotencyToken,
+		state: db.PreparedApprovalPending, envelope: append([]byte(nil), envelope...),
 	}
 	return nil
 }
@@ -1416,8 +1409,9 @@ func resumingNode(f *fakeHub) {
 	})
 }
 
-// startCalls are the session.start params the nodes were asked for.
-func startCalls(f *fakeHub) []map[string]any {
+// startCalls are the session.start params the nodes were asked for. A resume's or a task's own route id and source
+// (#26538) are left out unless routes is set.
+func startCalls(f *fakeHub, routes ...bool) []map[string]any {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	var out []map[string]any
@@ -1427,6 +1421,14 @@ func startCalls(f *fakeHub) []map[string]any {
 		}
 		var p map[string]any
 		_ = json.Unmarshal(c.Params, &p)
+		if id, _ := p["client_msg_id"].(string); len(routes) == 0 && (strings.HasPrefix(id, "agent-resume:") || strings.HasPrefix(id, "task-start:") || strings.HasPrefix(id, "asend_")) {
+			// Routing ids (agent-resume:/task-start:) and the random per-call agent_send fallback
+			// (#26924) are not part of the exact start-param contract under assertion.
+			delete(p, "client_msg_id")
+		}
+		if src, ok := p["message_source"].(map[string]any); len(routes) == 0 && (p["message_source"] == nil || ok && src["title"] == nil) {
+			delete(p, "message_source")
+		}
 		out = append(out, p)
 	}
 	return out
@@ -2500,7 +2502,7 @@ func (f *fakeHub) sentToAgents() []string {
 	defer f.mu.Unlock()
 	var out []string
 	for _, p := range f.agentSent {
-		out = append(out, p["session_id"].(string)+": "+p["text"].(string))
+		out = append(out, p["session_id"].(string)+": "+agentWords(p))
 	}
 	return out
 }
@@ -3717,11 +3719,8 @@ func (s *logicalRouteMemStore) ReserveConversationInteraction(_ context.Context,
 	}
 	s.routes[ix.ID] = &logicalRouteRecord{
 		route: db.ConversationInteractionRoute{
-			MachineID:       machine,
-			SessionID:       session,
-			PhysicalMachine: physicalMachine,
-			PhysicalSession: physicalSession,
-			Epoch:           epoch,
+			MachineID: machine, SessionID: session, PhysicalMachine: physicalMachine, PhysicalSession: physicalSession,
+			Epoch: epoch,
 		},
 		pending: true,
 	}
@@ -4246,15 +4245,9 @@ func newMachineFallbackRig(t *testing.T) *machineFallbackTestRig {
 		}
 		r.f.known[id] = true
 		r.f.sessions[machine] = append(r.f.sessions[machine], proto.Session{
-			SessionID:      id,
-			MachineID:      machine,
-			Assistant:      true,
-			Agent:          agent,
-			Launcher:       launcher,
-			PermissionMode: fmt.Sprint(p["permission_mode"]),
-			Status:         proto.StatusIdle,
-			State:          proto.StateIdle,
-			Rev:            100,
+			SessionID: id, MachineID: machine, Assistant: true, Agent: agent, Launcher: launcher,
+			PermissionMode: fmt.Sprint(p["permission_mode"]), Status: proto.StatusIdle, State: proto.StateIdle,
+			Rev: 100,
 		})
 		return map[string]any{"session_id": id, "prepared": true}, nil
 	})
@@ -4333,10 +4326,7 @@ func (r *machineFallbackTestRig) syncDevices() {
 	for _, id := range []string{"server", "backup-a", "backup-b", "work-pc"} {
 		on := r.online[id]
 		devs = append(devs, Device{
-			ID:        id,
-			Name:      id,
-			Online:    on,
-			Reachable: on,
+			ID: id, Name: id, Online: on, Reachable: on,
 		})
 	}
 	r.mu.Unlock()
@@ -4356,13 +4346,8 @@ func (r *machineFallbackTestRig) seedHistory(t *testing.T, machine, sid, summary
 	t.Helper()
 	ctx := context.Background()
 	err := r.d.PutConversationPage(ctx, db.ConversationPage{
-		MachineID:  machine,
-		SessionID:  sid,
-		History:    "pg-gen-" + sid,
-		Revision:   100,
-		FromSeq:    0,
-		ThroughSeq: 2,
-		Tail:       true,
+		MachineID: machine, SessionID: sid, History: "pg-gen-" + sid, Revision: 100, FromSeq: 0, ThroughSeq: 2,
+		Tail: true,
 		Items: []proto.Item{
 			{ID: "u1", Seq: 1, Kind: proto.KindText, Role: "user", Text: "remember project alpha"},
 			{ID: "a1", Seq: 2, Kind: proto.KindText, Role: "assistant", Text: "noted project alpha"},

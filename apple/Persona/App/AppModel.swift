@@ -201,6 +201,10 @@ final class AppModel {
                 index[s.key] = s.preservingDetails(from: sessionIndex[s.key])
             }
         }
+        // Active list refreshes don't carry the archive. Keep its open details in the same per-chat index.
+        for key in Array(subscribers.keys) + [openChat, visibleSession].compactMap({ $0 }) where index[key] == nil {
+            if let row = sessionIndex[key], row.isArchivedAgent { index[key] = row }
+        }
         sessionIndex = index
         #if os(iOS)
         if let replySpeech { replySpeech.sessionChanged(index[replySpeech.key]) }
@@ -616,6 +620,7 @@ final class AppModel {
     var latestAnswerFor: SessionKey?
     /// A hub link's message to land on once its chat shows (HubPageRouting, #2696); taken by that chat.
     var messageJump: MessageJump?
+    @ObservationIgnored var archivedLinkLookup: Task<Void, Never>?
 
     private func openingExactStar(_ key: SessionKey) -> Bool {
         #if os(iOS)
@@ -810,13 +815,13 @@ final class AppModel {
     /// reads on that alone and not on every push (#11516's page).
     private(set) var hubHellos = 0
     private(set) var healthIntakeRevision = 0
-    /// Reads the places again (`GET /api/v1/extensions/-/ui`, the default manager's): what `assistant_pages` and the
-    /// Dashboards switch run (#15017). The request and its decoding are the slots' own async work, off this call; tests
-    /// replace it.
-    @ObservationIgnored var reloadExtensionPlaces: @MainActor () async -> Void = { await ExtensionSlots.shared.reload() }
+    /// Reads the matching catalog again when the default assistant's Dashboards places change.
+    @ObservationIgnored var reloadExtensionPlaces: @MainActor (ExtensionSlots.Source) async -> Void = {
+        await ExtensionSlots.shared.reload(for: $0)
+    }
     /// A places read is under way, and another change came while it was: one more read follows it, never one per event.
     @ObservationIgnored private var extensionPlacesReading = false
-    @ObservationIgnored private var extensionPlacesAgain = false
+    @ObservationIgnored private var pendingExtensionPlaces: ExtensionSlots.Source?
     /// Numbers the tree reads in the order they were asked; `directionTreeLanded` is the newest one whose answer was
     /// taken. An answer older than that is dropped; a read that fails moves neither, so it never makes an earlier
     /// good answer count as stale.
@@ -2230,10 +2235,18 @@ final class AppModel {
         return d.title(fallback: t.isEmpty || t == "Claude Code" ? String(localized: "New Chat [Quick Actions ea4b29]") : t)
     }
 
-    /// The assistant's leader conversations (the sidebar's Directions), never the main one, in the hub's order.
-    var assistantLeaders: [String] {
+    /// The hub's last acknowledged leader conversations, never the main one.
+    var savedAssistantLeaders: [String] {
         let main = assistantConfig?.main
         return (assistantConfig?.leaders ?? []).filter { !$0.isEmpty && $0 != main }
+    }
+
+    /// The assistant's leader conversations (the sidebar's Directions), never the main one, in the hub's order
+    /// or with a pending optimistic reorder applied (#26887).
+    var assistantLeaders: [String] {
+        let main = assistantConfig?.main
+        return LeaderOrderArrange.shared.shown(in: conversationOrderScope, saved: savedAssistantLeaders)
+            .filter { !$0.isEmpty && $0 != main }
     }
 
     /// Makes conversation `id` a direction on the hub, or ends it (#4331): the hub's new list is read back, and an
@@ -2276,7 +2289,7 @@ final class AppModel {
         let names = tree.leaderNames
         if names != directionNames { directionNames = names }
         let ids = tree.leaders.map(\.id)
-        if ids != assistantLeaders, var cfg = assistantConfig {
+        if ids != savedAssistantLeaders, var cfg = assistantConfig {
             cfg.leaders = ids
             assistantConfig = cfg
         }
@@ -2534,16 +2547,25 @@ final class AppModel {
         if assistantConfig?.conversationOrder != kept { assistantConfig?.conversationOrder = kept }
     }
 
+    /// The hub's answer to a pinned-direction order write (#26887, `LeaderOrderArrange`), kept in the held settings of
+    /// the hub and assistant it was written to only.
+    func keepLeaderOrder(_ order: [String], from api: APIClient) {
+        guard showsPage(of: api), assistantConfig != nil else { return }
+        if assistantConfig?.leaders != order { assistantConfig?.leaders = order }
+    }
+
     /// The places changed on the hub (`assistant_pages`, the Dashboards switch): read them again. A change that comes while
     /// a read is under way makes one more read after it, so a burst costs two reads and the last answer is the newest.
     func extensionPlacesChanged() {
-        guard !extensionPlacesReading else { extensionPlacesAgain = true; return }
+        guard assistantManagerID == nil else { return }
+        pendingExtensionPlaces = ExtensionSlots.source(self)
+        guard !extensionPlacesReading else { return }
         extensionPlacesReading = true
         Task {
-            repeat {
-                extensionPlacesAgain = false
-                await reloadExtensionPlaces()
-            } while extensionPlacesAgain
+            while let source = pendingExtensionPlaces {
+                pendingExtensionPlaces = nil
+                if source == ExtensionSlots.source(self) { await reloadExtensionPlaces(source) }
+            }
             extensionPlacesReading = false
         }
     }
@@ -2626,9 +2648,11 @@ final class AppModel {
 
     func open(_ key: SessionKey, latestAnswer: Bool = false, reveal: String? = nil, revealKey: SessionKey? = nil) {
         guard !isDeletedConversation(key) else { return }
+        archivedLinkLookup?.cancel()
+        archivedLinkLookup = nil
         provisionalChat = nil
         // Links to parked earlier `engine_history` legs route to the active session that owns them (#23393).
-        if reveal == nil, revealKey == nil, !openingExactStar(key),
+        if reveal == nil, revealKey == nil, !openingExactStar(key), latest(key)?.isArchivedAgent != true,
            let active = activeEngineHistoryHome(key), active != key {
             moveDraft(from: key, to: active)
             open(active, latestAnswer: latestAnswer)
@@ -2674,8 +2698,8 @@ final class AppModel {
     /// An Agent opened from inside a page (a Brief card, Knowledge, a to-do, a meeting, a card in a conversation): a
     /// drill-down (#9971, #12006). `push` puts the chat on top of that page, with Back to it, and the sidebar's selection
     /// stays: the conversation's path (`pushInboxChat`), or a page's own destination (`pushedAgentChat`). A folded child
-    /// opens as its parent with its card shown, as `open` does. With no `push` (the Agents tab's own list, the Mac, the
-    /// sidebar, a sheet), another hub's Agent or a Persona conversation, it opens as `open` does.
+    /// opens as its parent with its card shown, as `open` does. With no `push`, for another hub's Agent, or for a Persona
+    /// conversation, it opens as `open` does.
     func openInPage(_ key: SessionKey, push: ((SessionKey) -> Void)?) {
         guard let push, key.group == (hub?.group ?? ""), session(key)?.assistant != true, key != assistantMain else {
             open(key)
@@ -2765,16 +2789,36 @@ final class AppModel {
             } else {
                 merged = child
             }
-            sessionIndex[child.key] = merged
-            if let cell = sessionCells[child.key], !Session.sameForItsPage(cell.value, merged) {
-                cell.value = merged
-            }
-            if let cell = sessionLineCells[child.key], !Session.sameApartFromTicks(cell.value, merged) {
-                cell.value = merged
-            }
+            publishSessionDetail(merged, for: child.key)
         }
         refreshChildFold(parent)
         if sideFoldGroups.contains(parent.group), rows.contains(where: SideFold.isSideRow) { sessionsChanged() }
+    }
+
+    private func publishSessionDetail(_ row: Session?, for key: SessionKey) {
+        sessionIndex[key] = row
+        if let cell = sessionCells[key], !Session.sameForItsPage(cell.value, row) { cell.value = row }
+        if let cell = sessionLineCells[key], !Session.sameApartFromTicks(cell.value, row) { cell.value = row }
+    }
+
+    /// An archive row can be shown as soon as it is opened, outside the active list and its counts.
+    func holdArchivedAgent(_ row: Session) {
+        clearMissingSessionDetail(row.key)
+        publishSessionDetail(row, for: row.key)
+    }
+
+    func restoreArchivedAgent(_ key: SessionKey) async {
+        guard let api = api(key.group) else { return }
+        do {
+            try await api.unarchiveAgent(key)
+            Haptics.success()
+            toast = Toast(String(localized: "archivedAgents.restored", defaultValue: "Restored"), style: .success)
+            await refreshSessionDetail(key, force: true)
+            await refresh()
+        } catch {
+            Haptics.error()
+            toast = Toast(error.shown ?? error.localizedDescription, style: .error)
+        }
     }
 
     /// Reads all folded / cross-machine / archived-parent children of `parent` for Session Overview, serialized through
@@ -2794,7 +2838,7 @@ final class AppModel {
     /// The parent page for a child whose parent row is already loaded. Nil when this key is not a folded child, or
     /// the parent row is not in hand: opening does not wait on a lookup.
     func localChildHome(_ key: SessionKey) -> ChildSessions.Home? {
-        guard let row = session(key) ?? childIndex.row(key), let parentKey = ChildSessions.parentKey(row),
+        guard let row = session(key) ?? childIndex.row(key), !row.isArchivedAgent, let parentKey = ChildSessions.parentKey(row),
               let parent = session(parentKey) else { return nil }
         let home = ChildSessions.home(requested: key, row: row, parent: parent)
         return home.childID == nil ? nil : home
@@ -2925,9 +2969,10 @@ final class AppModel {
         let paged = sessionLists.lists[key.group]?.paged == true
         let missing = sessionIndex[key] == nil
         let retained = retainedSessionKeys.contains(key)
-        guard force || paged || missing || retained, let api = api(key.group) else { return }
+        let archived = sessionIndex[key]?.isArchivedAgent == true
+        guard force || paged || missing || retained || archived else { return }
         var hint: String? = listHint
-        while true {
+        while let api = api(key.group) {
             var gate = detailHints[key] ?? FetchHint()
             guard gate.start(hint) else {
                 detailHints[key] = gate
@@ -2958,7 +3003,7 @@ final class AppModel {
             // list does not have (hidden from it, or gone) is not a chat error. A transcript that cannot be read is
             // still reported, by the read of the transcript itself. The composer still needs a reason when the row
             // stays missing (#8748). A retained row the hub no longer has must leave the index so that reason shows.
-            let answer = try await api.sessionListDetailAnswer(key, title: latest(key)?.title ?? "")
+            let answer = try await api.sessionListDetailAnswer(key, title: latest(key)?.title ?? "", includingArchived: true)
             detailAt[key] = answer.revision
             guard let full = answer.row else {
                 if retainedSessionKeys.contains(key) { dropRetainedSessionRow(key) }
@@ -2968,6 +3013,10 @@ final class AppModel {
             guard self.api(key.group)?.config.url == api.config.url else { return }
             guard keepingUndeletedConversations([full]).first != nil else { return }
             clearMissingSessionDetail(key)
+            if full.isArchivedAgent {
+                holdArchivedAgent(full)
+                return
+            }
             if let parentKey = ChildSessions.parentKey(full) {
                 // A folded child does not join the root window while its parent row exists.
                 childIndex.hold(full)
@@ -3215,6 +3264,7 @@ final class AppModel {
             clearMissingSessionDetail(key)
             retainedSessionKeys.remove(key)
         }
+        if sessionIndex[key]?.isArchivedAgent == true { publishSessionDetail(nil, for: key) }
         socket(key.group)?.send(["type": "unsubscribe", "machine_id": key.machineID, "session_id": key.sessionID])
     }
 
@@ -4462,7 +4512,7 @@ final class AppModel {
 
     private func redirectFoldedOpenChat() {
         // A parked earlier `engine_history` leg opens its active session once the list arrives (#23393).
-        if let shown = openChat, let active = activeEngineHistoryHome(shown), active != shown {
+        if let shown = openChat, latest(shown)?.isArchivedAgent != true, let active = activeEngineHistoryHome(shown), active != shown {
             moveDraft(from: shown, to: active)
             open(active)
             return
@@ -4810,8 +4860,7 @@ final class AppModel {
             if isHub, let hubAPI = api, assistantShows(nil) { Task { await refreshDirectionTree(hubAPI) } }
             if isHub, agentsHighlightsEnabled { highlightsInvalidationRevision &+= 1 }
         case .assistantPages:
-            // The kept Dashboards pages changed (#15017): the drawer's and the sidebar's places are read again. Only the
-            // default manager of the hub shown has them (`ExtensionSlots.shared` names none).
+            // Dashboards pages belong to the default assistant of the Hub that sent the event.
             if isHub { extensionPlacesChanged() }
         case .navigation(let data):
             #if os(iOS) && canImport(PersonaNavigationSchedules)
@@ -4861,8 +4910,9 @@ final class AppModel {
         case .extensionAuth(let id, let auth, let manager):
             if isHub { ExtensionAuthStore.shared.received(id, auth, manager: pushedBy(manager)) }
         case .pluginBadge(let plugin, let id, let badge, let manager):
-            // The places are the default manager's (`…/-/ui` names none): another manager's badge is not theirs.
-            if isHub, pushedBy(manager) == nil { ExtensionSlots.shared.received(plugin: plugin, id: id, badge: badge) }
+            if isHub {
+                ExtensionSlots.shared.received(plugin: plugin, id: id, badge: badge, group: group, manager: pushedBy(manager))
+            }
         case .extensionInvalidate(let ext, let id):
             ExtensionUIRegistry.shared.invalidate(extension: ext, ui: id, group: group)
             if isHub, ext == textLookup.state.extensionID { textLookup.refresh() }
@@ -7119,6 +7169,32 @@ final class AppModel {
     }
     func togglePin(_ k: SessionKey) {
         pinsStore(k.group)?.togglePin(session: Self.pinKey(session: k))
+        if agentsHighlightsEnabled { highlightsInvalidationRevision &+= 1 }
+    }
+    /// Reorders a pinned Agent from a `List.onMove` gesture over `shown`, updating its hub group's `PinsStore` (#26887).
+    func movePinnedAgent(in shown: [SessionKey], from offsets: IndexSet, to destination: Int) {
+        guard offsets.count == 1, let source = offsets.first, shown.indices.contains(source) else { return }
+        let landing = destination > source ? destination - 1 : destination
+        guard landing != source, shown.indices.contains(landing) else { return }
+        let movedKey = shown[source]
+        let targetKey: SessionKey
+        if shown[landing].group == movedKey.group {
+            targetKey = shown[landing]
+        } else if landing > source {
+            guard let fallback = shown[...landing].last(where: { $0.group == movedKey.group && $0 != movedKey }) else { return }
+            targetKey = fallback
+        } else {
+            guard let fallback = shown[landing...].first(where: { $0.group == movedKey.group && $0 != movedKey }) else { return }
+            targetKey = fallback
+        }
+        guard pinsStore(movedKey.group)?.movePin(session: Self.pinKey(session: movedKey),
+                                                 to: Self.pinKey(session: targetKey)) == true else { return }
+        if agentsHighlightsEnabled { highlightsInvalidationRevision &+= 1 }
+    }
+    /// Moves a pinned Agent up (`by` -1) or down (`by` 1) within its hub group's visible pinned rows (#26887).
+    func stepPinnedAgent(_ key: SessionKey, by step: Int, in shown: [SessionKey]) {
+        let sameGroup = shown.filter { $0.group == key.group }.map(Self.pinKey(session:))
+        guard pinsStore(key.group)?.stepPin(session: Self.pinKey(session: key), by: step, in: sameGroup) == true else { return }
         if agentsHighlightsEnabled { highlightsInvalidationRevision &+= 1 }
     }
     func loadPins() async {

@@ -142,16 +142,18 @@ quota. It does not write settings, profiles, purposes, launchers, conversation s
 compatibility cache entries. Restricted Inbox handling chats do not receive the tool.
 
 Each sample has a required nonempty `user` and optional `system`, `id`, and `label`. Combined system+user input is at most
-16 KiB per sample; IDs and labels are at most 128 Unicode code points. Concurrency is 1–4 (default 1), `max_tokens` is 1–1024 (default
-256), and each sample's end-to-end timeout is 1–30 seconds (default 30). A direct provider response is read up to 1 MiB.
-A `via_machine` response is first buffered by the existing `model.http` transport under its separate 16 MiB cap, then
-subject to the same 1 MiB probe parsing cap. Returned text is credential-redacted and UTF-8-safely truncated to 8 KiB;
-redaction replaces every occurrence of a stored credential/header value, even when it appears as ordinary answer text.
-Provider-controlled block types and `Retry-After` are redacted too. A usage entry whose field name requires redaction is
-omitted rather than returned under a colliding `***` key; ordinary numeric usage is unchanged.
+128 KiB per sample; IDs and labels are at most 128 Unicode code points. Concurrency is 1–4 (default 1), `max_tokens` is
+1–8192 (default 256), and each sample's end-to-end timeout is 1–180 seconds (default 30). The raw JSON argument envelope
+is capped at 8 MiB, which covers all ten samples at the prompt bound with JSON escaping and the fixed fields. A direct
+provider response is read up to 4 MiB. A `via_machine` response is first buffered by the existing `model.http` transport
+under its separate 16 MiB cap, then subject to the same 4 MiB probe parsing cap. Returned text is credential-redacted and
+UTF-8-safely truncated to 32 KiB; redaction replaces every occurrence of a stored credential/header value, even when it
+appears as ordinary answer text. Provider-controlled block types and `Retry-After` are redacted too. A usage entry whose
+field name requires redaction is omitted rather than returned under a colliding `***` key; ordinary numeric usage is
+unchanged.
 Results remain in input order and report `index`,
 optional `id`/`label`, `ok`, full sample `ms`, `http_status`, redacted `error`, ordered unique `block_types`, bounded
-`text`, separate `text_truncated` (the 8 KiB output cap) and `generation_truncated` (the provider's token limit), optional
+`text`, separate `text_truncated` (the 32 KiB output cap) and `generation_truncated` (the provider's token limit), optional
 numeric `usage`, and the number of compatibility `attempts`. Messages block types include `thinking` and
 `text`; Chat reports `reasoning_content` and `text` without returning reasoning as answer text. The top level reports the
 resolved provider/API/model/effort and total/succeeded/failed/total_ms.
@@ -579,6 +581,36 @@ It is the Settings side of #4633's decision: reusing an existing profile means c
 - **Older nodes, unknown agents**: one too old to be told a profile (`node_outdated`) gets the start, or the warm-up, again without it, and the conversation starts where it always has. So does a launcher whose agent the hub cannot tell (the machine's launcher list did not come): it is asked for in the profile, and the node, which alone has profiles for Claude Code, refuses it for another agent before starting anything (`profileRefused`, #6884).
 - **Clients**: the web edits it in the Main chat editor, for a Claude Code provider only, and shows it under what runs now (`web/e2e/main-chat-profile.mjs`). The Apple and Android editors do not show it yet. They send sparse PATCHes, so they leave a saved choice as it is. Without an editor it is set through `PATCH /api/v1/model-config/purposes/assistant` (`{"revision": <n>, "config_dir": "legacy"}`).
 
+## Model names (#26534)
+
+Who it serves: everyone who picks a model in a Persona chat, and the Agents people who need the real upstream name. A
+model is chosen and scanned by a name for people; the name a gateway or runtime reports is kept, exactly, one step away.
+
+- **One formatter**: `server/internal/modelname` (`Display`, `ContextSize`, `Same`) and its web twin
+  `web/src/lib/model-display.ts`, both pinned by `spec/fixtures/model-names/names.json`. A name leaves out where the model
+  runs (a gateway's route `vendor/model`, Bedrock's region and vendor, Vertex's `@date`, a snapshot's date stamp) and its
+  context-window marker (`[1m]`, said as "1M context" on the picker row instead): `seed-ultrafast[1m]` is "Seed
+  Ultrafast", `claude-opus-5-5` "Opus 5.5", `gpt-6.2-sol` "GPT-6.2 Sol". A name a list gives that is not its id stays as
+  the list wrote it. Requests always carry the raw id; a name never flows back.
+- **What the pick shows is the pick**: the composer's button, the picker, the conversation list and share pages name the
+  model the user picked (`model_pick`, else `requested_model`), never the gateway's echo (`Session.model`), which can be
+  a deployment's name. An older node without `requested_model` falls back to the echo, by its name.
+- **What answered is on the reply**: every finished reply has a quiet label naming the model that wrote it
+  (`Item.model`); a click or tap shows the name exactly as reported, with a copy button. When that model is not the one
+  picked for the reply (`Same` is false: a fallback, a gateway re-route, a swap) the reply says so plainly in the
+  warning colour, "Answered by X (you picked Y)". Which model was picked for a reply is known after a switch (its
+  notice) and, for the replies since the model last changed, from `requested_model` (never `model_pick`, the next
+  message's); before a change nothing explains, nothing is compared.
+- **A switch is no message**: a newer Claude Code writes a switch of the model, Persona's own live switch included, as a
+  `/model` system line and its "Set model to …" output. The node turns that into one notice with `model_switch`
+  (`server/internal/transcript/user_text.go`); the apps draw it as "Switched to …" on the next reply. An older Claude
+  Code's user-line `/model` stays a message: its `/rewind` list counts it (`transcript/rewindlist.go`). The thinking
+  effort goes along with a switch where the new model takes it; where it doesn't, the picker says so.
+- **Session info** has the whole chain: the model picked (name and id), the launcher and channel, the model that
+  answered exactly as reported, the effort and the context window.
+- **Public share pages** name only the picked model by its name (`devices/sharing.go` `sessionShareModel`); a routed
+  name a transcript reported, or a share stored before names were kept, is never shown to visitors.
+
 ## A conversation's own model (#5033)
 
 The model panel of a Persona chat switches that conversation to another launcher, model or reasoning effort, and the choice stays with the conversation: its next messages run on it, on every device, until the user switches again or goes back to the default (the user's ask on 2026-11-12). Model configuration › Main chat stays the default: a conversation without a pick follows it (the main chat, a scheduled task's own conversation, a leader conversation and the background supervisor) or keeps what it runs (the others), as before.
@@ -791,9 +823,8 @@ Persona names no model in code and preselects none (`docs/design/PRINCIPLES.md` 
 - **The main chat's tier is not lowered to make it fast.** What makes it slow is background work in its conversation, which the background supervisor and the owner-first queue remove (`docs/assistant/assistant.md` "Messages from the system wait for the owner", `docs/assistant/unified-entry.md` "Background supervisor"). Only when its reply wait fails on idle days is the model the cause.
 - **One model per conversation.** A prompt cache belongs to the model that wrote it, so a changed binding costs a cache write on the whole conversation at its next message. A different model for supervision is free only because the background supervisor is a conversation of its own.
 - **Effort before tier.** Each purpose has an effort next to its model; rework rounds and reply wait are answered with effort first.
-- **The main chat's rule for a task's model.** The two worker rows and the task-leader row are in the main chat's instructions (`server/internal/prompts/assistant/claude_md.md`) as its rule for `task_plan`: well-scoped work starts one tier below the daily driver at `medium`, open-ended work on the daily-driver tier, a major migration or refactor led by a task leader on the top tier; after a rework round it raises the effort before the tier, and it states the choice in `why`. The instructions name no model. The main chat knows the tiers only from what it is shown: the Agent presets of the model profile in use (the snapshot's model-profile line, each preset with the description the owner gave it; `task_plan`'s `tier`, [model profiles](model-profiles.md)), or what the owner told it. When it cannot tell which model is which tier, or no preset fits, it leaves `tier`, `model` and `effort` all empty, and the task runs on the model and effort the owner set for Agents in Model Settings. It sets `effort` itself only with a preset that carries none, or to raise it after a rework round; a preset's own effort is left alone. The owner's own choice of a model or an effort for a task always wins, and the rule only picks among what the owner configured: it never fills in a model the owner did not give.
-- **What this changes for an install with Agent presets.** A preset is the owner's own definition of a tier, and picking one sends its model and effort in place of the Agents binding of Model Settings ([model profiles](model-profiles.md)). Before #5086 the main chat picked a preset only when its description fitted the task; with the rule, a preset whose description says it stands a tier below the daily driver and suits well-scoped work is where every bug fix, feature against a spec and read-only investigation starts, so those tasks no longer run on the Agents binding. The plan says so in each task's `why`, and the owner can change the model on the plan or tell the main chat otherwise. An install with no presets, or with presets that do not say where they stand, runs every task as before.
-- **Whether a tier holds on this install is measured, not assumed**: `GET /api/v1/assistant/availability` reports, per model and effort the supervisor ran on, tasks accepted, how many of the settled acceptances were reopened within a day and rework rounds per task, and per day the supervisor conversation's output tokens next to the tasks it accepted (`docs/assistant/assistant.md` "Supervision by model"). The weekly recommended-setup block suggests one tier down for the background supervisor when its reviews held and the provider it runs on has a lower tier that is not its smallest (`docs/assistant/assistant.md` "A lower tier for the background supervisor"); it changes no binding, and nothing suggests a tier up.
+- **The main chat's rule for a task's model.** With the Collaboration roles trial on, the main chat reads role descriptions from its snapshot. It can send a role handle in `tier` when the owner requests one or its description fits the task. Off, the active model profile provides the available tiers. A task's explicit model or effort takes precedence. With neither a tier nor explicit execution choices, a task uses the configured Agents binding. See [Collaboration roles](model-profiles.md#collaboration-roles) for defaults and profile switching.
+- **Agent presets.** A role's execution settings are also available in the New Agent picker on computers that have a matching launcher. Applying a model profile selects its saved role definitions. Without an active profile the picker reads the standalone roles.
 
 What each purpose is for, in one sentence, comes with the purpose from the manager (`description`, see "API"), in English, Simplified Chinese and Japanese (`assistant-models` `desc_<id>`). It is wording only: it names no model and moves no binding.
 

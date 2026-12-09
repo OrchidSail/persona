@@ -6,9 +6,10 @@ import { MANAGER_HEADER } from "./manager-choice";
 import { t } from "../i18n";
 import { api, ApiError, enc, pastHub } from "./api";
 import { cleanModelId, validModelId } from "./model-id";
+import { modelDisplayName, withoutContextQualifier } from "./model-display";
 import type { ModelBinding } from "./model-config";
 import type { PanelPrice } from "./model-panel";
-import { CODEX_EFFORTS, EFFORTS } from "./session-actions";
+import { CODEX_EFFORT_IDS, EFFORT_IDS } from "./session-actions";
 import { launcherTitle, type Named } from "./provider-names";
 import type { Launcher, Session } from "./types";
 
@@ -314,13 +315,13 @@ export function defaultModel(models: AgentModel[]): AgentModel | undefined {
   return models.find((m) => m.default);
 }
 
-/** Display only: explicit aliases win; raw GPT ids keep the GPT- prefix and separate their variant words. */
+/** Display only (#26534, lib/model-display.ts): a name the list gives that is not its id is the list's own and stays,
+ *  less a context-window qualifier (the row's description says the size); an id named only by itself reads as people
+ *  read it ("seed-ultrafast[1m]" → "Seed Ultrafast", "gpt-6.2-sol" → "GPT-6.2 Sol"), never with a gateway's route. */
 export function modelName(m: { id: string; name?: string }): string {
   const name = m.name?.trim() ? m.name : m.id;
-  if (name.toLowerCase() !== m.id.toLowerCase()) return name;
-  const gpt = /^gpt-([a-z0-9]+(?:\.[a-z0-9]+)*(?:-[a-z0-9]+(?:\.[a-z0-9]+)*)*)$/i.exec(name);
-  if (!gpt) return name;
-  return `GPT-${gpt[1].split("-").map((part, i) => i ? part[0].toUpperCase() + part.slice(1) : part).join(" ")}`;
+  if (name.toLowerCase() !== m.id.toLowerCase()) return withoutContextQualifier(name)[0];
+  return modelDisplayName(m.id) || m.id;
 }
 
 /** A catalog variant encodes its default effort in its model ID. */
@@ -363,8 +364,8 @@ export function modelRows<M extends AgentModel>(models: M[], query: string, foll
 }
 
 /** Every thinking effort Claude Code takes, weakest first: what a model nobody lists the efforts of is offered. */
-export const ALL_EFFORTS = EFFORTS.map((e) => e.id);
-const CODEX_LEVELS = new Set(CODEX_EFFORTS.map((e) => e.id));
+export const ALL_EFFORTS = EFFORT_IDS;
+const CODEX_LEVELS = new Set(CODEX_EFFORT_IDS);
 
 /** The efforts the control offers: the picked model's, with none picked the one that runs ("Model configuration"'s, else the
  *  default entry's). No list to go by (loading, failed, older hub), or "Model configuration"'s model not in it under that id: all
