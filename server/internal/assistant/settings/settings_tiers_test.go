@@ -181,7 +181,7 @@ func TestModelTiersSettingBalanced(t *testing.T) {
 	}
 	tier := func(name string) assistantwire.ModelTier {
 		t.Helper()
-		_, current, err := h.ReadTierProfiles(ctx)
+		_, current, err := h.ReadTierProfiles(ctx, "")
 		if err != nil {
 			t.Fatal(err)
 		}
