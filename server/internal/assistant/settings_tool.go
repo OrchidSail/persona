@@ -194,8 +194,6 @@ func (s *Service) allOwnSettings() []ownSetting {
 			set: s.setNotes},
 		s.offByDefaultBoolSetting("assistant.prompt_runtime_slim", "assistant-settings_tool.change_prompt_runtime_slim", getSet,
 			func(v *Settings) **bool { return &v.PromptRuntimeSlim }),
-		s.modeSetting(settings.PromptProfileKey, getSet, func(v Settings) string { return settings.PromptProfileOf(v.PromptProfile) },
-			func(v *Settings) *string { return &v.PromptProfile }, settings.ParsePromptProfile, settings.PromptProfileCard, settings.PromptProfileApplied),
 		s.offByDefaultBoolSetting("assistant.conversation_topics_context", "assistant-settings_tool.change_conversation_topics_context", getSet,
 			func(v *Settings) **bool { return &v.ConversationTopicsContext }),
 		s.offByDefaultBoolSetting("assistant.conversation_topics_auto", "assistant-settings_tool.change_conversation_topics_auto", getSet,
@@ -601,6 +599,9 @@ func (s *Service) batchSettingsHooks(call ToolCall) settings.BatchHooks {
 }
 
 func (s *Service) missingManagedSettingErr(key string) error {
+	if key == settings.RetiredPromptProfileKey {
+		return settings.ErrPromptProfileMerged
+	}
 	if _, ok := directionPromptSettingID(key); ok {
 		return errNoDirection
 	}
@@ -676,6 +677,9 @@ func (s *Service) runBatchPersonaSettings(ctx context.Context, call ToolCall, re
 
 // managedSettingTool binds the settings tool to the manager's setters and exact owner grants.
 func (s *Service) managedSettingTool(ctx context.Context, call ToolCall, a personaSettingsInput) (proto.ToolResult, bool) {
+	if a.Key == settings.RetiredPromptProfileKey { // merged into assistant.orchestration_policy: say so, store nothing
+		return proto.TextResult(settings.ErrPromptProfileMerged.Error(), true), true
+	}
 	var execution *ownerActionExecution
 	if a.Action == "set" || a.Action == "add" || a.Action == "remove" {
 		var err error

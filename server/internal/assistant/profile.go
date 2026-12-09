@@ -221,8 +221,8 @@ type Settings struct {
 	WorkGuide *bool `json:"work_guide,omitempty"`
 	// PromptRuntimeSlim selects runtime-specific Assistant instructions. An unset preference is off.
 	PromptRuntimeSlim *bool `json:"prompt_runtime_slim,omitempty"`
-	// PromptProfile is the main conversation's prompt profile (settings.PromptProfileOf): "" and standard, or direct.
-	PromptProfile string `json:"prompt_profile,omitempty"`
+	// The retired prompt_profile is not a field: a value stored under it is never read, since autonomous orchestration
+	// alone selects the main conversation's direct prompt (settings.DirectPromptFor).
 	// ConversationTopicsContext adds the conversation's open topics to <persona-context> and to compaction recovery
 	// (#24589). The topic board itself does not depend on it. An unset preference is off.
 	ConversationTopicsContext *bool `json:"conversation_topics_context,omitempty"`

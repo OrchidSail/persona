@@ -1,11 +1,11 @@
 package prompts
 
-// The direct prompt profile (assistant.prompt_profile = direct, docs/assistant/assistant.md "Prompt profiles"): Persona
-// is only the medium between the model and the owner's devices and data. The main conversation gets a minimal
-// instruction file (assistant/direct_claude_md), a short supervision pointer in place of the role policy
-// (assistant/supervision_pointer, the full policy written beside it as SupervisionReferenceFile), and a per-turn
-// context that keeps only the time, the main-conversation marker and what needs the owner now
-// (assistant/context_direct, assistant/snapshot_direct). The standard profile renders none of these.
+// The direct prompt profile (the main conversation under assistant.orchestration_policy = autonomous,
+// docs/assistant/assistant.md "Prompt profiles"): Persona is only the medium between the model and the owner's devices
+// and data. The main conversation gets a minimal instruction file (assistant/direct_claude_md), a short supervision
+// pointer in place of the role policy (assistant/supervision_pointer, the full policy written beside it as
+// SupervisionReferenceFile), and a per-turn context that keeps only the time, the main-conversation marker and what
+// needs the owner now (assistant/context_direct, assistant/snapshot_direct). The standard profile renders none of these.
 
 // SupervisionReferenceFile is the file in the main conversation's directory that holds its complete supervision
 // policy under the direct profile; the node writes it from assistant.prepare's supervision_reference.

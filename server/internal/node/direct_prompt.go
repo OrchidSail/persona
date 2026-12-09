@@ -8,7 +8,7 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// The manager's direct prompt profile (assistant.prompt_profile = direct, assistant/settings/prompt_profile.go) as this
+// The manager's direct prompt profile (orchestration_policy autonomous, assistant/settings/prompt_profile.go) as this
 // node applies it to the main conversation: its Claude process gets Claude Code's whole built-in tool set and bundled
 // skills (claudeAssistantMCPAndToolsFor, assistantCompactionSettings), and the command gate does not ask about a
 // program name only an expansion supplies when nothing in the command names a gate or lark-cli (larkCheckOutcome).

@@ -1,52 +1,29 @@
 package settings
 
 import (
-	"encoding/json"
 	"strings"
 	"testing"
-
-	"github.com/nwverse/persona/server/internal/i18n"
 )
 
-func TestPromptProfileOfDefaultsToStandard(t *testing.T) {
-	for stored, want := range map[string]string{"": "standard", "standard": "standard", "direct": "direct", "Direct": "standard", "bogus": "standard"} {
-		if got := PromptProfileOf(stored); got != want {
-			t.Fatalf("PromptProfileOf(%q) = %q, want %q", stored, got, want)
-		}
-		if DirectPromptProfile(stored) != (want == PromptProfileDirect) {
-			t.Fatalf("DirectPromptProfile(%q) disagrees with PromptProfileOf", stored)
+func TestDirectPromptFollowsOrchestrationPolicy(t *testing.T) {
+	for policy, want := range map[string]bool{"": false, OrchestrationGuided: false, OrchestrationModelLed: false, OrchestrationAutonomous: true, "bogus": false} {
+		if got := DirectPromptFor(policy); got != want {
+			t.Fatalf("DirectPromptFor(%q) = %v, want %v", policy, got, want)
 		}
 	}
 }
 
-func TestParsePromptProfile(t *testing.T) {
-	for _, raw := range []string{`"standard"`, `"direct"`} {
-		got, err := ParsePromptProfile(json.RawMessage(raw))
-		if err != nil || `"`+got+`"` != raw {
-			t.Fatalf("ParsePromptProfile(%s) = %q, %v", raw, got, err)
-		}
+func TestPromptProfileIsNotInTheCatalog(t *testing.T) {
+	if _, ok := managerCatalog()[RetiredPromptProfileKey]; ok {
+		t.Fatal("assistant.prompt_profile is still in the settings catalog")
 	}
-	for _, raw := range []string{`""`, `"Direct"`, `"slim"`, `true`, `null`, `{"profile":"direct"}`} {
-		if _, err := ParsePromptProfile(json.RawMessage(raw)); err == nil {
-			t.Fatalf("ParsePromptProfile(%s) accepted a value that is neither standard nor direct", raw)
-		}
+	if _, ok := CardTitleKeys[RetiredPromptProfileKey]; ok {
+		t.Fatal("assistant.prompt_profile still has a card title")
 	}
-}
-
-func TestPromptProfileCatalogAndCopy(t *testing.T) {
-	entry := ManagerEntry(PromptProfileKey, []string{"get", "set"})
-	if entry.Value != "standard or direct" || !strings.Contains(entry.About, "leaders, side chats and task Agents are not affected") {
-		t.Fatalf("catalog entry = %+v", entry)
+	if about := ManagerEntry("assistant.orchestration_policy", []string{"get", "set"}).About; !strings.Contains(about, "autonomous also gives the main chat the slim (direct) prompt") {
+		t.Fatalf("orchestration_policy does not say autonomous uses the slim prompt: %s", about)
 	}
-	if CardTitleKeys[PromptProfileKey] != "title_prompt_profile" {
-		t.Fatal("no card title for assistant.prompt_profile")
-	}
-	for _, l := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
-		if card := PromptProfileCard(l, "standard", "direct"); !strings.Contains(card, "standard -> direct") {
-			t.Fatalf("%s card = %q", l, card)
-		}
-	}
-	if got := PromptProfileApplied("direct"); !strings.HasPrefix(got, "assistant.prompt_profile is direct") {
-		t.Fatalf("applied = %q", got)
+	if msg := ErrPromptProfileMerged.Error(); !strings.Contains(msg, "assistant.orchestration_policy is autonomous") || !strings.Contains(msg, "guided and model_led") {
+		t.Fatalf("merge notice = %q", msg)
 	}
 }

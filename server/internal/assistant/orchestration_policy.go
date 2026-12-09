@@ -64,6 +64,9 @@ func (v Settings) autonomousOn() bool {
 	return settings.IsAutonomousOrchestration(v.OrchestrationPolicy)
 }
 
+// directPromptOn is whether the main conversation has the direct prompt profile: exactly under autonomous.
+func (v Settings) directPromptOn() bool { return settings.DirectPromptFor(v.OrchestrationPolicy) }
+
 func (s *Service) modelLedOrchestration(ctx context.Context) bool {
 	return s.settings(ctx).modelLedOn()
 }

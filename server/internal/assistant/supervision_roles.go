@@ -7,7 +7,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistant/supervisionrole"
 	"github.com/nwverse/persona/server/internal/assistant/supervisionrole/supervisionroleadapt"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -69,10 +68,10 @@ func (v Settings) supervisionPolicyFor(role supervisionrole.Role) string {
 	return prompts.RenderSupervisionInstructionsFor(v.supervisionParts(role))
 }
 
-// supervisionParts is role's policy as v selects it; the direct prompt profile's main conversation gets its pointer.
+// supervisionParts is role's policy as v selects it; the autonomous tier's main conversation gets the direct pointer.
 func (v Settings) supervisionParts(role supervisionrole.Role) prompts.SupervisionParts {
 	return prompts.SupervisionParts{
-		Direct:           role.IsMain() && settings.DirectPromptProfile(v.PromptProfile),
+		Direct:           role.IsMain() && v.directPromptOn(),
 		Main:             role.IsMain(),
 		Leader:           role.IsLeader(),
 		Background:       role.IsBackground(),

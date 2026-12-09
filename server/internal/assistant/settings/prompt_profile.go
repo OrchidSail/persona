@@ -1,49 +1,28 @@
 package settings
 
-import (
-	"encoding/json"
+import "errors"
 
-	"github.com/nwverse/persona/server/internal/i18n"
-)
-
-// The main conversation's prompt profile (docs/assistant/assistant.md "Prompt profiles"). standard, the default, is
-// every instruction, supervision policy and snapshot as before. direct makes Persona only the medium: the main
-// conversation's instruction file is the minimal one (prompts.AssistantClaudeMD.Direct), its supervision policy a short
-// pointer to the complete one in a file (prompts.RenderSupervisionPointer), its per-turn snapshot the time and what
-// needs the owner (prompts.RenderSnapshotDirect), and its Claude process runs with Claude Code's own tools and skills.
-// Leaders, side chats, task Agents, orchestration policies and the autonomy gate are the same under both.
+// The main conversation's prompt profile (docs/assistant/assistant.md "Prompt profiles") follows the orchestration
+// policy; it is not a setting of its own. Under autonomous the main conversation is direct: Persona is only the medium,
+// its instruction file is the minimal one (prompts.AssistantClaudeMD.Direct), its supervision policy a short pointer to
+// the complete one in a file (prompts.RenderSupervisionPointer), its per-turn snapshot the time and what needs the owner
+// (prompts.RenderSnapshotDirect), and its Claude process runs with Claude Code's own tools and skills. Under guided and
+// model_led it is standard, byte for byte as before. Leaders, side chats, task Agents and the autonomy gate are the
+// same under both.
 const (
-	PromptProfileKey      = "assistant.prompt_profile"
-	PromptProfileStandard = "standard"
-	PromptProfileDirect   = "direct"
+	// PromptProfileDirect is what assistant.prepare's prompt_profile carries to the node for the direct profile.
+	PromptProfileDirect = "direct"
+	// RetiredPromptProfileKey was the separate switch; a value still stored under it is never read.
+	RetiredPromptProfileKey = "assistant.prompt_profile"
 )
 
-// PromptProfileOf is the profile a stored value selects: direct, or standard for anything else ("" included).
-func PromptProfileOf(stored string) string {
-	if stored == PromptProfileDirect {
-		return PromptProfileDirect
-	}
-	return PromptProfileStandard
+// DirectPromptFor reports whether the main conversation uses the direct profile under an orchestration policy.
+func DirectPromptFor(orchestrationPolicy string) bool {
+	return IsAutonomousOrchestration(orchestrationPolicy)
 }
 
-// DirectPromptProfile reports whether a stored value selects the direct profile.
-func DirectPromptProfile(stored string) bool { return PromptProfileOf(stored) == PromptProfileDirect }
-
-// ParsePromptProfile reads a persona_settings value: the JSON string standard or direct.
-func ParsePromptProfile(raw json.RawMessage) (string, error) {
-	var profile string
-	if err := json.Unmarshal(raw, &profile); err != nil || (profile != PromptProfileStandard && profile != PromptProfileDirect) {
-		return "", i18n.Err("assistant-settings_tool.bad_prompt_profile")
-	}
-	return profile, nil
-}
-
-// PromptProfileCard is what the approval card for a change from before to after says in l.
-func PromptProfileCard(l i18n.Lang, before, after string) string {
-	return i18n.T(l, "assistant-settings_tool.change_prompt_profile", i18n.Args{"before": before, "after": after})
-}
-
-// PromptProfileApplied is what the assistant is told once a change to profile is saved.
-func PromptProfileApplied(profile string) string {
-	return PromptProfileKey + " is " + profile + "; the main conversation takes it when it next restarts while idle"
-}
+// ErrPromptProfileMerged is persona_settings' answer to any action on the retired assistant.prompt_profile.
+var ErrPromptProfileMerged = errors.New(RetiredPromptProfileKey + " no longer exists: it is part of assistant.orchestration_policy. " +
+	"The main conversation uses the direct (slim) prompt exactly when assistant.orchestration_policy is autonomous, which only " +
+	"the owner can turn on in App or Web Settings, and the standard prompt under guided and model_led. Read or change " +
+	"assistant.orchestration_policy instead")

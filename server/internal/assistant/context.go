@@ -13,7 +13,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/autonomy"
 	"github.com/nwverse/persona/server/internal/assistant/memrecall"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
-	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -42,7 +41,7 @@ func (s *Service) Context(ctx context.Context, p ContextParams) ContextResult {
 		return s.compactRecoveryContext(ctx, p)
 	}
 	background := s.isBackgroundSession(ctx, p.SessionID)
-	direct := !background && settings.DirectPromptProfile(s.settings(ctx).PromptProfile) && s.isMain(ctx, p.SessionID)
+	direct := !background && s.settings(ctx).directPromptOn() && s.isMain(ctx, p.SessionID)
 	snapshot := ""
 	var revision int64
 	cleanRound := s.schedule().CleanRoundSession(p.SessionID)
@@ -223,7 +222,7 @@ func (s *Service) contextSnapshotRev(ctx context.Context, scope string, backgrou
 	out.TasksKernel = cfg.tasksKernelOn()
 	if main && !background {
 		s.addSourceSyncToSnapshot(ctx, &out)
-		if settings.DirectPromptProfile(cfg.PromptProfile) { // the direct prompt profile's main conversation
+		if cfg.directPromptOn() { // the autonomous tier's main conversation has the direct prompt profile
 			return prompts.RenderSnapshotDirect(out, answerLanguage(s.hello(ctx).Locale)), cs.rev.readLive(func() {})
 		}
 	}

@@ -309,7 +309,7 @@
   "orchestration_policy_autonomous": "全托管",
   "orchestration_policy_desc_guided": "默认档位。保留分步流程引导与标准审批确认，稳妥可控。",
   "orchestration_policy_desc_model_led": "均衡（原则优先）。保留全部安全与审批护栏，将细碎流程收敛为简洁原则，并在任务结单后提示剩余待办。",
-  "orchestration_policy_desc_autonomous": "全托管（手动开启）。除物理密码、凭证表单与登录确认外均自动推进，随时可一键降档回均衡或保守。",
+  "orchestration_policy_desc_autonomous": "全托管（手动开启）。除物理密码、凭证表单与登录确认外均自动推进，随时可一键降档回均衡或保守。主对话同时改用精简提示词（只留必要信息，督办细则按需读取）；保守和均衡仍用标准提示词。",
   "orchestration_policy_unconfirmed": "助手未能确认任务编排方式设置，请重新加载后再试。",
   "autonomous_confirm_title": "开启全托管模式？",
   "autonomous_confirm_intro": "切入全托管模式前，请确认以下边界说明：",

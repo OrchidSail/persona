@@ -3,7 +3,6 @@ package assistant
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -12,11 +11,9 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
-	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistant/supervisionrole"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/nodeproto"
-	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -113,48 +110,6 @@ func TestPromptRuntimeSlim(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-// The direct prompt profile sends the main directory its minimal instructions for every variant with the main
-// conversation's complete policy beside them, and gives the main conversation the short context; a side chat and the
-// standard profile keep theirs.
-func TestDirectPromptProfilePrepareAndContext(t *testing.T) {
-	f := claudeMDHub(Device{ID: "server", Name: "Server", Kind: "local"})
-	s := newTestService(t, f)
-	s.knowledge = newKnowledge(s, &knowledge.Options{Dir: "<hub>/data"})
-	ctx := t.Context()
-	f.setSessions("server", proto.Session{SessionID: "main-1", MachineID: "server", Assistant: true}, proto.Session{SessionID: "side-1", MachineID: "server", Assistant: true})
-	setSettings(t, s, func(v *Settings) { v.Main, v.MachineID = "main-1", "server" })
-	if _, err := s.prepare(ctx, "server"); err != nil {
-		t.Fatal(err)
-	}
-	standard, _ := f.prepared[len(f.prepared)-1]["claude_md"].(string)
-	sideBefore := s.Context(ctx, ContextParams{MachineID: "server", SessionID: "side-1"}).Text
-	setSettings(t, s, func(v *Settings) { v.PromptProfile = settings.PromptProfileDirect })
-	if _, err := s.prepare(ctx, "server"); err != nil {
-		t.Fatal(err)
-	}
-	p := f.prepared[len(f.prepared)-1]
-	md, _ := p["claude_md"].(string)
-	ref := prompts.RenderSupervisionReference(s.settings(ctx).supervisionParts(supervisionrole.RoleMain()))
-	if md == standard || !strings.HasPrefix(md, "# Persona\n") || len(md) > 3*1024 || p["work_guide_md"] != md || p["views_guide_md"] != md ||
-		p["prompt_profile"] != settings.PromptProfileDirect || p["supervision_reference"] != ref || strings.Contains(ref, prompts.SupervisionReferenceFile) {
-		t.Fatalf("direct prepare = %d bytes, profile %v, reference %d bytes", len(md), p["prompt_profile"], len(fmt.Sprint(p["supervision_reference"])))
-	}
-	main := s.Context(ctx, ContextParams{MachineID: "server", SessionID: "main-1"}).Text
-	if !strings.Contains(main, "这是主对话") || strings.Contains(main, "模型档位") || !strings.Contains(main, "需要时用工具查") {
-		t.Fatalf("direct main context:\n%s", main)
-	}
-	if side := s.Context(ctx, ContextParams{MachineID: "server", SessionID: "side-1"}).Text; side == "" || side != sideBefore {
-		t.Fatalf("the direct profile changed a side chat's context:\n%s", side)
-	}
-	setSettings(t, s, func(v *Settings) { v.PromptProfile = settings.PromptProfileStandard })
-	if _, err := s.prepare(ctx, "server"); err != nil {
-		t.Fatal(err)
-	}
-	if p := f.prepared[len(f.prepared)-1]; p["claude_md"] != standard || p["prompt_profile"] != nil || p["supervision_reference"] != nil {
-		t.Fatal("switching back to standard did not restore the standard instructions")
 	}
 }
 

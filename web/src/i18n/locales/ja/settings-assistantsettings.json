@@ -309,7 +309,7 @@
   "orchestration_policy_autonomous": "全自動",
   "orchestration_policy_desc_guided": "既定モード。段階的な手順と標準の承認確認を維持します。",
   "orchestration_policy_desc_model_led": "バランス（原則ベース）。安全・承認ガードレールを維持したまま手順を原則へ簡素化し、完了後に未着手タスクを提示します。",
-  "orchestration_policy_desc_autonomous": "全自動（オプトイン）。物理パスワード・認証フォーム・ログイン確認を除き自動で進行します。いつでもワンクリックで引き下げ可能です。",
+  "orchestration_policy_desc_autonomous": "全自動（オプトイン）。物理パスワード・認証フォーム・ログイン確認を除き自動で進行します。いつでもワンクリックで引き下げ可能です。メイン会話も簡潔なプロンプト（必要な情報だけ、監督ルールは必要時に読む）に切り替わります。保守とバランスは標準のプロンプトのままです。",
   "orchestration_policy_unconfirmed": "タスク編成スタイルの設定を確認できませんでした。再読み込みして再試行してください。",
   "autonomous_confirm_title": "全自動モードを有効にしますか？",
   "autonomous_confirm_intro": "全自動モードへ切り替える前に、次の境界を確認してください：",
