@@ -55,6 +55,9 @@ type AssistantClaudeMD struct {
 	// PromptRuntimeSlim removes stale and repeated instructions. NonClaude selects runtime-neutral guidance.
 	PromptRuntimeSlim bool
 	NonClaude         bool
+	// Direct renders the direct prompt profile's minimal instructions (assistant/direct_claude_md, assistant_direct.go)
+	// from Owner, Language, Machines, StateDir, KnowledgeDir, ExtraDirs and Notes; every other field is ignored.
+	Direct bool
 
 	WorkGuide    bool
 	ModelLed     bool
@@ -127,7 +130,12 @@ func UrgentRuleBuiltinIn(id, language string) string {
 	return strings.TrimSpace(render(name, struct{ Language string }{language}))
 }
 
-func RenderAssistantClaudeMD(d AssistantClaudeMD) string { return render("assistant/claude_md", d) }
+func RenderAssistantClaudeMD(d AssistantClaudeMD) string {
+	if d.Direct {
+		return render("assistant/direct_claude_md", d)
+	}
+	return render("assistant/claude_md", d)
+}
 
 // AssistantHealthClaudeMD is the health space's CLAUDE.md (docs/assistant/health.md).
 type AssistantHealthClaudeMD struct {
@@ -538,12 +546,21 @@ type AssistantContext struct {
 	// BackgroundStarted: for the main conversation, once: that legacy supervisor's id, when it began following old tasks.
 	Background        bool
 	BackgroundStarted string
+	// Direct: the direct prompt profile's main conversation (assistant/context_direct): the marker and Snapshot
+	// (RenderSnapshotDirect) only, in Language ("" is Chinese).
+	Direct   bool
+	Language string
 }
 
 // ContextDirection is one current leader as the main conversation is told of it: its conversation id and name.
 type ContextDirection struct{ ID, Name string }
 
-func RenderAssistantContext(c AssistantContext) string { return render("assistant/context", c) }
+func RenderAssistantContext(c AssistantContext) string {
+	if c.Direct {
+		return render("assistant/context_direct", c)
+	}
+	return render("assistant/context", c)
+}
 
 // SupervisorStart is the message an explicitly started background supervisor's conversation starts with
 // (assistant/supervisor_start): what it is for, before its first supervision message. Automatic replacement of a

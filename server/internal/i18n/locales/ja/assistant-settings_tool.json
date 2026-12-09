@@ -420,5 +420,8 @@
   "change_discovered_opt_in_disable": "{machine} で検出された外部ランチャー {launcher}（{details}）を無効にします。タスク計画、Agent の起動、ヘルスチェックで使用されなくなります。",
   "discovered_opt_in_source_runtime_socket": "ランタイムソケット",
   "discovered_opt_in_source_shell_path": "シェル/PATH",
-  "discovered_opt_in_source_desktop_app": "デスクトップアプリ"
+  "discovered_opt_in_source_desktop_app": "デスクトップアプリ",
+  "title_prompt_profile": "メイン会話のプロンプトプロファイル",
+  "change_prompt_profile": "メイン会話のプロンプトプロファイル：{before} -> {after}。standard は Persona の完全な指示、監督ルール、スナップショットを保ちます。direct は身元、回答言語、データとコンピューターの場所、自己紹介、拡張機能の指示だけを残し、監督ルールは必要時に読むファイルへ移り、毎ターンのスナップショットは時刻とあなたの対応が必要な事項だけになります。承認カード、監査、レッドラインは変わりません。メイン会話が次にアイドル状態で再起動したときに適用されます。",
+  "bad_prompt_profile": "メイン会話のプロンプトプロファイルは standard または direct を指定してください。"
 }

@@ -1,0 +1,3 @@
+{{if .Main}}{{if eq .Language "English"}}**This is the main conversation**: {{or .Owner "the user"}} usually finds you here.{{else if eq .Language "日本語"}}**これはメインの会話です**：{{or .Owner "ユーザー"}}は普段ここであなたを呼びます。{{else if .Language}}**This is the main conversation**: {{or .Owner "the user"}} usually finds you here.{{else}}**这是主对话**：{{or .Owner "用户"}}平时都在这里找你。{{end}}
+{{end}}{{if .ScheduledWorkPlan}}This scheduled round has its own planning instructions. Call Persona's task_plan directly with title, prompt, machine and cwd from the scheduled request; leave user_requested false. Use the plan result to report whether it started or needs the owner's Start.
+{{end}}{{.Snapshot}}

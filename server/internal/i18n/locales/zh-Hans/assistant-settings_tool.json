@@ -420,5 +420,8 @@
   "change_discovered_opt_in_disable": "在 {machine} 上停用已发现外部启动器 {launcher}（{details}）。停用后任务规划、Agent 启动与健康检查不再使用它。",
   "discovered_opt_in_source_runtime_socket": "运行时接口",
   "discovered_opt_in_source_shell_path": "Shell/PATH",
-  "discovered_opt_in_source_desktop_app": "桌面应用"
+  "discovered_opt_in_source_desktop_app": "桌面应用",
+  "title_prompt_profile": "主对话提示词档位",
+  "change_prompt_profile": "主对话提示词档位：{before} -> {after}。standard 保留 Persona 的完整指令、督办规则和快照；direct 只留身份、回答语言、数据和电脑在哪、关于我和扩展指令，督办细则改为按需读取的文件，每轮快照只留时间和需要你处理的事。审批卡、审计和红线不变。主对话下次空闲重启时生效。",
+  "bad_prompt_profile": "主对话提示词档位必须是 standard 或 direct。"
 }

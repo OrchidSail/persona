@@ -254,6 +254,13 @@ func (n *Node) claudeAssistantMCPAndTools(id, cwd string, legacyMCP bool) []stri
 // own): a supervision round (roundToolSet) mounts only Persona's server, which asks the manager for the round's tools,
 // with no extension or other MCP server (--strict-mcp-config) and only the built-ins roundBuiltinTools.
 func (n *Node) claudeAssistantMCPAndToolsFor(id, cwd string, legacyMCP bool, toolSet string) []string {
+	return n.claudeAssistantMCPAndToolsWith(id, cwd, legacyMCP, toolSet, false)
+}
+
+// claudeAssistantMCPAndToolsWith is claudeAssistantMCPAndToolsFor for a main conversation under the direct prompt
+// profile when direct is set (direct_prompt.go): Claude Code's whole built-in tool set in place of the assistant's
+// list. A guest, a supervision round and an Inbox conversation keep theirs; the permission and deny rules are the same.
+func (n *Node) claudeAssistantMCPAndToolsWith(id, cwd string, legacyMCP bool, toolSet string, direct bool) []string {
 	if isGuest, _, _, guestTools, _ := n.guestSessionInfo(id, cwd); isGuest { // assistant_guest.go: nothing else of the below
 		return n.guestMCPAndTools(id, guestTools, legacyMCP)
 	}
@@ -272,6 +279,8 @@ func (n *Node) claudeAssistantMCPAndToolsFor(id, cwd string, legacyMCP bool, too
 	if toolSet == "" {
 		if inbox {
 			builtins = assistantInboxBuiltinTools
+		} else if direct {
+			builtins = directBuiltinTools
 		}
 		var extra map[string]any
 		extra, allow, deny = assistantMCPServers(n.assistantLark(context.Background()).MCPServers)
@@ -438,6 +447,8 @@ func (n *Node) spawnClaudeWith(id, cwd, launcher string, resume, spare bool, rou
 		}
 	}
 	compaction := n.assistantCompactionPolicy(launcher, cwd, settings, execution)
+	// The direct prompt profile's main conversation (direct_prompt.go); never a guest's or a supervision round's process.
+	compaction.direct = execution.IsMain && !guest && round.toolSet == "" && n.directPrompt(cwd)
 	if hooks == "" && n.launcherOwnSettings(context.Background(), launcher) != "" {
 		compaction.ownSettings = ""
 	}
@@ -505,7 +516,7 @@ func (n *Node) spawnClaudeWith(id, cwd, launcher string, resume, spare bool, rou
 		noAskSkills = n.assistantSkillsDir()
 		noAsk = assistantskills.NoAskKey(noAskSkills)
 	}
-	args = append(args, n.claudeAssistantMCPAndToolsFor(id, cwd, legacyMCP, round.toolSet)...)
+	args = append(args, n.claudeAssistantMCPAndToolsWith(id, cwd, legacyMCP, round.toolSet, compaction.direct)...)
 	model := resolvedModel
 	if execution.Model == "" && resume && execution.Fingerprint != "" && !guest {
 		// The model configuration names none: the launcher's default, not the model the session ran on last

@@ -64,6 +64,15 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 			About: "off by default; enable shorter Assistant instructions tailored to the active runtime. Applies when the conversation loads its instructions again",
 			Value: "true or false",
 		},
+		PromptProfileKey: {
+			Title: i18n.T(i18n.Default, "assistant-settings_tool.title_prompt_profile"),
+			About: "standard (the default) keeps Persona's full instructions, supervision policy and per-turn snapshot in the main chat. " +
+				"direct keeps only identity, answer language, where data and computers are, About me and extension instructions; the " +
+				"supervision policy becomes a short pointer to a file read on demand, each turn's snapshot keeps only the time and what " +
+				"needs the owner, and Claude Code's own tools and skills are available. Approval cards, audits and the autonomy gate are " +
+				"unchanged; leaders, side chats and task Agents are not affected. Applies when the main chat next restarts while idle",
+			Value: "standard or direct",
+		},
 		"assistant.conversation_topics_context": {
 			Title: i18n.T(i18n.Default, "assistant-settings_tool.title_conversation_topics_context"),
 			About: "off by default; when on, each turn's context and compaction recovery list the conversation's open topics. " +
@@ -845,6 +854,7 @@ var CardTitleKeys = map[string]string{
 	"assistant.standing_authorizations":             "title_standing_authorizations",
 	"assistant.notes":                               "title_notes",
 	"assistant.prompt_runtime_slim":                 "title_prompt_runtime_slim",
+	PromptProfileKey:                                "title_prompt_profile",
 	"assistant.conversation_topics_context":         "title_conversation_topics_context",
 	"assistant.conversation_topics_auto":            "title_conversation_topics_auto",
 	"assistant.main_tasks_quiet":                    "title_main_tasks_quiet",

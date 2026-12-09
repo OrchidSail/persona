@@ -50,7 +50,7 @@ func TestTodosV2MergeTrainEndpointSnapshotGateAndScope(t *testing.T) {
 	}
 
 	// Enable todos_v2=true.
-	setMergeTrainTodosV2Flag(t, s, true, false)
+	setBlockersTodosV2Flag(t, s, true, false)
 	now := time.Now().UTC()
 
 	// Hidden todo originates from health conversation "h0"; visible todo originates from "conv1".

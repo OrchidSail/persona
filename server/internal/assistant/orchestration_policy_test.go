@@ -14,12 +14,24 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/autonomy"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
+	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistant/supervisionrole"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	rq "github.com/nwverse/persona/server/internal/resourcequeue"
 )
+
+// sendMainPolicy sends an owner's message to conv1 through the real dispatch and returns the policy it carried.
+func sendMainPolicy(t *testing.T, s *Service, f *fakeHub) string {
+	t.Helper()
+	if err := s.call(context.Background(), "server", DeviceAssistantSend, map[string]any{"session_id": "conv1", "text": "status check"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := f.lastSend(t)["supervision_instructions"].(string)
+	return got
+}
 
 func TestOrchestrationPolicyPromptBudgetAndZeroGuidedDrift(t *testing.T) {
 	if reversibleSettingAutoApproved(orchestrationPolicyKey) {
@@ -27,25 +39,13 @@ func TestOrchestrationPolicyPromptBudgetAndZeroGuidedDrift(t *testing.T) {
 	}
 	// Role isolation under model_led + live switching via real assistant send dispatch (with notesCarry).
 	s, f, _ := newSupervisedService(t)
-	ctx := context.Background()
 	f.setSessions("server", proto.Session{SessionID: "conv1", Assistant: true})
-	sendMain := func() string {
-		t.Helper()
-		p := map[string]any{"session_id": "conv1", "text": "status check"}
-		if err := s.call(ctx, "server", DeviceAssistantSend, p, nil); err != nil {
-			t.Fatal(err)
-		}
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		got, _ := f.sends[len(f.sends)-1]["supervision_instructions"].(string)
-		return got
-	}
-	guidedPolicy := sendMain()
+	guidedPolicy := sendMainPolicy(t, s, f)
 	if guidedPolicy != supervisionPolicy(supervisionrole.RoleMain()) {
 		t.Fatalf("guided main policy mismatch: got %d bytes, want %d", len(guidedPolicy), len(supervisionPolicy(supervisionrole.RoleMain())))
 	}
 	setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy = orchestrationModelLed })
-	mlPolicy := sendMain()
+	mlPolicy := sendMainPolicy(t, s, f)
 	wantModelLed := (Settings{OrchestrationPolicy: orchestrationModelLed}).supervisionPolicyFor(supervisionrole.RoleMain())
 	if mlPolicy != wantModelLed {
 		t.Fatalf("model_led main policy mismatch: got %d bytes, want %d", len(mlPolicy), len(wantModelLed))
@@ -55,9 +55,53 @@ func TestOrchestrationPolicyPromptBudgetAndZeroGuidedDrift(t *testing.T) {
 	}
 	// Roll back to guided cleanly.
 	setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy = orchestrationGuided })
-	backPolicy := sendMain()
+	backPolicy := sendMainPolicy(t, s, f)
 	if backPolicy != guidedPolicy {
 		t.Fatalf("rollback to guided failed: len=%d want=%d", len(backPolicy), len(guidedPolicy))
+	}
+}
+
+// The direct prompt profile changes only what the main conversation is told: its policy is the pointer (a leader keeps
+// the full one), and its supervision wake, task_review and supervision_finish work as under the standard profile.
+func TestDirectPromptProfileMainSupervisionFlow(t *testing.T) {
+	s, f, todo := newSupervisedService(t)
+	ctx := context.Background()
+	s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
+	t.Cleanup(func() { stopRelayTimer(s, "conv1") })
+	f.setSessions("server", proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle})
+	setSettings(t, s, func(v *Settings) {
+		v.Main, v.MachineID, v.OrchestrationPolicy, v.PromptProfile = "conv1", "server", orchestrationModelLed, settings.PromptProfileDirect
+	})
+	cfg, std := s.settings(ctx), s.settings(ctx)
+	std.PromptProfile = ""
+	pointer := sendMainPolicy(t, s, f)
+	if pointer != prompts.RenderSupervisionPointer(cfg.supervisionParts(supervisionrole.RoleMain())) || len(pointer) > 600 {
+		t.Fatalf("direct main policy = %q", pointer)
+	}
+	if cfg.supervisionPolicyFor(supervisionrole.RoleLeader()) != std.supervisionPolicyFor(supervisionrole.RoleLeader()) {
+		t.Fatal("the direct profile changed a leader's policy")
+	}
+	if _, _, err := s.updateSupervision(ctx, todo.ID, func(v *Supervision) bool { v.State = reviewPending; return true }); err != nil {
+		t.Fatal(err)
+	}
+	g := superviseSignal{Todo: todo.ID, Kind: sigReview, Key: "review-" + todo.ID, Detail: "Needs supervisor review", To: "conv1", At: time.Now().UTC()}
+	s.updateSupervisePending(func(pending map[string]superviseSignal) { pending[g.id()] = g })
+	if before := f.sent(); !s.deliverDigest(ctx, cfg, "conv1", []superviseSignal{g}, "", time.Now(), time.Time{}) || f.sent() == before || !s.supervising("conv1") {
+		t.Fatal("the supervision wake did not reach the direct main conversation")
+	}
+	if p := f.lastSend(t); fmt.Sprint(p["text"]) == "" || p["supervision_instructions"] != pointer {
+		t.Fatalf("wake text or policy: %v / %v", p["text"], p["supervision_instructions"])
+	}
+	args, _ := json.Marshal(map[string]any{"todo_id": todo.ID, "verdict": reviewAccepted, "note": "Verified the merged PR and both screenshots."})
+	if _, err := s.toolTaskReview(ctx, "conv1", args); err != nil {
+		t.Fatalf("task_review under the direct profile: %v", err)
+	}
+	if receipt, err := s.toolSupervisionFinish(ctx, "conv1", json.RawMessage(`{"visibility":"silent","summary":"Accepted."}`)); err != nil || !strings.Contains(receipt, `"visibility":"silent"`) {
+		t.Fatalf("supervision_finish under the direct profile: %q %v", receipt, err)
+	}
+	setSettings(t, s, func(v *Settings) { v.PromptProfile = settings.PromptProfileStandard })
+	if got := sendMainPolicy(t, s, f); got != std.supervisionPolicyFor(supervisionrole.RoleMain()) || got == pointer {
+		t.Fatal("switching back to standard did not restore the complete main policy")
 	}
 }
 

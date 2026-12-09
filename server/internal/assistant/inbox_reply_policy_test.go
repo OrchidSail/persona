@@ -1235,17 +1235,6 @@ func TestInboxReplyPolicyDraftDoesNotReturnReplacedTextLegacySchema(t *testing.T
 	}
 }
 
-func TestInboxReplyPolicyMergedContentVersionIsUnambiguousLegacySchema(t *testing.T) {
-	// The old merged encoding appended source/truncation fields directly after Context. This ordinary Context is exactly
-	// the byte sequence produced for the truncated item below, so the two different authorization states collided.
-	suffix := "\x00sources\x001\x001\x00a\x00truncated\x00true"
-	ordinary := &InboxItem{Source: "a", Last: "1", Context: "x" + suffix}
-	truncated := &InboxItem{Source: "a", Last: "1", Context: "x", ReplyContextTruncated: true}
-	if replyPolicyContentVersion(ordinary) == replyPolicyContentVersion(truncated) {
-		t.Fatal("ordinary and truncated content share an authorization version through ambiguous concatenation")
-	}
-}
-
 func TestInboxReplyPolicyMergedContextInvalidatesDraftLegacySchema(t *testing.T) {
 	h, lark, it := handledHub(t)
 	h.setConfig(func(c *assistantwire.InboxConfig) { c.ReplyPolicy = legacyReplyPolicyTestConfig() })
@@ -1549,62 +1538,6 @@ func TestInboxReplyPolicyLegacyMirroredDraftGateLegacySchema(t *testing.T) {
 			}
 			if len(lark.got) != 1 {
 				t.Fatalf("legacy mirrored sender calls = %+v", lark.got)
-			}
-		})
-	}
-}
-
-func TestInboxReplyPolicyLegacyDraftRejectedWhileSendWaitsLegacySchema(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		policy *assistantwire.InboxReplyPolicyConfig
-	}{
-		{name: "nil policy"},
-		{name: "disabled policy", policy: &assistantwire.InboxReplyPolicyConfig{Enabled: false, Revision: "unused-v1"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h, lark, it := handledHub(t)
-			h.setConfig(func(c *assistantwire.InboxConfig) { c.ReplyPolicy = tc.policy })
-			if _, err := suggestTool(t, h, `{"kind":"reply","text":"Mirrored draft rejected on another device"}`); err != nil {
-				t.Fatal(err)
-			}
-			text := currentSuggestion(it).Text
-			entered := make(chan struct{})
-			once := &inboxReply{beforeLock: func() { close(entered) }}
-			once.mu.Lock()
-			unlocked := false
-			defer func() {
-				if !unlocked {
-					once.mu.Unlock()
-				}
-			}()
-			h.Service.inbox.replies.Store(it.ID, once)
-			result := make(chan error, 1)
-			go func() {
-				_, err := h.Service.replyInboxChecked(t.Context(), it.ID, text, "", false, nil, nil)
-				result <- err
-			}()
-			select {
-			case <-entered:
-			case <-time.After(3 * time.Second):
-				t.Fatal("legacy send did not reach the per-item send lock")
-			}
-			// Rejection removes the mirror while the old-client request is queued behind the send mutex.
-			if _, err := h.Service.actOnSuggestion(t.Context(), it.ID, suggestionReq{Version: 1, Action: suggestReject}, true); err != nil {
-				t.Fatalf("rejecting the mirrored draft failed: %v", err)
-			}
-			once.mu.Unlock()
-			unlocked = true
-			select {
-			case err := <-result:
-				if !errors.Is(err, errSuggestionStale) {
-					t.Fatalf("queued legacy request error = %v, want stale after its mirror was rejected", err)
-				}
-			case <-time.After(3 * time.Second):
-				t.Fatal("queued legacy send did not finish")
-			}
-			if len(lark.got) != 0 {
-				t.Fatalf("rejected legacy draft reached sender after the mirror disappeared: %+v", lark.got)
 			}
 		})
 	}

@@ -323,6 +323,10 @@ func (n *Node) larkCheckOutcome(ctx context.Context, session, cwd, command strin
 		if gatewayTier2 != nil && (len(v.calls) > 0 || len(v.unread) > 0 || textMentionsGateOrCLI(cfg.Gates, analysisCommand)) {
 			needsCard = true
 		}
+		if needsCard && directDynamicName(cfg, v, analysisCommand, write || boundary || gatewayTier2 != nil || confirmWrites || origin == originInbox) &&
+			n.directMainSession(session) {
+			return larkCheckOutcome{}, nil
+		}
 		if needsCard && autoApprove {
 			n.grantGateCalls(cfg, session, v.calls, proto.LarkLetThrough{Kind: proto.LarkThroughBypass})
 			return larkCheckOutcome{decision: "allow", reason: "Full access allows this command."}, nil

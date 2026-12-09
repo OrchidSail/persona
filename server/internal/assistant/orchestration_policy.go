@@ -425,30 +425,6 @@ func (s *Service) autonomyRollbackHooks() autonomy.RollbackHooks {
 	)
 }
 
-func (s *Service) setOrchestrationPolicy(ctx context.Context, raw json.RawMessage) (*ownChange, error) {
-	policy, err := settings.ValidateOrchestrationPolicyToolWrite(raw)
-	if err != nil {
-		return nil, err
-	}
-	before := orchestrationPolicyOf(s.settings(ctx))
-	if policy == before {
-		return &ownChange{summary: orchestrationPolicyKey + " is unchanged"}, nil
-	}
-	if s.store() == nil {
-		return nil, fmt.Errorf("no database on this manager")
-	}
-	return &ownChange{
-		cardText: func(l i18n.Lang) string { return settings.OrchestrationPolicyCardText(l, before, policy) },
-		apply: func(ctx context.Context) (string, error) {
-			if _, err := s.updateSettings(ctx, func(v *Settings) error { v.OrchestrationPolicy = policy; return nil }); err != nil {
-				return "", err
-			}
-			s.settingsChanged(ctx)
-			return settings.OrchestrationPolicyAppliedSummary(policy), nil
-		},
-	}, nil
-}
-
 func validMaxReworkRounds(n int) bool { return n >= 1 && n <= maxTotalReworkRounds }
 
 func effectiveMaxReworkRounds(n int) int {
