@@ -72,11 +72,11 @@ type ModelTier struct {
 	// Codex-fallback suppression and penalizing windowless pay-as-you-go candidates so they act as fallback).
 	Balanced    bool            `json:"balanced,omitempty"`
 	Host        *string         `json:"host,omitempty"` // tier-wide start host. A profile edit can omit it to keep it or send "" to clear it.
-	Description     string          `json:"description,omitempty"`
-	DisplayName     string          `json:"display_name,omitempty"`
-	Prompt          string          `json:"prompt,omitempty"`
-	Candidates      []TierCandidate `json:"candidates,omitempty"`
-	Aliases         []string        `json:"aliases,omitempty"`
+	Description string          `json:"description,omitempty"`
+	DisplayName string          `json:"display_name,omitempty"`
+	Prompt      string          `json:"prompt,omitempty"`
+	Candidates  []TierCandidate `json:"candidates,omitempty"`
+	Aliases     []string        `json:"aliases,omitempty"`
 	// Runtime and Channel are candidate 0's runtime and channel (docs/assistant/execution-spec.md): given with no
 	// launcher, a save fills the launcher alias that runs them. The launcher is what runs.
 	Runtime string `json:"runtime,omitempty"`
