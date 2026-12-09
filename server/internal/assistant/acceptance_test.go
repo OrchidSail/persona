@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/acceptexpiry"
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -830,6 +831,46 @@ func TestSupervisorAcceptedLeavesABigFeatureToTheOwner(t *testing.T) {
 	}
 	if got := s.todoStages(ctx)[todo.ID]; got.Stage != "verify" || !got.Verified {
 		t.Fatalf("accepted by owner: %+v", got)
+	}
+}
+
+// That big feature's "Please verify", still unanswered after its review closed the task: the owner's "Pass" in the chat
+// (task_decided) settles it, and a round left past acceptexpiry.Window after the close retires from the snapshot and
+// the book instead of waiting there for good.
+func TestClosedBigFeatureRoundIsPassedInChatOrRetires(t *testing.T) {
+	needsLarkLayer(t)
+	for _, retire := range []bool{false, true} {
+		s, f, todo, _, _ := conclusionService(t, false)
+		s.todos.mu.Lock()
+		s.todos.todos[todo.ID].Priority = "high"
+		s.todos.mu.Unlock()
+		deployedForReview(t, s, f, todo.ID)
+		reviewTask(t, s, todo.ID, map[string]any{"verdict": "accepted", "note": "上线了", "checks": completeReviewChecks(todoNow(s, todo.ID))})
+		if n := waitingForOwner(s); n != 1 || todoNow(s, todo.ID).DoneAt == nil {
+			t.Fatalf("retire=%v: %d waiting for the owner, done %v", retire, n, todoNow(s, todo.ID).DoneAt)
+		}
+		if retire {
+			old := time.Now().Add(-acceptexpiry.Window - time.Hour)
+			s.accept.mu.Lock()
+			s.accept.asks[todo.ID].AskedAt = old.Add(-time.Minute)
+			s.accept.mu.Unlock()
+			s.todos.mu.Lock()
+			s.todos.todos[todo.ID].DoneAt = &old
+			s.todos.mu.Unlock()
+			if n := waitingForOwner(s); n != 0 || askOf(s, todo.ID) != nil {
+				t.Fatalf("a round closed past the window: %d waiting, ask %+v", n, askOf(s, todo.ID))
+			}
+			continue
+		}
+		if got, isErr := tool(t, s, "task_decided", map[string]any{"todo_id": todo.ID, "option": "Fix it", "said": "Fix it"}); !isErr {
+			t.Fatalf("a non-pass option settled it: %s", got)
+		}
+		if got, isErr := tool(t, s, "task_decided", map[string]any{"todo_id": todo.ID, "option": "通过", "said": "通过"}); isErr {
+			t.Fatalf("the owner's Pass in the chat: %s", got)
+		}
+		if a := askOf(s, todo.ID); a == nil || a.AcceptedAt.IsZero() || a.BySupervisor || waitingForOwner(s) != 0 {
+			t.Fatalf("not passed by the owner: ask %+v", a)
+		}
 	}
 }
 
