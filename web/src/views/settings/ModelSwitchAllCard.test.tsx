@@ -203,6 +203,22 @@ const flush = async () => {
   }
 };
 
+const byTestId = (id: string) => host.querySelector(`[data-testid="${id}"]`) as HTMLElement | null;
+
+const clickTestId = async (id: string) => {
+  await act(async () => {
+    (byTestId(id) as HTMLElement).click();
+  });
+  await flush();
+};
+
+/** The card folds to one row; these open its panel, "More options", the preview's details and "Others (N)". */
+const expand = () => clickTestId("switch-all-open-btn");
+const openMore = () => clickTestId("switch-all-more-toggle");
+const openDetails = () => clickTestId("switch-all-details-toggle");
+const openOthers = () => clickTestId("switch-sources-others-toggle");
+const preview = () => clickTestId("switch-all-preview-btn");
+
 beforeEach(async () => {
   await initI18n("en");
   host = document.createElement("div");
@@ -241,6 +257,7 @@ describe("ModelSwitchAllCard", () => {
     await flush();
 
     expect(host.querySelector('[data-testid="model-switch-all-card"]')).not.toBeNull();
+    await expand();
     expect(host.querySelector('[data-testid="switch-group-native"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="switch-group-direct"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="reset-overrides-btn"]')?.textContent).toBe("Follow defaults again");
@@ -259,6 +276,7 @@ describe("ModelSwitchAllCard", () => {
       root.render(<ModelSwitchAllCard providers={providers} activeProfileName="Work" onChanged={vi.fn()} />);
     });
     await flush();
+    await expand();
 
     // All three groups present
     expect(host.querySelector('[data-testid="switch-group-native"]')).not.toBeNull();
@@ -276,25 +294,36 @@ describe("ModelSwitchAllCard", () => {
     const codexCard = host.querySelector('[data-testid="switch-source-native:codex"]') as HTMLElement;
     expect(codexCard.textContent).toContain("Rate limited");
 
-    // Native Antigravity shows neutral gray Not signed in and is disabled (not red)
+    // Native Antigravity is folded under "Others (1)": neutral gray Not signed in, disabled (not red)
+    expect(byTestId("switch-source-native:agy")).toBeNull();
+    expect(byTestId("switch-sources-others-toggle")?.textContent).toContain("Others (1)");
+    await openOthers();
     const agyCard = host.querySelector('[data-testid="switch-source-native:agy"]') as HTMLElement;
     const agyInput = host.querySelector('[data-testid="switch-source-input-native:agy"]') as HTMLInputElement;
     expect(agyCard.textContent).toContain("Not signed in");
-    expect(agyCard.textContent).toContain("Sign in on this computer before selecting it.");
+    expect(agyCard.textContent).toContain("Sign in on this computer first");
+    expect(agyCard.textContent).not.toContain("Sign in on this computer before selecting it.");
     expect(agyInput.disabled).toBe(true);
     expect(agyCard.innerHTML).not.toContain("text-red");
 
-    // Managed gateway renders grouped runtime entry chips and live sync badge
+    // Managed gateway: one compact row; its runtime entries open under it only once it is chosen
     const gwCard = host.querySelector('[data-testid="switch-source-managed:work-gw"]') as HTMLElement;
-    expect(gwCard.textContent).toContain("Extension synced");
+    expect(gwCard.textContent).not.toContain("Extension synced");
+    expect(host.querySelector('[data-testid="switch-entry-launcher.gw-claude"]')).toBeNull();
+    // Model and effort sit under the chosen source (Claude Code, the current default), not in a block of their own
+    expect(byTestId("switch-source-details-native:claude")?.querySelector('[data-testid="switch-all-model"]')).not.toBeNull();
+    await clickTestId("switch-source-input-managed:work-gw");
+    expect(byTestId("switch-source-details-native:claude")).toBeNull();
+    expect(byTestId("switch-source-details-managed:work-gw")?.querySelector('[data-testid="switch-all-effort"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="switch-entry-launcher.gw-claude"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="switch-entry-launcher.gw-codex"]')).not.toBeNull();
 
-    // Direct API: Messages is All uses, Responses is Background text only
-    expect(host.querySelector('[data-testid="switch-source-direct:direct-anthropic"]')?.textContent).toContain("All uses");
+    // Direct API: Messages (all uses) carries no capability tag, Responses says Background text only
+    expect(host.querySelector('[data-testid="switch-source-direct:direct-anthropic"]')?.textContent).not.toContain("All uses");
     expect(host.querySelector('[data-testid="switch-source-direct:openai-resp"]')?.textContent).toContain("Background text only");
 
     // Direction pin source select (opened on demand) must exclude Responses (background_only) and include Messages & Launchers
+    await openMore();
     await act(async () => {
       (host.querySelector('[data-testid="direction-pins-add"]') as HTMLButtonElement).click();
     });
@@ -410,6 +439,8 @@ describe("ModelSwitchAllCard", () => {
     await flush();
 
     // Select Managed Gateway -> Codex runtime entry chip
+    await expand();
+    await clickTestId("switch-source-input-managed:work-gw");
     await act(async () => {
       (host.querySelector('[data-testid="switch-entry-launcher.gw-codex"]') as HTMLButtonElement).click();
     });
@@ -421,6 +452,10 @@ describe("ModelSwitchAllCard", () => {
     });
     await flush();
 
+    // One line at the bottom: 3 changes (purpose, tier, the pick that follows defaults), 2 skipped (item + pinned lead)
+    expect(byTestId("switch-all-preview-summary")?.textContent).toBe("Changes 3 · skips 2");
+    expect(byTestId("switch-all-preview-panel")).toBeNull();
+    await openDetails();
     expect(host.querySelector('[data-testid="switch-all-preview-purposes"]')?.textContent).toContain("Conversation defaults");
     expect(host.querySelector('[data-testid="switch-all-preview-tiers"]')?.textContent).toContain("core");
     expect(host.querySelector('[data-testid="switch-all-preview-skipped"]')?.textContent).toContain("Runs only on Claude Code.");
@@ -446,6 +481,9 @@ describe("ModelSwitchAllCard", () => {
     expect(applyCall?.body?.provider).toBe("launcher.gw-codex");
     expect(applyCall?.body?.clear_conversation_picks).toBe(true);
     expect(onChanged).toHaveBeenCalledTimes(1);
+    // A finished switch folds the card back to its row, which now says what it switched to
+    expect(byTestId("model-switch-all-card")?.dataset.expanded).toBeUndefined();
+    expect(byTestId("switch-all-undo-banner")?.textContent).toContain("Switched to");
 
     // One-click undo banner appears and triggers rollback with rollback_id
     const undoBtn = host.querySelector('[data-testid="switch-all-undo-btn"]') as HTMLButtonElement;
@@ -508,6 +546,8 @@ describe("ModelSwitchAllCard", () => {
       root.render(<ModelSwitchAllCard providers={providers} activeProfileName="Work" onChanged={() => {}} />);
     });
     await flush();
+    await expand();
+    await clickTestId("switch-source-input-managed:work-gw");
     await act(async () => {
       (host.querySelector('[data-testid="switch-entry-launcher.gw-codex"]') as HTMLButtonElement).click();
     });
@@ -520,10 +560,12 @@ describe("ModelSwitchAllCard", () => {
     const firstReq = calls.find((c) => c.url.includes("/model-config/switch-all"));
     expect(firstReq?.body?.include_tiers).toBe(true);
     expect(firstReq?.body && "tiers_mode" in firstReq.body).toBe(false);
+    await openDetails();
     expect(host.querySelector('[data-testid="switch-all-preview-saved-balanced"]')?.textContent).toContain("Saved balanced plan");
     expect(host.querySelector('[data-testid="switch-all-preview-tiers"]')?.textContent).toContain("XHigh");
 
     // Keep the balanced presets: the request says so and the preview no longer saves a plan.
+    await openMore();
     await act(async () => {
       (host.querySelector('[data-testid="switch-all-opt-keep-balanced"]') as HTMLInputElement).click();
     });
@@ -534,6 +576,8 @@ describe("ModelSwitchAllCard", () => {
     await flush();
     const keepReq = calls.filter((c) => c.url.includes("/model-config/switch-all"))[1];
     expect(keepReq?.body?.tiers_mode).toBe("keep_balanced");
+    await openDetails();
+    expect(host.querySelector('[data-testid="switch-all-preview-skipped"]')?.textContent).toContain("Kept this balanced pool tier as it is.");
     expect(host.querySelector('[data-testid="switch-all-preview-saved-balanced"]')).toBeNull();
 
     // Off the saved plan with nothing else to change: the move itself is the change, so it can be applied.
@@ -545,6 +589,7 @@ describe("ModelSwitchAllCard", () => {
       (host.querySelector('[data-testid="switch-all-preview-btn"]') as HTMLButtonElement).click();
     });
     await flush();
+    await openDetails();
     expect(host.querySelector('[data-testid="switch-all-preview-left-saved-balanced"]')?.textContent).toContain("Work");
     expect(host.querySelector('[data-testid="switch-all-no-changes"]')).toBeNull();
     expect((host.querySelector('[data-testid="switch-all-confirm-btn"]') as HTMLButtonElement).disabled).toBe(false);
@@ -627,6 +672,7 @@ describe("ModelSwitchAllCard", () => {
       root.render(<ModelSwitchAllCard providers={providers} onChanged={vi.fn()} />);
     });
     await flush();
+    await expand();
 
     // Switch to Immediate mode
     await act(async () => {
@@ -640,6 +686,7 @@ describe("ModelSwitchAllCard", () => {
     });
     await flush();
 
+    await openDetails();
     expect(host.querySelector('[data-testid="switch-all-handoff-main-1"]')?.textContent).toContain("Hands off now");
     expect(host.querySelector('[data-testid="switch-all-handoff-lead-mobile"]')?.textContent).toContain("Busy");
 
@@ -710,6 +757,7 @@ describe("ModelSwitchAllCard", () => {
       root.render(<ModelSwitchAllCard providers={providers} onChanged={vi.fn()} />);
     });
     await flush();
+    await expand();
 
     // Switch to Balanced mode (pre-selects top 2 selectable sources: claude + codex)
     await act(async () => {
@@ -737,6 +785,7 @@ describe("ModelSwitchAllCard", () => {
     });
     await flush();
 
+    await openDetails();
     expect(host.querySelector('[data-testid="switch-all-preview-autocreate"]')?.textContent).toContain("Balanced");
     expect(host.querySelector('[data-testid="switch-all-preview-tiers"]')?.textContent).toContain("Balanced pool");
 
@@ -783,6 +832,8 @@ describe("ModelSwitchAllCard", () => {
       root.render(<ModelSwitchAllCard providers={providers} onChanged={onChanged} />);
     });
     await flush();
+    await expand();
+    await openMore();
     return { calls, onChanged };
   };
 
@@ -1005,5 +1056,153 @@ describe("ModelSwitchAllCard", () => {
     expect(applyReset?.body?.clear_conversation_picks).toBe(true);
     expect(applyReset?.body?.clear_routine_overrides).toBe(true);
     expect(onChanged).toHaveBeenCalledTimes(1);
+  });
+
+  const renderRich = async (props: { activeProfileName?: string } = {}) => {
+    const calls: { url: string; body?: Record<string, unknown> }[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : undefined;
+      calls.push({ url, body });
+      if (url.includes("/model-config/switch-sources")) return json(richSources);
+      if (url.includes("/model-config/overrides")) return json({ conversation_picks: [], routine_overrides: [] });
+      if (url.includes("/model-config/switch-all")) {
+        return json({
+          mode: body?.mode ?? "smooth",
+          dry_run: true,
+          applied: false,
+          target: { provider: "launcher.claude", provider_name: "Claude Code" },
+          purposes: [],
+          tiers: [],
+          skipped: [{ tier: "core", name: "core", code: "balanced_kept", reason: "Kept this balanced pool tier as it is." }],
+          conversation_picks: [],
+          routine_overrides: [],
+          rollback_available: true,
+        });
+      }
+      return json({ models: [] });
+    });
+    await act(async () => {
+      root.render(<ModelSwitchAllCard providers={providers} activeProfileName={props.activeProfileName} onChanged={vi.fn()} />);
+    });
+    await flush();
+    return calls;
+  };
+
+  it("folds to one row with the current default and opens the panel only on Switch", async () => {
+    const calls = await renderRich({ activeProfileName: "Work" });
+
+    const card = byTestId("model-switch-all-card") as HTMLElement;
+    expect(card.dataset.expanded).toBeUndefined();
+    expect(byTestId("switch-all-collapsed-summary")?.textContent).toBe("Default: Claude Code");
+    expect(byTestId("switch-all-open-btn")?.textContent).toBe("Switch");
+    // Nothing of the panel is mounted while folded: no modes, no sources, no options, no reset button without overrides
+    expect(byTestId("switch-all-panel")).toBeNull();
+    expect(byTestId("switch-mode-smooth")).toBeNull();
+    expect(byTestId("switch-source-native:claude")).toBeNull();
+    expect(byTestId("reset-overrides-btn")).toBeNull();
+    expect(calls.some((c) => c.url.includes("/model-config/switch-all"))).toBe(false);
+
+    await expand();
+    expect(card.dataset.expanded).toBe("true");
+    expect(byTestId("switch-all-open-btn")?.textContent).toBe("Collapse");
+
+    // Three segments, one line describing only the chosen one
+    const segments = card.querySelectorAll('[role="radiogroup"] [role="radio"]');
+    expect(segments.length).toBe(3);
+    expect(byTestId("switch-mode-smooth")?.getAttribute("aria-checked")).toBe("true");
+    expect(card.querySelectorAll('[data-testid="switch-mode-desc"]').length).toBe(1);
+    expect(byTestId("switch-mode-desc")?.textContent).toContain("next message");
+    await clickTestId("switch-mode-balanced");
+    expect(byTestId("switch-mode-balanced")?.getAttribute("aria-checked")).toBe("true");
+    expect(byTestId("switch-mode-desc")?.textContent).toContain("2–3 sources");
+
+    // Cancel folds it again without calling the hub
+    await clickTestId("switch-all-cancel-btn");
+    expect(card.dataset.expanded).toBeUndefined();
+    expect(calls.some((c) => c.url.includes("/model-config/switch-all"))).toBe(false);
+  });
+
+  it("keeps every option at its default behind More options and summarizes changes in one line", async () => {
+    const calls = await renderRich({ activeProfileName: "Work" });
+    await expand();
+
+    // Folded: defaults, plus the one pinned direction a switch will skip
+    expect(byTestId("switch-all-more-summary")?.textContent).toBe("Defaults · Pinned directions skipped: 1");
+    expect(byTestId("switch-all-opt-sub")).toBeNull();
+    expect(byTestId("direction-pins-section")).toBeNull();
+
+    await openMore();
+    expect(byTestId("switch-all-more-summary")).toBeNull();
+    expect((byTestId("switch-all-opt-sub") as HTMLInputElement).checked).toBe(true);
+    expect((byTestId("switch-all-opt-tiers") as HTMLInputElement).checked).toBe(true);
+    expect(byTestId("switch-all-opt-keep-balanced")).not.toBeNull();
+    expect((byTestId("switch-all-opt-keep-balanced") as HTMLInputElement).checked).toBe(false);
+    expect((byTestId("switch-all-opt-routines") as HTMLInputElement).checked).toBe(false);
+    expect(byTestId("direction-pins-section")).not.toBeNull();
+
+    // The nested option lines up under its parent's text: same indent as checkbox + gap
+    expect(byTestId("switch-all-opt-keep-balanced")?.closest("label")?.className).toContain("ml-6");
+
+    await clickTestId("switch-all-opt-sub");
+    await clickTestId("switch-all-opt-routines");
+    await openMore();
+    expect(byTestId("switch-all-more-summary")?.textContent).toBe(
+      "Sub-uses left out · Scheduled tasks reset · Pinned directions skipped: 1",
+    );
+
+    // The request carries exactly what the options say
+    await preview();
+    const req = calls.find((c) => c.url.includes("/model-config/switch-all"));
+    expect(req?.body?.include_sub_purposes).toBe(false);
+    expect(req?.body?.include_tiers).toBe(true);
+    expect(req?.body?.clear_routine_overrides).toBe(true);
+    expect(req?.body?.dry_run).toBe(true);
+  });
+
+  it("leaves Agent presets off by default without an active profile", async () => {
+    await renderRich();
+    await expand();
+    await openMore();
+    expect((byTestId("switch-all-opt-tiers") as HTMLInputElement).checked).toBe(false);
+    expect(byTestId("switch-all-opt-keep-balanced")).toBeNull();
+  });
+
+  it("shows the preview as one summary line and its details only on request", async () => {
+    await renderRich({ activeProfileName: "Work" });
+    await expand();
+    expect(byTestId("switch-all-bar-summary")?.textContent).toBe("Claude Code");
+    await preview();
+    expect(byTestId("switch-all-preview-summary")?.textContent).toBe("Nothing to change · skips 1");
+    expect(byTestId("switch-all-preview-panel")).toBeNull();
+    expect((byTestId("switch-all-confirm-btn") as HTMLButtonElement).disabled).toBe(true);
+    expect(byTestId("switch-all-details-toggle")?.getAttribute("aria-expanded")).toBe("false");
+    await openDetails();
+    expect(byTestId("switch-all-details-toggle")?.getAttribute("aria-expanded")).toBe("true");
+    expect(byTestId("switch-all-preview-skipped")?.textContent).toContain("Kept this balanced pool tier as it is.");
+    expect(byTestId("switch-all-preview-pinned-skipped")).toBeNull();
+  });
+
+  it.each([
+    ["zh-Hans", ["本机登录", "电脑上已登录的官方工具", "托管网关", "在 Persona 中托管的渠道与别名", "API 直连与扩展", "HTTP API 端点与外部服务商"], "其他 1 个", "需先在这台电脑上登录", "已保留这个平衡配速分档，未切换。", "更多选项"],
+    ["ja", ["ローカルログイン", "各コンピュータでサインイン済みの公式ツール", "マネージドゲートウェイ", "Persona で管理するチャネルとエイリアス", "API 直結と拡張", "HTTP API エンドポイントと外部プロバイダ"], "その他 1 件", "先にこのコンピュータでサインインしてください", "このバランス配分の層はそのまま残しました。", "その他のオプション"],
+  ])("reads in %s with no English left from the hub", async (lang, groupTexts, others, signIn, kept, more) => {
+    await initI18n(lang as "zh-Hans" | "ja");
+    await renderRich({ activeProfileName: "Work" });
+    await expand();
+    const card = byTestId("model-switch-all-card") as HTMLElement;
+    for (const text of groupTexts) expect(card.textContent).toContain(text);
+    for (const english of ["Local logins", "Managed gateways", "Direct API & extensions", "Official tools signed in", "Channels and aliases", "HTTP API endpoints"]) {
+      expect(card.textContent).not.toContain(english);
+    }
+    expect(byTestId("switch-sources-others-toggle")?.textContent).toContain(others);
+    await openOthers();
+    expect(byTestId("switch-source-native:agy")?.textContent).toContain(signIn);
+    expect(card.textContent).not.toContain("Sign in on this computer");
+    expect(byTestId("switch-all-more-toggle")?.textContent).toContain(more);
+    await preview();
+    await openDetails();
+    expect(byTestId("switch-all-preview-skipped")?.textContent).toContain(kept);
+    expect(card.textContent).not.toContain("Kept this balanced pool tier");
   });
 });
