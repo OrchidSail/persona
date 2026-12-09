@@ -391,6 +391,10 @@ func (c *Component) SwitchAll(ctx context.Context, req assistantwire.ModelSwitch
 	if !okMode {
 		return assistantwire.ModelSwitchAllResponse{}, http.StatusBadRequest, i18n.Err("assistant-model_bulk.err_mode_invalid")
 	}
+	tiersMode, okTiersMode := normalizeTiersMode(req.TiersMode)
+	if !okTiersMode {
+		return assistantwire.ModelSwitchAllResponse{}, http.StatusBadRequest, i18n.Err("assistant-model_bulk.err_invalid_input")
+	}
 
 	req.Provider = assistantwire.ModelProviderID(strings.TrimSpace(string(req.Provider)))
 	req.Model = strings.TrimSpace(req.Model)
@@ -745,6 +749,7 @@ func (c *Component) SwitchAll(ctx context.Context, req assistantwire.ModelSwitch
 	var tierWrites []assistantwire.ModelBulkTierWrite
 	var activeProfileID assistantwire.ModelProfileID
 	willCreateProfile := false
+	saveBalanced, activateProfile := false, false
 	createProfileName := i18n.T(lang, "assistant-model_bulk.balanced_profile_name")
 	createProfileDesc := i18n.T(lang, "assistant-model_bulk.balanced_profile_desc")
 	includeTiers := req.IncludeTiers || mode == assistantwire.ModelSwitchModeBalanced
@@ -791,7 +796,14 @@ func (c *Component) SwitchAll(ctx context.Context, req assistantwire.ModelSwitch
 							lastReason = i18n.T(lang, "assistant-model_bulk.skip_launcher_required")
 							continue
 						}
-						skipCode, reason, err := c.host.ValidateTierTarget(ctx, tier.Tier, t.launcherName, t.req.Model, t.req.Effort)
+						effort := t.req.Effort
+						if effort == "" {
+							var err error
+							if effort, err = c.tierEffort(ctx, tier.Tier, t.launcherName, t.req.Model, poolCandidateEffort(tier, t.req.Provider)); err != nil {
+								return res, http.StatusInternalServerError, err
+							}
+						}
+						skipCode, reason, err := c.host.ValidateTierTarget(ctx, tier.Tier, t.launcherName, t.req.Model, effort)
 						if err != nil {
 							return res, http.StatusInternalServerError, err
 						}
@@ -802,9 +814,11 @@ func (c *Component) SwitchAll(ctx context.Context, req assistantwire.ModelSwitch
 						cands = append(cands, assistantwire.ModelBulkTierCandidateWrite{
 							Launcher: t.launcherName,
 							Model:    t.req.Model,
-							Effort:   t.req.Effort,
+							Effort:   effort,
 						})
-						candSummaries = append(candSummaries, t.summary)
+						after := t.summary
+						after.Effort = effort
+						candSummaries = append(candSummaries, after)
 					}
 					if len(cands) == 0 {
 						res.Skipped = append(res.Skipped, assistantwire.ModelBulkSkippedItem{
@@ -852,8 +866,48 @@ func (c *Component) SwitchAll(ctx context.Context, req assistantwire.ModelSwitch
 					})
 				}
 			} else {
+				// A single model replacing a balanced pool keeps the pool in the saved balanced plan first. The saved
+				// plan itself is never written over: in use, the switch moves to the profile it was switched to from
+				// (or, with none left, keeps the pools).
+				keepPools := tiersMode == assistantwire.ModelSwitchTiersKeepBalanced
+				sp, hasSP := c.host.(SavedBalancedHost)
+				var savedPlan assistantwire.ModelSavedBalancedPlan
+				if hasSP {
+					var err error
+					if savedPlan, err = sp.SavedBalancedPlan(ctx); err != nil {
+						return res, http.StatusInternalServerError, err
+					}
+				}
+				if profileID == SavedBalancedProfileID {
+					if savedPlan.ReturnProfileID != "" && !keepPools && hasV4 {
+						activeProfileID, tiers = savedPlan.ReturnProfileID, savedPlan.ReturnTiers
+						res.ActiveProfileID, res.ActiveProfileName = savedPlan.ReturnProfileID, savedPlan.ReturnProfileName
+						res.LeftSavedBalancedProfile, activateProfile = true, true
+					} else {
+						tiersMode = assistantwire.ModelSwitchTiersKeepBalanced
+					}
+					keepPools = true
+				}
+				res.TiersMode = tiersMode
+				replacesPool := false
 				for _, tier := range tiers {
-					if !tier.MultiCandidate && !tier.Balanced && tier.Launcher == primary.launcherName && tier.Current.Model == primary.req.Model && tier.Current.Effort == primary.req.Effort {
+					if keepPools && isBalancedPool(tier) {
+						res.Skipped = append(res.Skipped, assistantwire.ModelBulkSkippedItem{
+							Tier:   tier.Tier,
+							Name:   string(tier.Tier),
+							Code:   assistantwire.ModelBulkSkipBalancedKept,
+							Reason: i18n.T(lang, "assistant-model_bulk.skip_balanced_kept"),
+						})
+						continue
+					}
+					effort := primary.req.Effort
+					if effort == "" {
+						var err error
+						if effort, err = c.tierEffort(ctx, tier.Tier, primary.launcherName, primary.req.Model, tier.Current.Effort); err != nil {
+							return res, http.StatusInternalServerError, err
+						}
+					}
+					if !tier.MultiCandidate && !tier.Balanced && tier.Launcher == primary.launcherName && tier.Current.Model == primary.req.Model && tier.Current.Effort == effort {
 						res.Skipped = append(res.Skipped, assistantwire.ModelBulkSkippedItem{
 							Tier:   tier.Tier,
 							Name:   string(tier.Tier),
@@ -862,7 +916,7 @@ func (c *Component) SwitchAll(ctx context.Context, req assistantwire.ModelSwitch
 						})
 						continue
 					}
-					skipCode, reason, err := c.host.ValidateTierTarget(ctx, tier.Tier, primary.launcherName, primary.req.Model, primary.req.Effort)
+					skipCode, reason, err := c.host.ValidateTierTarget(ctx, tier.Tier, primary.launcherName, primary.req.Model, effort)
 					if err != nil {
 						return res, http.StatusInternalServerError, err
 					}
@@ -875,17 +929,26 @@ func (c *Component) SwitchAll(ctx context.Context, req assistantwire.ModelSwitch
 						})
 						continue
 					}
+					after := primary.summary
+					after.Effort = effort
 					res.Tiers = append(res.Tiers, assistantwire.ModelBulkTierChange{
 						Tier:   tier.Tier,
 						Before: tier.Current,
-						After:  primary.summary,
+						After:  after,
 					})
 					tierWrites = append(tierWrites, assistantwire.ModelBulkTierWrite{
 						Tier:     tier.Tier,
 						Launcher: primary.launcherName,
 						Model:    primary.req.Model,
-						Effort:   primary.req.Effort,
+						Effort:   effort,
 					})
+					replacesPool = replacesPool || isBalancedPool(tier)
+				}
+				if replacesPool && hasSP && hasV4 {
+					saveBalanced = true
+					res.SavedBalancedProfileID = SavedBalancedProfileID
+					res.SavedBalancedProfileName = i18n.T(lang, "assistant-model_bulk.saved_balanced_profile_name")
+					res.SavedBalancedProfileNew = !savedPlan.Exists
 				}
 			}
 		}
@@ -992,24 +1055,29 @@ func (c *Component) SwitchAll(ctx context.Context, req assistantwire.ModelSwitch
 		res.ConversationPicks = picks
 		res.AutoHandoffs = autoHandoffs
 		res.PinnedDirectionsSkipped = pinnedSkipped
-		res.RollbackAvailable = len(purposeWrites) > 0 || len(tierWrites) > 0 || willCreateProfile || updateFallbacks || updateDirectionPins
+		res.RollbackAvailable = len(purposeWrites) > 0 || len(tierWrites) > 0 || willCreateProfile || updateFallbacks || updateDirectionPins || activateProfile
 		return res, http.StatusOK, nil
 	}
 
-	changedGlobal := len(purposeWrites) > 0 || len(tierWrites) > 0 || willCreateProfile || updateFallbacks || updateDirectionPins
+	changedGlobal := len(purposeWrites) > 0 || len(tierWrites) > 0 || willCreateProfile || updateFallbacks || updateDirectionPins || activateProfile
 	if changedGlobal {
 		if hasV4 {
 			applyRes, err := v4.ApplyBulkChangesV4(ctx, actorKind, actorName, BulkApplyOptions{
-				Purposes:               purposeWrites,
-				ProfileID:              activeProfileID,
-				CreateProfile:          willCreateProfile,
-				CreateProfileName:      createProfileName,
-				CreateProfileDesc:      createProfileDesc,
-				Tiers:                  tierWrites,
-				UpdatePurposeFallbacks: updateFallbacks,
-				PurposeFallbacks:       balancedFallbacks,
-				UpdateDirectionPins:    updateDirectionPins,
-				DirectionPins:          effectivePins,
+				Purposes:                purposeWrites,
+				ProfileID:               activeProfileID,
+				CreateProfile:           willCreateProfile,
+				CreateProfileName:       createProfileName,
+				CreateProfileDesc:       createProfileDesc,
+				Tiers:                   tierWrites,
+				UpdatePurposeFallbacks:  updateFallbacks,
+				PurposeFallbacks:        balancedFallbacks,
+				UpdateDirectionPins:     updateDirectionPins,
+				DirectionPins:           effectivePins,
+				SaveBalancedProfile:     saveBalanced,
+				SavedBalancedProfileID:  SavedBalancedProfileID,
+				SaveBalancedProfileName: i18n.T(lang, "assistant-model_bulk.saved_balanced_profile_name"),
+				SaveBalancedProfileDesc: i18n.T(lang, "assistant-model_bulk.saved_balanced_profile_desc"),
+				ActivateProfile:         activateProfile,
 			})
 			if err != nil {
 				status := http.StatusInternalServerError
@@ -1026,6 +1094,9 @@ func (c *Component) SwitchAll(ctx context.Context, req assistantwire.ModelSwitch
 			}
 			if applyRes.CreatedProfileID != "" {
 				res.CreatedProfileID = applyRes.CreatedProfileID
+			}
+			if saveBalanced {
+				res.SavedBalancedProfileNew = applyRes.SavedBalancedProfileNew
 			}
 		} else {
 			rollbackID, err := c.host.ApplyBulkChanges(ctx, actorKind, actorName, purposeWrites, activeProfileID, tierWrites)

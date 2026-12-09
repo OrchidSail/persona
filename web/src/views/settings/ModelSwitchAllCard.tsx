@@ -117,6 +117,7 @@ export function ModelSwitchAllCard({ manager, providers, activeProfileName, onCh
   const [effort, setEffort] = useState("");
   const [includeSubPurposes, setIncludeSubPurposes] = useState(true);
   const [includeTiers, setIncludeTiers] = useState(Boolean(activeProfileName));
+  const [keepBalanced, setKeepBalanced] = useState(false);
   const [followDefaults, setFollowDefaults] = useState(true);
   const [clearRoutines, setClearRoutines] = useState(false);
 
@@ -385,6 +386,7 @@ export function ModelSwitchAllCard({ manager, providers, activeProfileName, onCh
       clear_conversation_picks: dryRun || followDefaults,
       clear_routine_overrides: clearRoutines,
       dry_run: dryRun,
+      ...(includeTiers && keepBalanced ? { tiers_mode: "keep_balanced" as const } : {}),
     };
   };
 
@@ -434,7 +436,11 @@ export function ModelSwitchAllCard({ manager, providers, activeProfileName, onCh
       } else {
         setActiveBatch(null);
       }
-      const changedTotal = res.purposes.length + res.tiers.length + (res.created_profile_id ? 1 : 0);
+      const changedTotal =
+        res.purposes.length +
+        res.tiers.length +
+        (res.created_profile_id ? 1 : 0) +
+        (res.left_saved_balanced_profile ? 1 : 0);
       const clearedTotal = res.conversation_picks.length + res.routine_overrides.length;
       const summaryLabel =
         res.targets && res.targets.length > 1
@@ -668,6 +674,7 @@ export function ModelSwitchAllCard({ manager, providers, activeProfileName, onCh
     ? preview.purposes.length +
       preview.tiers.length +
       (preview.will_create_profile ? 1 : 0) +
+      (preview.left_saved_balanced_profile ? 1 : 0) +
       followCount +
       preview.routine_overrides.length +
       (preview.mode === "immediate" ? previewAutoHandoffs.length : 0)
@@ -1160,6 +1167,20 @@ export function ModelSwitchAllCard({ manager, providers, activeProfileName, onCh
               </span>
             </label>
           )}
+          {mode !== "balanced" && includeTiers && (
+            <label className="ml-6 flex cursor-pointer items-center gap-2">
+              <input
+                type="checkbox"
+                data-testid="switch-all-opt-keep-balanced"
+                checked={keepBalanced}
+                onChange={(e) => {
+                  setKeepBalanced(e.target.checked);
+                  setPreview(null);
+                }}
+              />
+              <span>{t("settings-modelconfiguration.bulk_opt_keep_balanced")}</span>
+            </label>
+          )}
           <label className="flex cursor-pointer items-center gap-2">
             <input
               type="checkbox"
@@ -1305,6 +1326,32 @@ export function ModelSwitchAllCard({ manager, providers, activeProfileName, onCh
               >
                 {t("settings-modelconfiguration.bulk_balanced_will_create", {
                   profile: preview.active_profile_name || "",
+                })}
+              </div>
+            )}
+
+            {preview.saved_balanced_profile_id && (
+              <div
+                data-testid="switch-all-preview-saved-balanced"
+                className="rounded-control border border-line bg-surface px-3 py-2 text-submeta text-ink"
+              >
+                {preview.saved_balanced_profile_new
+                  ? t("settings-modelconfiguration.bulk_saved_balanced_new", {
+                      profile: preview.saved_balanced_profile_name || preview.saved_balanced_profile_id,
+                    })
+                  : t("settings-modelconfiguration.bulk_saved_balanced_update", {
+                      profile: preview.saved_balanced_profile_name || preview.saved_balanced_profile_id,
+                    })}
+              </div>
+            )}
+
+            {preview.left_saved_balanced_profile && (
+              <div
+                data-testid="switch-all-preview-left-saved-balanced"
+                className="rounded-control border border-line bg-surface px-3 py-2 text-submeta text-ink"
+              >
+                {t("settings-modelconfiguration.bulk_left_saved_balanced", {
+                  profile: preview.active_profile_name || preview.active_profile_id || "",
                 })}
               </div>
             )}

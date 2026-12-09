@@ -461,6 +461,95 @@ describe("ModelSwitchAllCard", () => {
     expect(host.querySelector('[data-testid="switch-all-undo-banner"]')).toBeNull();
   });
 
+  it("shows the saved balanced plan, sends tiers_mode only when asked, and lets a switch off the saved plan apply", async () => {
+    const calls: { url: string; body?: Record<string, unknown> }[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : undefined;
+      calls.push({ url, body });
+      if (url.includes("/model-config/switch-sources")) return json(richSources);
+      if (url.includes("/model-config/overrides")) return json({ conversation_picks: [], routine_overrides: [] });
+      if (url.includes("/models")) return json({ models: [] });
+      if (url.includes("/model-config/switch-all")) {
+        const keep = body?.tiers_mode === "keep_balanced";
+        const leaving = calls.filter((c) => c.url.includes("/model-config/switch-all")).length > 2;
+        return json({
+          mode: "smooth",
+          dry_run: Boolean(body?.dry_run),
+          applied: !body?.dry_run,
+          target: { provider: "launcher.gw-codex", provider_name: "Work Gateway (Codex)", model: "gpt-5.4" },
+          active_profile_id: "work",
+          active_profile_name: "Work",
+          purposes: [],
+          tiers: keep
+            ? []
+            : [
+                {
+                  tier: "core",
+                  before: { provider: "launcher.agy", provider_name: "Antigravity", effort: "xhigh" },
+                  after: { provider: "launcher.gw-codex", provider_name: "Work Gateway (Codex)", model: "gpt-5.4", effort: "xhigh" },
+                },
+              ],
+          skipped: keep ? [{ tier: "core", name: "core", code: "balanced_kept", reason: "Kept this balanced pool tier as it is." }] : [],
+          conversation_picks: [],
+          routine_overrides: [],
+          tiers_mode: keep ? "keep_balanced" : "all",
+          rollback_available: true,
+          ...(keep || leaving
+            ? {}
+            : { saved_balanced_profile_id: "balanced-saved", saved_balanced_profile_name: "Saved balanced plan", saved_balanced_profile_new: true }),
+          ...(leaving ? { left_saved_balanced_profile: true, tiers: [] } : {}),
+        });
+      }
+      return json({ error: "not found" }, 404);
+    });
+
+    await act(async () => {
+      root.render(<ModelSwitchAllCard providers={providers} activeProfileName="Work" onChanged={() => {}} />);
+    });
+    await flush();
+    await act(async () => {
+      (host.querySelector('[data-testid="switch-entry-launcher.gw-codex"]') as HTMLButtonElement).click();
+    });
+    await flush();
+    await act(async () => {
+      (host.querySelector('[data-testid="switch-all-preview-btn"]') as HTMLButtonElement).click();
+    });
+    await flush();
+
+    const firstReq = calls.find((c) => c.url.includes("/model-config/switch-all"));
+    expect(firstReq?.body?.include_tiers).toBe(true);
+    expect(firstReq?.body && "tiers_mode" in firstReq.body).toBe(false);
+    expect(host.querySelector('[data-testid="switch-all-preview-saved-balanced"]')?.textContent).toContain("Saved balanced plan");
+    expect(host.querySelector('[data-testid="switch-all-preview-tiers"]')?.textContent).toContain("XHigh");
+
+    // Keep the balanced presets: the request says so and the preview no longer saves a plan.
+    await act(async () => {
+      (host.querySelector('[data-testid="switch-all-opt-keep-balanced"]') as HTMLInputElement).click();
+    });
+    await flush();
+    await act(async () => {
+      (host.querySelector('[data-testid="switch-all-preview-btn"]') as HTMLButtonElement).click();
+    });
+    await flush();
+    const keepReq = calls.filter((c) => c.url.includes("/model-config/switch-all"))[1];
+    expect(keepReq?.body?.tiers_mode).toBe("keep_balanced");
+    expect(host.querySelector('[data-testid="switch-all-preview-saved-balanced"]')).toBeNull();
+
+    // Off the saved plan with nothing else to change: the move itself is the change, so it can be applied.
+    await act(async () => {
+      (host.querySelector('[data-testid="switch-all-opt-keep-balanced"]') as HTMLInputElement).click();
+    });
+    await flush();
+    await act(async () => {
+      (host.querySelector('[data-testid="switch-all-preview-btn"]') as HTMLButtonElement).click();
+    });
+    await flush();
+    expect(host.querySelector('[data-testid="switch-all-preview-left-saved-balanced"]')?.textContent).toContain("Work");
+    expect(host.querySelector('[data-testid="switch-all-no-changes"]')).toBeNull();
+    expect((host.querySelector('[data-testid="switch-all-confirm-btn"]') as HTMLButtonElement).disabled).toBe(false);
+  });
+
   it("supports immediate mode preview with busy deferral and displays batch status after apply", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = String(input);

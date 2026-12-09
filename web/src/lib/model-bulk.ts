@@ -9,7 +9,11 @@ export type ModelBulkSkipCode =
   | "triage_in_use"
   | "no_active_profile"
   | "launcher_required"
-  | "invalid_model";
+  | "invalid_model"
+  | "balanced_kept";
+
+/** What a single-model switch does to the active profile's balanced pool tiers; absent is "all". */
+export type ModelSwitchTiersMode = "all" | "keep_balanced";
 
 export type ModelSwitchMode = "smooth" | "immediate" | "balanced";
 export type ModelSwitchGroupKind = "native" | "managed" | "direct";
@@ -176,6 +180,7 @@ export interface ModelSwitchAllRequest {
   clear_routine_overrides: boolean;
   dry_run: boolean;
   direction_pin_updates?: DirectionModelPinUpdate[];
+  tiers_mode?: ModelSwitchTiersMode;
 }
 
 export interface ModelBulkPurposeChange {
@@ -295,6 +300,13 @@ export interface ModelSwitchAllResponse {
   batch?: ModelSwitchBatchStatus;
   rollback_available: boolean;
   rollback_id?: string;
+  tiers_mode?: ModelSwitchTiersMode;
+  /** The one saved balanced plan the switch keeps (will keep) the balanced pool it replaces in. */
+  saved_balanced_profile_id?: string;
+  saved_balanced_profile_name?: string;
+  saved_balanced_profile_new?: boolean;
+  /** The saved balanced plan was in use: it stays, and the switch goes to active_profile_id. */
+  left_saved_balanced_profile?: boolean;
 }
 
 export interface ModelResetOverridesRequest {

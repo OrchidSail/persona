@@ -40,6 +40,7 @@
   "err_tier_candidates": "Tier {tier} lists more than {max} candidates.",
   "err_tier_alias": "Tier {tier}: {alias} cannot be an alias; it must be a tier name of its own form and not the name or alias of another tier.",
   "candidate_policy_ordered": "candidate order: declared order while above reserve",
+  "candidate_policy_balanced": "balanced pool: shared fairly across sources by headroom",
   "err_forbidden_field": "Model profiles cannot include credential or endpoint field {field}.",
   "roles_name": "Collaboration roles",
   "role_supervise_name": "Background supervisor",

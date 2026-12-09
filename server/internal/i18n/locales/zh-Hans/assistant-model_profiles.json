@@ -40,6 +40,7 @@
   "err_tier_candidates": "层级 {tier} 的候选超过 {max} 个。",
   "err_tier_alias": "层级 {tier}：{alias} 不能作为别名；别名要符合层级名的格式，也不能和其他层级的名字或别名重复。",
   "candidate_policy_ordered": "候选顺序：仍有余额时按声明顺序",
+  "candidate_policy_balanced": "平衡配速池：按余量在多个来源间均衡分配",
   "err_forbidden_field": "模型方案不能包含凭据或端点字段 {field}。",
   "roles_name": "协作角色",
   "role_supervise_name": "督办巡检",

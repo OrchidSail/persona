@@ -46,6 +46,23 @@ type ModelBulkApplyOptions struct {
 	PurposeFallbacks       map[string][]PurposeFallbackBinding `json:"purpose_fallbacks,omitempty"`
 	UpdateDirectionPins    bool                                `json:"update_direction_pins,omitempty"`
 	DirectionPins          map[string]DirectionModelPin        `json:"direction_pins,omitempty"`
+	// SaveBalancedProfile copies ProfileID as it was before the tier writes (and the current purposes) into the saved
+	// balanced plan SavedBalancedProfileID, creating it or replacing it in place.
+	SaveBalancedProfile     bool           `json:"save_balanced_profile,omitempty"`
+	SavedBalancedProfileID  ModelProfileID `json:"saved_balanced_profile_id,omitempty"`
+	SaveBalancedProfileName string         `json:"save_balanced_profile_name,omitempty"`
+	SaveBalancedProfileDesc string         `json:"save_balanced_profile_desc,omitempty"`
+	// ActivateProfile makes ProfileID the profile in use (the saved balanced plan was).
+	ActivateProfile bool `json:"activate_profile,omitempty"`
+}
+
+// ModelSavedBalancedPlan describes the saved balanced plan for SwitchAll planning: whether it exists, and, when it is
+// the profile in use, the profile it was switched to from (ReturnProfileID, "" when none is left) and its tiers.
+type ModelSavedBalancedPlan struct {
+	Exists            bool                    `json:"exists,omitempty"`
+	ReturnProfileID   ModelProfileID          `json:"return_profile_id,omitempty"`
+	ReturnProfileName string                  `json:"return_profile_name,omitempty"`
+	ReturnTiers       []ModelBulkTierSnapshot `json:"return_tiers,omitempty"`
 }
 
 // ModelBulkApplyResult reports what an atomic SwitchAll v4 apply wrote.
@@ -53,6 +70,8 @@ type ModelBulkApplyResult struct {
 	RollbackID       ModelRollbackID `json:"rollback_id,omitempty"`
 	ActiveProfileID  ModelProfileID  `json:"active_profile_id,omitempty"`
 	CreatedProfileID ModelProfileID  `json:"created_profile_id,omitempty"`
+	// SavedBalancedProfileNew: SaveBalancedProfile created the saved balanced plan rather than replacing it.
+	SavedBalancedProfileNew bool `json:"saved_balanced_profile_new,omitempty"`
 }
 
 // ModelDirectionLeadInfo describes one active resident direction lead as read from the assistant service.

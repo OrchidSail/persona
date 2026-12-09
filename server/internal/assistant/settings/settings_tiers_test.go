@@ -150,3 +150,99 @@ func TestModelTiersSetting(t *testing.T) {
 		t.Fatalf("list: %q, %v", out, err)
 	}
 }
+
+// TestModelTiersSettingBalanced: persona_settings model_profiles.tiers reads and writes a tier's balanced pool, keeps it
+// when an edit leaves balanced out, and refuses a balanced pool that cannot pace.
+func TestModelTiersSettingBalanced(t *testing.T) {
+	h := &tierTestHost{FakeBase: platformtest.NewBase(t), revision: 1}
+	pool := []assistantwire.TierCandidate{{Launcher: "agy", Model: "gemini-3-pro", Effort: "high"}, {Launcher: "claude", Model: "claude-opus-4-6", Effort: "xhigh"}}
+	core := assistantwire.ModelTier{Launcher: "agy", Model: "gemini-3-pro", Effort: "high", Candidates: pool, Balanced: true}
+	profiles := []assistantwire.ModelProfile{{ID: "economy", Name: "Economy", Tiers: map[string]assistantwire.ModelTier{
+		"core": core,
+		"dev":  {Launcher: "claude", Model: "claude-sonnet-4-6", Effort: "high"},
+	}}}
+	ctx := t.Context()
+	if err := h.Store().PutSetting(ctx, "model_profiles", profiles); err != nil {
+		t.Fatal(err)
+	}
+	prepare := func(value string) *TierProposal {
+		t.Helper()
+		p, err := PrepareTierEdit(ctx, h, json.RawMessage(value))
+		if err != nil {
+			t.Fatalf("%s: %v", value, err)
+		}
+		return p
+	}
+	apply := func(value string) {
+		t.Helper()
+		if _, err := prepare(value).Apply(ctx); err != nil {
+			t.Fatalf("%s: %v", value, err)
+		}
+	}
+	tier := func(name string) assistantwire.ModelTier {
+		t.Helper()
+		_, current, err := h.ReadTierProfiles(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return current[0].Tiers[name]
+	}
+
+	out, err := ListModelTiers(ctx, h)
+	if err != nil || !strings.Contains(out, "core = agy · gemini-3-pro · high / claude · claude-opus-4-6 · xhigh [balanced pool]") ||
+		strings.Contains(out, "dev = claude · claude-sonnet-4-6 · high [balanced pool]") {
+		t.Fatalf("get does not mark the balanced pool: %q, %v", out, err)
+	}
+
+	// Left out, balanced keeps the tier's own.
+	apply(`{"tier":"core","description":"Hard problems"}`)
+	if got := tier("core"); !got.Balanced || got.Description != "Hard problems" {
+		t.Fatalf("an edit without balanced changed it: %+v", got)
+	}
+
+	// Cleared, then set again: the card says what changes, and the value round-trips.
+	off := prepare(`{"tier":"core","balanced":false}`)
+	if card := off.CardText(i18n.En); !strings.Contains(card, "balanced pool") {
+		t.Fatalf("the card does not show the balanced pool being cleared: %q", card)
+	}
+	if _, err := off.Apply(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := tier("core"); got.Balanced || len(got.Candidates) != 2 {
+		t.Fatalf("balanced false: %+v", got)
+	}
+	if got := prepare(`{"tier":"core","balanced":false}`).Summary(); !strings.Contains(got, "Nothing to change") {
+		t.Fatalf("clearing it twice: %q", got)
+	}
+	apply(`{"tier":"core","balanced":true}`)
+	if got := tier("core"); !got.Balanced || !got.Equal(assistantwire.ModelTier{Launcher: "agy", Model: "gemini-3-pro", Effort: "high", Candidates: pool, Balanced: true, Description: "Hard problems"}) {
+		t.Fatalf("balanced true: %+v", got)
+	}
+
+	// A pool that cannot pace is refused, and so is turning an ordered or single tier into one.
+	for value, want := range map[string]string{
+		`{"tier":"core","candidate_policy":"ordered"}`:                             "ordered",
+		`{"tier":"core","candidates":[{"launcher":"agy","model":"gemini-3-pro"}]}`: "at least two candidates",
+		`{"tier":"dev","balanced":true}`:                                           "at least two candidates",
+		`{"tier":"core","balanced":true,"candidate_policy":"ordered"}`:             "ordered",
+	} {
+		if _, err := PrepareTierEdit(ctx, h, json.RawMessage(value)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: err %v, want %q", value, err, want)
+		}
+	}
+	// Ordered with balanced cleared in the same edit is fine.
+	apply(`{"tier":"core","balanced":false,"candidate_policy":"ordered"}`)
+	if got := tier("core"); got.Balanced || got.CandidatePolicy != assistantwire.CandidatePolicyOrdered {
+		t.Fatalf("ordered without the pool: %+v", got)
+	}
+	// An edit of something else never trips over a tier that is already like that.
+	if err := h.Store().PutSetting(ctx, "model_profiles", []assistantwire.ModelProfile{{ID: "economy", Name: "Economy", Tiers: map[string]assistantwire.ModelTier{
+		"core": {Launcher: "agy", Balanced: true},
+	}}}); err != nil {
+		t.Fatal(err)
+	}
+	apply(`{"tier":"core","description":"Saved before"}`)
+	if got := tier("core"); !got.Balanced || got.Description != "Saved before" {
+		t.Fatalf("an older tier: %+v", got)
+	}
+}

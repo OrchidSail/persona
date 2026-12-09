@@ -32,6 +32,19 @@ const (
 	ModelBulkSkipNoActiveProfile  ModelBulkSkipCode = "no_active_profile"
 	ModelBulkSkipLauncherRequired ModelBulkSkipCode = "launcher_required"
 	ModelBulkSkipInvalidModel     ModelBulkSkipCode = "invalid_model"
+	// ModelBulkSkipBalancedKept: a balanced pool tier a switch left as it is (tiers_mode keep_balanced, or the saved
+	// balanced plan in use with no profile to switch the single model into).
+	ModelBulkSkipBalancedKept ModelBulkSkipCode = "balanced_kept"
+)
+
+// ModelSwitchTiersMode says what a single-model switch-all does to the active profile's Agent preset tiers.
+type ModelSwitchTiersMode string
+
+const (
+	// ModelSwitchTiersAll (the default, also "") switches every tier, saving a balanced pool it replaces first.
+	ModelSwitchTiersAll ModelSwitchTiersMode = "all"
+	// ModelSwitchTiersKeepBalanced switches only single-model tiers and leaves balanced pool tiers as they are.
+	ModelSwitchTiersKeepBalanced ModelSwitchTiersMode = "keep_balanced"
 )
 
 // ModelBindingSummary is a compact display summary of a provider/model/effort choice.
@@ -55,6 +68,8 @@ type ModelSwitchAllRequest struct {
 	ClearRoutineOverrides  bool                      `json:"clear_routine_overrides"`
 	DryRun                 bool                      `json:"dry_run"`
 	DirectionPinUpdates    []DirectionModelPinUpdate `json:"direction_pin_updates,omitempty"`
+	// TiersMode applies to smooth and immediate switches with include_tiers; "" is all.
+	TiersMode ModelSwitchTiersMode `json:"tiers_mode,omitempty"`
 }
 
 // ModelBulkPurposeChange describes one purpose whose configuration will change (or changed).
@@ -162,6 +177,17 @@ type ModelSwitchAllResponse struct {
 	Batch                   *ModelSwitchBatchStatus         `json:"batch,omitempty"`
 	RollbackAvailable       bool                            `json:"rollback_available"`
 	RollbackID              ModelRollbackID                 `json:"rollback_id,omitempty"`
+	// TiersMode is the tiers mode the switch used (a single-model switch with tiers only).
+	TiersMode ModelSwitchTiersMode `json:"tiers_mode,omitempty"`
+	// SavedBalancedProfileID is the saved balanced plan a single-model switch keeps (will keep, in a preview) the
+	// balanced pool it replaces in: one profile, updated in place each time. Switching to it brings the pool back.
+	SavedBalancedProfileID   ModelProfileID `json:"saved_balanced_profile_id,omitempty"`
+	SavedBalancedProfileName string         `json:"saved_balanced_profile_name,omitempty"`
+	// SavedBalancedProfileNew: the saved balanced plan is created by this switch rather than updated.
+	SavedBalancedProfileNew bool `json:"saved_balanced_profile_new,omitempty"`
+	// LeftSavedBalancedProfile: the saved balanced plan was in use; it stays as it is and the switch moves the tiers
+	// to ActiveProfileID, the profile it was switched to from.
+	LeftSavedBalancedProfile bool `json:"left_saved_balanced_profile,omitempty"`
 }
 
 // ModelResetOverridesRequest is the payload for POST /api/v1/model-config/reset-overrides.

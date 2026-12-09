@@ -90,6 +90,8 @@ var (
 	_ modelbulk.SwitchSourcesHost = modelBulkHost{}
 	_ modelbulk.DirectionPinsHost = modelBulkHost{}
 	_ modelbulk.BatchHost         = modelBulkHost{}
+	_ modelbulk.TierEffortHost    = modelBulkHost{}
+	_ modelbulk.SavedBalancedHost = modelBulkHost{}
 )
 
 // NewModelBulkHost returns a modelbulk.Host backed by this models Component and root service callbacks.
@@ -211,21 +213,8 @@ func (h modelBulkHost) ActiveProfileTiers(ctx context.Context) (assistantwire.Mo
 	if i < 0 {
 		return "", "", nil, false, nil
 	}
-	p, providers := ps.Profiles[i], h.c.ModelProviders(ctx)
-	out := make([]assistantwire.ModelBulkTierSnapshot, 0, len(p.Tiers))
-	for _, name := range slices.Sorted(maps.Keys(p.Tiers)) {
-		t := p.Tiers[name]
-		var cands []assistantwire.ModelBindingSummary
-		for _, cand := range t.List() {
-			cands = append(cands, h.c.BindingSummary(assistantwire.ModelBinding{Provider: LauncherProvider(cand.Launcher), Model: cand.Model, Effort: cand.Effort}, providers))
-		}
-		out = append(out, assistantwire.ModelBulkTierSnapshot{
-			Tier: assistantwire.ModelTierName(name), Launcher: t.Launcher, MultiCandidate: len(t.Candidates) > 1,
-			Balanced: t.Balanced, CandidatePolicy: t.CandidatePolicy, Candidates: cands,
-			Current: h.c.BindingSummary(assistantwire.ModelBinding{Provider: LauncherProvider(t.Launcher), Model: t.Model, Effort: t.Effort}, providers),
-		})
-	}
-	return assistantwire.ModelProfileID(p.ID), p.Name, out, true, nil
+	p := ps.Profiles[i]
+	return assistantwire.ModelProfileID(p.ID), p.Name, h.tierSnapshots(ctx, p), true, nil
 }
 
 func (h modelBulkHost) ValidateTierTarget(ctx context.Context, tier assistantwire.ModelTierName, launcher, model, effort string) (assistantwire.ModelBulkSkipCode, string, error) {
@@ -349,7 +338,7 @@ func (h modelBulkHost) ApplyBulkChangesV4(ctx context.Context, actorKind, actorN
 	}
 	var out modelbulk.BulkApplyResult
 	targetProfileID := opts.ProfileID
-	if opts.CreateProfile || (len(opts.Tiers) > 0 && targetProfileID != "") {
+	if opts.CreateProfile || ((len(opts.Tiers) > 0 || opts.ActivateProfile || opts.SaveBalancedProfile) && targetProfileID != "") {
 		ps, err := h.c.ModelProfilesLocked(ctx)
 		if err != nil {
 			return modelbulk.BulkApplyResult{}, err
@@ -387,7 +376,25 @@ func (h modelBulkHost) ApplyBulkChangesV4(ctx context.Context, actorKind, actorN
 			changed = append(changed, "profile."+string(newID))
 			changedProfiles = true
 		}
+		if opts.SaveBalancedProfile && opts.SavedBalancedProfileID != "" && targetProfileID != opts.SavedBalancedProfileID {
+			saved, created, err := h.saveBalancedProfile(ctx, &ps, targetProfileID, opts, now)
+			if err != nil {
+				return modelbulk.BulkApplyResult{}, err
+			}
+			if saved {
+				if created {
+					// An undo removes a plan this switch made; one it updated stays (it holds the pool the undo restores).
+					img.CreatedProfileIDs = append(img.CreatedProfileIDs, opts.SavedBalancedProfileID)
+				}
+				out.SavedBalancedProfileNew = created
+				changed = append(changed, "profile."+string(opts.SavedBalancedProfileID))
+				changedProfiles = true
+			}
+		}
 		if pi := slices.IndexFunc(ps.Profiles, func(p ModelProfile) bool { return p.ID == string(targetProfileID) }); pi >= 0 {
+			if opts.ActivateProfile && state.Active != string(targetProfileID) {
+				state.Active, state.At, state.By = string(targetProfileID), now, by
+			}
 			prevTiers := map[string]ModelTier{}
 			if ps.Profiles[pi].Tiers == nil {
 				ps.Profiles[pi].Tiers = map[string]ModelTier{}
