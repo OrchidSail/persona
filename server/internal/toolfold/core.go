@@ -74,12 +74,16 @@ var sceneCores = map[Scene][]string{
 		"ask_user", "notify_user", "agents_list", "agent_read", "agent_send", "agent_start",
 		"todo_list", "todo_get", "todo_update", "kb_search", "kb_get", "conversations_list",
 		"conversation_read", "interaction_answer", "schedule_followup", "list_followups", "supervision_finish",
+		// Small tools the core's own prompts name, so each saved a search round: agent_start says "Check
+		// machines_list", the snapshot points at model_profiles_list, and cancel_followup closes list_followups.
+		"machines_list", "model_profiles_list", "cancel_followup",
 	},
 	SceneLeader: {
-		// Main's seventeen, plus the leader planning/progress tools.
+		// Main's twenty, plus the leader planning/progress tools.
 		"ask_user", "notify_user", "agents_list", "agent_read", "agent_send", "agent_start",
 		"todo_list", "todo_get", "todo_update", "kb_search", "kb_get", "conversations_list",
 		"conversation_read", "interaction_answer", "schedule_followup", "list_followups", "supervision_finish",
+		"machines_list", "model_profiles_list", "cancel_followup",
 		"task_plan", "task_review", "leader_progress", "todo_create",
 	},
 	SceneOrdinary: {
