@@ -14,6 +14,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import persona.core.contracts.api.SafePauseSwitch
+import persona.core.contracts.api.TcpAdbRestoreOutcome
 import persona.core.contracts.api.WirelessAdbPauseOutcome
 
 @RunWith(RobolectricTestRunner::class)
@@ -138,5 +140,57 @@ class PrivacySafePauseStoreTest {
         } finally {
             PrivacySafePauseStore.unregisterListener(listener)
         }
+    }
+
+    @Test
+    fun pauseSwitchesDefaultToAllAndHonorTheOlderWirelessPreference() {
+        assertEquals(SafePauseSwitch.entries.toSet(), PrivacySafePauseStore.pauseSwitches(context))
+
+        // A phone that only had the older wireless-debugging preference, turned off.
+        context.getSharedPreferences("privacy-safe-pause", Context.MODE_PRIVATE).edit()
+            .putBoolean("disable_wireless_adb", false).commit()
+        assertEquals(SafePauseSwitch.entries.toSet() - SafePauseSwitch.WirelessDebugging, PrivacySafePauseStore.pauseSwitches(context))
+
+        PrivacySafePauseStore.setPauseSwitch(context, SafePauseSwitch.UsbDebugging, false)
+        PrivacySafePauseStore.setPauseSwitch(context, SafePauseSwitch.WirelessDebugging, true)
+        PrivacySafePauseStore.initialize(context)
+        assertEquals(
+            setOf(SafePauseSwitch.Accessibility, SafePauseSwitch.WirelessDebugging, SafePauseSwitch.DeveloperOptions),
+            PrivacySafePauseStore.pauseSwitches(context),
+        )
+        assertTrue(PrivacySafePauseStore.isDisableWirelessAdbEnabled(context))
+    }
+
+    @Test
+    fun snapshotSurvivesAColdStartAndKeepsThePauseWhenPersonaAccessibilityComesBack() {
+        val snapshot = SafePauseSnapshot(
+            accessibilityServices = "com.example.reader/.ReaderService",
+            accessibilityEnabled = 1,
+            adbWifiEnabled = 0,
+            adbEnabled = 1,
+            developmentSettingsEnabled = 1,
+            tcpAdbPort = 5555,
+            paused = setOf(SafePauseSwitch.Accessibility, SafePauseSwitch.UsbDebugging, SafePauseSwitch.DeveloperOptions),
+        )
+        PrivacySafePauseStore.setPaused(context, paused = true, nowMillis = 7L)
+        PrivacySafePauseStore.saveSnapshot(context, snapshot)
+        PrivacySafePauseStore.initialize(context)
+        assertEquals(snapshot, PrivacySafePauseStore.snapshot(context))
+
+        // The other switches are still off: the pause stays until a tap restores them.
+        PrivacySafePauseStore.onAccessibilityServiceConnected(context)
+        assertTrue(PrivacySafePauseStore.isPaused(context))
+
+        PrivacySafePauseStore.clearSnapshot(context)
+        assertEquals(null, PrivacySafePauseStore.snapshot(context))
+        PrivacySafePauseStore.onAccessibilityServiceConnected(context)
+        assertFalse(PrivacySafePauseStore.isPaused(context))
+    }
+
+    @Test
+    fun tcpAdbRestoreOutcomePersists() {
+        assertEquals(TcpAdbRestoreOutcome.NotNeeded to 0, PrivacySafePauseStore.tcpAdbRestore(context))
+        PrivacySafePauseStore.setTcpAdbRestore(context, TcpAdbRestoreOutcome.ManualRequired, 5555)
+        assertEquals(TcpAdbRestoreOutcome.ManualRequired to 5555, PrivacySafePauseStore.tcpAdbRestore(context))
     }
 }

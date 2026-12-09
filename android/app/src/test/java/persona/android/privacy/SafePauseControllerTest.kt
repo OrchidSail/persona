@@ -21,12 +21,15 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import persona.core.contracts.api.WirelessAdbPauseOutcome
 import persona.platform.phonetools.control.PrivacySafePauseStore
+import persona.platform.phonetools.control.SafePauseSwitches
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class SafePauseControllerTest {
     private lateinit var context: Context
     private var controller: SafePauseControllerImpl? = null
+
+    private fun noPermission() = SafePauseSwitches(InMemoryPhone(writable = false)) { emptySet() }
 
     @Before
     fun setUp() {
@@ -73,6 +76,8 @@ class SafePauseControllerTest {
             openAccessibilitySettings = {},
             checkPhoneControlEnabled = { phoneEnabled },
             checkCapsuleKeeperEnabled = { keeperEnabled },
+            switches = noPermission(),
+            grantSilentlyPossible = { false },
             clock = { 9_000_000L },
         )
         controller = sut
@@ -143,7 +148,7 @@ class SafePauseControllerTest {
     }
 
     @Test
-    fun resumeAndOpenAccessibilitySettingsClearsPauseAndLaunchesStandardIntent() {
+    fun restoreWithoutPermissionClearsPauseAndLaunchesStandardIntent() {
         var openedIntent: Intent? = null
         var tileRefreshes = 0
 
@@ -158,6 +163,8 @@ class SafePauseControllerTest {
             openAccessibilitySettings = { openedIntent = PrivacySafePauseStore.accessibilitySettingsIntent() },
             checkPhoneControlEnabled = { false },
             checkCapsuleKeeperEnabled = { false },
+            switches = noPermission(),
+            grantSilentlyPossible = { false },
             clock = { 100L },
         )
         controller = sut
@@ -166,7 +173,7 @@ class SafePauseControllerTest {
         assertTrue(sut.status.value.paused)
 
         val beforeResumeRefreshes = tileRefreshes
-        val resumed = sut.resumeAndOpenAccessibilitySettings()
+        val resumed = sut.restore()
         assertFalse(resumed.paused)
         assertFalse(PrivacySafePauseStore.isPaused(context))
         assertEquals(Settings.ACTION_ACCESSIBILITY_SETTINGS, openedIntent?.action)
@@ -190,6 +197,8 @@ class SafePauseControllerTest {
             openAccessibilitySettings = {},
             checkPhoneControlEnabled = { phoneEnabled },
             checkCapsuleKeeperEnabled = { false },
+            switches = noPermission(),
+            grantSilentlyPossible = { false },
             clock = { 200L },
         )
         controller = sut
@@ -231,6 +240,8 @@ class SafePauseControllerTest {
                 WirelessAdbPauseOutcome.DisabledViaLoopbackAdb
             },
             ioDispatcher = UnconfinedTestDispatcher(),
+            switches = noPermission(),
+            grantSilentlyPossible = { false },
             clock = { 1000L },
         )
         controller = sut
@@ -273,6 +284,8 @@ class SafePauseControllerTest {
                 WirelessAdbPauseOutcome.DisabledViaSecureSettings
             },
             ioDispatcher = UnconfinedTestDispatcher(),
+            switches = noPermission(),
+            grantSilentlyPossible = { false },
             clock = { 2000L },
         )
         controller = sut
@@ -292,7 +305,7 @@ class SafePauseControllerTest {
 
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
-    fun resumeNeverReenablesWirelessAdbAndDeveloperOptionsUsesStandardIntent() {
+    fun restoreWithoutPermissionNeverReenablesWirelessAdbAndDeveloperOptionsUsesStandardIntent() {
         var openedAccessibility = false
         var openedDevOptionsIntent: Intent? = null
         var disableAdbCalls = 0
@@ -316,6 +329,8 @@ class SafePauseControllerTest {
                 WirelessAdbPauseOutcome.DisabledViaSecureSettings
             },
             ioDispatcher = UnconfinedTestDispatcher(),
+            switches = noPermission(),
+            grantSilentlyPossible = { false },
             clock = { 3000L },
         )
         controller = sut
@@ -328,7 +343,7 @@ class SafePauseControllerTest {
         assertEquals(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS, openedDevOptionsIntent?.action)
 
         val beforeResumeWidgets = widgetRefreshes
-        val resumed = sut.resumeAndOpenAccessibilitySettings()
+        val resumed = sut.restore()
         assertFalse(resumed.paused)
         assertEquals(WirelessAdbPauseOutcome.NotAttempted, resumed.wirelessAdbOutcome)
         assertTrue(openedAccessibility)
@@ -358,6 +373,8 @@ class SafePauseControllerTest {
             checkCapsuleKeeperEnabled = { false },
             disableWirelessAdb = { WirelessAdbPauseOutcome.AlreadyOff },
             ioDispatcher = UnconfinedTestDispatcher(),
+            switches = noPermission(),
+            grantSilentlyPossible = { false },
             clock = { 4000L },
         )
         controller = sut

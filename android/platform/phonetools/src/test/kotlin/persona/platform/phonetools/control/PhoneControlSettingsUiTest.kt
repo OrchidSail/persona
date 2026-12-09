@@ -11,6 +11,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import persona.core.contracts.api.SafePauseController
 import persona.core.contracts.api.SafePauseStatus
+import persona.core.contracts.api.SafePauseSwitch
 import persona.core.contracts.api.WirelessAdbPauseOutcome
 import androidx.compose.ui.test.performClick
 import androidx.navigation3.runtime.NavKey
@@ -241,12 +242,13 @@ class PhoneControlSettingsUiTest {
                 safePauseFlow.value = next
                 return next
             }
-            override fun resumeAndOpenAccessibilitySettings(): SafePauseStatus {
+            override fun restore(): SafePauseStatus {
                 restoreCalls += 1
                 return clearPauseState()
             }
-            override fun setDisableWirelessAdbOnPause(enabled: Boolean): SafePauseStatus {
-                val next = safePauseFlow.value.copy(disableWirelessAdbOnPause = enabled)
+            override fun setPauseSwitch(switch: SafePauseSwitch, enabled: Boolean): SafePauseStatus {
+                val switches = safePauseFlow.value.pauseSwitches
+                val next = safePauseFlow.value.copy(pauseSwitches = if (enabled) switches + switch else switches - switch)
                 safePauseFlow.value = next
                 return next
             }

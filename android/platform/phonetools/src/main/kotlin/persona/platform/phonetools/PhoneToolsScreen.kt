@@ -61,6 +61,7 @@ import persona.core.designsystem.JGroupItem
 import androidx.compose.ui.platform.testTag
 import persona.core.contracts.api.SafePauseController
 import persona.core.contracts.api.SafePauseStatus
+import persona.core.contracts.api.SafePauseTapAction
 import persona.core.contracts.api.WirelessAdbPauseOutcome
 import persona.core.designsystem.JIcon
 import persona.core.designsystem.JListPage
@@ -389,7 +390,7 @@ private fun PhoneControlSection(
                                     phoneControlAccessibilityEnabled = snapshot.permissions.accessibility,
                                 ),
                                 onPause = { safePause.pause() },
-                                onRestore = { safePause.resumeAndOpenAccessibilitySettings() },
+                                onRestore = { safePause.restore() },
                                 onToggleDisableWirelessAdb = { enabled ->
                                     safePause.setDisableWirelessAdbOnPause(enabled)
                                 },
@@ -940,7 +941,8 @@ private fun EmbeddedSafePauseRow(
     onToggleDisableWirelessAdb: (Boolean) -> Unit,
     onOpenDeveloperOptions: () -> Unit,
 ) {
-    val active = status.anyAccessibilityEnabled
+    // The same tap semantics as the tile, the widget and the settings page: paused restores, anything else pauses.
+    val active = status.tapAction == SafePauseTapAction.Pause
     Column(
         Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(Tokens.Space.s),
@@ -990,13 +992,14 @@ private fun EmbeddedSafePauseRow(
             subtitleLines = Int.MAX_VALUE,
             titleLines = 2,
         )
-        if (!active && status.paused) {
+        if (status.paused) {
             val adbHintRes = when (status.wirelessAdbOutcome) {
-                WirelessAdbPauseOutcome.DisabledViaSecureSettings,
-                WirelessAdbPauseOutcome.DisabledViaLoopbackAdb,
-                -> R.string.phonetools_control_safe_pause_adb_hint_disabled
+                // Turned off with permission to write system settings, so Restore turns it back on.
+                WirelessAdbPauseOutcome.DisabledViaSecureSettings ->
+                    R.string.phonetools_control_safe_pause_adb_hint_disabled
                 WirelessAdbPauseOutcome.ManualRequired ->
                     R.string.phonetools_control_safe_pause_adb_hint_manual
+                WirelessAdbPauseOutcome.DisabledViaLoopbackAdb,
                 WirelessAdbPauseOutcome.AlreadyOff,
                 WirelessAdbPauseOutcome.NotAttempted,
                 -> R.string.phonetools_control_safe_pause_adb_hint_dev_options

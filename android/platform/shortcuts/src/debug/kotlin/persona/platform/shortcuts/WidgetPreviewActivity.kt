@@ -18,7 +18,7 @@ import kotlin.math.ceil
  * Debug builds only: the home-screen widgets hosted the way a launcher hosts them (AppWidgetHost, RemoteViews), at
  * common sizes over the wallpaper, for captures without dragging them onto a home screen. Pass `--es debug.widget main`
  * for [MainChatWidget] (`2×2` / `4×2` / `4×3`), `ask` for the Ask Persona widget, `agents` (default) for the Agents
- * widget, `all` for all three, or `safe` for the Safe Pause widget's normal, paused and off faces side by side at
+ * widget, `all` for all three, or `safe` for the Safe Pause widget's normal and paused faces side by side at
  * 1 × 1, 2 × 1, 4 × 1 and 2 × 2 (SafePausePreviewWidget, so nothing is paused). Needs the bind permission once:
  *
  *     adb shell appwidget grantbind --package <package> --user 0
@@ -117,7 +117,6 @@ class WidgetPreviewActivity : Activity() {
             when (name.trim().lowercase(java.util.Locale.ROOT)) {
                 "normal" -> SafePausePreviewWidget.NORMAL
                 "paused" -> SafePausePreviewWidget.PAUSED
-                "off" -> SafePausePreviewWidget.OFF
                 else -> null
             }
         }

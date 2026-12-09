@@ -53,20 +53,15 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import persona.core.contracts.api.SafePauseController
 import persona.core.contracts.api.SafePauseStatus
+import persona.core.contracts.api.SafePauseTapAction
 import persona.core.designsystem.PersonaPalette
 import persona.core.designsystem.PersonaType
 import persona.core.designsystem.SystemSurfaces
 import persona.core.designsystem.Tokens
 
-internal enum class SafePauseWidgetAction {
-    Pause,
-    ResumeAndOpenSettings,
-}
-
 internal enum class SafePauseWidgetVisualState {
     Normal,
     Paused,
-    Off,
 }
 
 internal enum class SafePauseWidgetLayoutMode {
@@ -88,48 +83,38 @@ internal data class SafePauseWidgetPresentation(
     @param:StringRes val actionLabelRes: Int,
     @param:DrawableRes val iconRes: Int,
     val highlighted: Boolean,
-    val action: SafePauseWidgetAction,
+    val action: SafePauseTapAction,
 )
 
 /**
- * Pure state mapping for [SafePauseWidget], sharing the exact same compliance semantics as
- * [SafePauseTileService]:
- * - Any Persona accessibility service enabled -> Normal ("Safe Pause") -> Pause.
- * - Both services disabled & paused == true -> Paused highlighted ("Safe Paused" / "Tap to restore") -> Resume + Settings.
- * - Both services disabled & paused == false -> Off ("Safe Pause" / "Tap to turn on") -> Resume + Settings.
+ * Pure state mapping for [SafePauseWidget], with the same tap semantics as [SafePauseTileService] and the settings page:
+ * - Paused -> Paused highlighted ("Safe Paused" / "Tap to restore") -> Restore.
+ * - Anything else, Persona's accessibility on or already off -> Normal ("Safe Pause" / "Tap to pause") -> Pause.
  */
-internal fun resolveSafePauseWidgetPresentation(status: SafePauseStatus): SafePauseWidgetPresentation = when {
-    status.anyAccessibilityEnabled -> SafePauseWidgetPresentation(
-        visualState = SafePauseWidgetVisualState.Normal,
-        titleRes = R.string.shortcuts_safe_pause_widget_label,
-        subtitleRes = R.string.shortcuts_safe_pause_widget_subtitle_normal,
-        shortTitleRes = R.string.shortcuts_safe_pause_widget_label,
-        actionLabelRes = R.string.shortcuts_safe_pause_widget_action_pause,
-        iconRes = R.drawable.ic_widget_safe_pause,
-        highlighted = false,
-        action = SafePauseWidgetAction.Pause,
-    )
-    status.paused -> SafePauseWidgetPresentation(
-        visualState = SafePauseWidgetVisualState.Paused,
-        titleRes = R.string.shortcuts_safe_pause_widget_paused_title,
-        subtitleRes = R.string.shortcuts_safe_pause_widget_paused_subtitle,
-        shortTitleRes = R.string.shortcuts_safe_pause_widget_paused_short,
-        actionLabelRes = R.string.shortcuts_safe_pause_widget_action_restore,
-        iconRes = R.drawable.ic_widget_safe_paused,
-        highlighted = true,
-        action = SafePauseWidgetAction.ResumeAndOpenSettings,
-    )
-    else -> SafePauseWidgetPresentation(
-        visualState = SafePauseWidgetVisualState.Off,
-        titleRes = R.string.shortcuts_safe_pause_widget_label,
-        subtitleRes = R.string.shortcuts_safe_pause_widget_off_subtitle,
-        shortTitleRes = R.string.shortcuts_safe_pause_widget_off_short,
-        actionLabelRes = R.string.shortcuts_safe_pause_widget_action_turn_on,
-        iconRes = R.drawable.ic_widget_safe_pause_off,
-        highlighted = false,
-        action = SafePauseWidgetAction.ResumeAndOpenSettings,
-    )
-}
+internal fun resolveSafePauseWidgetPresentation(status: SafePauseStatus): SafePauseWidgetPresentation =
+    when (status.tapAction) {
+        SafePauseTapAction.Restore -> SafePauseWidgetPresentation(
+            visualState = SafePauseWidgetVisualState.Paused,
+            titleRes = R.string.shortcuts_safe_pause_widget_paused_title,
+            subtitleRes = if (status.switchesLeftOn.isEmpty()) R.string.shortcuts_safe_pause_widget_paused_subtitle
+            else R.string.shortcuts_safe_pause_subtitle_paused_partial,
+            shortTitleRes = R.string.shortcuts_safe_pause_widget_paused_short,
+            actionLabelRes = R.string.shortcuts_safe_pause_widget_action_restore,
+            iconRes = R.drawable.ic_widget_safe_paused,
+            highlighted = true,
+            action = SafePauseTapAction.Restore,
+        )
+        SafePauseTapAction.Pause -> SafePauseWidgetPresentation(
+            visualState = SafePauseWidgetVisualState.Normal,
+            titleRes = R.string.shortcuts_safe_pause_widget_label,
+            subtitleRes = R.string.shortcuts_safe_pause_widget_subtitle_normal,
+            shortTitleRes = R.string.shortcuts_safe_pause_widget_label,
+            actionLabelRes = R.string.shortcuts_safe_pause_widget_action_pause,
+            iconRes = R.drawable.ic_widget_safe_pause,
+            highlighted = false,
+            action = SafePauseTapAction.Pause,
+        )
+    }
 
 internal fun resolveSafePauseWidgetLayoutMode(widthDp: Float, heightDp: Float): SafePauseWidgetLayoutMode = when {
     widthDp >= SAFE_PAUSE_STACKED_MIN_DP && heightDp >= SAFE_PAUSE_STACKED_MIN_DP -> SafePauseWidgetLayoutMode.Stacked
@@ -149,11 +134,10 @@ private const val SAFE_PAUSE_CHIP_MIN_WIDTH_DP = 230f
  * Banking Safe Pause home-screen widget, resizable from one cell (1x1) through one row (2x1, 4x1) to a block (2x2).
  *
  * Designed to sit right beside banking apps or inside the same home-screen folder:
- * - Normal state: the app's card with a filled shield-pause badge, "Safe Pause"; tap triggers [SafePauseController.pause].
+ * - Normal state: the app's card with a filled shield-pause badge, "Safe Pause"; a tap turns off every selected switch
+ *   ([SafePauseController.pause]).
  * - Paused state: the whole widget filled with the app's accent (as a Quick Settings tile that is on) and a shield-check,
- *   "Safe Paused / Tap to restore"; tap clears the pause flag and opens Android's standard
- *   `Settings.ACTION_ACCESSIBILITY_SETTINGS` without ever silently re-enabling accessibility or wireless debugging.
- * - Off state: the card with a muted crossed-out shield, "Accessibility off · Tap to turn on".
+ *   "Safe Paused / Tap to restore"; a tap puts the switches back as they were ([SafePauseController.restore]).
  */
 class SafePauseWidget : GlanceAppWidget() {
     override val sizeMode: SizeMode = SizeMode.Exact
@@ -323,7 +307,7 @@ private fun ShieldBadge(
     }
 }
 
-/** A pill naming what a tap does ("Pause", "Restore", "Turn on"); not a separate target. */
+/** A pill naming what a tap does ("Pause", "Restore"); not a separate target. */
 @Composable
 private fun ActionChip(colors: SafePauseWidgetColors, label: String, type: PersonaType) {
     Box(
@@ -345,8 +329,7 @@ private fun widgetText(style: ComposeTextStyle, color: GlanceColor, bold: Boolea
 
 /**
  * The Safe Pause widget's colours for one state, day and night, from the same palettes as [WidgetLook]:
- * - Normal and Off sit on the app's card like the other Persona widgets; Normal's shield and chip carry the accent,
- *   Off's shield is muted.
+ * - Normal sits on the app's card like the other Persona widgets, its shield and chip in the accent.
  * - Paused fills the whole widget with the accent, words and shield in the accent's own on-colour, so "on" reads at a
  *   glance in light and dark alike.
  */
@@ -382,15 +365,6 @@ internal class SafePauseWidgetColors private constructor(
                     chip = pair { it.surfaceOpaque },
                     chipText = pair { it.accent.compositeOver(it.surfaceOpaque) },
                 )
-                SafePauseWidgetVisualState.Off -> SafePauseWidgetColors(
-                    surface = pair { it.surfaceOpaque },
-                    badge = pair { it.sunken.compositeOver(it.surfaceOpaque) },
-                    icon = pair { it.ink2.compositeOver(it.surfaceOpaque) },
-                    title = pair { it.ink },
-                    subtitle = pair { it.ink2 },
-                    chip = pair { it.accentSoft.compositeOver(it.surfaceOpaque) },
-                    chipText = pair { it.accent },
-                )
             }
         }
 
@@ -424,13 +398,9 @@ internal suspend fun handleSafePauseWidgetTap(
     controller: SafePauseController,
     refreshWidget: suspend () -> Unit,
     refreshTile: () -> Unit,
-): SafePauseWidgetAction {
-    val current = controller.refresh()
-    val action = resolveSafePauseWidgetPresentation(current).action
-    when (action) {
-        SafePauseWidgetAction.Pause -> controller.pause()
-        SafePauseWidgetAction.ResumeAndOpenSettings -> controller.resumeAndOpenAccessibilitySettings()
-    }
+): SafePauseTapAction {
+    val action = controller.refresh().tapAction
+    val _ = controller.tap()
     refreshTile()
     refreshWidget()
     return action

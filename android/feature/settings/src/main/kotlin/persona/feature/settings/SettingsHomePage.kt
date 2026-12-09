@@ -156,11 +156,7 @@ internal fun SettingsHomePage(
             R.string.settings_home_notifications_detail, R.string.settings_search_notifications_aliases),
         services.safePause?.let {
             val status = safePauseStatus ?: SafePauseStatus()
-            val valueRes = when {
-                status.anyAccessibilityEnabled -> R.string.settings_safe_pause_status_active
-                status.paused -> R.string.settings_safe_pause_status_paused
-                else -> R.string.settings_safe_pause_status_off
-            }
+            val valueRes = if (status.paused) R.string.settings_safe_pause_status_paused else R.string.settings_safe_pause_status_ready
             HomeEntry(
                 key = SettingsPageRoute(SettingsPage.SafePause),
                 title = R.string.settings_safe_pause_title,

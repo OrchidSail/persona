@@ -9,14 +9,17 @@ import android.view.accessibility.AccessibilityManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import persona.core.contracts.api.SafePauseSwitch
+import persona.core.contracts.api.TcpAdbRestoreOutcome
 import persona.core.contracts.api.WirelessAdbPauseOutcome
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * Process-wide persistent store for Banking Safe Pause.
  *
- * Persists `paused`, `paused_at_ms`, the user preference `disable_wireless_adb`, and the last
- * `wireless_adb_outcome` in SharedPreferences so cold starts, package-update broadcasts, widgets,
+ * Persists `paused`, `paused_at_ms`, which switches a pause turns off (`pause_switches`, with the older
+ * `disable_wireless_adb` still read), the pre-pause [SafePauseSnapshot], the last restore's ADB-over-TCP outcome and
+ * the last `wireless_adb_outcome` in app-private SharedPreferences so cold starts, package-update broadcasts, widgets,
  * Quick Settings tiles, and background services stay consistent while strictly suppressing
  * accessibility auto-recovery and overlays during banking safe pause.
  */
@@ -26,6 +29,18 @@ object PrivacySafePauseStore {
     private const val KEY_PAUSED_AT_MS = "paused_at_ms"
     private const val KEY_DISABLE_WIRELESS_ADB = "disable_wireless_adb"
     private const val KEY_WIRELESS_ADB_OUTCOME = "wireless_adb_outcome"
+    private const val KEY_PAUSE_SWITCHES = "pause_switches"
+    private const val KEY_SNAPSHOT = "snapshot_taken"
+    private const val KEY_SNAPSHOT_A11Y_SERVICES = "snapshot_a11y_services"
+    private const val KEY_SNAPSHOT_A11Y_ENABLED = "snapshot_a11y_enabled"
+    private const val KEY_SNAPSHOT_ADB_WIFI = "snapshot_adb_wifi_enabled"
+    private const val KEY_SNAPSHOT_ADB = "snapshot_adb_enabled"
+    private const val KEY_SNAPSHOT_DEV = "snapshot_development_settings_enabled"
+    private const val KEY_SNAPSHOT_TCP_PORT = "snapshot_tcp_adb_port"
+    private const val KEY_SNAPSHOT_PAUSED = "snapshot_paused_switches"
+    private const val KEY_LEFT_ON = "pause_left_on"
+    private const val KEY_TCP_ADB_RESTORE = "tcp_adb_restore"
+    private const val KEY_TCP_ADB_PORT = "tcp_adb_port"
 
     private val _paused = MutableStateFlow(false)
     val paused: StateFlow<Boolean> = _paused.asStateFlow()
@@ -48,7 +63,7 @@ object PrivacySafePauseStore {
         val p = prefs(context)
         _paused.value = p.getBoolean(KEY_PAUSED, false)
         _pausedAtMillis.value = p.getLong(KEY_PAUSED_AT_MS, 0L)
-        _disableWirelessAdb.value = p.getBoolean(KEY_DISABLE_WIRELESS_ADB, true)
+        _disableWirelessAdb.value = SafePauseSwitch.WirelessDebugging in pauseSwitches(context)
         _wirelessAdbOutcome.value = parseOutcome(p.getString(KEY_WIRELESS_ADB_OUTCOME, null))
     }
 
@@ -69,7 +84,7 @@ object PrivacySafePauseStore {
     }
 
     fun isDisableWirelessAdbEnabled(context: Context): Boolean {
-        val value = prefs(context).getBoolean(KEY_DISABLE_WIRELESS_ADB, true)
+        val value = SafePauseSwitch.WirelessDebugging in pauseSwitches(context)
         if (_disableWirelessAdb.value != value) {
             _disableWirelessAdb.value = value
         }
@@ -77,10 +92,92 @@ object PrivacySafePauseStore {
     }
 
     fun setDisableWirelessAdbEnabled(context: Context, enabled: Boolean) {
+        setPauseSwitch(context, SafePauseSwitch.WirelessDebugging, enabled)
+    }
+
+    /** The switches a pause turns off: all four unless the user turned some off on the settings page. */
+    fun pauseSwitches(context: Context): Set<SafePauseSwitch> {
+        val p = prefs(context)
+        val stored = p.getStringSet(KEY_PAUSE_SWITCHES, null)
+            ?: return SafePauseSwitch.entries.toSet().let { all ->
+                if (p.getBoolean(KEY_DISABLE_WIRELESS_ADB, true)) all else all - SafePauseSwitch.WirelessDebugging
+            }
+        return stored.mapNotNull { name -> SafePauseSwitch.entries.firstOrNull { it.name == name } }.toSet()
+    }
+
+    fun setPauseSwitch(context: Context, switch: SafePauseSwitch, enabled: Boolean) {
+        val next = pauseSwitches(context).let { if (enabled) it + switch else it - switch }
         prefs(context).edit()
-            .putBoolean(KEY_DISABLE_WIRELESS_ADB, enabled)
+            .putStringSet(KEY_PAUSE_SWITCHES, next.map { it.name }.toSet())
+            .putBoolean(KEY_DISABLE_WIRELESS_ADB, SafePauseSwitch.WirelessDebugging in next)
             .apply()
-        _disableWirelessAdb.value = enabled
+        _disableWirelessAdb.value = SafePauseSwitch.WirelessDebugging in next
+        notifyListeners()
+    }
+
+    /** The values recorded before the current pause, or null when there is none to restore. */
+    fun snapshot(context: Context): SafePauseSnapshot? {
+        val p = prefs(context)
+        if (!p.getBoolean(KEY_SNAPSHOT, false)) return null
+        return SafePauseSnapshot(
+            accessibilityServices = p.getString(KEY_SNAPSHOT_A11Y_SERVICES, "").orEmpty(),
+            accessibilityEnabled = p.getInt(KEY_SNAPSHOT_A11Y_ENABLED, 0),
+            adbWifiEnabled = p.getInt(KEY_SNAPSHOT_ADB_WIFI, 0),
+            adbEnabled = p.getInt(KEY_SNAPSHOT_ADB, 0),
+            developmentSettingsEnabled = p.getInt(KEY_SNAPSHOT_DEV, 0),
+            tcpAdbPort = p.getInt(KEY_SNAPSHOT_TCP_PORT, 0),
+            paused = p.getStringSet(KEY_SNAPSHOT_PAUSED, emptySet()).orEmpty()
+                .mapNotNull { name -> SafePauseSwitch.entries.firstOrNull { it.name == name } }.toSet(),
+        )
+    }
+
+    /** Written synchronously: the record must survive the process dying right after the switches go off. */
+    fun saveSnapshot(context: Context, snapshot: SafePauseSnapshot) {
+        val _ = prefs(context).edit()
+            .putBoolean(KEY_SNAPSHOT, true)
+            .putString(KEY_SNAPSHOT_A11Y_SERVICES, snapshot.accessibilityServices)
+            .putInt(KEY_SNAPSHOT_A11Y_ENABLED, snapshot.accessibilityEnabled)
+            .putInt(KEY_SNAPSHOT_ADB_WIFI, snapshot.adbWifiEnabled)
+            .putInt(KEY_SNAPSHOT_ADB, snapshot.adbEnabled)
+            .putInt(KEY_SNAPSHOT_DEV, snapshot.developmentSettingsEnabled)
+            .putInt(KEY_SNAPSHOT_TCP_PORT, snapshot.tcpAdbPort)
+            .putStringSet(KEY_SNAPSHOT_PAUSED, snapshot.paused.map { it.name }.toSet())
+            .commit()
+        notifyListeners()
+    }
+
+    fun clearSnapshot(context: Context) {
+        val editor = prefs(context).edit()
+        listOf(
+            KEY_SNAPSHOT, KEY_SNAPSHOT_A11Y_SERVICES, KEY_SNAPSHOT_A11Y_ENABLED, KEY_SNAPSHOT_ADB_WIFI, KEY_SNAPSHOT_ADB,
+            KEY_SNAPSHOT_DEV, KEY_SNAPSHOT_TCP_PORT, KEY_SNAPSHOT_PAUSED,
+        ).forEach { editor.remove(it) }
+        val _ = editor.commit()
+    }
+
+    /** Selected switches the current pause could not turn off. */
+    fun switchesLeftOn(context: Context): Set<SafePauseSwitch> =
+        prefs(context).getStringSet(KEY_LEFT_ON, emptySet()).orEmpty()
+            .mapNotNull { name -> SafePauseSwitch.entries.firstOrNull { it.name == name } }.toSet()
+
+    fun setSwitchesLeftOn(context: Context, switches: Set<SafePauseSwitch>) {
+        prefs(context).edit().putStringSet(KEY_LEFT_ON, switches.map { it.name }.toSet()).apply()
+        notifyListeners()
+    }
+
+    fun tcpAdbRestore(context: Context): Pair<TcpAdbRestoreOutcome, Int> {
+        val p = prefs(context)
+        val outcome = p.getString(KEY_TCP_ADB_RESTORE, null)
+            ?.let { name -> TcpAdbRestoreOutcome.entries.firstOrNull { it.name == name } }
+            ?: TcpAdbRestoreOutcome.NotNeeded
+        return outcome to p.getInt(KEY_TCP_ADB_PORT, 0)
+    }
+
+    fun setTcpAdbRestore(context: Context, outcome: TcpAdbRestoreOutcome, port: Int) {
+        prefs(context).edit()
+            .putString(KEY_TCP_ADB_RESTORE, outcome.name)
+            .putInt(KEY_TCP_ADB_PORT, port)
+            .apply()
         notifyListeners()
     }
 
@@ -111,6 +208,7 @@ object PrivacySafePauseStore {
             .putLong(KEY_PAUSED_AT_MS, timestamp)
         if (!paused) {
             editor.putString(KEY_WIRELESS_ADB_OUTCOME, WirelessAdbPauseOutcome.NotAttempted.name)
+            editor.remove(KEY_LEFT_ON)
         }
         editor.apply()
         _paused.value = paused
@@ -123,10 +221,11 @@ object PrivacySafePauseStore {
 
     /**
      * Called from AccessibilityService.onServiceConnected() when the user manually re-enables any
-     * Persona accessibility service in system settings, preventing paused-state drift.
+     * Persona accessibility service in system settings, preventing paused-state drift. A pause that recorded a
+     * snapshot stays paused: the other switches it turned off are still off and one tap restores them.
      */
     fun onAccessibilityServiceConnected(context: Context) {
-        if (isPaused(context)) {
+        if (isPaused(context) && snapshot(context) == null) {
             setPaused(context, paused = false, nowMillis = 0L)
         } else {
             notifyListeners()

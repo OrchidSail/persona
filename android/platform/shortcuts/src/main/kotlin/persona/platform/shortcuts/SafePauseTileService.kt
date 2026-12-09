@@ -11,10 +11,14 @@ import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import androidx.annotation.StringRes
 import persona.core.contracts.api.SafePauseStatus
+import persona.core.contracts.api.SafePauseTapAction
 
 internal enum class SafePauseTileAction {
     Pause,
-    ResumeAndOpenSettings,
+    /** Persona restores every switch from the pause snapshot by itself. */
+    Restore,
+    /** Persona cannot write system settings: the user turns accessibility back on in the system settings. */
+    RestoreInSettings,
 }
 
 internal data class SafePauseTilePresentation(
@@ -24,35 +28,31 @@ internal data class SafePauseTilePresentation(
 )
 
 /**
- * Pure state mapping for [SafePauseTileService]:
- * - Any Persona accessibility service enabled -> STATE_INACTIVE ("Tap to pause for banking") -> Pause.
- * - Both services disabled & paused == true -> STATE_ACTIVE ("Accessibility off · Tap to restore") -> Resume + Settings.
- * - Both services disabled & paused == false -> STATE_INACTIVE ("Accessibility off · Tap to enable") -> Resume + Settings.
+ * Pure state mapping for [SafePauseTileService], the same as the widget's and the settings page's:
+ * - Paused -> STATE_ACTIVE ("Paused · Tap to restore") -> Restore (in the system settings without the permission or a recorded pause).
+ * - Anything else, Persona's accessibility on or already off -> STATE_INACTIVE ("Tap to pause for banking") -> Pause.
  */
-internal fun resolveSafePauseTilePresentation(status: SafePauseStatus): SafePauseTilePresentation = when {
-    status.anyAccessibilityEnabled -> SafePauseTilePresentation(
-        tileState = Tile.STATE_INACTIVE,
-        subtitleRes = R.string.shortcuts_safe_pause_subtitle_tap_to_pause,
-        action = SafePauseTileAction.Pause,
-    )
-    status.paused -> SafePauseTilePresentation(
-        tileState = Tile.STATE_ACTIVE,
-        subtitleRes = R.string.shortcuts_safe_pause_subtitle_paused,
-        action = SafePauseTileAction.ResumeAndOpenSettings,
-    )
-    else -> SafePauseTilePresentation(
-        tileState = Tile.STATE_INACTIVE,
-        subtitleRes = R.string.shortcuts_safe_pause_subtitle_off,
-        action = SafePauseTileAction.ResumeAndOpenSettings,
-    )
-}
+internal fun resolveSafePauseTilePresentation(status: SafePauseStatus): SafePauseTilePresentation =
+    when (status.tapAction) {
+        SafePauseTapAction.Restore -> SafePauseTilePresentation(
+            tileState = Tile.STATE_ACTIVE,
+            // A pause that left a switch on says so on the tile itself; the notification says which and what to do.
+            subtitleRes = if (status.switchesLeftOn.isEmpty()) R.string.shortcuts_safe_pause_subtitle_paused
+            else R.string.shortcuts_safe_pause_subtitle_paused_partial,
+            action = if (status.restoreOpensSettings) SafePauseTileAction.RestoreInSettings else SafePauseTileAction.Restore,
+        )
+        SafePauseTapAction.Pause -> SafePauseTilePresentation(
+            tileState = Tile.STATE_INACTIVE,
+            subtitleRes = R.string.shortcuts_safe_pause_subtitle_tap_to_pause,
+            action = SafePauseTileAction.Pause,
+        )
+    }
 
 /**
- * Compliant Quick Settings tile for Banking Safe Pause.
- * - Tap while Persona accessibility is enabled: calls official AccessibilityService.disableSelf()
- *   on both Persona accessibility services, hides overlays, and suppresses auto-recovery.
- * - Tap while accessibility is off: clears the pause flag and opens Android's standard
- *   Settings.ACTION_ACCESSIBILITY_SETTINGS so the user can manually re-enable accessibility.
+ * Quick Settings tile for Banking Safe Pause.
+ * - Tap when not paused: turns off every selected switch (see [persona.core.contracts.api.SafePauseController.pause]).
+ * - Tap when paused: puts them back as they were; only without permission to write system settings does it open
+ *   Android's accessibility settings for the user.
  */
 class SafePauseTileService : TileService() {
 
@@ -67,11 +67,9 @@ class SafePauseTileService : TileService() {
         val controller = SurfacesDependencies.of(this).safePause()
         val current = controller.refresh()
         when (resolveSafePauseTilePresentation(current).action) {
-            SafePauseTileAction.Pause -> {
-                val pausedStatus = controller.pause()
-                render(resolveSafePauseTilePresentation(pausedStatus))
-            }
-            SafePauseTileAction.ResumeAndOpenSettings -> {
+            SafePauseTileAction.Pause -> render(resolveSafePauseTilePresentation(controller.pause()))
+            SafePauseTileAction.Restore -> render(resolveSafePauseTilePresentation(controller.restore()))
+            SafePauseTileAction.RestoreInSettings -> {
                 val clearedStatus = controller.clearPauseState()
                 render(resolveSafePauseTilePresentation(clearedStatus))
                 val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)

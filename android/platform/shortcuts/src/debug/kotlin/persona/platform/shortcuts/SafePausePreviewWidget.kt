@@ -42,7 +42,6 @@ class SafePausePreviewWidget : GlanceAppWidget() {
 
         val NORMAL = SafePauseStatus(paused = false, phoneControlAccessibilityEnabled = true)
         val PAUSED = SafePauseStatus(paused = true)
-        val OFF = SafePauseStatus(paused = false)
     }
 }
 

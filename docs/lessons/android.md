@@ -404,6 +404,22 @@ Pitfalls in the new multi-module Android App (`android/`, `docs/android/android.
 
 - Plugin alerts `notify.kind=alert` have no interaction ID, and one session may have multiple distinct alerts. Notification tags must distinguish individual alerts, not reuse completion alerts' `kind:machine/session` replacement rule (#1654). Empty machine or session identifiers mean a generic alert; do not use them to refresh session lists or create empty-session deep links. Check the `input` preference at both delivery and notification construction, so disabling it during async refresh does not still show an alert.
 
+## Turning off USB debugging ends the ADB that would turn it back on
+
+A switch a pause turns off is not off until it reads back off: Safe Pause first wrote only `adb_wifi_enabled`, so USB debugging
+(`adb_enabled`) and developer options (`development_settings_enabled`) stayed on, and a failed write left only a log line. Write each
+`Settings.Global` / `Settings.Secure` value under `WRITE_SECURE_SETTINGS` (granted once with `pm grant` over the app's own loopback ADB),
+read it back, and tell the user in a notification which switches stayed on and what to do; the tile and widget say so too.
+
+- `adb_enabled=0` stops adbd: every ADB connection ends, the app's loopback one and a computer's TCP `5555` one alike. `adb_wifi_enabled=0`
+  ends only wireless debugging; classic `adb tcpip` keeps listening. `service.adb.tcp.port` lasts until a reboot, so adbd listens on
+  that port again when `adb_enabled` returns to 1; if it does not, `tcpip:<port>` over the loopback connection asks for it.
+- Turn the switches off in the order wireless, USB, developer options, and back on in the reverse order, so no debugging switch is
+  ever on while developer options are off.
+- A test that pauses through ADB cannot restore through ADB. Arm the restore in the app before the pause (a DUMP-protected receiver with
+  a delay) and read the pause-time values back from the app's log once ADB returns.
+- An accessibility list written back must merge, not overwrite: a service the user turned on during the pause stays on.
+
 ## UI and Compose
 
 - Composer growth needs a real field-bounds test, not only a formula test (#5648). The old viewport-share rule

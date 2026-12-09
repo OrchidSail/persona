@@ -11,13 +11,17 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import persona.core.contracts.api.SafePauseController
+import persona.core.contracts.api.SafePauseGrantState
 import persona.core.contracts.api.SafePauseStatus
+import persona.core.contracts.api.SafePauseSwitch
+import persona.core.contracts.api.TcpAdbRestoreOutcome
 import persona.core.contracts.api.WirelessAdbPauseOutcome
 import persona.core.designsystem.PersonaTheme
 
@@ -34,6 +38,7 @@ class SafePauseSettingsPageTest {
         var restoreCalls = 0
         var refreshCalls = 0
         var devOptionsCalls = 0
+        var grantCalls = 0
 
         override fun refresh(): SafePauseStatus {
             refreshCalls += 1
@@ -47,6 +52,8 @@ class SafePauseSettingsPageTest {
                 pausedAtMillis = 1234L,
                 phoneControlAccessibilityEnabled = false,
                 capsuleKeeperAccessibilityEnabled = false,
+                switchesPaused = if (state.value.canWriteSecureSettings) state.value.pauseSwitches else emptySet(),
+                pauseRecorded = state.value.canWriteSecureSettings,
                 wirelessAdbOutcome = if (state.value.disableWirelessAdbOnPause) {
                     WirelessAdbPauseOutcome.DisabledViaLoopbackAdb
                 } else {
@@ -61,21 +68,30 @@ class SafePauseSettingsPageTest {
             val next = state.value.copy(
                 paused = false,
                 pausedAtMillis = 0L,
+                switchesPaused = emptySet(),
+                pauseRecorded = false,
                 wirelessAdbOutcome = WirelessAdbPauseOutcome.NotAttempted,
             )
             state.value = next
             return next
         }
 
-        override fun resumeAndOpenAccessibilitySettings(): SafePauseStatus {
+        override fun restore(): SafePauseStatus {
             restoreCalls += 1
-            return clearPauseState()
+            return clearPauseState().copy(tcpAdbRestore = TcpAdbRestoreOutcome.ManualRequired, tcpAdbPort = 5555)
+                .also { state.value = it }
         }
 
-        override fun setDisableWirelessAdbOnPause(enabled: Boolean): SafePauseStatus {
-            val next = state.value.copy(disableWirelessAdbOnPause = enabled)
+        override fun setPauseSwitch(switch: SafePauseSwitch, enabled: Boolean): SafePauseStatus {
+            val switches = state.value.pauseSwitches
+            val next = state.value.copy(pauseSwitches = if (enabled) switches + switch else switches - switch)
             state.value = next
             return next
+        }
+
+        override fun grantWriteSecureSettings() {
+            grantCalls += 1
+            state.value = state.value.copy(grantState = SafePauseGrantState.AwaitingApproval)
         }
 
         override fun openDeveloperOptions() {
@@ -83,14 +99,17 @@ class SafePauseSettingsPageTest {
         }
     }
 
+    private fun scrollTo(tag: String) {
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag(tag))
+    }
+
     @Test
-    fun pauseRestoreWirelessAdbToggleAndDevOptionsDriveControllerState() {
+    fun withoutPermissionThePageOffersTheGrantAndFallsBackToTheSystemSettings() {
         val fake = FakeSafePauseController(
             SafePauseStatus(
                 paused = false,
                 phoneControlAccessibilityEnabled = true,
-                capsuleKeeperAccessibilityEnabled = false,
-                disableWirelessAdbOnPause = true,
+                switchesOn = setOf(SafePauseSwitch.UsbDebugging),
             ),
         )
         rule.setContent {
@@ -99,12 +118,11 @@ class SafePauseSettingsPageTest {
             }
         }
 
-        fun scrollTo(tag: String) {
-            rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag(tag))
-        }
-
-        scrollTo("safe-pause-adb-toggle")
-        rule.onNodeWithTag("safe-pause-adb-toggle").assertIsDisplayed()
+        scrollTo("safe-pause-grant-button")
+        rule.onNodeWithTag("safe-pause-grant-button").assertIsDisplayed().performClick()
+        assertEquals(1, fake.grantCalls)
+        scrollTo("safe-pause-grant-note")
+        rule.onNodeWithTag("safe-pause-grant-note").assertIsDisplayed()
 
         scrollTo("safe-pause-button")
         rule.onNodeWithTag("safe-pause-button").assertIsDisplayed().performClick()
@@ -120,9 +138,43 @@ class SafePauseSettingsPageTest {
         scrollTo("safe-pause-restore-button")
         rule.onNodeWithTag("safe-pause-restore-button").assertIsDisplayed().performClick()
         assertEquals(1, fake.restoreCalls)
+    }
 
-        scrollTo("safe-pause-adb-toggle")
-        rule.onNodeWithTag("safe-pause-adb-toggle").performClick()
-        assertFalse(fake.status.value.disableWirelessAdbOnPause)
+    @Test
+    fun withPermissionATapPausesEvenWhenPersonasAccessibilityIsOffAndRestoresInPlace() {
+        val fake = FakeSafePauseController(
+            SafePauseStatus(
+                paused = false,
+                phoneControlAccessibilityEnabled = false,
+                capsuleKeeperAccessibilityEnabled = false,
+                canWriteSecureSettings = true,
+                switchesOn = SafePauseSwitch.entries.toSet(),
+            ),
+        )
+        rule.setContent {
+            PersonaTheme {
+                SafePauseSettingsPage(controller = fake, onBack = {})
+            }
+        }
+
+        rule.onNodeWithTag("safe-pause-grant-button").assertDoesNotExist()
+        scrollTo("safe-pause-switch-UsbDebugging")
+        rule.onNodeWithTag("safe-pause-switch-UsbDebugging").performClick()
+        assertFalse(SafePauseSwitch.UsbDebugging in fake.status.value.pauseSwitches)
+
+        scrollTo("safe-pause-button")
+        rule.onNodeWithTag("safe-pause-button").assertIsDisplayed().performClick()
+        assertEquals(1, fake.pauseCalls)
+        assertTrue(fake.status.value.paused)
+
+        scrollTo("safe-pause-paused-notice")
+        rule.onNodeWithTag("safe-pause-paused-notice").assertIsDisplayed()
+        rule.onNodeWithTag("safe-pause-dev-options-button").assertDoesNotExist()
+
+        scrollTo("safe-pause-restore-button")
+        rule.onNodeWithTag("safe-pause-restore-button").assertIsDisplayed().performClick()
+        assertEquals(1, fake.restoreCalls)
+        scrollTo("safe-pause-tcp-adb-notice")
+        rule.onNodeWithTag("safe-pause-tcp-adb-notice").assertIsDisplayed()
     }
 }
