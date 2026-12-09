@@ -2300,8 +2300,6 @@ let unknownReport="";const seenUnknownSummaryStatuses=new Set,SUMMARY_STATUS_TOK
   });
   const out = page(allItems, params, { history, toSeq });
   if (out.items.length) out.items = await hydrateExternalSizesAsync(out.items);
-  // The newest page and an after_seq read up to the tail both carry the watermark, so a reader catching up
-  // incrementally (the hub's search index, a client) never mistakes a live projected step for an exported one.
   if (committedToSeq !== undefined && committedToSeq < toSeq &&
       !(params.before_seq > 0) && !(params.through_seq > 0)) out.committed_to_seq = committedToSeq;
   if (closed || archived.has(rawId)) out.closed = true;
