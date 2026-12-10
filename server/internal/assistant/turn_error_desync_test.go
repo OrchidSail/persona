@@ -51,35 +51,11 @@ func TestRuntimeStepDesyncIsTransientOnlyWithItsCode(t *testing.T) {
 			t.Errorf("%s: turnErrorTransient = %v, want %v", tc.name, got, tc.want)
 		}
 	}
-	// Words that only look like a desync are never read as one, even with the code (generic transient rules still apply).
-	for _, text := range []string{
-		"agent executor error: expected pending model step at index 4, got status CORTEX_STEP_STATUS_DONE",
-		"agent executor error: expected tool step at index N, got CORTEX_STEP_TYPE_PLANNER_RESPONSE",
-		"agent executor error: expected pending tool step at index 4, got status cortex_step_status_done",
-		"expected pending tool step at index 4, got status CORTEX_STEP_STATUS_DONE",
-	} {
-		if runtimeStepDesync(desyncTurn("s1", text)) || desyncCollision(text) {
-			t.Errorf("%q: read as a runtime step desync", text)
-		}
-	}
 	if got := sessionTurnErrorCode(desyncTurn("s1", withTools)); got != proto.TurnErrorRuntimeStepDesync {
 		t.Fatalf("sessionTurnErrorCode = %q, want the structured code kept", got)
 	}
 	if got := sessionTurnErrorCode(apiErrorTurn("s1", desyncText)); got != "" {
 		t.Fatalf("sessionTurnErrorCode without the runtime's code = %q", got)
-	}
-	if got := desyncTools(withTools); strings.Join(got, "|") != "mcp_github_search|run_command" {
-		t.Fatalf("desyncTools = %v", got)
-	}
-	if desyncCollision(desyncText) || desyncCollision(withTools) || !desyncCollision(doneText) || !desyncCollision(plannerText) ||
-		desyncCollision("Request was canceled") {
-		t.Fatal("desyncCollision does not tell the cancelled variant from a collision")
-	}
-	for _, text := range []string{desyncText, desyncText + " (not run: a b)", desyncText + " (not run: {\"q\":1})",
-		doneText + " (not run: run_command)", plannerText + " (not run: run_command)"} {
-		if got := desyncTools(text); got != nil {
-			t.Fatalf("desyncTools(%q) = %v, want none", text, got)
-		}
 	}
 }
 

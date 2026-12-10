@@ -88,6 +88,74 @@ test('a request the service refuses as it is names its cause and is the user\'s 
     .turn_error, { turn_error: 'Model not available', turn_error_kind: 'user' })
 })
 
+// The model service's bare HTTP 400 (no reason, no field violation, no other cause in its words), seen after a turn
+// that planned tool calls none of which ran: transient upstream_invalid_argument, for the hub's bounded recovery.
+test('a bare generic 400 is a transient upstream_invalid_argument and nothing else is', () => {
+  const bare = (error, recover) => nativeErrorStep({
+    type: 'CORTEX_STEP_TYPE_ERROR_MESSAGE', status: 'CORTEX_STEP_STATUS_DONE', metadata: { createdAt: AT },
+    errorMessage: { error: { userErrorMessage: 'Agent execution terminated due to error.', modelErrorMessage: INVALID_MEDIA_TEXT,
+      shortError: INVALID_MEDIA_TEXT, errorCode: 400, ...error } },
+  }, 4, recover)?.turn_error
+  const transient = { turn_error: INVALID_MEDIA_TEXT, turn_error_kind: 'transient', turn_error_code: 'upstream_invalid_argument' }
+  const plainDetails = JSON.stringify({ error: { code: 400, message: 'Request contains an invalid argument.', status: 'INVALID_ARGUMENT' } })
+  assert.deepEqual(bare({}), transient)
+  assert.deepEqual(bare({ details: plainDetails }), transient)
+  assert.deepEqual(bare({ details: JSON.stringify({ error: { code: 400, status: 'INVALID_ARGUMENT', details: [] } }) }), transient)
+  assert.deepEqual(bare({ userErrorMessage: undefined, modelErrorMessage: undefined, shortError: 'Request contains an invalid argument.' }),
+    { ...transient, turn_error: 'Request contains an invalid argument.' })
+  // The tools the runtime cancelled after the refusal are named as not run, only when the caller vouches for them.
+  assert.deepEqual(bare({ details: plainDetails }, { recover: true, tools: ['run_command', 'mcp_github_search'] }),
+    { ...transient, turn_error: `${INVALID_MEDIA_TEXT} (not run: run_command, mcp_github_search)` })
+  assert.deepEqual(bare({}, { recover: true, tools: [] }), transient)
+  assert.deepEqual(bare({}, { tools: ['run_command'] }), transient)
+  // Streamed as agy's one-line banner, the same.
+  assert.deepEqual(streamedErrorInfo(`\n⚠ ${INVALID_MEDIA_TEXT}\n`), transient)
+
+  const user = (text) => ({ turn_error: text, turn_error_kind: 'user' })
+  // A reason or a field violation names the cause: the user's to fix, as before.
+  for (const details of [
+    [{ reason: 'INVALID_MEDIA' }],
+    [{ '@type': 'type.googleapis.com/google.rpc.BadRequest', fieldViolations: [{ field: 'contents[3]', description: 'bad' }] }],
+    [{ fieldViolations: {} }],
+    ['not an object'],
+  ]) {
+    const got = bare({ details: JSON.stringify({ error: { code: 400, message: 'Request contains an invalid argument.', details } }) })
+    assert.notEqual(got.turn_error_code, 'upstream_invalid_argument', JSON.stringify(details))
+    assert.equal(got.turn_error_kind, 'user', JSON.stringify(details))
+  }
+  // The provider's own message says more than the generic words.
+  assert.deepEqual(bare({ details: JSON.stringify({ error: { code: 400, message: 'The input token count exceeds the maximum.' } }) }),
+    user(INVALID_MEDIA_TEXT))
+  // Any other words, even on a 400: context, pictures, sign-in, safety, a cancel, a quota.
+  for (const text of [
+    'INVALID_ARGUMENT (code 400): Request contains an invalid argument. The input token count exceeds the maximum number of tokens allowed.',
+    'INVALID_ARGUMENT (code 400): Unable to process input image.',
+    'INVALID_ARGUMENT (code 400): Request contains an invalid argument: context window exceeded.',
+    'FAILED_PRECONDITION (code 400): Request contains an invalid argument.',
+    'INVALID_ARGUMENT (code 400): API key not valid. Please pass a valid API key.',
+    'INVALID_ARGUMENT (code 400): Request was cancelled by the user.',
+    'INVALID_ARGUMENT (code 400): The response was blocked for safety reasons.',
+  ]) {
+    assert.deepEqual(bare({ shortError: text, modelErrorMessage: text }), user(text), text)
+    assert.equal(streamedErrorInfo(`⚠ ${text}`)?.turn_error_code, undefined, text)
+  }
+  // The generic words on any status other than 400 keep that status's own handling.
+  assert.deepEqual(bare({ errorCode: 401, shortError: TRANSIENT_401, modelErrorMessage: TRANSIENT_401 }), { turn_error: TRANSIENT_401 })
+  assert.deepEqual(bare({ errorCode: 403 }), user(INVALID_MEDIA_TEXT))
+  assert.deepEqual(bare({ errorCode: 413 }), user(INVALID_MEDIA_TEXT))
+  assert.deepEqual(bare({ errorCode: 429 }), { turn_error: INVALID_MEDIA_TEXT, turn_error_code: 'rate_limited' })
+  assert.deepEqual(bare({ errorCode: 500 }), { turn_error: INVALID_MEDIA_TEXT })
+  assert.equal(streamedErrorInfo('⚠ INVALID_ARGUMENT (code 403): Request contains an invalid argument.')?.turn_error_code, undefined)
+  // A quota refusal keeps its reset; Verification Required stays the user's; a cancelled step is no error at all.
+  const quota = JSON.stringify({ error: { details: [{ reason: 'QUOTA_EXHAUSTED', metadata: { quotaResetTimeStamp: RESET } }] } })
+  assert.equal(bare({ details: quota }).turn_error_kind, 'usage_limit')
+  assert.deepEqual(bare({ shortError: '⚠ Verification Required', modelErrorMessage: '⚠ Verification Required' }), user('⚠ Verification Required'))
+  assert.equal(nativeErrorStep({ ...invalidMedia, status: 'CORTEX_STEP_STATUS_CANCELLED',
+    errorMessage: { error: { shortError: INVALID_MEDIA_TEXT, errorCode: 400 } } }, 0), null)
+  // The invalid-media shape this test file starts from is untouched: still the user's, naming its cause.
+  assert.deepEqual(nativeErrorStep(invalidMedia, 3).turn_error, { turn_error: `${INVALID_MEDIA_TEXT} (INVALID_MEDIA)`, turn_error_kind: 'user' })
+})
+
 test('HTTP 503 and No capacity errors classify as transient capacity_unavailable without overriding 429 or 4xx', () => {
   const noCapacityMsg = 'API error (attempt 1): transport error (Unavailable, HTTP 503): No capacity available for model gemini-4-neon-high'
   const native503 = nativeErrorStep({

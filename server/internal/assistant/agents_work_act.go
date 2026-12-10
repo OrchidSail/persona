@@ -78,6 +78,12 @@ func (s *Service) stopTransientRetry(ctx context.Context, machine string, c prot
 		w.Line = desyncStoppedLine(s.lang(ctx), errText)
 		s.logf("work %s/%s: not continued: the runtime cancelled its own tool steps again", machine, short(c.SessionID))
 		return true, false
+	case upstreamInvalidArgument(c) && !s.invalidArgumentGoesOn(ctx, machine, c, e.Retries):
+		// Never a backup launcher: its handoff carries only a summary, so a call that already ran could run again.
+		e.WakeAt, w.WakeAt, e.Retries = nil, time.Time{}, 0
+		w.Line = invalidArgumentLine(s.lang(ctx), "upstream_invalid_argument_stopped", errText)
+		s.logf("work %s/%s: not continued: the service refused the turn with a bare 400 (sent %d)", machine, short(c.SessionID), w.Attempts)
+		return true, false
 	case limited && e.RateLimitRetries >= w.Max:
 		reason = fmt.Sprintf("rate-limit retry budget exhausted (sent %d, budget %d)", e.RateLimitRetries, w.Max)
 	case e.Retries >= maxRetries:
@@ -93,7 +99,8 @@ func (s *Service) stopTransientRetry(ctx context.Context, machine string, c prot
 	e.WakeAt, w.WakeAt = nil, time.Time{}
 	w.Line = stoppedTransientLine(s.lang(ctx), c, errText)
 	s.logf("work %s/%s: not continued: %s", machine, short(c.SessionID), reason)
-	return true, c.Assistant && !modelretry.AccountExhausted(c.TurnError) && modelretry.GatewayOrUpstreamFailure(c.TurnError)
+	return true, c.Assistant && !modelretry.AccountExhausted(c.TurnError) && modelretry.GatewayOrUpstreamFailure(c.TurnError) &&
+		!upstreamInvalidArgument(c)
 }
 
 // A policy stop keeps its retry budget in the work state. A sent or cancelled
@@ -167,7 +174,7 @@ func (s *Service) actOn(ctx context.Context, v *workView, machine string, c prot
 		if capacityQueued {
 			defaultBase = int(models.AgyCapacityCooldownInitial / time.Second)
 		}
-		after := modelretry.Delay(time.Duration(min(cmp0(cfg.RetryBaseSeconds, defaultBase), 1800))*time.Second, e.Retries, rateLimitError(c.TurnError) || transientRateLimited(c))
+		after := modelretry.Delay(time.Duration(min(cmp0(cfg.RetryBaseSeconds, defaultBase), 1800))*time.Second, e.Retries, modelretry.RateLimited(c.TurnError) || transientRateLimited(c))
 		at := now.Add(after).UTC()
 		e.WakeAt, w.WakeAt = &at, at
 		if capacityQueued {
@@ -785,7 +792,8 @@ func (s *Service) sendWorkText(ctx context.Context, machine, sid, text string, q
 
 // sendModelRetry ties uncertain delivery retries to one message, rather than
 // submitting another continuation after a lost acknowledgement.
-func (s *Service) sendModelRetry(ctx context.Context, e db.SessionWork, text string) error {
+// model, when given, is the model this one send runs on (a bare 400's second continue): never saved as the pick.
+func (s *Service) sendModelRetry(ctx context.Context, e db.SessionWork, text, model string) error {
 	s.work.mu.Lock()
 	s.work.init()
 	s.work.sent[[2]string{e.MachineID, e.SessionID}] = time.Now()
@@ -796,6 +804,8 @@ func (s *Service) sendModelRetry(ctx context.Context, e db.SessionWork, text str
 	params := map[string]any{"session_id": e.SessionID, "text": text, "client_msg_id": id, "message_source": autoContinueSource()}
 	if err := s.protectedContinuationModel(ctx, e.MachineID, e.SessionID, params); err != nil {
 		return err
+	} else if model != "" {
+		params["model"] = model
 	}
 	return s.call(ctx, e.MachineID, DeviceSessionSendOnce, params, nil)
 }

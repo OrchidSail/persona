@@ -2,17 +2,15 @@ package assistant
 
 import (
 	"context"
-	"slices"
 	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/safetyrefusal"
-	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/assistant/turnrecovery"
 	"github.com/nwverse/persona/server/internal/closeout"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/modelretry"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -585,6 +583,8 @@ func triageRules(c proto.Session, loc *time.Location, l i18n.Lang) (w *proto.Wor
 				line = clip(oneLine(workT(l, "upstream_unavailable_retrying", i18n.Args{"error": e})), 120)
 			} else if runtimeStepDesync(c) {
 				line = workT(l, "runtime_step_desync_retrying")
+			} else if upstreamInvalidArgument(c) {
+				line = workT(l, "upstream_invalid_argument_retrying")
 			}
 			return &proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitTransient, Line: line,
 				Wait: clip(oneLine(e), 200)}, "rule", false
@@ -688,8 +688,8 @@ func turnErrorTransient(c proto.Session) bool {
 		code == proto.TurnErrorModelRoute && !modelretry.GatewayOrUpstreamFailure(c.TurnError) {
 		return false
 	}
-	if runtimeStepDesync(c) {
-		return true // the runtime says it cancelled its own steps: CANCELED in the text is no one's cancel (#18239)
+	if runtimeStepDesync(c) || upstreamInvalidArgument(c) {
+		return true // the runtime vouches for it: CANCELED (#18239) or a bare 400 in the text says nothing permanent
 	}
 	switch c.TurnErrorKind {
 	case proto.TurnErrorTransient:
@@ -698,26 +698,7 @@ func turnErrorTransient(c proto.Session) bool {
 	case proto.TurnErrorUser, proto.TurnErrorUsageLimit, proto.TurnErrorNoOutput, proto.TurnErrorStopped:
 		return false
 	}
-	return transientRateLimited(c) || transientError(c.TurnError)
-}
-
-// transientError: a model API error worth a "Continue" (the service failed for a moment), not one the user must fix
-// (sign-in, key, the model picked, a request the service refuses as it is, a context too long, an interrupt). What the
-// user must fix wins when the text says both.
-func transientError(text string) bool {
-	if proto.UnrecoverableTurnErrorCode(text) != "" {
-		return false
-	}
-	t := strings.ToLower(text)
-	if userErrorStatus.MatchString(t) {
-		return false
-	}
-	for _, w := range userErrorWords {
-		if strings.Contains(t, w) {
-			return false
-		}
-	}
-	return modelretry.Temporary(text)
+	return transientRateLimited(c) || turnrecovery.TransientWords(c.TurnError)
 }
 
 // transientRateLimited is a request throttle eligible for backoff, outside the
@@ -731,12 +712,7 @@ func transientRateLimited(c proto.Session) bool {
 		modelretry.Permanent(c.TurnError) || runtimeStepDesync(c) {
 		return false
 	}
-	return c.TurnErrorCode == proto.TurnErrorRateLimited || rateLimitError(c.TurnError)
-}
-
-// rateLimitError recognizes rate-limit text from runtimes that do not provide a code.
-func rateLimitError(text string) bool {
-	return modelretry.RateLimited(text)
+	return c.TurnErrorCode == proto.TurnErrorRateLimited || modelretry.RateLimited(c.TurnError)
 }
 
 // capacityUnavailableTurn reports whether c ended on a transient upstream model-capacity shortage
@@ -744,19 +720,6 @@ func rateLimitError(text string) bool {
 func capacityUnavailableTurn(c proto.Session) bool {
 	return models.IsCapacityUnavailableSession(c, c.TurnError)
 }
-
-var (
-	// userErrorStatus: HTTP statuses a "Continue" cannot fix: a bad request (400), sign-in or permission (401, 403),
-	// a request too large (413).
-	userErrorStatus = lazyre.New(`\b(400|401|403|413)\b`)
-	// userErrorWords: the auth and image-limit words shared with the node's failed-turn check
-	// (assistantwire.AuthErrorWords, #4669; assistantwire.ImageLimitErrorWords, #13045), then a request the service
-	// refuses as it is, a context too long, an interrupt.
-	userErrorWords = append(append(slices.Clone(assistantwire.AuthErrorWords), assistantwire.ImageLimitErrorWords...),
-		"invalid_request_error", "invalid request", "prompt is too long", "context length", "context window", "context_length_exceeded",
-		"maximum context", "too many tokens",
-		"interrupted by user", "request was aborted", "aborted by user", "user aborted")
-)
 
 // riskyWords mark a next step the manager must not set off itself (docs/assistant/agent-work.md "Safety boundary"): it is only ever a
 // card.

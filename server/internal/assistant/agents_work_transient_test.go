@@ -8,25 +8,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // Transient model errors are continued by default, as a rule, also with the triage off (transient_retry, #3208).
-
-func TestRateLimitError(t *testing.T) {
-	for text, want := range map[string]bool{
-		"API Error: 429 Too Many Requests":    true,
-		"API Error: rate_limit_error":         true,
-		"API Error: Rate limit reached":       true,
-		"API Error: 503 no eligible upstream": false,
-		"API Error: Connection error.":        false,
-		"API Error: timed out after 4290ms":   false,
-	} {
-		if got := rateLimitError(text); got != want {
-			t.Errorf("rateLimitError(%q) = %v, want %v", text, got, want)
-		}
-	}
-}
 
 // Unset switches: transient_retry on, everything else off; a PUT that leaves it out keeps it.
 func TestTransientRetrySwitch(t *testing.T) {
@@ -594,5 +580,82 @@ func TestRateLimitRetryNotifiesWhileAnotherWorkerRuns(t *testing.T) {
 	})
 	if strings.Contains(feedKinds(s, todo.Origin), "receipt") {
 		t.Fatal("the running Agent's task got a terminal receipt")
+	}
+}
+
+func invalidArgTurn(minute int, fix func(*proto.Session)) proto.Session { // agy's bare 400, recent as a restart reloads only that
+	c := apiErrorTurn("s1", "INVALID_ARGUMENT (code 400): Request contains an invalid argument. (not run: run_command)")
+	c.TurnErrorKind, c.TurnErrorCode, c.Launcher, c.Model = proto.TurnErrorTransient, proto.TurnErrorUpstreamInvalidArgument, "agy", "gemini-pro"
+	if c.UpdatedAt = time.Now().UTC().Add(time.Duration(minute-60) * time.Minute).Truncate(time.Second); fix != nil {
+		fix(&c)
+	}
+	return c
+}
+
+func invalidArgService(t *testing.T, f *fakeHub, st Store, policy string) *Service {
+	s := newServiceOn(t, f, st)
+	s.work.switches, f.triage, f.agentModels = &TriageSwitches{}, `{"phase":"blocked","on":"user","line":"x"}`,
+		map[string][]proto.AgentModel{"agy": {{ID: "gemini-pro"}, {ID: "gemini-flash", Default: true}}}
+	setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy = policy })
+	return s
+}
+
+// failInvalidArg: s1 went on, its turn ended on the bare 400 (again), and was triaged; the continue due is sent.
+func failInvalidArg(t *testing.T, s *Service, f *fakeHub, c proto.Session) (e db.SessionWork, sent map[string]any) {
+	s.workStarted(context.Background(), "box", "s1", time.Now())
+	f.mu.Lock()
+	f.agentSent = nil
+	f.mu.Unlock()
+	f.setSessions("box", c)
+	triage(t, s, "s1")
+	if e = entryOf(t, s, "s1"); e.WakeAt != nil {
+		s.workTick(context.Background(), *e.WakeAt)
+	}
+	if f.mu.Lock(); len(f.agentSent) > 0 {
+		sent = f.agentSent[0]
+	}
+	f.mu.Unlock()
+	return e, sent
+}
+
+// Autonomous: one continue on the same model, one on another healthy model for that send only (the pick untouched), a stop,
+// never a backup launcher; the count survives a restart. guided never continues; a fixed model is never switched.
+func TestUpstreamInvalidArgumentRecovery(t *testing.T) {
+	c, ctx := invalidArgTurn(0, nil), context.Background()
+	if !turnErrorTransient(c) || sessionTurnErrorCode(c) != proto.TurnErrorUpstreamInvalidArgument || transientRateLimited(c) ||
+		turnErrorTransient(apiErrorTurn("s1", "INVALID_ARGUMENT (code 400): Request contains an invalid argument.")) || limitFallbackModelRoute(c) {
+		t.Fatal("the runtime's bare 400 is not read as its own transient code, or its words alone are")
+	}
+	f, st := newFakeHub(), &workMemStore{}
+	s := invalidArgService(t, f, st, orchestrationAutonomous)
+	e, first := failInvalidArg(t, s, f, c)
+	if first == nil || first["model"] != nil || !strings.Contains(agentWords(first), "run_command") || e.Work.Line != workT(s.lang(ctx), "upstream_invalid_argument_retrying") {
+		t.Fatalf("first continue = %v (%+v), want the same model and the bare-400 message naming the tool", first, e)
+	}
+	requireAutoContinueSource(t, first)
+	s.waitWorkEvents()
+	s = invalidArgService(t, f, st, orchestrationAutonomous) // a restart keeps the count
+	if e, second := failInvalidArg(t, s, f, invalidArgTurn(1, nil)); e.Retries != 1 || second["model"] != "gemini-flash" || !strings.Contains(agentWords(second), "gemini-flash") {
+		t.Fatalf("second continue = %v (%+v), want gemini-flash for this send", second, e)
+	}
+	if e, third := failInvalidArg(t, s, f, invalidArgTurn(2, nil)); third != nil || e.Retries != 0 || e.Work.Line[:9] != invalidArgumentLine(s.lang(ctx), "upstream_invalid_argument_stopped", "")[:9] {
+		t.Fatalf("continued past the 1 + 1 bound: %v (%+v)", third, e)
+	}
+	if stopped, backup := s.stopTransientRetry(ctx, "box", c, &db.SessionWork{Retries: 2}, s.triageCfg(ctx)); !stopped || backup {
+		t.Fatal("a bare 400 went on past its bound, or to a backup launcher")
+	}
+	pick, solo, mainChat := func(c *proto.Session) { c.ModelPick = &proto.ModelPick{Launcher: "agy", Model: "gemini-pro"} }, // fixed models
+		func(c *proto.Session) { c.SessionID, c.Launcher = "s2", "solo" }, func(c *proto.Session) { c.SessionID = "s3" }
+	f.agentModels["solo"] = f.agentModels["agy"][:1]
+	setSettings(t, s, func(v *Settings) { v.Main, v.MainMachineID = "s3", "box" })
+	m := func(n int, fix func(*proto.Session)) string {
+		return s.invalidArgumentModel(ctx, "box", invalidArgTurn(n, fix))
+	}
+	if p, _ := s.models().ModelPickOf(ctx, "box", "s1"); p.Model != "" || m(0, nil) != "gemini-flash" || m(3, pick) != "" || m(4, solo) != "" || m(5, mainChat) != "" {
+		t.Fatalf("pick %+v; other model %q, picked %q, solo %q, main %q", p, m(0, nil), m(3, pick), m(4, solo), m(5, mainChat))
+	}
+	g := newFakeHub() // guided (model_led alike) never continues by itself
+	if e, sent := failInvalidArg(t, invalidArgService(t, g, &memStore{}, orchestrationGuided), g, invalidArgTurn(0, nil)); sent != nil || e.WakeAt != nil {
+		t.Fatalf("guided continued: %v (%+v)", sent, e)
 	}
 }

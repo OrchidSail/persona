@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/agentdelivery"
+	"github.com/nwverse/persona/server/internal/assistant/turnrecovery"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -320,7 +321,7 @@ func (s *Service) workWake(ctx context.Context, v *workView, k [2]string, now ti
 			c = latest
 		}
 	}
-	var text, kind string
+	var text, kind, retryModel string
 	switch {
 	case !e.Work.ResetsAt.IsZero():
 		if !s.limitStillDue(ctx, &e, c, now) {
@@ -333,8 +334,20 @@ func (s *Service) workWake(ctx context.Context, v *workView, k [2]string, now ti
 		e.Retries++
 		text, kind = continueText, "continued"
 		if runtimeStepDesync(c) {
-			text = prompts.RenderRuntimeStepDesyncContinue(answerLanguage(s.hello(ctx).Locale), desyncTools(c.TurnError),
-				desyncCollision(c.TurnError))
+			text = prompts.RenderRuntimeStepDesyncContinue(answerLanguage(s.hello(ctx).Locale), turnrecovery.DesyncTools(c.TurnError),
+				turnrecovery.DesyncCollision(c.TurnError))
+		} else if upstreamInvalidArgument(c) {
+			if e.Retries == 2 { // the second continue: another healthy model of the launcher, for this send only
+				if retryModel = s.invalidArgumentModel(ctx, k[0], c); retryModel == "" { // gone since it was set: stop
+					e.Retries = 0
+					clearWorkWake(&e)
+					e.Work.Line = invalidArgumentLine(s.lang(ctx), "upstream_invalid_argument_stopped", e.Work.Wait)
+					s.putWork(ctx, e)
+					return
+				}
+			}
+			text = prompts.RenderUpstreamInvalidArgumentContinue(answerLanguage(s.hello(ctx).Locale),
+				turnrecovery.InvalidArgumentTools(c.TurnError), retryModel)
 		}
 		s.logf("work %s/%s: auto-continue: sending %q after a transient model error (attempt %d)", k[0], short(k[1]), text,
 			e.Retries)
@@ -372,7 +385,7 @@ func (s *Service) workWake(ctx context.Context, v *workView, k [2]string, now ti
 		func(e db.SessionWork) { s.putWork(ctx, e) },
 		func(ctx context.Context, id string) error {
 			if kind == "continued" {
-				return s.sendModelRetry(ctx, e, text)
+				return s.sendModelRetry(ctx, e, text, retryModel)
 			}
 			return s.sendWorkText(ctx, k[0], c.SessionID, text, kind == "limit_continued", id)
 		})

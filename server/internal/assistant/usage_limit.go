@@ -7,6 +7,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/safetyrefusal"
+	"github.com/nwverse/persona/server/internal/assistant/turnrecovery"
 	"github.com/nwverse/persona/server/internal/assistant/usagelimit"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
@@ -114,21 +115,10 @@ func providerRecoveryEligible(sess proto.Session, text string) bool {
 	}
 	if code := sessionTurnErrorCode(sess); safetyrefusal.BlocksAutoRetry(sess, code) || safetyrefusal.Text(text) ||
 		code == proto.TurnErrorImagesTooLarge || code == proto.TurnErrorContextTooLong ||
-		(userTurnError(code) && !transientError(text)) {
+		(userTurnError(code) && !turnrecovery.TransientWords(text)) {
 		return false
 	}
-	if sess.TurnErrorKind == "" {
-		t := strings.ToLower(text)
-		if userErrorStatus.MatchString(t) {
-			return false
-		}
-		for _, w := range userErrorWords {
-			if strings.Contains(t, w) {
-				return false
-			}
-		}
-	}
-	return true
+	return sess.TurnErrorKind != "" || !turnrecovery.UserErrorWords(text)
 }
 
 // providerRecoveryAt extracts a trustworthy future recovery time for a terminal scheduled-run provider failure from

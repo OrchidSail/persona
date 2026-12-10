@@ -25,8 +25,8 @@ func TestImageLimitTurnErrorCodeAndContinueSuppression(t *testing.T) {
 		if got := turnErrorCode(text); got != proto.TurnErrorImagesTooLarge {
 			t.Errorf("turnErrorCode(%q) = %q, want %q", text, got, proto.TurnErrorImagesTooLarge)
 		}
-		if transientError(text) {
-			t.Errorf("transientError(%q) = true, want false", text)
+		if turnErrorTransient(apiErrorTurn("s1", text)) {
+			t.Errorf("turnErrorTransient(%q) without a kind = true, want false", text)
 		}
 		// Even a generic transient kind from a runtime must not auto-continue an image-limit failure.
 		sess := apiErrorTurn("s1", text)

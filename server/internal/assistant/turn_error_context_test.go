@@ -33,8 +33,8 @@ func TestContextTooLongTurnErrorCodeAndContinueSuppression(t *testing.T) {
 		if got := turnErrorCode(text); got != proto.TurnErrorContextTooLong {
 			t.Errorf("turnErrorCode(%q) = %q, want %q", text, got, proto.TurnErrorContextTooLong)
 		}
-		if transientError(text) {
-			t.Errorf("transientError(%q) = true, want false", text)
+		if turnErrorTransient(apiErrorTurn("s1", text)) {
+			t.Errorf("turnErrorTransient(%q) without a kind = true, want false", text)
 		}
 		// Even a generic transient kind from a runtime must not auto-continue a context-overflow failure.
 		sess := apiErrorTurn("s1", text)

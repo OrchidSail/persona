@@ -20,6 +20,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/spaceorder/spaceorderadapt"
 	"github.com/nwverse/persona/server/internal/assistant/startfailure"
 	taskprojection "github.com/nwverse/persona/server/internal/assistant/task/projection"
+	"github.com/nwverse/persona/server/internal/assistant/turnrecovery"
 	"github.com/nwverse/persona/server/internal/assistant/views"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/identity"
@@ -758,7 +759,7 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 			}
 			// Not worth a "Continue": the user signs in, fixes the key or the model. Only where agents_work would not retry it
 			// anyway: a gateway's 5xx that mentions the model stays transient.
-			if list[i].TurnErrorKind == "" && userTurnError(list[i].TurnErrorCode) && !transientError(list[i].TurnError) {
+			if list[i].TurnErrorKind == "" && userTurnError(list[i].TurnErrorCode) && !turnrecovery.TransientWords(list[i].TurnError) {
 				list[i].TurnErrorKind = proto.TurnErrorUser
 			}
 		}
