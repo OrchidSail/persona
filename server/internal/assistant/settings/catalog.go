@@ -233,10 +233,12 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 				"settings and bound project directories for tasks.trust, then submit the owner's chosen subset in one atomic changes " +
 				"batch card. Switching down to model_led or guided takes effect immediately. autonomous also gives the main chat the slim (direct) prompt: " +
 				"only identity, answer language, where data and computers are, About me and extension instructions, the supervision policy in a file " +
-				"read on demand and each turn's snapshot cut to the time and what needs the owner; guided and model_led keep the standard prompt. " +
+				"read on demand and each turn's snapshot cut to the time and what needs the owner. Direction leaders get it too: their complete " +
+				"supervision policy and direction notes stay in their system prompt, and each turn's context keeps their role, the time, what " +
+				"needs the owner and the owner's rulebooks and decisions; guided and model_led keep the standard prompt. " +
 				"autonomous also turns on assistant.prompt_runtime_slim, assistant.prompt_context_dedup and assistant.prompt_worker_slim " +
 				"whatever they store, without rewriting them; under guided and model_led each applies as stored. " +
-				"The main chat changes prompt when it next restarts while idle",
+				"The main chat and the leaders change prompt when they next restart while idle",
 			Value: "guided, model_led, or autonomous (persona_settings may only set guided or model_led)",
 		},
 		CapabilityPinningKey: {

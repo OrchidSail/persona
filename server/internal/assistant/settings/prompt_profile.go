@@ -6,9 +6,11 @@ import "errors"
 // policy; it is not a setting of its own. Under autonomous the main conversation is direct: Persona is only the medium,
 // its instruction file is the minimal one (prompts.AssistantClaudeMD.Direct), its supervision policy a short pointer to
 // the complete one in a file (prompts.RenderSupervisionPointer), its per-turn snapshot the time and what needs the owner
-// (prompts.RenderSnapshotDirect), and its Claude process runs with Claude Code's own tools and skills. Under guided and
-// model_led it is standard, byte for byte as before. Leaders, side chats, task Agents and the autonomy gate are the
-// same under both.
+// (prompts.RenderSnapshotDirect), and its Claude process runs with Claude Code's own tools and skills. The direction
+// leaders follow the same tier: their per-turn context is the direct one (their role line, the direct snapshot of their
+// own scope, the owner's rulebooks and decisions) and a Claude leader gets the same launch, while their complete role
+// policy and direction notes stay in their system prompt unchanged. Under guided and model_led every conversation is
+// standard, byte for byte as before. Side chats, scheduled runs, task Agents and the autonomy gate are the same under both.
 const (
 	// PromptProfileDirect is what assistant.prepare's prompt_profile carries to the node for the direct profile.
 	PromptProfileDirect = "direct"
@@ -16,7 +18,8 @@ const (
 	RetiredPromptProfileKey = "assistant.prompt_profile"
 )
 
-// DirectPromptFor reports whether the main conversation uses the direct profile under an orchestration policy.
+// DirectPromptFor reports whether the main conversation and the direction leaders use the direct profile under an
+// orchestration policy.
 func DirectPromptFor(orchestrationPolicy string) bool {
 	return IsAutonomousOrchestration(orchestrationPolicy)
 }

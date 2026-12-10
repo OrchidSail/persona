@@ -430,7 +430,7 @@ func (n *Node) larkCheckOutcome(ctx context.Context, session, cwd, command strin
 		}
 		if needsCard && !hasUserMessageSend && !v.suspectOutbound &&
 			directDynamicName(cfg, v, analysisCommand, write || boundary || gatewayTier2 != nil || confirmWrites || origin == originInbox) &&
-			n.directMainSession(session) {
+			n.directSession(session) {
 			return larkCheckOutcome{}, nil
 		}
 		if needsCard && autoApprove && !hasUserMessageSend && !v.suspectOutbound {

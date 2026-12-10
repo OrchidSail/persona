@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -140,4 +141,46 @@ func TestDirectPromptDynamicCommandName(t *testing.T) {
 func (n *Node) claudeAssistantMCPAndToolsWith(id, cwd string, legacyMCP bool, toolSet string, direct bool) []string {
 	flags, _ := n.claudeAssistantMCPFlags(id, cwd, legacyMCP, toolSet, n.assistantOrigin(id) == originInbox, n.preparedMCPMounts(cwd), direct)
 	return flags
+}
+
+// A direction leader in a direct directory takes the main conversation's direct launch and command-gate treatment; a
+// side chat, the background supervisor and a standard directory do not.
+func TestDirectPromptLeaderRole(t *testing.T) {
+	for _, tc := range []struct {
+		main bool
+		role assistantwire.SupervisionRole
+		want bool
+	}{
+		{true, assistantwire.SupervisionRoleMain, true},
+		{false, assistantwire.SupervisionRoleLeader, true},
+		{false, assistantwire.SupervisionRoleSide, false},
+		{false, assistantwire.SupervisionRoleBackground, false},
+		{false, assistantwire.SupervisionRoleNone, false},
+	} {
+		if got := directRole(tc.main, tc.role); got != tc.want {
+			t.Errorf("directRole(%v, %q) = %v", tc.main, tc.role, got)
+		}
+	}
+	needsLarkGate(t)
+	check := func(t *testing.T, role assistantwire.SupervisionRole, direct bool) int {
+		t.Helper()
+		n, fh, _, work := newBypassScriptPolicyTestNode(t, autoApprovePolicy, proto.ModeDefault, false)
+		st, _ := n.state.get(testThread)
+		st.IsMain, st.SupervisionRole, st.Cwd = false, role, work
+		n.state.put(testThread, st)
+		n.mu.Lock()
+		n.assistantPrepared = map[string]assistantPrepareState{assistantPrepareDir(work): {direct: direct}}
+		n.mu.Unlock()
+		autoApproveCheck(t, n, work, `$REPORT_BIN --summary | head -20`)
+		return len(fh.interactions())
+	}
+	if cards := check(t, assistantwire.SupervisionRoleLeader, true); cards != 0 {
+		t.Fatalf("direct leader: %d cards, want the usual flow", cards)
+	}
+	if cards := check(t, assistantwire.SupervisionRoleLeader, false); cards != 1 {
+		t.Fatalf("standard leader: %d cards, want a card", cards)
+	}
+	if cards := check(t, assistantwire.SupervisionRoleSide, true); cards != 1 {
+		t.Fatalf("direct side supervisor: %d cards, want a card", cards)
+	}
 }

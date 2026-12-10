@@ -459,8 +459,9 @@ func (n *Node) spawnClaudeWith(id, cwd, launcher string, resume, spare bool, rou
 		}
 	}
 	compaction := n.assistantCompactionPolicy(launcher, cwd, settings, execution)
-	// The direct prompt profile's main conversation (direct_prompt.go); never a guest's or a supervision round's process.
-	compaction.direct = execution.IsMain && !guest && round.toolSet == "" && n.directPrompt(cwd)
+	// The direct prompt profile's main conversation or a direction leader (direct_prompt.go); never a guest's or a
+	// supervision round's process.
+	compaction.direct = directRole(execution.IsMain, execution.SupervisionRole) && !guest && round.toolSet == "" && n.directPrompt(cwd)
 	if hooks == "" && n.launcherOwnSettings(context.Background(), launcher) != "" {
 		compaction.ownSettings = ""
 	}
