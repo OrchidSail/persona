@@ -3,15 +3,20 @@ import { Button, Dialog, Pill } from "../../ui/atoms";
 import { Segmented } from "../assistant/parts";
 import { Row } from "./SettingsParts";
 
-/** Three-tier autonomy policy values in ascending autonomy order. */
+/** Every autonomy policy value the hub knows, in ascending autonomy order. */
 export const ORCHESTRATION_POLICIES = ["guided", "model_led", "autonomous"] as const;
 export type OrchestrationPolicy = (typeof ORCHESTRATION_POLICIES)[number];
+
+/** The two tiers this personal build offers: Default (guided) and Autonomous. The hub still keeps model_led; a hub
+ *  that reports it is shown as it is, with both tiers one click away. */
+export const PERSONAL_ORCHESTRATION_POLICIES = ["guided", "autonomous"] as const satisfies readonly OrchestrationPolicy[];
 
 export function isKnownOrchestrationPolicy(value: string): value is OrchestrationPolicy {
   return (ORCHESTRATION_POLICIES as readonly string[]).includes(value);
 }
 
 function tierHint(value: string): string {
+  if (value === "model_led") return t("settings-assistantsettings.orchestration_policy_model_led_legacy");
   if (isKnownOrchestrationPolicy(value)) {
     return t(`settings-assistantsettings.orchestration_policy_desc_${value}`);
   }
@@ -19,8 +24,8 @@ function tierHint(value: string): string {
 }
 
 /**
- * Shared three-tier autonomy selector (Conservative / Balanced / Autonomous) used by both
- * Settings v2 AutomationPage and legacy AssistantSettings.
+ * Shared two-tier autonomy selector (Default / Autonomous) used by both Settings v2 AutomationPage and legacy
+ * AssistantSettings. A value outside the two (model_led, or one from a newer hub) shows as a pill and selects neither.
  */
 export function OrchestrationPolicyRow({
   value,
@@ -31,7 +36,8 @@ export function OrchestrationPolicyRow({
   disabled?: boolean;
   onSelect: (policy: OrchestrationPolicy) => void;
 }) {
-  const known = isKnownOrchestrationPolicy(value);
+  const offered = (PERSONAL_ORCHESTRATION_POLICIES as readonly string[]).includes(value);
+  const current = value === "model_led" ? `${t("settings-assistantsettings.orchestration_policy_model_led")} (model_led)` : value;
   return (
     <Row
       anchor="orchestration-policy"
@@ -41,14 +47,14 @@ export function OrchestrationPolicyRow({
       stackOnNarrow
     >
       <div className="flex flex-wrap items-center gap-2">
-        {!known && <Pill>{value}</Pill>}
+        {!offered && <Pill data-orchestration-policy-current={value}>{current}</Pill>}
         <Segmented<string>
           label={t("settings-assistantsettings.orchestration_policy")}
           testId="orchestration-policy-segmented"
-          value={known ? value : ""}
+          value={offered ? value : ""}
           disabled={disabled}
           compact
-          options={ORCHESTRATION_POLICIES.map((policy) => ({
+          options={PERSONAL_ORCHESTRATION_POLICIES.map((policy) => ({
             v: policy,
             label: t(`settings-assistantsettings.orchestration_policy_${policy}`),
             testId: `orchestration-policy-${policy}`,

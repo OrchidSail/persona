@@ -24,24 +24,15 @@ import { ConfigurationManager } from "../settings/ConfigurationManager";
 import { Group, Row, settingsFieldClass, SettingsHint, settingsInputClass, Switch } from "../settings/SettingsParts";
 import { TaskTrust } from "../settings/TaskTrust";
 import { TriageSettings } from "../settings/TriageSettings";
-import {
-  fetchModelLedBundlePreview,
-  hasPendingBundleItems,
-  type ModelLedBundleApplyResult,
-  type ModelLedBundlePreview,
-} from "../../lib/model-led-bundle";
-import { captureTaskTrustScope, emitTaskTrust, taskTrustLedger } from "../../lib/task-trust";
-import { ModelLedBundleEntryRow } from "../settings/ModelLedBundleEntry";
 import { AutonomousConfirmDialog, OrchestrationPolicyRow, type OrchestrationPolicy } from "../settings/OrchestrationPolicyControl";
+import { hasPromptSlim, PromptSlimRows, type PromptSlimInfo } from "../settings/PromptSlimSwitches";
 import { resolveWorkspaceCleanupRetention, WorkspaceCleanupRetentionRow } from "../settings/WorkspaceCleanupRetention";
 import { ParkWatchAutoApprove } from "../settings/ParkWatchAutoApprove";
-
-const ModelLedBundleDialog = lazyPage(() => import("../settings/ModelLedBundleDialog").then((m) => m.ModelLedBundleDialog));
 
 const InboxTwinSettings = lazyPage(() => import("../settings/InboxTwinSettings").then((m) => m.InboxTwinSettings));
 const WorkspaceNaming = lazyPage(() => import("../../ui/WorkspaceNaming").then((m) => m.WorkspaceNamingSettingsGroup));
 
-interface AutomationProfile extends AgentAutoNamingState, AutoCompactProfile {
+interface AutomationProfile extends AgentAutoNamingState, AutoCompactProfile, PromptSlimInfo {
   manager?: string;
   main_tasks_quiet?: boolean;
   main_background_folded?: boolean;
@@ -296,9 +287,6 @@ function AutomationPageInner({
     }
   };
 
-  const [bundlePreview, setBundlePreview] = useState<ModelLedBundlePreview | null>(null);
-  const [bundleOpen, setBundleOpen] = useState(false);
-  const [bundleLoading, setBundleLoading] = useState(false);
   const [autonomousConfirmOpen, setAutonomousConfirmOpen] = useState(false);
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -311,23 +299,6 @@ function AutomationPageInner({
     if (policy === "autonomous") {
       setAutonomousConfirmOpen(true);
       return;
-    }
-    if (policy === "model_led" && info?.orchestration_policy !== "model_led" && info?.orchestration_policy !== "autonomous") {
-      setBusyField("orchestration_policy");
-      try {
-        const preview = await fetchModelLedBundlePreview(manager);
-        if (!mountedRef.current) return;
-        if (preview && preview.manager === manager && hasPendingBundleItems(preview)) {
-          setBundlePreview(preview);
-          setBundleOpen(true);
-          return;
-        }
-      } catch (e) {
-        if (mountedRef.current) toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
-        return;
-      } finally {
-        if (mountedRef.current) setBusyField(null);
-      }
     }
     await patchConfirmed(
       "orchestration_policy",
@@ -346,42 +317,6 @@ function AutomationPageInner({
       "settings-assistantsettings.orchestration_policy_unconfirmed",
     );
     if (mountedRef.current) setAutonomousConfirmOpen(false);
-  };
-
-  const openModelLedBundle = async () => {
-    if (bundleLoading || busyField || readOnly) return;
-    setBundleLoading(true);
-    try {
-      const preview = await fetchModelLedBundlePreview(manager);
-      if (!mountedRef.current) return;
-      if (!preview || preview.manager !== manager || !hasPendingBundleItems(preview)) {
-        toast(t("settings-assistantsettings.model_led_bundle_all_met_toast"), "info");
-        return;
-      }
-      setBundlePreview(preview);
-      setBundleOpen(true);
-    } catch (e) {
-      if (mountedRef.current) toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
-    } finally {
-      if (mountedRef.current) setBundleLoading(false);
-    }
-  };
-
-  const applyBundleResult = (result: ModelLedBundleApplyResult) => {
-    setInfo((cur) => (cur ? {
-      ...cur,
-      orchestration_policy: result.orchestration_policy,
-      agent_card_supervision: result.agent_card_supervision,
-      agent_cards_to_owner: result.agent_card_supervision === "off",
-      task_lessons: result.task_lessons,
-      auto_supervision_mode: result.auto_supervision_mode,
-      auto_supervision_messages: result.auto_supervision_mode !== "off",
-      autopull_idle_directions: result.autopull_idle_directions,
-      supervision_batch_minutes: result.supervision_batch_minutes,
-    } : cur));
-    if (result.added_trust_keys && result.added_trust_keys.length > 0) {
-      emitTaskTrust(taskTrustLedger(captureTaskTrustScope(manager)), true);
-    }
   };
 
   const onCount = tasks?.filter((tk) => tk.enabled).length ?? 0;
@@ -423,6 +358,7 @@ function AutomationPageInner({
       || typeof info.stale_todo_enabled === "boolean"
       || typeof info.delivery_gate === "string"
       || typeof info.orchestration_policy === "string"
+      || hasPromptSlim(info)
       || typeof info.claude_interactive === "boolean"
       || cacheKeepaliveCustomized
       || workGuideCustomized
@@ -1048,11 +984,14 @@ function AutomationPageInner({
               }}
             />
           )}
-          <ModelLedBundleEntryRow
+          <PromptSlimRows
             info={info}
-            busy={bundleLoading}
-            disabled={readOnly || busyField !== null}
-            onOpen={() => void openModelLedBundle()}
+            disabled={readOnly}
+            busyField={busyField}
+            onChange={(field, on) => void patchOptimistic(field, { [field]: on }, {
+              confirmKey: field,
+              unconfirmedKey: "settings-assistantsettings.prompt_slim_unconfirmed",
+            })}
           />
           {typeof info.claude_interactive === "boolean" && (
             <Row
@@ -1149,17 +1088,6 @@ function AutomationPageInner({
         onCancel={() => setAutonomousConfirmOpen(false)}
         onConfirm={() => void confirmAutonomousPolicy()}
       />
-      {bundleOpen && bundlePreview && (
-        <Suspense fallback={null}>
-          <ModelLedBundleDialog
-            open={bundleOpen}
-            manager={manager}
-            preview={bundlePreview}
-            onClose={() => setBundleOpen(false)}
-            onApplied={applyBundleResult}
-          />
-        </Suspense>
-      )}
     </>
   );
 }

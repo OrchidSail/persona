@@ -138,7 +138,7 @@ func TestPromptWorkerSlimSettings(t *testing.T) {
 					t.Fatalf("profile: status=%d prompt_worker_slim=%t, want %t", response.Code, view.PromptWorkerSlim, want)
 				}
 				out := tool(`{"action":"get","key":"assistant.prompt_worker_slim"}`)
-				if out.IsError || out.Content[0].Text != map[bool]string{false: "false", true: "true"}[want] {
+				if word := map[bool]string{false: "false", true: "true"}[want]; out.IsError || !strings.HasPrefix(out.Content[0].Text, word+" (effective: "+word+",") {
 					t.Fatalf("read setting: %+v", out)
 				}
 			}

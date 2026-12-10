@@ -106,7 +106,9 @@ describe("Settings › Assistant › Advanced automation", () => {
     expect(disclosure()?.textContent).toContain(t("settings-assistantsettings.advanced_automation_customized"));
     await click(disclosure()!);
     expect(host.querySelector<HTMLSelectElement>(`select[aria-label="${t("settings-assistantsettings.delivery_gate")}"]`)?.value).toBe("live");
-    expect(host.querySelector<HTMLButtonElement>('[data-testid="orchestration-policy-model_led"]')?.getAttribute("aria-checked")).toBe("true");
+    // The personal build offers Default and Autonomous; a hub's model_led shows as a pill with neither tier selected.
+    expect(host.querySelector('[data-testid="orchestration-policy-model_led"]')).toBeNull();
+    expect(host.querySelector('[data-orchestration-policy-current="model_led"]')).not.toBeNull();
   });
 
   it.each([

@@ -22,10 +22,12 @@ import { AssistantSettings } from "./AssistantSettings";
 let root: Root;
 let host: HTMLDivElement;
 let policies: Record<string, string | undefined>;
+let slims: Record<string, Record<string, boolean> | undefined>;
 let writes: { manager: string; body: Record<string, unknown> }[];
 let rejectWrite = false;
 let rejectAutonomousOldHub = false;
 let mismatchedEcho: { manager?: string; orchestration_policy?: string } | null = null;
+const SLIMS = ["prompt_runtime_slim", "prompt_context_dedup", "prompt_worker_slim"] as const;
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status });
 const flush = async () => { for (let i = 0; i < 8; i++) await act(async () => { await Promise.resolve(); }); };
 const segmented = () => host.querySelector<HTMLElement>('[data-testid="orchestration-policy-segmented"]');
@@ -35,8 +37,14 @@ const selectedValue = () => {
   const id = checked?.getAttribute("data-testid") ?? "";
   return id.replace("orchestration-policy-", "");
 };
+const slimSwitch = (field: string) => host.querySelector<HTMLButtonElement>(`[data-prompt-slim="${field}"] [role="switch"]`);
 async function clickOption(value: string) {
   await act(async () => { optionButton(value)!.click(); });
+  await flush();
+}
+async function confirmAutonomous() {
+  await clickOption("autonomous");
+  await act(async () => { document.body.querySelector<HTMLButtonElement>('[data-testid="autonomous-confirm-submit"]')!.click(); });
   await flush();
 }
 async function current(id: string) {
@@ -51,6 +59,7 @@ beforeEach(async () => {
   history.replaceState(null, "", "/settings?tab=assistant");
   resetManagerChoice(); setRosterDefault("assistant");
   policies = { assistant: "guided", work: "model_led" };
+  slims = { assistant: { prompt_runtime_slim: false, prompt_context_dedup: true, prompt_worker_slim: false }, work: undefined };
   writes = [];
   rejectWrite = false;
   rejectAutonomousOldHub = false;
@@ -60,6 +69,12 @@ beforeEach(async () => {
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = String(input).split("?")[0];
     const manager = new Headers(init?.headers).get("X-Persona-Manager")!;
+    // The hub reports each slimming switch's effective value: on under autonomous, what is stored otherwise.
+    const view = () => {
+      const stored = slims[manager];
+      const effective = stored && Object.fromEntries(SLIMS.map((f) => [f, policies[manager] === "autonomous" || stored[f]]));
+      return { manager, ...(policies[manager] !== undefined ? { orchestration_policy: policies[manager] } : {}), ...effective };
+    };
     if (path.endsWith("/assistant")) {
       if (init?.method === "PUT") {
         const body = JSON.parse(String(init.body)); writes.push({ manager, body });
@@ -72,10 +87,11 @@ beforeEach(async () => {
         }
         if (mismatchedEcho) return json({ manager: mismatchedEcho.manager ?? manager, orchestration_policy: mismatchedEcho.orchestration_policy ?? policies[manager] });
         if (body.orchestration_policy) policies[manager] = body.orchestration_policy;
+        for (const f of SLIMS) if (typeof body[f] === "boolean" && slims[manager]) slims[manager]![f] = body[f];
       }
-      return json({ manager, ...(policies[manager] !== undefined ? { orchestration_policy: policies[manager] } : {}) });
+      return json(view());
     }
-    if (path.endsWith("/model-led-bundle")) return json({}, 404);
+    if (path.endsWith("/model-led-bundle")) throw new Error("the personal build never opens the model_led bundle");
     if (path.endsWith("/tasks")) return json({ tasks: [] });
     if (path.endsWith("/memory")) return json({ files: [] });
     throw new Error(`Unexpected path: ${path}`);
@@ -90,104 +106,121 @@ async function render() {
   if (advanced) { await act(async () => advanced.click()); await flush(); }
 }
 
-it("renders three-tier segmented picker, requires explicit confirmation for autonomous, and allows one-click downgrade", async () => {
+it("renders the two-tier picker, requires explicit confirmation for autonomous, and allows one-click downgrade", async () => {
   await render();
   const group = segmented()!;
   expect(group).not.toBeNull();
   expect(group.getAttribute("role")).toBe("radiogroup");
   expect(selectedValue()).toBe("guided");
-  expect([...group.querySelectorAll('[role="radio"]')].map((n) => n.textContent)).toEqual([
-    "Conservative",
-    "Balanced",
-    "Autonomous",
-  ]);
+  expect([...group.querySelectorAll('[role="radio"]')].map((n) => n.textContent)).toEqual(["Default", "Autonomous"]);
+  expect(optionButton("model_led")).toBeNull();
+  expect(host.querySelector('[data-settings-row="model-led-bundle"]')).toBeNull();
   expect(host.textContent).toContain("step-by-step workflow guidance");
-
-  // Switching to Balanced works directly when bundle endpoint returns 404.
-  await clickOption("model_led");
-  expect(writes).toEqual([{ manager: "assistant", body: { orchestration_policy: "model_led" } }]);
-  expect(selectedValue()).toBe("model_led");
-  expect(host.textContent).toContain("safety and approval guardrails");
 
   // Clicking Autonomous opens confirmation dialog and sends NO PUT until confirmed.
   await clickOption("autonomous");
   const dialog = document.body.querySelector("[data-autonomous-confirm-dialog]");
   expect(dialog).not.toBeNull();
   expect(dialog!.textContent).toContain("physical passwords");
-  expect(dialog!.textContent).toContain("AI tools can never self-escalate");
-  expect(dialog!.textContent).toContain("step down");
-  expect(writes).toHaveLength(1);
+  expect(writes).toHaveLength(0);
 
-  // Cancelling keeps Balanced and sends zero PUTs.
+  // Cancelling keeps Default and sends zero PUTs.
   const cancelBtn = [...document.body.querySelectorAll("button")].find((b) => b.textContent?.trim() === t("common.cancel"))!;
   await act(async () => cancelBtn.click());
   await flush();
   expect(document.body.querySelector("[data-autonomous-confirm-dialog]")).toBeNull();
-  expect(selectedValue()).toBe("model_led");
-  expect(writes).toHaveLength(1);
+  expect(selectedValue()).toBe("guided");
+  expect(writes).toHaveLength(0);
 
   // Confirming sends explicit confirm_autonomous: true.
-  await clickOption("autonomous");
-  const confirmBtn = document.body.querySelector<HTMLButtonElement>('[data-testid="autonomous-confirm-submit"]')!;
-  await act(async () => confirmBtn.click());
-  await flush();
-  expect(document.body.querySelector("[data-autonomous-confirm-dialog]")).toBeNull();
-  expect(writes).toEqual([
-    { manager: "assistant", body: { orchestration_policy: "model_led" } },
-    { manager: "assistant", body: { orchestration_policy: "autonomous", confirm_autonomous: true } },
-  ]);
+  await confirmAutonomous();
+  expect(writes).toEqual([{ manager: "assistant", body: { orchestration_policy: "autonomous", confirm_autonomous: true } }]);
   expect(selectedValue()).toBe("autonomous");
   expect(toast).not.toHaveBeenCalled();
 
-  // One-click downgrade from Autonomous -> Balanced and Conservative needs NO dialog and NO confirm flag.
-  await clickOption("model_led");
-  expect(document.body.querySelector("[data-autonomous-confirm-dialog]")).toBeNull();
-  expect(document.body.querySelector("[data-model-led-bundle-dialog]")).toBeNull();
-  expect(selectedValue()).toBe("model_led");
-  expect(writes.at(-1)).toEqual({ manager: "assistant", body: { orchestration_policy: "model_led" } });
-
+  // One-click downgrade to Default needs NO dialog and NO confirm flag.
   await clickOption("guided");
+  expect(document.body.querySelector("[data-autonomous-confirm-dialog]")).toBeNull();
   expect(selectedValue()).toBe("guided");
   expect(writes.at(-1)).toEqual({ manager: "assistant", body: { orchestration_policy: "guided" } });
 });
 
-it("hides the row when talking to a legacy hub that omits orchestration_policy", async () => {
+it("shows a hub's model_led as it is and lets the owner move to either tier", async () => {
+  policies = { assistant: "model_led", work: "guided" };
+  await render();
+  const row = host.querySelector('[data-settings-row="orchestration-policy"]')!;
+  expect(row.querySelector("[data-orchestration-policy-current]")?.textContent).toBe("Balanced (model_led)");
+  expect(row.textContent).toContain("no longer offers");
+  expect(selectedValue()).toBe("");
+  await clickOption("guided");
+  expect(selectedValue()).toBe("guided");
+  expect(row.querySelector("[data-orchestration-policy-current]")).toBeNull();
+  expect(writes).toEqual([{ manager: "assistant", body: { orchestration_policy: "guided" } }]);
+});
+
+it("toggles each prompt option on its own under Default and locks all three on under Autonomous", async () => {
+  await render();
+  expect(SLIMS.map((f) => slimSwitch(f)?.getAttribute("aria-checked"))).toEqual(["false", "true", "false"]);
+  expect(host.textContent).not.toContain("Enabled with Autonomous");
+  await act(async () => slimSwitch("prompt_runtime_slim")!.click());
+  await flush();
+  expect(writes).toEqual([{ manager: "assistant", body: { prompt_runtime_slim: true } }]);
+  expect(slimSwitch("prompt_runtime_slim")!.getAttribute("aria-checked")).toBe("true");
+  await act(async () => slimSwitch("prompt_context_dedup")!.click());
+  await flush();
+  expect(writes.at(-1)).toEqual({ manager: "assistant", body: { prompt_context_dedup: false } });
+
+  await confirmAutonomous();
+  const before = writes.length;
+  for (const f of SLIMS) {
+    const sw = slimSwitch(f)!;
+    expect(sw.getAttribute("aria-checked")).toBe("true");
+    expect(sw.disabled).toBe(true);
+    expect(host.querySelector(`[data-prompt-slim="${f}"]`)!.textContent).toContain("Enabled with Autonomous");
+    await act(async () => sw.click());
+  }
+  await flush();
+  expect(writes).toHaveLength(before);
+
+  // Back to Default: each option shows what is stored again (runtime true, dedup false, worker false).
+  await clickOption("guided");
+  expect(SLIMS.map((f) => slimSwitch(f)?.getAttribute("aria-checked"))).toEqual(["true", "false", "false"]);
+  expect(SLIMS.every((f) => !slimSwitch(f)!.disabled)).toBe(true);
+});
+
+it("hides the prompt options for a hub that omits them, and the row for one that omits the policy", async () => {
+  slims = { assistant: undefined, work: undefined };
+  await render();
+  expect(SLIMS.every((f) => slimSwitch(f) === null)).toBe(true);
+  act(() => root.unmount()); root = createRoot(host);
   policies = { assistant: undefined, work: undefined };
   await render();
   expect(segmented()).toBeNull();
 });
 
 it("handles older hub rejecting autonomous gracefully and rolls back on HTTP failure or echo mismatch", async () => {
+  policies = { assistant: "autonomous", work: "guided" };
   await render();
-  rejectAutonomousOldHub = true;
-  await clickOption("autonomous");
-  await act(async () => {
-    document.body.querySelector<HTMLButtonElement>('[data-testid="autonomous-confirm-submit"]')!.click();
-  });
-  await flush();
-  expect(document.body.querySelector("[data-autonomous-confirm-dialog]")).toBeNull();
-  expect(selectedValue()).toBe("guided");
-  expect(toast).toHaveBeenCalledWith(expect.stringContaining("guided or model_led"), "error");
-
-  vi.mocked(toast).mockClear();
-  rejectAutonomousOldHub = false;
   rejectWrite = true;
-  await clickOption("model_led");
-  expect(selectedValue()).toBe("guided");
+  await clickOption("guided");
+  expect(selectedValue()).toBe("autonomous");
   expect(toast).toHaveBeenCalledWith(expect.stringContaining("Denied"), "error");
 
   vi.mocked(toast).mockClear();
   rejectWrite = false;
-  mismatchedEcho = { manager: "assistant", orchestration_policy: "guided" };
-  await clickOption("model_led");
-  expect(selectedValue()).toBe("guided");
+  mismatchedEcho = { manager: "assistant", orchestration_policy: "autonomous" };
+  await clickOption("guided");
+  expect(selectedValue()).toBe("autonomous");
   expect(toast).toHaveBeenCalledWith(expect.stringContaining("did not confirm"), "error");
 
   vi.mocked(toast).mockClear();
-  mismatchedEcho = { manager: "work", orchestration_policy: "model_led" };
-  await clickOption("model_led");
+  mismatchedEcho = null;
+  await clickOption("guided");
+  rejectAutonomousOldHub = true;
+  await confirmAutonomous();
+  expect(document.body.querySelector("[data-autonomous-confirm-dialog]")).toBeNull();
   expect(selectedValue()).toBe("guided");
-  expect(toast).toHaveBeenCalledWith(expect.stringContaining("did not confirm"), "error");
+  expect(toast).toHaveBeenCalledWith(expect.stringContaining("guided or model_led"), "error");
 });
 
 it("keeps unknown future policy visible without coercion and allows switching to known tiers", async () => {
@@ -202,19 +235,20 @@ it("keeps unknown future policy visible without coercion and allows switching to
 
 it("loads and saves each manager independently", async () => {
   await render();
-  await clickOption("model_led");
+  await confirmAutonomous();
   await current("work");
-  expect(selectedValue()).toBe("model_led");
+  expect(selectedValue()).toBe("");
   await clickOption("guided");
   await current("assistant");
-  expect(selectedValue()).toBe("model_led");
+  expect(selectedValue()).toBe("autonomous");
   expect(writes).toEqual([
-    { manager: "assistant", body: { orchestration_policy: "model_led" } },
+    { manager: "assistant", body: { orchestration_policy: "autonomous", confirm_autonomous: true } },
     { manager: "work", body: { orchestration_policy: "guided" } },
   ]);
 });
 
 it("ignores a late save response after switching managers", async () => {
+  policies = { assistant: "autonomous", work: "model_led" };
   await render();
   let finish: ((response: Response) => void) | undefined;
   const realFetch = globalThis.fetch;
@@ -226,12 +260,12 @@ it("ignores a late save response after switching managers", async () => {
     return realFetch(input, init);
   }));
   await act(async () => {
-    optionButton("model_led")!.click();
+    optionButton("guided")!.click();
   });
   await current("work");
-  expect(selectedValue()).toBe("model_led");
-  await act(async () => finish!(json({ manager: "assistant", orchestration_policy: "model_led" })));
+  expect(selectedValue()).toBe("");
+  await act(async () => finish!(json({ manager: "assistant", orchestration_policy: "guided" })));
   await flush();
-  expect(selectedValue()).toBe("model_led");
+  expect(selectedValue()).toBe("");
   expect(toast).not.toHaveBeenCalled();
 });

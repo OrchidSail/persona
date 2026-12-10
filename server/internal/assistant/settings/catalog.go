@@ -14,8 +14,13 @@ import (
 const (
 	DiscoveredOptInKey      = "execution.discovered_opt_in"
 	PromptWorkerSlimKey     = "assistant.prompt_worker_slim"
+	PromptRuntimeSlimKey    = "assistant.prompt_runtime_slim"
+	PromptContextDedupKey   = "assistant.prompt_context_dedup"
 	ParkWatchAutoApproveKey = "assistant.park_watch_auto_approve"
 )
+
+// promptSlimTierNote ends the catalog entry of each prompt-slimming switch (autonomy.PromptSlimSetting).
+const promptSlimTierNote = " Always in effect while assistant.orchestration_policy is autonomous, which turns it on together with it whatever is stored; a tier change never rewrites the stored value, and under guided and model_led the stored value applies. get shows the effective value, its source and the stored value; set changes the stored value"
 
 // ManagerEntry gives a manager setting its catalog description. The owner binds the key to the supported actions.
 func ManagerEntry(key string, actions []string) assistantwire.Setting {
@@ -59,9 +64,10 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 			About: "what Persona knows about the user (" + i18n.T(i18n.Default, "assistant-settings_tool.label_notes_path") + "), Markdown appended to the assistant's instructions; new conversations read it",
 			Value: "a string (Markdown; the whole text)",
 		},
-		"assistant.prompt_runtime_slim": {
+		PromptRuntimeSlimKey: {
 			Title: i18n.T(i18n.Default, "assistant-settings_tool.title_prompt_runtime_slim"),
-			About: "off by default; enable shorter Assistant instructions tailored to the active runtime. Applies when the conversation loads its instructions again",
+			About: "off by default; enable shorter Assistant instructions tailored to the active runtime. Applies when the conversation loads its instructions again." +
+				promptSlimTierNote,
 			Value: "true or false",
 		},
 		"assistant.conversation_topics_context": {
@@ -95,7 +101,8 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 		},
 		PromptWorkerSlimKey: {
 			Title: i18n.T(i18n.Default, "assistant-settings_tool.title_prompt_worker_slim"),
-			About: "Off by default. When on, newly started task workers receive shorter instructions tailored to their assignment.",
+			About: "Off by default. When on, newly started task workers receive shorter instructions tailored to their assignment." +
+				promptSlimTierNote,
 			Value: "true or false",
 		},
 		"assistant.start_requested_tasks": {
@@ -192,6 +199,8 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 				"batch card. Switching down to model_led or guided takes effect immediately. autonomous also gives the main chat the slim (direct) prompt: " +
 				"only identity, answer language, where data and computers are, About me and extension instructions, the supervision policy in a file " +
 				"read on demand and each turn's snapshot cut to the time and what needs the owner; guided and model_led keep the standard prompt. " +
+				"autonomous also turns on assistant.prompt_runtime_slim, assistant.prompt_context_dedup and assistant.prompt_worker_slim " +
+				"whatever they store, without rewriting them; under guided and model_led each applies as stored. " +
 				"The main chat changes prompt when it next restarts while idle",
 			Value: "guided, model_led, or autonomous (persona_settings may only set guided or model_led)",
 		},
@@ -518,9 +527,10 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 				"Applies to new decisions as soon as the owner approves the change",
 			Value: "true or false",
 		},
-		"assistant.prompt_context_dedup": {
+		PromptContextDedupKey: {
 			Title: i18n.T(i18n.Default, "assistant-settings_tool.title_prompt_context_dedup"),
-			About: "off by default. On groups follow-up signals for the same task and skips repeating About Me notes when recovering after compaction",
+			About: "off by default. On groups follow-up signals for the same task and skips repeating About Me notes when recovering after compaction." +
+				promptSlimTierNote,
 			Value: "true or false",
 		},
 		"assistant.auto_supervision_messages": {
@@ -847,7 +857,7 @@ var CardTitleKeys = map[string]string{
 	"modules":                                       "title_modules",
 	"assistant.standing_authorizations":             "title_standing_authorizations",
 	"assistant.notes":                               "title_notes",
-	"assistant.prompt_runtime_slim":                 "title_prompt_runtime_slim",
+	PromptRuntimeSlimKey:                            "title_prompt_runtime_slim",
 	"assistant.conversation_topics_context":         "title_conversation_topics_context",
 	"assistant.conversation_topics_auto":            "title_conversation_topics_auto",
 	"assistant.main_tasks_quiet":                    "title_main_tasks_quiet",
@@ -917,7 +927,7 @@ var CardTitleKeys = map[string]string{
 	"model_profiles.tiers":                          "title_model_tiers",
 	DiscoveredOptInKey:                              "title_execution_discovered_opt_in",
 	"assistant.supervision_triage":                  "title_supervision_triage",
-	"assistant.prompt_context_dedup":                "title_prompt_context_dedup",
+	PromptContextDedupKey:                           "title_prompt_context_dedup",
 	"assistant.approval_plain_explain":              "title_approval_plain_explain",
 	PromptWorkerSlimKey:                             "title_prompt_worker_slim",
 	"assistant.load_all_tools":                      "title_load_all_tools",

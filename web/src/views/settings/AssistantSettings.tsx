@@ -40,19 +40,10 @@ import { PersonaAvatar, usePersona } from "../assistant/Persona";
 import { TaskTrust } from "./TaskTrust";
 import { DirectionNotes, directionNotesDeps } from "./DirectionNotes";
 import { PageBoundary } from "../PageBoundary";
-import {
-  fetchModelLedBundlePreview,
-  hasPendingBundleItems,
-  type ModelLedBundleApplyResult,
-  type ModelLedBundlePreview,
-} from "../../lib/model-led-bundle";
-import { captureTaskTrustScope, emitTaskTrust, taskTrustLedger } from "../../lib/task-trust";
-import { ModelLedBundleEntryRow } from "./ModelLedBundleEntry";
 import { AutonomousConfirmDialog, OrchestrationPolicyRow, type OrchestrationPolicy } from "./OrchestrationPolicyControl";
+import { hasPromptSlim, PromptSlimRows, type PromptSlimField, type PromptSlimInfo } from "./PromptSlimSwitches";
 import { resolveWorkspaceCleanupRetention, WorkspaceCleanupRetentionRow } from "./WorkspaceCleanupRetention";
 import { ParkWatchAutoApprove } from "./ParkWatchAutoApprove";
-
-const ModelLedBundleDialog = lazyPage(() => import("./ModelLedBundleDialog").then((m) => m.ModelLedBundleDialog));
 
 const StandingAuthorizations = lazyPage(() => import("./StandingAuthorizations").then((m) => m.StandingAuthorizations));
 const OutboundMessages = lazyPage(() => import("./OutboundMessages").then((m) => m.OutboundMessages));
@@ -60,7 +51,7 @@ const InboxTwinSettings = lazyPage(() => import("./InboxTwinSettings").then((m) 
 const Repositories = lazyPage(() => import("./Repositories").then((m) => m.Repositories));
 const WorkspaceNaming = lazyPage(() => import("../../ui/WorkspaceNaming").then((m) => m.WorkspaceNamingSettingsGroup));
 
-interface AssistantState extends AgentAutoNamingState, AutoCompactProfile {
+interface AssistantState extends AgentAutoNamingState, AutoCompactProfile, PromptSlimInfo {
   dictation_transcription_mode?: DictationMode;
   dictation_transcription_extension?: string;
   dictation_transcription_ready?: boolean;
@@ -433,9 +424,7 @@ function AssistantSettingsForManager({ manager, owner, explicitManager, bare, re
   };
 
   const [orchestrationBusy, setOrchestrationBusy] = useState(false);
-  const [bundlePreview, setBundlePreview] = useState<ModelLedBundlePreview | null>(null);
-  const [bundleOpen, setBundleOpen] = useState(false);
-  const [bundleLoading, setBundleLoading] = useState(false);
+  const [promptSlimBusy, setPromptSlimBusy] = useState<PromptSlimField | null>(null);
   const [autonomousConfirmOpen, setAutonomousConfirmOpen] = useState(false);
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -459,15 +448,6 @@ function AssistantSettingsForManager({ manager, owner, explicitManager, bare, re
     }
     setOrchestrationBusy(true);
     try {
-      if (policy === "model_led" && info?.orchestration_policy !== "model_led" && info?.orchestration_policy !== "autonomous") {
-        const preview = await fetchModelLedBundlePreview(manager);
-        if (!mountedRef.current) return;
-        if (preview && preview.manager === manager && hasPendingBundleItems(preview)) {
-          setBundlePreview(preview);
-          setBundleOpen(true);
-          return;
-        }
-      }
       await saveOrchestrationPolicyDirectly(policy);
     } catch (e) {
       if (mountedRef.current) toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
@@ -487,37 +467,18 @@ function AssistantSettingsForManager({ manager, owner, explicitManager, bare, re
       }
     }
   };
-  const openModelLedBundle = async () => {
-    if (bundleLoading || orchestrationBusy || info?.manager !== manager) return;
-    setBundleLoading(true);
+  // A prompt-slimming switch saves only its own field; under Autonomous the rows are read-only and never call this.
+  const setPromptSlim = async (field: PromptSlimField, on: boolean) => {
+    if (promptSlimBusy || info?.manager !== manager || info.orchestration_policy === "autonomous") return;
+    setPromptSlimBusy(field);
     try {
-      const preview = await fetchModelLedBundlePreview(manager);
+      const r = await scopedApi<AssistantState>("/assistant", { method: "PUT", json: { [field]: on } });
       if (!mountedRef.current) return;
-      if (!preview || preview.manager !== manager || !hasPendingBundleItems(preview)) {
-        toast(t("settings-assistantsettings.model_led_bundle_all_met_toast"), "info");
-        return;
-      }
-      setBundlePreview(preview);
-      setBundleOpen(true);
+      if (r.manager !== manager || r[field] !== on) throw new Error(t("settings-assistantsettings.prompt_slim_unconfirmed"));
+      setInfo((i) => i ? { ...i, [field]: r[field] } : i);
     } catch (e) {
       if (mountedRef.current) toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
-    } finally { if (mountedRef.current) setBundleLoading(false); }
-  };
-  const applyBundleResult = (result: ModelLedBundleApplyResult) => {
-    setInfo((i) => i ? {
-      ...i,
-      orchestration_policy: result.orchestration_policy,
-      agent_card_supervision: result.agent_card_supervision,
-      agent_cards_to_owner: result.agent_card_supervision === "off",
-      task_lessons: result.task_lessons,
-      auto_supervision_mode: result.auto_supervision_mode,
-      auto_supervision_messages: result.auto_supervision_mode !== "off",
-      autopull_idle_directions: result.autopull_idle_directions,
-      supervision_batch_minutes: result.supervision_batch_minutes,
-    } : i);
-    if (result.added_trust_keys && result.added_trust_keys.length > 0) {
-      emitTaskTrust(taskTrustLedger(captureTaskTrustScope(manager)), true);
-    }
+    } finally { if (mountedRef.current) setPromptSlimBusy(null); }
   };
 
   const [agentCardSupervisionBusy, setAgentCardSupervisionBusy] = useState(false);
@@ -1008,7 +969,7 @@ function AssistantSettingsForManager({ manager, owner, explicitManager, bare, re
   const workGuideCustomized = info?.work_guide === false;
   const hasAdvancedAutomation = typeof info?.main_supervises_own_tasks === "boolean" || supervisionMode !== undefined ||
     typeof info?.supervision_triage === "boolean" || typeof info?.supervision_digest_enabled === "boolean" || typeof info?.stale_todo_enabled === "boolean" || typeof info?.delivery_gate === "string" ||
-    typeof info?.orchestration_policy === "string" || typeof info?.claude_interactive === "boolean" ||
+    typeof info?.orchestration_policy === "string" || hasPromptSlim(info) || typeof info?.claude_interactive === "boolean" ||
     cacheKeepaliveCustomized || workGuideCustomized;
   const advancedAutomationCustomized = info?.main_supervises_own_tasks === true ||
     (supervisionMode !== undefined && supervisionMode !== "all") || info?.supervision_triage === true || info?.supervision_digest_enabled === true ||
@@ -1378,11 +1339,11 @@ function AssistantSettingsForManager({ manager, owner, explicitManager, bare, re
                   onSelect={(policy) => void setOrchestrationPolicy(policy)}
                 />
               )}
-              <ModelLedBundleEntryRow
+              <PromptSlimRows
                 info={info}
-                busy={bundleLoading}
                 disabled={info.manager !== manager || orchestrationBusy}
-                onOpen={() => void openModelLedBundle()}
+                busyField={promptSlimBusy}
+                onChange={(field, on) => void setPromptSlim(field, on)}
               />
               {typeof info.claude_interactive === "boolean" && (
                 <Row anchor="claude-interactive" label={t("settings-assistantsettings.claude_interactive")} hint={t("settings-assistantsettings.claude_interactive_footer")} wrapHint stackOnNarrow>
@@ -1724,17 +1685,6 @@ function AssistantSettingsForManager({ manager, owner, explicitManager, bare, re
         onCancel={() => setAutonomousConfirmOpen(false)}
         onConfirm={() => void confirmAutonomousPolicy()}
       />
-      {bundleOpen && bundlePreview && (
-        <Suspense fallback={null}>
-          <ModelLedBundleDialog
-            open={bundleOpen}
-            manager={manager}
-            preview={bundlePreview}
-            onClose={() => setBundleOpen(false)}
-            onApplied={applyBundleResult}
-          />
-        </Suspense>
-      )}
     </>
   );
 }
