@@ -21,6 +21,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
+import persona.core.contracts.api.AssistantConfig
+import persona.core.contracts.api.AssistantConfigUpdate
 import persona.core.contracts.api.AutoSupervisionMode
 import persona.core.contracts.api.OrchestrationPolicy
 import persona.core.contracts.api.StandingMemoryBytes
@@ -34,6 +36,7 @@ import persona.core.designsystem.JRow
 import persona.core.designsystem.JSegment
 import persona.core.designsystem.JSegmented
 import persona.core.designsystem.JSheet
+import persona.core.designsystem.JSwitchRow
 import persona.core.designsystem.JTextField
 import persona.core.designsystem.PersonaTheme
 import persona.core.designsystem.Tokens
@@ -125,10 +128,14 @@ internal fun AssistantFollowUpBehaviorRow(
     }
 }
 
+/** The orchestration choices Settings offers: Default (`guided`) and Autonomous; `model_led` stays supported but is not offered. */
+internal val OrchestrationPolicyChoices: List<OrchestrationPolicy> = listOf(OrchestrationPolicy.Guided, OrchestrationPolicy.Autonomous)
+
 /**
- * Three-tier task orchestration policy segmented control (Conservative / Balanced / Autonomous),
+ * Two-choice task orchestration policy segmented control (Default / Autonomous),
  * rendered natively across Glass, Brief, and Board via [JSegmented] inside a [JCard].
- * Shown only when the hub reports `orchestration_policy`; unknown future values stay visible without coercion.
+ * Shown only when the hub reports `orchestration_policy`. A hub on `model_led` (or an unknown future value) is shown as it
+ * is, with no segment selected, and either choice switches it in one tap (Autonomous still asks first).
  */
 @Composable
 internal fun AssistantOrchestrationPolicyCard(
@@ -136,8 +143,13 @@ internal fun AssistantOrchestrationPolicyCard(
     enabled: Boolean,
     onPick: (OrchestrationPolicy) -> Unit,
 ) {
-    val options = OrchestrationPolicy.OPTIONS
+    val options = OrchestrationPolicyChoices
     val selected = options.indexOf(policy)
+    val current = when (policy) {
+        OrchestrationPolicy.ModelLed -> stringResource(R.string.assistant_settings_orchestration_policy_model_led_current)
+        is OrchestrationPolicy.Unknown -> policy.wire
+        else -> null
+    }
     JCard(Modifier.testTag("assistant-orchestration-policy")) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -149,9 +161,10 @@ internal fun AssistantOrchestrationPolicyCard(
                 style = PersonaTheme.type.label,
                 color = PersonaTheme.palette.ink,
             )
-            if (policy is OrchestrationPolicy.Unknown) {
+            if (current != null) {
                 Text(
-                    policy.wire,
+                    current,
+                    modifier = Modifier.testTag("assistant-orchestration-policy-current"),
                     style = PersonaTheme.type.caption,
                     color = PersonaTheme.palette.ink3,
                 )
@@ -170,11 +183,63 @@ internal fun AssistantOrchestrationPolicyCard(
         )
         Spacer(Modifier.height(Tokens.Space.s))
         Text(
-            orchestrationPolicyDescription(policy),
+            if (policy == OrchestrationPolicy.ModelLed) stringResource(R.string.assistant_settings_orchestration_policy_model_led_hint)
+            else orchestrationPolicyDescription(policy),
             style = PersonaTheme.type.caption,
             color = PersonaTheme.palette.ink2,
         )
     }
+}
+
+/** The three prompt slimming switches under the orchestration card, each a separate hub setting. */
+internal enum class PromptSlimSwitch(val tag: String, val title: Int, val hint: Int) {
+    RuntimeSlim("assistant-prompt-runtime-slim", R.string.assistant_settings_prompt_runtime_slim, R.string.assistant_settings_prompt_runtime_slim_hint),
+    ContextDedup("assistant-prompt-context-dedup", R.string.assistant_settings_prompt_context_dedup, R.string.assistant_settings_prompt_context_dedup_hint),
+    WorkerSlim("assistant-prompt-worker-slim", R.string.assistant_settings_prompt_worker_slim, R.string.assistant_settings_prompt_worker_slim_hint);
+
+    /** The value the hub reported, or null on an older hub (the row is hidden). */
+    fun value(config: AssistantConfig): Boolean? = when (this) {
+        RuntimeSlim -> config.promptRuntimeSlim
+        ContextDedup -> config.promptContextDedup
+        WorkerSlim -> config.promptWorkerSlim
+    }
+
+    /** A sparse update that writes only this switch. */
+    fun update(on: Boolean): AssistantConfigUpdate = when (this) {
+        RuntimeSlim -> AssistantConfigUpdate(promptRuntimeSlim = on)
+        ContextDedup -> AssistantConfigUpdate(promptContextDedup = on)
+        WorkerSlim -> AssistantConfigUpdate(promptWorkerSlim = on)
+    }
+
+    fun with(config: AssistantConfig, on: Boolean?): AssistantConfig = when (this) {
+        RuntimeSlim -> config.copy(promptRuntimeSlim = on)
+        ContextDedup -> config.copy(promptContextDedup = on)
+        WorkerSlim -> config.copy(promptWorkerSlim = on)
+    }
+}
+
+/**
+ * One prompt slimming switch. Under Autonomous it shows on and read-only ("Enabled with Autonomous"), whatever is stored:
+ * the hub turns all three on with that tier, and a tap writes nothing. Otherwise it shows the reported value and toggles it.
+ */
+@Composable
+internal fun AssistantPromptSlimRow(
+    switch: PromptSlimSwitch,
+    value: Boolean,
+    autonomous: Boolean,
+    enabled: Boolean,
+    onToggle: (Boolean) -> Unit,
+) {
+    JSwitchRow(
+        stringResource(switch.title),
+        checked = autonomous || value,
+        onCheckedChange = { if (!autonomous) onToggle(it) },
+        modifier = Modifier.testTag(switch.tag),
+        subtitle = stringResource(if (autonomous) R.string.assistant_settings_prompt_slim_with_autonomous else switch.hint),
+        subtitleLines = 3,
+        leadingIcon = PersonaIcons.model,
+        enabled = enabled && !autonomous,
+    )
 }
 
 /** Explicit confirmation dialog required before escalating to Full Autonomy (`autonomous`). */

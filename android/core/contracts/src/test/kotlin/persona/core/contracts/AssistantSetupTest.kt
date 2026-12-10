@@ -301,6 +301,44 @@ class AssistantSetupTest {
         assertFalse("confirm_autonomous" in emptyUpdate)
     }
 
+    @Test fun promptSlimSwitchesDecodeOrAbsentAndWriteSparseUpdatesBesideModelLed() {
+        val older = JsonCodec.decodeFromJsonElement<AssistantConfig>(buildJsonObject { put("orchestration_policy", "model_led") })
+        assertNull(older.promptRuntimeSlim)
+        assertNull(older.promptContextDedup)
+        assertNull(older.promptWorkerSlim)
+        // model_led is still a supported hub value and decodes as itself.
+        assertEquals(OrchestrationPolicy.ModelLed, older.effectiveOrchestrationPolicy)
+        assertTrue(OrchestrationPolicy.ModelLed in OrchestrationPolicy.OPTIONS)
+
+        val modern = JsonCodec.decodeFromJsonElement<AssistantConfig>(buildJsonObject {
+            put("orchestration_policy", "guided")
+            put("prompt_runtime_slim", true)
+            put("prompt_context_dedup", false)
+            put("prompt_worker_slim", true)
+        })
+        assertEquals(true, modern.promptRuntimeSlim)
+        assertEquals(false, modern.promptContextDedup)
+        assertEquals(true, modern.promptWorkerSlim)
+
+        for ((update, key) in listOf(
+            AssistantConfigUpdate(promptRuntimeSlim = true) to "prompt_runtime_slim",
+            AssistantConfigUpdate(promptContextDedup = false) to "prompt_context_dedup",
+            AssistantConfigUpdate(promptWorkerSlim = true) to "prompt_worker_slim",
+        )) {
+            val body = JsonCodec.encodeToJsonElement(update).jsonObject
+            assertEquals(setOf(key), body.keys)
+        }
+        assertEquals("""{"prompt_context_dedup":false}""", JsonCodec.encodeToString(AssistantConfigUpdate(promptContextDedup = false)))
+
+        // A policy switch never carries the prompt slimming switches.
+        val policy = JsonCodec.encodeToJsonElement(
+            AssistantConfigUpdate(orchestrationPolicy = OrchestrationPolicy.Autonomous, confirmAutonomous = true),
+        ).jsonObject
+        assertEquals(setOf("orchestration_policy", "confirm_autonomous"), policy.keys)
+        val empty = JsonCodec.encodeToJsonElement(AssistantConfigUpdate()).jsonObject
+        assertFalse("prompt_runtime_slim" in empty || "prompt_context_dedup" in empty || "prompt_worker_slim" in empty)
+    }
+
     @Test fun modelLedBundleContractsRoundTripAndUnmetCounter() {
         val cfg = JsonCodec.decodeFromJsonElement<AssistantConfig>(buildJsonObject {
             put("orchestration_policy", "model_led")

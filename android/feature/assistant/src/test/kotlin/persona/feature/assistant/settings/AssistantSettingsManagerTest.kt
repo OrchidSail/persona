@@ -27,10 +27,12 @@ class AssistantSettingsManagerTest {
         private val managers: MutableList<HubManager> = mutableListOf(),
         val renamed: MutableList<Pair<String, String>> = mutableListOf(),
         private val onRename: (HubManager) -> Unit = {},
+        /** Every config write, shared with the scoped copies [forManager] hands out. */
+        val updates: MutableList<AssistantConfigUpdate> = mutableListOf(),
     ) : AssistantManagement, HubManagers {
         // Null names the default assistant (AssistantManagement.forManager), as the domain spaces ask for (#13500).
         override fun forManager(manager: String?) =
-            Hub(values, manager ?: managers.firstOrNull { it.isDefault }?.id ?: "assistant", managers, renamed, onRename)
+            Hub(values, manager ?: managers.firstOrNull { it.isDefault }?.id ?: "assistant", managers, renamed, onRename, updates)
         override suspend fun roster() = ManagerRoster(managers.toList(), managers.firstOrNull { it.isDefault }?.id.orEmpty())
         override suspend fun create(name: String): ManagerCode = error("not used")
         override suspend fun newCode(id: String): ManagerCode = error("not used")
@@ -46,6 +48,7 @@ class AssistantSettingsManagerTest {
         override suspend fun delete(id: String) = error("not used")
         override suspend fun config() = values.getValue(owner)
         override suspend fun updateConfig(update: AssistantConfigUpdate): AssistantConfig {
+            updates += update
             val previous = values.getValue(owner)
             if (update.orchestrationPolicy == persona.core.contracts.api.OrchestrationPolicy.Autonomous) {
                 require(update.confirmAutonomous == true) { "confirm_autonomous required" }
@@ -67,6 +70,9 @@ class AssistantSettingsManagerTest {
                 },
                 memoryExtensionStandingBytes = update.memoryExtensionStandingBytes ?: previous.memoryExtensionStandingBytes,
                 orchestrationPolicy = update.orchestrationPolicy ?: previous.orchestrationPolicy,
+                promptRuntimeSlim = update.promptRuntimeSlim ?: previous.promptRuntimeSlim,
+                promptContextDedup = update.promptContextDedup ?: previous.promptContextDedup,
+                promptWorkerSlim = update.promptWorkerSlim ?: previous.promptWorkerSlim,
                 interjectBackground = update.interjectBackground ?: previous.interjectBackground,
             ).also { values[owner] = it }
         }
@@ -160,6 +166,44 @@ class AssistantSettingsManagerTest {
         rule.onNodeWithText("Auto accept edits").assertExists()
         assertEquals("personal-history", values.getValue("assistant").main)
         assertEquals("work-history", values.getValue("work").main)
+    }
+
+    @Test fun orchestrationPolicyAndPromptSlimWriteTheCurrentAssistantOnly() {
+        val values = mutableMapOf(
+            "assistant" to AssistantConfig(manager = "assistant", mainSupervisesOwnTasks = false,
+                orchestrationPolicy = OrchestrationPolicy.Guided, promptContextDedup = false),
+            "work" to AssistantConfig(manager = "work", mainSupervisesOwnTasks = false,
+                orchestrationPolicy = OrchestrationPolicy.ModelLed, promptContextDedup = false),
+        )
+        val roster = ManagerRoster(listOf(HubManager("assistant", "Personal", online = true, isDefault = true),
+            HubManager("work", "Work", online = true)), "assistant")
+        rule.setContent {
+            CompositionLocalProvider(LocalManagerRoster provides roster) {
+                PersonaTheme(reduceMotion = true) {
+                    AssistantSettingsScreen(Hub(values), emptyList(), onBack = {})
+                }
+            }
+        }
+        AssistantManagerChoice.choose("hub", null, "assistant")
+        rule.runOnIdle { AssistantManagerChoice.pick("work") }
+        rule.waitForIdle()
+        val inCard = hasAnyAncestor(hasTestTag("assistant-orchestration-policy"))
+        rule.onNodeWithTag("assistant-orchestration-policy").performScrollTo()
+        // The work assistant is on model_led: shown as it is, with only Default and Autonomous to pick.
+        rule.onNodeWithText("Balanced (model_led)").assertExists()
+        rule.onNode(hasText("Default") and inCard).assertIsNotSelected()
+        rule.onAllNodes(hasText("Balanced") and inCard).assertCountEquals(0)
+        rule.onNode(hasText("Context & recovery dedup") and isToggleable()).performScrollTo().performClick()
+        rule.waitForIdle()
+        assertEquals(true, values.getValue("work").promptContextDedup)
+        assertEquals(false, values.getValue("assistant").promptContextDedup)
+        rule.onNodeWithTag("assistant-orchestration-policy").performScrollTo()
+        rule.onNode(hasText("Autonomous") and inCard).performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("Enable Autonomous").performClick()
+        rule.waitForIdle()
+        assertEquals(OrchestrationPolicy.Autonomous, values.getValue("work").orchestrationPolicy)
+        assertEquals(OrchestrationPolicy.Guided, values.getValue("assistant").orchestrationPolicy)
     }
 
     @Test fun withoutARosterThePersonaNameIsVisibleAndReadOnly() {

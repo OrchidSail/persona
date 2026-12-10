@@ -293,6 +293,48 @@ class AssistantConfigTest {
         }
     }
 
+    @Test fun promptSlimSwitchesRoundTripOneFieldAtATimeWithScopedManager(): Unit = runBlocking {
+        MockWebServer().use { server ->
+            val api = HttpAssistantManagement(server.url("/").toString(), "test-token", OkHttpClient()).forManager("work")
+            server.enqueue(MockResponse().setBody(
+                """{"manager":"work","orchestration_policy":"model_led","prompt_runtime_slim":false,"prompt_context_dedup":true,"prompt_worker_slim":false}""",
+            ))
+            val initial = api.config()
+            assertEquals(OrchestrationPolicy.ModelLed, initial.effectiveOrchestrationPolicy)
+            assertEquals(false, initial.promptRuntimeSlim)
+            assertEquals(true, initial.promptContextDedup)
+            assertEquals(false, initial.promptWorkerSlim)
+            server.takeRequest()
+
+            val cases = listOf(
+                AssistantConfigUpdate(promptRuntimeSlim = true) to """{"prompt_runtime_slim":true}""",
+                AssistantConfigUpdate(promptContextDedup = false) to """{"prompt_context_dedup":false}""",
+                AssistantConfigUpdate(promptWorkerSlim = true) to """{"prompt_worker_slim":true}""",
+            )
+            for ((update, body) in cases) {
+                server.enqueue(MockResponse().setBody(
+                    """{"manager":"work","orchestration_policy":"guided","prompt_runtime_slim":true,"prompt_context_dedup":false,"prompt_worker_slim":true}""",
+                ))
+                val saved = api.updateConfig(update)
+                val req = server.takeRequest()
+                assertEquals("PUT", req.method)
+                assertEquals("work", req.getHeader(ManagerHeader))
+                assertEquals(body, req.body.readUtf8())
+                assertEquals(true, saved.promptRuntimeSlim)
+                assertEquals(false, saved.promptContextDedup)
+                assertEquals(true, saved.promptWorkerSlim)
+            }
+
+            server.enqueue(MockResponse().setBody("""{"manager":"work"}"""))
+            val older = api.config()
+            assertNull(older.promptRuntimeSlim)
+            assertNull(older.promptContextDedup)
+            assertNull(older.promptWorkerSlim)
+            server.takeRequest()
+            Unit
+        }
+    }
+
     @Test fun modelLedBundlePreviewAndApplyRoundTripWithScopedManager(): Unit = runBlocking {
         MockWebServer().use { server ->
             val api = HttpAssistantManagement(server.url("/").toString(), "test-token", OkHttpClient()).forManager("work")

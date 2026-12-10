@@ -9,6 +9,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -232,33 +233,18 @@ class AssistantModelLedBundleTest {
     }
 
     @Test fun composeSheetCoversSelectAllUncheckModeOnlyOfflineDirsAndAllThreeStyles() {
-        val hub = BundleHub(
-            initialConfig = AssistantConfig(
-                manager = "assistant",
-                machineId = "server",
-                orchestrationPolicy = OrchestrationPolicy.Guided,
-                agentCardSupervision = "main_only",
-                taskLessons = false,
-                autoSupervisionMode = AutoSupervisionMode.All,
-                autopullIdleDirections = false,
-                supervisionBatchMinutes = 0,
-            ),
-            preview = samplePreview(),
-        )
+        // Settings no longer offers Balanced, so the sheet is rendered on its own; it stays for hubs that still use model_led.
+        val applies = mutableListOf<Pair<List<ModelLedBundleSettingKey>, List<String>>>()
         var style by mutableStateOf(AppStyle.Glass)
         rule.setContent {
-            CompositionLocalProvider(LocalManagerRoster provides roster) {
-                PersonaTheme(style = style, reduceMotion = true) {
-                    AssistantSettingsScreen(hub, emptyList(), onBack = {})
-                }
+            PersonaTheme(style = style, reduceMotion = true) {
+                AssistantModelLedBundleSheet(
+                    bundle = ModelLedBundleUiState(preview = samplePreview()),
+                    onDismiss = {},
+                    onApply = { settingKeys, directoryKeys -> applies += settingKeys to directoryKeys },
+                )
             }
         }
-        AssistantManagerChoice.choose("hub", null, "assistant")
-        rule.waitForIdle()
-
-        // Switch Guided -> Model-led opens the one-stop bundle sheet.
-        rule.onNodeWithTag("assistant-orchestration-policy").performScrollTo()
-        rule.onNodeWithText("Balanced").performClick()
         rule.waitForIdle()
 
         rule.onNodeWithTag("assistant-model-led-bundle-sheet").assertIsDisplayed()
@@ -278,42 +264,59 @@ class AssistantModelLedBundleTest {
         rule.onNodeWithTag("assistant-model-led-bundle-apply").performClick()
         rule.waitForIdle()
 
-        assertEquals(1, hub.applies.size)
+        assertEquals(1, applies.size)
         assertEquals(
             listOf(
                 ModelLedBundleSettingKey.AgentCardSupervision,
                 ModelLedBundleSettingKey.AutopullIdleDirections,
                 ModelLedBundleSettingKey.SupervisionBatchMinutes,
             ),
-            hub.applies.single().settingKeys,
+            applies.single().first,
         )
-        assertEquals(
-            listOf("m1|/srv/persona|edit", "m2|/srv/offline|edit"),
-            hub.applies.single().directoryKeys,
-        )
-
-        // Now in Model-led mode with 1 unmet setting (task_lessons): entry row appears below orchestration policy.
-        rule.onNodeWithTag("assistant-model-led-bundle-entry").performScrollTo().assertIsDisplayed()
-        assertTrue(hub.config.effectiveOrchestrationPolicy == OrchestrationPolicy.ModelLed)
+        assertEquals(listOf("m1|/srv/persona|edit", "m2|/srv/offline|edit"), applies.single().second)
     }
 
     @Test fun composeSheetSupportsModeOnlyAndEmptyDirectoriesState() {
+        val applies = mutableListOf<Pair<List<ModelLedBundleSettingKey>, List<String>>>()
+        rule.setContent {
+            PersonaTheme(style = AppStyle.Brief, reduceMotion = true) {
+                AssistantModelLedBundleSheet(
+                    bundle = ModelLedBundleUiState(
+                        preview = samplePreview(directories = emptyList(), alreadyTrustedCount = 0, skippedOfflineCount = 0),
+                    ),
+                    onDismiss = {},
+                    onApply = { settingKeys, directoryKeys -> applies += settingKeys to directoryKeys },
+                )
+            }
+        }
+        rule.waitForIdle()
+
+        rule.onNodeWithText("No additional bound project folders need to be trusted.").assertIsDisplayed()
+        rule.onNodeWithTag("assistant-model-led-bundle-mode-only").performClick()
+        rule.waitForIdle()
+
+        assertEquals(1, applies.size)
+        assertEquals(emptyList<ModelLedBundleSettingKey>(), applies.single().first)
+        assertEquals(emptyList<String>(), applies.single().second)
+    }
+
+    @Test fun settingsHideBalancedAndTheBundleEntryEvenOnAModelLedHub() {
         val hub = BundleHub(
             initialConfig = AssistantConfig(
                 manager = "assistant",
                 machineId = "server",
-                orchestrationPolicy = OrchestrationPolicy.Guided,
+                orchestrationPolicy = OrchestrationPolicy.ModelLed,
                 agentCardSupervision = "main_only",
                 taskLessons = false,
                 autoSupervisionMode = AutoSupervisionMode.All,
                 autopullIdleDirections = false,
                 supervisionBatchMinutes = 0,
             ),
-            preview = samplePreview(directories = emptyList(), alreadyTrustedCount = 0, skippedOfflineCount = 0),
+            preview = samplePreview(),
         )
         rule.setContent {
             CompositionLocalProvider(LocalManagerRoster provides roster) {
-                PersonaTheme(style = AppStyle.Brief, reduceMotion = true) {
+                PersonaTheme(reduceMotion = true) {
                     AssistantSettingsScreen(hub, emptyList(), onBack = {})
                 }
             }
@@ -322,16 +325,10 @@ class AssistantModelLedBundleTest {
         rule.waitForIdle()
 
         rule.onNodeWithTag("assistant-orchestration-policy").performScrollTo()
-        rule.onNodeWithText("Balanced").performClick()
-        rule.waitForIdle()
-
-        rule.onNodeWithText("No additional bound project folders need to be trusted.").assertIsDisplayed()
-        rule.onNodeWithTag("assistant-model-led-bundle-mode-only").performClick()
-        rule.waitForIdle()
-
-        assertEquals(1, hub.applies.size)
-        assertEquals(emptyList<ModelLedBundleSettingKey>(), hub.applies.single().settingKeys)
-        assertEquals(emptyList<String>(), hub.applies.single().directoryKeys)
-        assertEquals(OrchestrationPolicy.ModelLed, hub.config.effectiveOrchestrationPolicy)
+        rule.onAllNodesWithText("Balanced").assertCountEquals(0)
+        rule.onNodeWithText("Balanced (model_led)").assertIsDisplayed()
+        rule.onAllNodesWithTag("assistant-model-led-bundle-entry").assertCountEquals(0)
+        rule.onAllNodesWithTag("assistant-model-led-bundle-sheet").assertCountEquals(0)
+        assertTrue(hub.applies.isEmpty())
     }
 }

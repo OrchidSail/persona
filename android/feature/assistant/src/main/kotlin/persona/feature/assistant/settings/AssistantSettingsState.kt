@@ -1074,6 +1074,24 @@ internal class AssistantSettingsState(
         )
     }
 
+    /**
+     * One prompt slimming switch, written on its own and confirmed by the hub's echo. Under Autonomous the hub keeps all three
+     * on, so nothing is written; a hub that does not report the switch (null) is left alone.
+     */
+    suspend fun setPromptSlim(switch: PromptSlimSwitch, on: Boolean): Boolean {
+        val config = state.value.config ?: return false
+        if (config.effectiveOrchestrationPolicy == OrchestrationPolicy.Autonomous) return false
+        val was = switch.value(config) ?: return false
+        if (was == on) return false
+        return updateGovernanceConfig(
+            requireOwnerMatch = !config.manager.isNullOrBlank(),
+            optimistic = { switch.with(it, on) },
+            rollback = { switch.with(it, was) },
+            update = switch.update(on),
+            verify = { switch.value(it) == null || switch.value(it) == on },
+        )
+    }
+
     suspend fun setAgentTasks(on: Boolean): Boolean {
         val config = state.value.config ?: return false
         val was = config.agentTasks ?: return false

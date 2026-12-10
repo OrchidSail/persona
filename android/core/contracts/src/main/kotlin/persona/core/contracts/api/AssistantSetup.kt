@@ -123,6 +123,14 @@ data class AssistantConfig(
      * `guided` (conservative default), `model_led` (balanced), or `autonomous` (full autonomy opt-in); null from a hub before it.
      */
     @SerialName("orchestration_policy") val orchestrationPolicy: OrchestrationPolicy? = null,
+    /**
+     * Prompt slimming switches (`prompt_runtime_slim`: slim main-chat runtime instructions, `prompt_context_dedup`: context and
+     * recovery deduplication, `prompt_worker_slim`: slim first instruction for worker Agents). Under `autonomous` the hub
+     * reports them on whatever is stored; null from an older hub.
+     */
+    @SerialName("prompt_runtime_slim") val promptRuntimeSlim: Boolean? = null,
+    @SerialName("prompt_context_dedup") val promptContextDedup: Boolean? = null,
+    @SerialName("prompt_worker_slim") val promptWorkerSlim: Boolean? = null,
     /** Supervisor scope for ordinary Agents' cards (`agent_card_supervision` on `GET` / `PUT /api/v1/assistant`). */
     @SerialName("agent_card_supervision") val agentCardSupervision: String? = null,
     /** Automatic learning of task lessons from accepted tasks (`task_lessons` on `GET` / `PUT /api/v1/assistant`). */
@@ -339,6 +347,10 @@ data class AssistantConfigUpdate(
     @SerialName("memory_dreaming") val memoryDreaming: Boolean? = null,
     /** Task orchestration policy (`guided` / `model_led` / `autonomous`, #18766). */
     @SerialName("orchestration_policy") val orchestrationPolicy: OrchestrationPolicy? = null,
+    /** Prompt slimming switches; each one is written on its own, never together with `orchestration_policy`. */
+    @SerialName("prompt_runtime_slim") val promptRuntimeSlim: Boolean? = null,
+    @SerialName("prompt_context_dedup") val promptContextDedup: Boolean? = null,
+    @SerialName("prompt_worker_slim") val promptWorkerSlim: Boolean? = null,
     /** Explicit owner confirmation flag required by the hub when escalating `orchestration_policy` to `autonomous`. */
     @SerialName("confirm_autonomous") val confirmAutonomous: Boolean? = null,
     /** Unified Integrations & Extensions toggle (`integrations_v2`, #14802); null leaves the setting unchanged. */

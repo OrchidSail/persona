@@ -87,6 +87,9 @@ class AssistantSettingsStateTest {
                 memoryExtensionStandingBytes = update.memoryExtensionStandingBytes ?: config.memoryExtensionStandingBytes,
                 memoryDreaming = update.memoryDreaming ?: config.memoryDreaming,
                 orchestrationPolicy = update.orchestrationPolicy ?: config.orchestrationPolicy,
+                promptRuntimeSlim = update.promptRuntimeSlim ?: config.promptRuntimeSlim,
+                promptContextDedup = update.promptContextDedup ?: config.promptContextDedup,
+                promptWorkerSlim = update.promptWorkerSlim ?: config.promptWorkerSlim,
                 interjectBackground = update.interjectBackground ?: config.interjectBackground,
             )
             return updateAnswer?.invoke(update) ?: config
@@ -987,6 +990,84 @@ class AssistantSettingsStateTest {
         assertFalse(state.state.value.pendingAutonomousConfirmation)
         assertEquals(OrchestrationPolicy.Guided, state.state.value.config?.effectiveOrchestrationPolicy)
         assertTrue(state.state.value.notice?.error == true)
+    }
+
+    @Test fun promptSlimWritesOnlyItsFieldConfirmsEchoAndRollsBackOnRefusal() = runTest {
+        val api = FakeApi().apply {
+            config = config.copy(manager = "assistant", orchestrationPolicy = OrchestrationPolicy.Guided,
+                promptRuntimeSlim = false, promptContextDedup = false, promptWorkerSlim = true)
+        }
+        val state = AssistantSettingsState(api, Zone())
+        state.load()
+
+        assertTrue(state.setPromptSlim(PromptSlimSwitch.RuntimeSlim, true))
+        assertEquals(listOf(AssistantConfigUpdate(promptRuntimeSlim = true)), api.updates)
+        assertEquals(true, state.state.value.config?.promptRuntimeSlim)
+        assertTrue(state.setPromptSlim(PromptSlimSwitch.ContextDedup, true))
+        assertEquals(AssistantConfigUpdate(promptContextDedup = true), api.updates.last())
+        assertTrue(state.setPromptSlim(PromptSlimSwitch.WorkerSlim, false))
+        assertEquals(AssistantConfigUpdate(promptWorkerSlim = false), api.updates.last())
+        val config = requireNotNull(state.state.value.config)
+        assertEquals(Triple(true, true, false), Triple(config.promptRuntimeSlim, config.promptContextDedup, config.promptWorkerSlim))
+
+        // Same value: nothing is sent.
+        assertFalse(state.setPromptSlim(PromptSlimSwitch.RuntimeSlim, true))
+        assertEquals(3, api.updates.size)
+
+        // Refusal rolls the switch back and shows an error.
+        api.fail = true
+        assertFalse(state.setPromptSlim(PromptSlimSwitch.RuntimeSlim, false))
+        assertEquals(true, state.state.value.config?.promptRuntimeSlim)
+        assertTrue(state.state.value.notice?.error == true)
+    }
+
+    @Test fun promptSlimIsReadOnlyUnderAutonomousAndIgnoredOnAnOlderHub() = runTest {
+        val api = FakeApi().apply {
+            config = config.copy(manager = "assistant", orchestrationPolicy = OrchestrationPolicy.Autonomous,
+                promptRuntimeSlim = true, promptContextDedup = true, promptWorkerSlim = true)
+        }
+        val state = AssistantSettingsState(api, Zone())
+        state.load()
+        for (switch in PromptSlimSwitch.entries) assertFalse(state.setPromptSlim(switch, false))
+        assertTrue(api.updates.isEmpty())
+
+        val olderApi = FakeApi().apply { config = config.copy(manager = "assistant", orchestrationPolicy = OrchestrationPolicy.Guided) }
+        val older = AssistantSettingsState(olderApi, Zone())
+        older.load()
+        for (switch in PromptSlimSwitch.entries) assertFalse(older.setPromptSlim(switch, true))
+        assertTrue(olderApi.updates.isEmpty())
+    }
+
+    @Test fun switchingFromModelLedWritesOnlyThePolicyAndKeepsPromptSlimValues() = runTest {
+        val api = FakeApi().apply {
+            config = config.copy(manager = "assistant", orchestrationPolicy = OrchestrationPolicy.ModelLed,
+                promptRuntimeSlim = false, promptContextDedup = true, promptWorkerSlim = false)
+        }
+        val state = AssistantSettingsState(api, Zone())
+        state.load()
+        assertEquals(OrchestrationPolicy.ModelLed, state.state.value.config?.effectiveOrchestrationPolicy)
+
+        // Autonomous from model_led still asks first and sends nothing until confirmed.
+        state.chooseOrchestrationPolicy(OrchestrationPolicy.Autonomous)
+        assertTrue(state.state.value.pendingAutonomousConfirmation)
+        assertTrue(api.updates.isEmpty())
+        state.cancelAutonomousConfirmation()
+
+        // Default from model_led saves in one tap, with only orchestration_policy in the body.
+        state.chooseOrchestrationPolicy(OrchestrationPolicy.Guided)
+        assertNull(state.state.value.modelLedBundle.preview)
+        assertEquals(listOf(AssistantConfigUpdate(orchestrationPolicy = OrchestrationPolicy.Guided)), api.updates)
+        val config = requireNotNull(state.state.value.config)
+        assertEquals(OrchestrationPolicy.Guided, config.effectiveOrchestrationPolicy)
+        assertEquals(Triple(false, true, false), Triple(config.promptRuntimeSlim, config.promptContextDedup, config.promptWorkerSlim))
+
+        // Confirmed Autonomous sends only orchestration_policy + confirm_autonomous.
+        state.chooseOrchestrationPolicy(OrchestrationPolicy.Autonomous)
+        state.confirmAutonomousPolicy()
+        assertEquals(
+            AssistantConfigUpdate(orchestrationPolicy = OrchestrationPolicy.Autonomous, confirmAutonomous = true),
+            api.updates.last(),
+        )
     }
 
     @Test fun interjectBackgroundConfirmsEchoAndRollsBackOnRefusalOrMismatch() = runTest {

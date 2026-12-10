@@ -254,7 +254,7 @@ private fun AssistantSettingsDetails(
             showDashboards = dashboardsShown(LocalHubFeatures.current, owner, LocalManagerRoster.current?.defaultManagerId),
             superviseOwn = { scope.launch { controller.setMainSupervisesOwnTasks(it) } },
             orchestrationPolicy = { scope.launch { controller.chooseOrchestrationPolicy(it) } },
-            openModelLedBundle = { scope.launch { controller.openModelLedBundle() } },
+            promptSlim = { switch, on -> scope.launch { controller.setPromptSlim(switch, on) } },
             autoSupervisionMode = { scope.launch { controller.setAutoSupervisionMode(it) } },
             digestEnabled = { scope.launch { controller.setSupervisionDigestEnabled(it) } },
             digestMinutes = { field, minutes -> scope.launch { controller.setSupervisionDigestMinutes(field, minutes) } },
@@ -454,7 +454,7 @@ private fun SettingsHome(
     showDashboards: Boolean = false,
     superviseOwn: (Boolean) -> Unit = {},
     orchestrationPolicy: (OrchestrationPolicy) -> Unit = {},
-    openModelLedBundle: () -> Unit = {},
+    promptSlim: (PromptSlimSwitch, Boolean) -> Unit = { _, _ -> },
     autoSupervisionMode: (AutoSupervisionMode) -> Unit = {},
     digestEnabled: (Boolean) -> Unit = {},
     digestMinutes: (SupervisionDigestMinutesField, Int) -> Unit = { _, _ -> },
@@ -659,18 +659,22 @@ private fun SettingsHome(
                     item("orchestration-policy") {
                         AssistantOrchestrationPolicyCard(policy, ownerReady, orchestrationPolicy)
                     }
-                }
-                val superviseRows = mutableListOf<@Composable () -> Unit>()
-                if (policy == OrchestrationPolicy.ModelLed) {
-                    superviseRows += {
-                        AssistantModelLedBundleRow(
-                            config = config,
-                            enabled = ownerReady,
-                            loading = state.modelLedBundle.loading,
-                            onOpen = openModelLedBundle,
-                        )
+                    // The prompt slimming switches: on and read-only under Autonomous, which turns them on with it.
+                    val slimRows: List<@Composable () -> Unit> = PromptSlimSwitch.entries.mapNotNull { switch ->
+                        switch.value(config)?.let { value ->
+                            @Composable {
+                                AssistantPromptSlimRow(switch, value, policy == OrchestrationPolicy.Autonomous, ownerReady) { on ->
+                                    promptSlim(switch, on)
+                                }
+                            }
+                        }
+                    }
+                    if (slimRows.isNotEmpty()) {
+                        item("prompt-slim-spacer") { Spacer(Modifier.height(Tokens.Space.s)) }
+                        rows("prompt-slim", slimRows)
                     }
                 }
+                val superviseRows = mutableListOf<@Composable () -> Unit>()
                 config.mainSupervisesOwnTasks?.let { own ->
                     superviseRows += {
                         JSwitchRow(stringResource(R.string.assistant_settings_supervise_own), own, superviseOwn,
