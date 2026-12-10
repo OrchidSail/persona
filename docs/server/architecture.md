@@ -1485,8 +1485,8 @@ packages of their own (#22545); meanwhile the root package only shrinks.
   (`server/scripts/assistant_extract/views.map` has the replay command). Its state (the pages' events, taps and
   refreshes, the card notifications and memo, the card actions waiting for their conversation, the inline views'
   books, the importance judge's workers) is the component's; the root reaches it through `s.viewsComp()`
-  (`views_wire.go`, with its `Host`; `Service.views` is the managed rulebooks' copies). The root keeps the pages'
-  routines (`pages_routine.go`), which are the schedule's, and answers what the views ask of its settings, fleet, task
+  (`views_wire.go`, with its `Host`; `Service.views` is the managed rulebooks' copies). The pages' routines, which are
+  the schedule's, are `assistant/pageroutine` (below). The root answers what the views ask of its settings, fleet, task
   plans and conversation history in `views_wire.go`, so the views name none of the root's types. Two neighbours in the
   `cards_views` test shard are not views and stay in the root too: the approval cards' routing (`card_*.go`, who answers
   an agent's permission card through custody, ask ladders, delegation and the to-dos' supervisors) and the information
@@ -1620,11 +1620,11 @@ packages of their own (#22545); meanwhile the root package only shrinks.
   target and a Lark chat's feed into `outboundvoice`, the own-device check and the answer-only error into `requestrole`,
   the raw `<at>` tag pattern into `outboundtext`), so the root's names for them are one-line forwarders. The inbox's
   side of owner style stays in the root, because it reads the inbox's book under its lock (the target an inbox item
-  names, and the visibility rules the component asks for through its `Host`), and so do the memory dream's and the
-  entity summary's cold-start checks, which call the component. The root's integration tests of the samples stay in the
-  root while they build a `Service`, setting the tone model and the lookup's timeout and reading the samples' bounds and
-  the tone's model purpose through `hooks.go`; the tone route's own tests, which need no root production code, are the
-  component's.
+  names, and the visibility rules the component asks for through its `Host`), and so does the entity summary's
+  cold-start check, which calls the component; the memory dream's check moved to `assistant/memorydream` with the
+  dreaming. The root's integration tests of the samples stay in the root while they build a `Service`, setting the tone
+  model and the lookup's timeout and reading the samples' bounds and the tone's model purpose through `hooks.go`; the
+  tone route's own tests, which need no root production code, are the component's.
 - **The conversation topics component** is `assistant/topics` (#7891): a conversation's topic board, its organization
   by the model after settled turns, the owner's own topics and corrections, a topic's handoff proof, the board's
   routes and change events, the topics' section of `<persona-context>` and their compaction recovery entry, and the
@@ -1871,6 +1871,100 @@ packages of their own (#22545); meanwhile the root package only shrinks.
   S9: an item's exclusion with its merged members, the quarantine, the check before a model reads an item, the reply
   preview and the owner style's inbox checks. The root's integration tests of the boundary run it through a whole
   `Service` and stay in the root; the component's own tests run on a `platformtest.FakeBase`.
+- **The memory dreaming** is `assistant/memorydream` (#7891): the loop that settles the runs a restart or a lost reply
+  left open and runs the two passes (the preferences pass, which turns the owner's new words in the idle main
+  conversation into a memory change applied on their computer, and the style pass, which turns the owner's edits of
+  approved sends into style proposals and regression cases), and the review routes of the runs and the proposals.
+  `memory_dream.go` and `memory_dream_style.go` moved with the codemod into the package that already held the journal,
+  the preferences pass's core and the proposals' and the style's stores
+  (`server/scripts/assistant_extract/memorydream.map` has the replay command and the hand edits). It holds no state, so
+  the `Service` gains no field: the root makes it on each use through `s.memoryDreams()` (`memorydream_wire.go`, with
+  its `Host` over `platform.Base` and `platform.Routes`). The owner's settings reach it as a `Binding`, a value with
+  unexported fields that works out the computer confirmed to hold the main conversation only when a pass asks; the
+  rest are narrow questions in its own words, so no root type is in its signatures. The two privacy gates stay in the
+  root, each behind one `Host` method, because they read the guests', the origins', the to-dos' and the Inbox's books
+  under their locks and the info tags: the origin isolation of a source (`OriginBlocked`) and the knowledge base's
+  write check (`KBWriteAllowed`); both read the settings when they run. `service_run.go`, `profile.go` and
+  `settings_tool.go` compile unchanged through one-line forwarders in the wire file. The root's integration tests run
+  the passes through a whole `Service` and reach them through `hooks.go`; the tests that need no root production code
+  are the component's, on a `platformtest.FakeBase`.
+- **The conversation attention** is `assistant/convattention` (#7891): the main conversation's silent-round unread
+  cache (`persona_settings` `assistant.conversation_attention.v2`), the bounded scan of the conversation's tail that
+  classifies a finished revision off the node's read loop (#16214), and the main row's decoration from the cached
+  verdict. `conversation_attention.go` moved with the codemod (`server/scripts/assistant_extract/convattention.map`
+  has the replay command). The cache is the component's; the root reaches it through `s.conversationAttention()`
+  (`convattention_wire.go`, with its `Host` over `platform.Base` and `platform.SessionLookup`), which makes it on first
+  use in the `Service`'s own `convAttention` field, now an atomic pointer, so the move adds no field. The settings come
+  in as the two values the cache reads (the main conversation and its route's machine). `supervise_owner_result.go`
+  (#19908's lane) compiles unchanged through a one-line forwarder of the scan's page bound. The fan-out of
+  `conversation_fanout.go` stays in the root: it reaches the relay book's types. The root's tests that run the scan
+  through the session lists stay in the root and read a revision's verdict through `hooks.go`; the cache's, the
+  scan's and the row decoration's own tests, which need no root production code, are the component's.
+- **The idle fresh_segment rotation** is `assistant/autofresh` (#7891): the minute loop over the main conversation and
+  the direction leaders the policy names, the fences a conversation passes before it rotates (idle long enough, no
+  turn, card, queued input, compaction or switch), the probe of its active segment's compactions and items, the
+  automatic `conversations_switch` batch that moves it onto a clean empty physical segment under the same logical
+  conversation, what a settled batch leaves (cooldown, backoff, pruning) and the last rotation's receipt the logical
+  switch's view shows. `auto_fresh_segment.go` moved with the codemod (`server/scripts/assistant_extract/autofresh.map`
+  has the replay command and the hand edits). It holds no state (its cooldowns are the conversation switch book's
+  `Rotations`), so the root makes it at each use through `s.autoFresh()` (`autofresh_wire.go`, with its `Host` over
+  `platform.Base`) and the `Service` gains no field; the component is the rotation book's `segmentrotate.Host`
+  itself. Its `Host` asks in narrow words: the policy in force, the owner's roles (the main conversation, its route's
+  machine and the leaders, as a value rather than the settings), a target's machine (none for an outside or ended
+  direction, rather than the directions), whether the settings rotate a conversation, and a conversation's busy
+  states. The policy stays in the root, read from the owner's saved settings and the manager's own config
+  (`autoFreshSegmentPolicy` in the wire file, and `auto_fresh_segment_settings.go`, which the settings files call), and
+  `service_run.go` starts the loop through a one-line forwarder. The root's integration tests of the policy and the
+  switch stay in the root and read the persisted cooldown through `hooks.go`; the component's own tests run on a
+  `platformtest.FakeBase`.
+- **The independent session review** is `assistant/sessionreview` (#7891, #1808): the explicit, read-only review of one
+  Agent session's change that the session's menu starts in a disposable snapshot, its acknowledged book (the
+  manager's `assistant.session_reviews` setting, written with compare-and-set), its two routes, the tick that finishes,
+  times out and samples the running reviews and expires the cards nobody answered, the reviewer's turn end, and the
+  result card's Send and Dismiss. `agents_session_review.go` and `agents_session_review_cards.go` moved with the codemod
+  (`server/scripts/assistant_extract/sessionreview.map` has the replay command and the hand edits). The book, once the
+  `Service`'s own field, is the component's; the root reaches it through `s.sessionReviewComp()`
+  (`sessionreview_wire.go`, with its `Host` over `platform.Base` and `platform.Routes`), which makes it on first use in
+  the field that took the book's place, so the `Service` gains no field. It shares the automatic review's coordinator
+  and runner, and asks the rest in its own words: the fleet's machine and its pending cards, the reviewer's start with
+  the source session as its parent (the root builds the custody), whether a card refuses an answer, and the answer's
+  resolution, so no root type is in its signatures. Two reads of the fleet's book stay in the root, because they hold
+  the fleet's locks: the review cards already published, kept while the book cannot be read
+  (`sessionReviewInteractions`), and the listing of a card among the phone's asks with its waiter
+  (`startListedReviewWaiter`, behind the `Host`'s `AwaitListed`). `supervise_autoreview.go`, `supervise_signals.go`,
+  `fleet_events.go`, `fleet_ix.go` and `tools.go` compile unchanged through one-line forwarders in the wire file, and
+  `service.go` changes only that field's line. archguard's start-path and terminal-close checks read the component as
+  they read the root. The root's integration tests run the review through a whole `Service` and reach the book's state
+  through `hooks.go`; the component's own tests run on a `platformtest.FakeBase`.
+- **The page routines** are `assistant/pageroutine` (#7891, #13020): a dashboard page's bound routine following its page
+  (removing the page turns the routine off, restoring it turns it on again, deleting it for good deletes the routine,
+  and a routine whose page is gone is deleted at start-up), the data grant a routine's run gets for its own page, the
+  run's header and the checks that skip a run, and the routine's rule in the owner's words for a watch draft's preview.
+  `pages_routine.go` moved with the codemod (`server/scripts/assistant_extract/pageroutine.map` has the replay command
+  and the hand edits). It holds no state, so the `Service` gains no field: the root makes it at each use through
+  `s.pageRoutine()` (`pageroutine_wire.go`, with its `Host` over `platform.Base`). The routines are the schedule's tasks
+  and the pages are the views', so its `Host` hands over those two components, as the schedule's hands over the
+  knowledge and the models; the rest are narrow questions in its own words, and the wire file reads the origin book and
+  answers a session's recorded origin as values, so no root type is in its signatures. The views and the schedule ask it
+  through the root's adapters of their own `Host`s, which do not widen. `orchestration_policy.go`, `tools.go`,
+  `tool_loading.go`, `fleet_tools.go`, `inbox_bulk.go`, `externalsources_wire.go` and `modules_ports.go` compile
+  unchanged through one-line forwarders in the wire file. The root's integration tests (`pages_routine_test.go`) run the
+  routines through a whole `Service` and the pages' tool and stay in the root, with the run header's prompt goldens; the
+  component's own tests run on a `platformtest.FakeBase`.
+- **The Core Task's record tools** are `assistant/task/records` (#7891; step 1 of the move plan on #19908): the MCP
+  tools through which a conversation reads and changes a task's gates (`task_gates`), links (`task_links`), decisions
+  (`task_decisions`) and external run (`task_external_run`), with their argument checks, the owner's confirmation before
+  a change, and their replies. `task_tool_records.go` moved with the codemod
+  (`server/scripts/assistant_extract/records.map` has the replay command and the hand edits, so an open branch of #19908
+  can replay the move). It holds no state, so the root makes it at each use through `taskRecordsOf(s)`
+  (`records_wire.go`, with its `Host` over `platform.Base`), and the `Service` gains neither a field nor a method. Its
+  `Host` asks in narrow words: the task a tool names as its id, its title and whether it is closed rather than the
+  `Todo`, a gate as its record, the task as written, and the decisions store's absence as its error. `task_tools.go`
+  (#19908's lane) compiles unchanged through one-line forwarders. The rest of the Core Task's root code stays: the reads
+  (`task_reads.go`) and the stages (`task_stages.go`, `task_stage_kind.go`) read and write the to-do book, the task view
+  and revision books, the reports' stage book and the fleet's interactions under their locks, and `task_writes.go` and
+  `task_links.go` hold the root's side of `assistant/task/taskapp`'s `Host`. The root's integration tests of the tools
+  stay in the root; the tools' own tests are the component's, on a `platformtest.FakeBase`.
 
 - **The ratchet**: `TestAssistantRootOnlyShrinks` (`server/internal/archguard/assistant_root_test.go`) counts the root
   package from its source, every file whatever its build constraints, against
