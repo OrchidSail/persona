@@ -42,6 +42,7 @@ class TaskStatusOverlayTest {
         override fun onResume() { val _ = pressed.add("resume") }
         override fun onTakeOver() { val _ = pressed.add("take_over") }
         override fun onHandBack() { val _ = pressed.add("hand_back") }
+        override fun onFullScreen() { val _ = pressed.add("full_screen") }
         override fun onStop() { val _ = pressed.add("stop") }
     }
 
@@ -104,9 +105,21 @@ class TaskStatusOverlayTest {
         assertTrue(view.isExpanded)
         assertEquals("Needs you · Step 4", view.titleText.toString())
         assertEquals("Confirm the payment", view.summaryText.toString())
+        assertEquals(listOf(OverlayButton.TakeOver, OverlayButton.Stop), view.shownButtons)
+        view.press(OverlayButton.TakeOver)
+
+        // Taken over in place: Hand back, Full screen and Stop.
+        overlay.update(running(summary = "Confirm the payment").copy(status = "waiting_on_phone", takenOver = true, handoverPhase = HandoverPhase.INLINE))
+        idle()
+        assertEquals("You have control · Step 4", view.titleText.toString())
+        assertEquals(listOf(OverlayButton.HandBack, OverlayButton.FullScreen, OverlayButton.Stop), view.shownButtons)
+        view.press(OverlayButton.FullScreen)
+        overlay.update(running().copy(status = "waiting_on_phone", takenOver = true, handoverPhase = HandoverPhase.FULLSCREEN))
+        idle()
+        assertEquals("On full screen · Step 4", view.titleText.toString())
         assertEquals(listOf(OverlayButton.HandBack, OverlayButton.Stop), view.shownButtons)
         view.press(OverlayButton.HandBack)
-        assertEquals(listOf("hand_back"), pressed)
+        assertEquals(listOf("take_over", "full_screen", "hand_back"), pressed)
         overlay.close()
         idle()
     }
@@ -183,6 +196,11 @@ class TaskStatusOverlayTest {
         assertEquals(OverlayTone.Done, OverlayPresentation.tone(run.copy(status = "done", active = false)))
         assertEquals(OverlayTone.Failed, OverlayPresentation.tone(run.copy(status = "cancelled", active = false)))
         assertEquals(listOf(OverlayButton.HandBack, OverlayButton.Stop), OverlayPresentation.buttons(run.copy(takenOver = true)))
+        assertEquals(listOf(OverlayButton.TakeOver, OverlayButton.Stop), OverlayPresentation.buttons(run.copy(waitingOnPhone = true)))
+        assertEquals(
+            listOf(OverlayButton.HandBack, OverlayButton.FullScreen, OverlayButton.Stop),
+            OverlayPresentation.buttons(run.copy(takenOver = true, handoverPhase = HandoverPhase.INLINE)),
+        )
         assertTrue(OverlayPresentation.buttons(run.copy(active = false)).isEmpty())
         assertFalse(OverlayPresentation.forcesExpanded(run))
         assertTrue(OverlayPresentation.forcesExpanded(run.copy(waitingOnPhone = true)))
@@ -212,7 +230,10 @@ class TaskStatusOverlayTest {
                 running(step = 4, summary = copy.readingScreen) to true,
                 running(step = 5, summary = copy.paused).copy(status = "paused", paused = true) to true,
                 running(step = 6, summary = sampleReason(language)).copy(status = "waiting_on_phone", waitingOnPhone = true) to true,
-                running(step = 6, summary = copy.takenOver).copy(status = "waiting_on_phone", takenOver = true) to true,
+                running(step = 6, summary = copy.takenOver)
+                    .copy(status = "waiting_on_phone", takenOver = true, handoverPhase = HandoverPhase.INLINE) to true,
+                running(step = 6, summary = copy.fullScreen)
+                    .copy(status = "waiting_on_phone", takenOver = true, handoverPhase = HandoverPhase.FULLSCREEN) to true,
                 running(step = 9, summary = copy.done).copy(status = "done", active = false) to true,
             )
             val views = states.map { (summary, expanded) ->

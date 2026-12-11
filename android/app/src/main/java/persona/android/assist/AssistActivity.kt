@@ -11,7 +11,9 @@ import androidx.activity.compose.setContent
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 import persona.core.designsystem.AppLanguages
+import persona.platform.phonetools.control.AssistOverlayHandoverBus
 
 /**
  * Fallback entry point for launchers and OEM paths that dispatch `android.intent.action.ASSIST`
@@ -21,6 +23,9 @@ import persona.core.designsystem.AppLanguages
  * Security: because this Activity is exported for `ACTION_ASSIST`, caller-supplied Intent extras
  * are never trusted or converted into `<persona-context>`; only system `VoiceInteractionSession`
  * callbacks provide page context.
+ *
+ * Like the session, it steps aside in place during a fullscreen phone control handover
+ * ([AssistOverlayHandoverBus]) and comes back with its draft when the person hands back.
  */
 class AssistActivity : ComponentActivity() {
     override fun attachBaseContext(base: Context) = super.attachBaseContext(AppLanguages.wrap(base))
@@ -100,6 +105,15 @@ class AssistActivity : ComponentActivity() {
                         finish()
                     },
                 )
+            }
+        }
+    }
+
+    override fun onPostCreate(savedInstanceState: Bundle?) {
+        super.onPostCreate(savedInstanceState)
+        val _ = lifecycleScope.launch {
+            AssistOverlayHandoverBus.suspendedForFullscreen.collect { suspended ->
+                applyAssistWindowSuspension(window, findViewById(android.R.id.content), suspended)
             }
         }
     }

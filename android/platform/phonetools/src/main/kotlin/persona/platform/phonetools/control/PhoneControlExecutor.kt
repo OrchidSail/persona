@@ -72,6 +72,9 @@ class PhoneControlExecutor(
     @Volatile
     private var lastApp: String? = null
 
+    /** This executor's hold on [AssistOverlayHandoverBus]. */
+    private val assistHoldKey = "phone_control:${System.identityHashCode(this)}"
+
     private val _controlState = MutableStateFlow(OverlayControlState())
     val controlState: StateFlow<OverlayControlState> = _controlState.asStateFlow()
 
@@ -444,7 +447,7 @@ class PhoneControlExecutor(
         rememberStep(body["step"]?.jsonPrimitive?.intOrNull ?: lastKnownStep)
         body.string("app")?.let { lastApp = it }
         if (body["clear_flags"]?.jsonPrimitive?.booleanOrNull == true) {
-            _controlState.value = OverlayControlState(taskId = taskId)
+            setControl(OverlayControlState(taskId = taskId))
             setAttention(null)
         }
         // The person's choices as they stand before this call; a poll (no status) reads them and changes nothing.
@@ -458,19 +461,28 @@ class PhoneControlExecutor(
                 onSessionLifecycle(false, true)
             }
             status == STATUS_WAITING_ON_PHONE -> {
-                val request = AttentionRequest(
-                    taskId = taskId,
-                    waitingFor = body.string("waiting_for") ?: WAITING_HAND_TO_USER,
-                    reason = summary.ifBlank { copy.attentionNeeded },
-                    app = lastApp,
-                )
+                val waitingFor = body.string("waiting_for") ?: WAITING_HAND_TO_USER
+                val reason = summary.ifBlank { copy.attentionNeeded }
+                // The hub's hint wins (`requires_foreground`, then `handover_hint`); otherwise only hardware and system
+                // limits need the full screen.
+                val fullscreen = body["requires_foreground"]?.jsonPrimitive?.booleanOrNull
+                    ?: (body.string("handover_hint").equals("fullscreen", ignoreCase = true) ||
+                        HandoverRules.needsFullscreen(waitingFor, reason, lastApp))
+                val request = AttentionRequest(taskId, waitingFor, reason, lastApp, fullscreen)
                 // Once the person has taken over, the request is already answered on the phone.
-                if (!control.takeoverRequested) setAttention(request)
-                publish(status = status, summary = request.reason)
+                if (!_controlState.value.takeoverRequested) {
+                    setAttention(request)
+                    setControl(_controlState.value.copy(handoverPhase = HandoverPhase.PENDING_ATTENTION))
+                }
+                publish(status = status, summary = reason)
                 markActive()
             }
             else -> {
                 setAttention(null)
+                val cur = _controlState.value
+                if (!cur.takeoverRequested && cur.handoverPhase != HandoverPhase.NONE) {
+                    setControl(cur.copy(handoverPhase = HandoverPhase.NONE))
+                }
                 publish(status = status, summary = summary.ifBlank { copy.labelFor(status) })
                 markActive()
             }
@@ -487,7 +499,7 @@ class PhoneControlExecutor(
         val cur = _controlState.value
         if (cur.taskId == null || cur.stopRequested) return false
         val paused = !cur.paused
-        _controlState.value = cur.copy(paused = paused, resumedFromPhone = false)
+        setControl(cur.copy(paused = paused, resumedFromPhone = false))
         publish(status = if (paused) "paused" else "running", summary = if (paused) copy.paused else copy.resumed)
         return true
     }
@@ -499,9 +511,23 @@ class PhoneControlExecutor(
     fun takeOverFromPhone(): Boolean {
         val cur = _controlState.value
         if (cur.taskId == null || cur.stopRequested) return false
-        _controlState.value = cur.copy(takeoverRequested = true, resumedFromPhone = false)
+        // A request that needs the full screen gets it at once; anything else is handled in place first.
+        val phase = if (attention?.fullscreen == true) HandoverPhase.FULLSCREEN else HandoverPhase.INLINE
+        setControl(cur.copy(takeoverRequested = true, resumedFromPhone = false, handoverPhase = phase))
         setAttention(null)
-        publish(status = STATUS_WAITING_ON_PHONE, summary = copy.takenOver)
+        publish(status = STATUS_WAITING_ON_PHONE, summary = if (phase == HandoverPhase.FULLSCREEN) copy.fullScreen else copy.takenOver)
+        return true
+    }
+
+    /**
+     * From an inline handover to the full screen: Persona's assistant overlay steps aside ([AssistOverlayHandoverBus])
+     * until the person hands back or stops. False unless the person has taken over in place.
+     */
+    fun switchToFullScreenFromPhone(): Boolean {
+        val cur = _controlState.value
+        if (cur.taskId == null || cur.stopRequested || !cur.takeoverRequested || cur.handoverPhase != HandoverPhase.INLINE) return false
+        setControl(cur.copy(handoverPhase = HandoverPhase.FULLSCREEN))
+        publish(status = STATUS_WAITING_ON_PHONE, summary = copy.fullScreen)
         return true
     }
 
@@ -509,7 +535,7 @@ class PhoneControlExecutor(
     fun handBackFromPhone(): Boolean {
         val cur = _controlState.value
         if (cur.taskId == null || cur.stopRequested) return false
-        _controlState.value = cur.copy(takeoverRequested = false, paused = false, resumedFromPhone = true)
+        setControl(cur.copy(takeoverRequested = false, paused = false, resumedFromPhone = true, handoverPhase = HandoverPhase.NONE))
         setAttention(null)
         publish(status = "running", summary = copy.handedBack)
         return true
@@ -522,7 +548,9 @@ class PhoneControlExecutor(
     fun stopFromPhone(): Boolean {
         val cur = _controlState.value
         if (cur.taskId == null || cur.stopRequested) return false
-        _controlState.value = cur.copy(stopRequested = true, userCancelled = true, paused = false, takeoverRequested = false)
+        setControl(
+            cur.copy(stopRequested = true, userCancelled = true, paused = false, takeoverRequested = false, handoverPhase = HandoverPhase.NONE),
+        )
         setAttention(null)
         publish(status = "cancelled", summary = copy.stopped, active = false)
         lastSnapshot = null
@@ -535,7 +563,7 @@ class PhoneControlExecutor(
     fun pauseForDisconnect() {
         val cur = _controlState.value
         if (cur.taskId == null || cur.stopRequested) return
-        _controlState.value = cur.copy(paused = true)
+        setControl(cur.copy(paused = true))
         publish(status = "paused", summary = copy.connectionLost)
     }
 
@@ -547,7 +575,7 @@ class PhoneControlExecutor(
     }
 
     private fun endSession() {
-        _controlState.value = OverlayControlState()
+        setControl(OverlayControlState())
         setAttention(null)
         lastKnownStep = 0
         lastSnapshot = null
@@ -557,10 +585,20 @@ class PhoneControlExecutor(
 
     private fun ensureSessionTaskId(taskId: String) {
         if (_controlState.value.taskId != taskId) {
-            _controlState.value = OverlayControlState(taskId = taskId)
+            setControl(OverlayControlState(taskId = taskId))
             setAttention(null)
             lastKnownStep = 0
             lastApp = null
+        }
+    }
+
+    /** Every change of the person's choices goes here, so the assistant overlay hold follows the handover phase. */
+    private fun setControl(state: OverlayControlState) {
+        _controlState.value = state
+        if (state.handoverPhase == HandoverPhase.FULLSCREEN) {
+            AssistOverlayHandoverBus.suspendForFullscreen(assistHoldKey)
+        } else {
+            AssistOverlayHandoverBus.releaseFullscreen(assistHoldKey)
         }
     }
 
@@ -587,6 +625,7 @@ class PhoneControlExecutor(
                 takenOver = ctrl.takeoverRequested,
                 waitingOnPhone = attention != null,
                 active = active,
+                handoverPhase = ctrl.handoverPhase,
             ),
         )
     }

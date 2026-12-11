@@ -33,6 +33,7 @@ interface TaskOverlayActions {
     fun onResume()
     fun onTakeOver()
     fun onHandBack()
+    fun onFullScreen()
     fun onStop()
 }
 
@@ -40,7 +41,8 @@ interface TaskOverlayActions {
  * The floating task status capsule on the phone's screen while a `phone_control` task runs: a small pill with the
  * status and step at the right edge, which expands into a card with the latest summary and the person's controls
  * (pause / resume, take over, hand back, stop). It opens by itself when the task needs the person, can be dragged up
- * and down, and fades out shortly after the task ends.
+ * and down, and fades out shortly after the task ends. During an inline handover it also offers Full screen, which moves
+ * Persona's assistant overlay out of the way ([AssistOverlayHandoverBus]).
  *
  * It is a window of the accessibility service (no extra permission, never part of the screen the task reads) and
  * falls back to an app overlay window when the service is not connected but "Display over other apps" is granted.
@@ -220,6 +222,7 @@ class TaskStatusOverlay(
             OverlayButton.Resume -> actions.onResume()
             OverlayButton.TakeOver -> actions.onTakeOver()
             OverlayButton.HandBack -> actions.onHandBack()
+            OverlayButton.FullScreen -> actions.onFullScreen()
             OverlayButton.Stop -> actions.onStop()
         }
     }
@@ -410,6 +413,7 @@ internal class TaskOverlayView(
             OverlayButton.Resume -> R.string.phonetools_overlay_action_resume to R.color.phonetools_overlay_btn_primary
             OverlayButton.TakeOver -> R.string.phonetools_overlay_action_take_over to R.color.phonetools_overlay_btn_neutral
             OverlayButton.HandBack -> R.string.phonetools_overlay_action_hand_back to R.color.phonetools_overlay_btn_primary
+            OverlayButton.FullScreen -> R.string.phonetools_overlay_action_full_screen to R.color.phonetools_overlay_btn_neutral
             OverlayButton.Stop -> R.string.phonetools_overlay_action_stop to R.color.phonetools_overlay_btn_stop
         }
         return text(R.dimen.phonetools_overlay_button_text, R.color.phonetools_overlay_button_text, bold = true).apply {

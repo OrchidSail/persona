@@ -307,6 +307,10 @@ class PhoneControlRuntime(
             val _ = executor.handBackFromPhone()
         }
 
+        override fun onFullScreen() {
+            val _ = executor.switchToFullScreenFromPhone()
+        }
+
         override fun onStop() {
             val _ = executor.stopFromPhone()
         }

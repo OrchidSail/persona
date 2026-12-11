@@ -96,9 +96,16 @@ tap or type while a task runs. It is off by default and needs the app's accessib
   (`waiting_on_phone`), offering Hand back and Stop, can be dragged up and down, and fades out after the task ends. It is
   hidden for each screenshot and lets dispatched gestures through. A `waiting_on_phone` request is also posted as a
   notification with Take over and Stop (`control/PhoneControlNotifications`).
-- `session` carries `status`, `step`, `summary`, `waiting_for` and `app`; a call with only `task_id` reads the person's
+- Handover: a `waiting_on_phone` request opens the capsule with Take over and Stop (`handover_phase`
+  `pending_attention`). Taking over hands the phone to the person in place (`inline`): the capsule offers Hand back,
+  Full screen and Stop, and nothing else moves. Only hardware and system limits (a locked screen, a fingerprint or face
+  prompt, a protected screen; `HandoverRules`, matching the extension) or the hub's `requires_foreground` /
+  `handover_hint` go straight to `fullscreen`, where Persona's assistant overlay (the digital assistant sheet and its
+  ACTION_ASSIST activity) hides in place through `AssistOverlayHandoverBus`, keeping its conversation and draft, until
+  the person hands back, stops, or the task ends or is reset.
+- `session` carries `status`, `step`, `summary`, `waiting_for`, `app`, `requires_foreground`, `handover_hint`; a call with only `task_id` reads the person's
   choices without changing anything, and `clear_flags` resets them. They come back as `overlay_control` (`paused`,
-  `takeover_requested`, `stop_requested`, `resumed_from_phone`, `user_cancelled`), and an `action` is refused while the
+  `takeover_requested`, `stop_requested`, `resumed_from_phone`, `user_cancelled`, `handover_phase`), and an `action` is refused while the
   task is paused (`paused_on_phone`), taken over (gated, `manual_takeover`) or stopped (`cancelled_on_phone`).
 - Safety gates (`control/SafetyGatePolicy`) stop before payments and transfers (switchable, on by default), and always
   before biometric prompts and puzzle or slider checks. A gated action is not performed: the call returns it as gated,
