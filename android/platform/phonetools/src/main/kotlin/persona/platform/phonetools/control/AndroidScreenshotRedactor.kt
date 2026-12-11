@@ -8,14 +8,11 @@ import android.graphics.Paint
 import android.util.Base64
 import java.io.ByteArrayOutputStream
 
-/** Decodes the JPEG, fills each rectangle with an opaque block and encodes it again at the requested quality. */
+/**
+ * Decodes the JPEG, fills each rectangle with an opaque block and encodes it again at the requested quality.
+ * Holds no Android object of its own, so the executor can name it as a default even where Android classes are stubs.
+ */
 internal object AndroidScreenshotRedactor : ScreenshotRedactor {
-    private val paint = Paint().apply {
-        color = Color.BLACK
-        style = Paint.Style.FILL
-        isAntiAlias = false
-    }
-
     override fun cover(shot: ScreenshotPayload, rects: List<PixelRect>, quality: Int): ScreenshotPayload? = runCatching {
         val bytes = Base64.decode(shot.dataBase64, Base64.DEFAULT)
         val options = BitmapFactory.Options().apply { inMutable = true }
@@ -23,9 +20,12 @@ internal object AndroidScreenshotRedactor : ScreenshotRedactor {
         try {
             if (bitmap.width != shot.width || bitmap.height != shot.height) return null
             val canvas = Canvas(bitmap)
-            synchronized(paint) {
-                rects.forEach { r -> canvas.drawRect(r.left.toFloat(), r.top.toFloat(), r.right.toFloat(), r.bottom.toFloat(), paint) }
+            val paint = Paint().apply {
+                color = Color.BLACK
+                style = Paint.Style.FILL
+                isAntiAlias = false
             }
+            rects.forEach { r -> canvas.drawRect(r.left.toFloat(), r.top.toFloat(), r.right.toFloat(), r.bottom.toFloat(), paint) }
             val out = ByteArrayOutputStream()
             if (!bitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)) return null
             val encoded = out.toByteArray()
