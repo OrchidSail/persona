@@ -74,9 +74,10 @@ var (
 // The AgentLeader cap was re-baselined to
 // 28 KiB at merge base 5773b594: its six contract-fixed tools (== assistantwire.AgentOwnTools)
 // fit within that baseline; the difference from the earlier estimate is upstream task_plan/task_review schema
-// content, not a change to the core list. The cap still blocks growth.
+// content, not a change to the core list. The cap still blocks growth. The personal build's Main core adds three light
+// read and cancel tools (machines_list, model_profiles_list, cancel_followup: 1,918 B over upstream's 43,424 B pin).
 const (
-	MainCoreBudget     = 43_424
+	MainCoreBudget     = 45_342
 	LeaderCoreBudget   = 60 * 1024
 	OrdinaryCoreBudget = 30_054
 	SpaceCoreBudget    = 31_292

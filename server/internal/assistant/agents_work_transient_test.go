@@ -654,8 +654,16 @@ func TestUpstreamInvalidArgumentRecovery(t *testing.T) {
 	if p, _ := s.models().ModelPickOf(ctx, "box", "s1"); p.Model != "" || m(0, nil) != "gemini-flash" || m(3, pick) != "" || m(4, solo) != "" || m(5, mainChat) != "" {
 		t.Fatalf("pick %+v; other model %q, picked %q, solo %q, main %q", p, m(0, nil), m(3, pick), m(4, solo), m(5, mainChat))
 	}
-	g := newFakeHub() // guided never continues by itself
-	if e, sent := failInvalidArg(t, invalidArgService(t, g, &memStore{}, orchestrationGuided), g, invalidArgTurn(0, nil)); sent != nil || e.WakeAt != nil {
-		t.Fatalf("guided continued: %v (%+v)", sent, e)
+	g := newFakeHub() // guided never continues by itself (its stop card is pinned in turn_error_desync_test.go)
+	gs := invalidArgService(t, g, &memStore{}, orchestrationGuided)
+	gs.workStarted(ctx, "box", "s1", time.Now())
+	g.setSessions("box", invalidArgTurn(0, nil))
+	triage(t, gs, "s1")
+	if e, ok := gs.workEntry([2]string{"box", "s1"}); ok && e.WakeAt != nil {
+		gs.workTick(ctx, *e.WakeAt)
 	}
+	if g.mu.Lock(); len(g.agentSent) != 0 {
+		t.Fatalf("guided continued: %v", g.agentSent)
+	}
+	g.mu.Unlock()
 }

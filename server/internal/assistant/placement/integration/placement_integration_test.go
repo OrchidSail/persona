@@ -904,6 +904,11 @@ func TestTierViewsAndSnapshotDisplayConcreteResolvedModelNames(t *testing.T) {
 	}
 
 	// 4. Assistant context snapshot (with lookup tool present) shows concrete resolved model + effort + fallback chain.
+	// The personal build's autonomous main conversation takes the direct prompt profile, whose snapshot leaves the
+	// tiers to the tools; the standard snapshot (guided) is the one that lists them.
+	if err := st.PutSetting(ctx, "assistant", map[string]any{"machine_id": "hub-box", "main": "main-sess", "orchestration_policy": "guided"}); err != nil {
+		t.Fatal(err)
+	}
 	snap := svc.Context(ctx, assistant.ContextParams{MachineID: "hub-box", SessionID: "main-sess"}).Text
 	if !strings.Contains(snap, "dev (codex · gpt-6.2-sol · high / claude · claude-sonnet-4-6 · medium)") {
 		t.Fatalf("assistant snapshot missing concrete tier->model mapping:\n%s", snap)

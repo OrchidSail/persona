@@ -1360,7 +1360,8 @@ func TestFoldingMainFixtureByteReduction(t *testing.T) {
 		len(catalog), len(phone), offBytes, onBytes, cut*100)
 	// #28851 adds conversation_send to the core. The 392,115 B full list folds to 46,311 B, including
 	// the sender's declaration and alwaysLoad metadata. Round the reduction down to two decimal places.
-	const minReduction = 0.8818
+	// The personal build's Main core carries three more light tools (toolfold.MainCoreBudget): 48,346 B, 87.849%.
+	const minReduction = 0.8784
 	if cut < minReduction {
 		t.Fatalf("Main fixture byte reduction %.2f%% is below the required %.2f%% (OFF=%d ON=%d)", cut*100, minReduction*100, offBytes, onBytes)
 	}

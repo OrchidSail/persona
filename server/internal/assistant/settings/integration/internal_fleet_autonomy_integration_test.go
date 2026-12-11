@@ -1163,7 +1163,7 @@ func TestFleetAutonomyPermanentHardLocks(t *testing.T) {
 		{"set", "assistant.agent_card_supervision", `"all"`},
 		{"set", "assistant.agent_cards_to_owner", `true`},
 		{"set", "assistant.question_timeout_minutes", `10`},
-		{"set", "assistant.orchestration_policy", `"model_led"`},
+		{"set", "assistant.orchestration_policy", `"autonomous"`}, // model_led is retired (a no-op under guided); the model may never raise the tier
 		{"set", "assistant.autopull_idle_directions", `true`},
 		{"set", "assistant.autopull_replenish_idle_directions", `true`},
 	}
