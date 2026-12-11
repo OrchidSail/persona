@@ -66,10 +66,9 @@ func (v Settings) autonomousOn() bool {
 // directPromptOn is whether the main conversation has the direct prompt profile: exactly under autonomous.
 func (v Settings) directPromptOn() bool { return settings.DirectPromptFor(v.OrchestrationPolicy) }
 
-// retireModelLedPolicy is the one-time, idempotent move of a stored model_led (any case or spacing) to guided. It
-// rewrites only orchestration_policy in the stored assistant settings, every other field keeping its stored bytes, and
-// it runs under the settings write lock so no change is lost. Reads never depend on it: a model_led it could not
-// rewrite (no database yet, a failed read) already reads as guided.
+// retireModelLedPolicy moves a stored model_led to guided once on start (settings.RetireStoredModelLed, audited when
+// the store keeps the decision history), under the settings write lock so no change is lost. Reads never depend on it:
+// a model_led it could not rewrite already reads as guided.
 func (s *Service) retireModelLedPolicy(ctx context.Context) {
 	st := s.store()
 	if st == nil {
@@ -78,12 +77,11 @@ func (s *Service) retireModelLedPolicy(ctx context.Context) {
 	b := &s.prefs
 	b.change.Lock()
 	defer b.change.Unlock()
-	var stored map[string]json.RawMessage
-	if found, err := st.Setting(ctx, settingsKey, &stored); err != nil || !found || !settings.RetireModelLedPolicy(stored) {
-		return
-	}
-	if err := st.PutSetting(ctx, settingsKey, stored); err != nil {
+	moved, err := settings.RetireStoredModelLed(ctx, st, settingsKey, func() string { return "ix_" + randomHex(6) }, s.logf)
+	if err != nil {
 		s.logf("assistant: settings: retiring model_led: %v", err)
+	}
+	if !moved || err != nil {
 		return
 	}
 	b.mu.Lock()
@@ -461,6 +459,37 @@ func (s *Service) autonomyRollbackHooks() autonomy.RollbackHooks {
 			return s.schedule().RollbackTask(ctx, action, taskID, beforeRaw, expectedAfterDigest)
 		},
 	)
+}
+
+// setOrchestrationPolicy is assistant.orchestration_policy's persona_settings write. A write of the retired model_led
+// is not an error: it is stored as guided, and its card and result say so (settings.ModelLedRetiredToolNote).
+func (s *Service) setOrchestrationPolicy(ctx context.Context, raw json.RawMessage) (*ownChange, error) {
+	policy, err := settings.ValidateOrchestrationPolicyToolWrite(raw)
+	if err != nil {
+		return nil, err
+	}
+	note, cardNote := "", func(i18n.Lang) string { return "" }
+	if settings.OrchestrationPolicyNotice(raw) != "" {
+		note = settings.ModelLedRetiredToolNote
+		cardNote = func(l i18n.Lang) string { return i18n.T(l, "assistant-settings_tool.model_led_retired_note") }
+	}
+	before := orchestrationPolicyOf(s.settings(ctx))
+	if policy == before {
+		return &ownChange{summary: orchestrationPolicyKey + " is unchanged" + note}, nil
+	}
+	if s.store() == nil {
+		return nil, fmt.Errorf("no database on this manager")
+	}
+	return &ownChange{
+		cardText: func(l i18n.Lang) string { return settings.OrchestrationPolicyCardText(l, before, policy) + cardNote(l) },
+		apply: func(ctx context.Context) (string, error) {
+			if _, err := s.updateSettings(ctx, func(v *Settings) error { v.OrchestrationPolicy = policy; return nil }); err != nil {
+				return "", err
+			}
+			s.settingsChanged(ctx)
+			return settings.OrchestrationPolicyAppliedSummary(policy) + note, nil
+		},
+	}, nil
 }
 
 func validMaxReworkRounds(n int) bool { return n >= 1 && n <= maxTotalReworkRounds }

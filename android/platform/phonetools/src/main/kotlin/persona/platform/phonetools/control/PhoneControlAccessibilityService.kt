@@ -8,9 +8,8 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Path
-import android.os.Build
 import android.os.Bundle
-import android.util.Base64
+import android.provider.Settings
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -20,101 +19,12 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
-import java.io.ByteArrayOutputStream
 import kotlin.coroutines.resume
-import kotlin.math.max
-import kotlin.math.roundToInt
 
 /**
- * Pure JPEG screenshot scaler and hard 2 MiB size guard shared by API 30+ accessibility capture
- * and optional lazy VirtualDisplay capture.
- */
-internal object ScreenshotEncoder {
-    const val DEFAULT_MAX_EDGE = 1080
-    const val MIN_MAX_EDGE = 360
-    const val MAX_MAX_EDGE = 1440
-    const val DEFAULT_QUALITY = 70
-    const val MIN_QUALITY = 40
-    const val MAX_QUALITY = 90
-    const val MAX_BYTES = 2 * 1024 * 1024
-    private const val FALLBACK_MAX_EDGE = 720
-    private const val FALLBACK_QUALITY = 55
-
-    fun encodeJpeg(
-        source: Bitmap,
-        requestedMaxEdge: Int = DEFAULT_MAX_EDGE,
-        requestedQuality: Int = DEFAULT_QUALITY,
-        maxBytes: Int = MAX_BYTES,
-    ): ScreenshotCaptureResult {
-        val origW = source.width
-        val origH = source.height
-        if (origW <= 0 || origH <= 0) {
-            return ScreenshotCaptureResult(omittedReason = "empty_bitmap")
-        }
-        val clampedEdge = requestedMaxEdge.coerceIn(MIN_MAX_EDGE, MAX_MAX_EDGE)
-        val clampedQuality = requestedQuality.coerceIn(MIN_QUALITY, MAX_QUALITY)
-
-        val first = compressScaled(source, origW, origH, clampedEdge, clampedQuality)
-        if (first != null && first.bytes <= maxBytes) {
-            return ScreenshotCaptureResult(payload = first)
-        }
-        val fallbackEdge = minOf(clampedEdge, FALLBACK_MAX_EDGE)
-        val fallbackQuality = minOf(clampedQuality, FALLBACK_QUALITY)
-        val retry = compressScaled(source, origW, origH, fallbackEdge, fallbackQuality)
-        if (retry != null && retry.bytes <= maxBytes) {
-            return ScreenshotCaptureResult(payload = retry)
-        }
-        return ScreenshotCaptureResult(payload = null, omittedReason = "size_limit")
-    }
-
-    private fun compressScaled(
-        source: Bitmap,
-        origW: Int,
-        origH: Int,
-        maxEdge: Int,
-        quality: Int,
-    ): ScreenshotPayload? {
-        val longest = max(origW, origH)
-        val targetW: Int
-        val targetH: Int
-        if (longest > maxEdge) {
-            val ratio = maxEdge.toDouble() / longest.toDouble()
-            targetW = (origW * ratio).roundToInt().coerceAtLeast(1)
-            targetH = (origH * ratio).roundToInt().coerceAtLeast(1)
-        } else {
-            targetW = origW
-            targetH = origH
-        }
-        val working = if (targetW != origW || targetH != origH) {
-            Bitmap.createScaledBitmap(source, targetW, targetH, true)
-        } else {
-            source
-        }
-        return try {
-            val out = ByteArrayOutputStream()
-            val ok = working.compress(Bitmap.CompressFormat.JPEG, quality, out)
-            if (!ok) return null
-            val bytes = out.toByteArray()
-            ScreenshotPayload(
-                mimeType = "image/jpeg",
-                width = targetW,
-                height = targetH,
-                scaleX = origW.toDouble() / targetW.toDouble(),
-                scaleY = origH.toDouble() / targetH.toDouble(),
-                bytes = bytes.size,
-                dataBase64 = Base64.encodeToString(bytes, Base64.NO_WRAP),
-            )
-        } finally {
-            if (working !== source) {
-                working.recycle()
-            }
-        }
-    }
-}
-
-/**
- * AccessibilityService powering remote UI tree collection, gesture dispatch, text input, and
- * API 30+ JPEG screenshots. Performs zero work when [PhoneControlGateState.isMasterEnabled] is false.
+ * The accessibility service behind remote screen control: reads windows, dispatches gestures, sets text and takes
+ * screenshots. Android keeps it off until the person enables it in the system's accessibility settings, and
+ * every entry point returns at once while the Remote screen control switch is off ([PhoneControlGateState]).
  */
 class PhoneControlAccessibilityService : AccessibilityService() {
 
@@ -130,36 +40,44 @@ class PhoneControlAccessibilityService : AccessibilityService() {
             }
         }
         _instance.value = this
-        PrivacySafePauseStore.onAccessibilityServiceConnected(this)
+        TaskStatusOverlay.recheckActiveWindow()
     }
 
+    // Screens are read on demand when a call asks. The only event used is a change in the window list, after which the
+    // task status overlay checks that Android did not remove its window.
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // O(1) short-circuit: zero allocations in disabled or idle state; snapshots are collected on-demand.
-        if (!PhoneControlGateState.isMasterEnabled()) return
+        if (event?.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) TaskStatusOverlay.recheckActiveWindow()
     }
 
     override fun onInterrupt() = Unit
 
     override fun onUnbind(intent: Intent?): Boolean {
         val _ = _instance.compareAndSet(this, null)
-        PrivacySafePauseStore.onAccessibilityServiceDisconnected()
+        TaskStatusOverlay.recheckActiveWindow()
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
         val _ = _instance.compareAndSet(this, null)
-        PrivacySafePauseStore.onAccessibilityServiceDisconnected()
         super.onDestroy()
+    }
+
+    /**
+     * Whether one of this app's accessibility overlay windows (the task status overlay) is on the default display's
+     * window list, or null when the list cannot be read.
+     */
+    fun ownOverlayWindowShown(): Boolean? {
+        if (!PhoneControlGateState.isMasterEnabled()) return null
+        return runCatching {
+            windows.any { window ->
+                window.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY && window.root?.packageName == packageName
+            }
+        }.getOrNull()
     }
 
     fun windowsOnDisplay(displayId: Int): List<AccessibilityWindowInfo> {
         if (!PhoneControlGateState.isMasterEnabled()) return emptyList()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            return windowsOnAllDisplays[displayId].orEmpty()
-        }
-        if (displayId != Display.DEFAULT_DISPLAY) return emptyList()
-        @Suppress("DEPRECATION")
-        return windows.orEmpty()
+        return windowsOnAllDisplays[displayId].orEmpty()
     }
 
     suspend fun tap(displayId: Int, x: Float, y: Float, durationMs: Long = 60L): Boolean {
@@ -171,9 +89,9 @@ class PhoneControlAccessibilityService : AccessibilityService() {
     suspend fun doubleTap(displayId: Int, x: Float, y: Float): Boolean {
         if (!PhoneControlGateState.isMasterEnabled()) return false
         val path = Path().apply { moveTo(x, y) }
-        val s1 = GestureDescription.StrokeDescription(path, 0L, 45L)
-        val s2 = GestureDescription.StrokeDescription(path, 110L, 45L)
-        return dispatchStrokes(displayId, listOf(s1, s2))
+        val first = GestureDescription.StrokeDescription(path, 0L, 45L)
+        val second = GestureDescription.StrokeDescription(path, 110L, 45L)
+        return dispatchStrokes(displayId, listOf(first, second))
     }
 
     suspend fun longPress(displayId: Int, x: Float, y: Float, durationMs: Long = 650L): Boolean {
@@ -209,19 +127,26 @@ class PhoneControlAccessibilityService : AccessibilityService() {
         return node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
     }
 
+    /** A global action (Back, Home, Recents); refused while the switch is off. */
+    fun performControlGlobalAction(action: Int): Boolean {
+        if (!PhoneControlGateState.isMasterEnabled()) return false
+        return performGlobalAction(action)
+    }
+
     private suspend fun dispatchStrokes(
         displayId: Int,
         strokes: List<GestureDescription.StrokeDescription>,
     ): Boolean {
-        val overlay = PhoneControlGateState.activeOverlay
         val builder = GestureDescription.Builder()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val _ = builder.setDisplayId(displayId)
-        }
+        val _ = builder.setDisplayId(displayId)
         strokes.forEach { stroke -> val _ = builder.addStroke(stroke) }
         val gesture = builder.build()
+        // A gesture on the task status overlay's spot must reach the app underneath.
+        return TaskStatusOverlay.passingTouchesThroughActive { dispatchGestureAndAwait(gesture) }
+    }
 
-        suspend fun send(): Boolean = suspendCancellableCoroutine { cont ->
+    private suspend fun dispatchGestureAndAwait(gesture: GestureDescription): Boolean =
+        suspendCancellableCoroutine { cont ->
             val callback = object : GestureResultCallback() {
                 override fun onCompleted(gestureDescription: GestureDescription?) {
                     if (cont.isActive) cont.resume(true)
@@ -236,13 +161,9 @@ class PhoneControlAccessibilityService : AccessibilityService() {
             }
         }
 
-        return overlay?.passGesturesThrough { send() } ?: send()
-    }
-
     /**
-     * API 30+ accessibility screenshot. Automatically hides the floating overlay only for each
-     * single capture attempt (never across the 1s throttle backoff), retries once after Android's
-     * screenshot interval throttle, scales proportionally, and enforces a 2 MiB JPEG cap.
+     * A screenshot of [displayId], scaled and capped by [ScreenshotEncoder]. Android allows one screenshot
+     * per interval, so a throttled attempt is retried once after it.
      */
     suspend fun captureScreenshotJpeg(
         displayId: Int = Display.DEFAULT_DISPLAY,
@@ -252,18 +173,10 @@ class PhoneControlAccessibilityService : AccessibilityService() {
         if (!PhoneControlGateState.isMasterEnabled()) {
             return ScreenshotCaptureResult(omittedReason = "control_disabled")
         }
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-            return ScreenshotCaptureResult(omittedReason = "unsupported_sdk")
+        // The task status overlay is hidden for each attempt only, not during the throttle backoff between them.
+        return captureScreenshotWithRetry {
+            TaskStatusOverlay.hidingActive { screenshotOnce(displayId, maxEdge, quality) }
         }
-        val overlay = PhoneControlGateState.activeOverlay
-        return captureScreenshotWithOverlayGuard(
-            overlay = overlay,
-            throttleRetryDelayMs = SCREENSHOT_THROTTLE_RETRY_DELAY_MS,
-            takeOnce = {
-                screenshotOnceInvoker?.invoke(this, displayId, maxEdge, quality)
-                    ?: screenshotOnce(displayId, maxEdge, quality)
-            },
-        )
     }
 
     internal sealed interface ScreenshotAttempt {
@@ -272,13 +185,8 @@ class PhoneControlAccessibilityService : AccessibilityService() {
         data object Failed : ScreenshotAttempt
     }
 
-    private suspend fun screenshotOnce(
-        displayId: Int,
-        maxEdge: Int,
-        quality: Int,
-    ): ScreenshotAttempt {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return ScreenshotAttempt.Failed
-        return suspendCancellableCoroutine { cont ->
+    private suspend fun screenshotOnce(displayId: Int, maxEdge: Int, quality: Int): ScreenshotAttempt =
+        suspendCancellableCoroutine { cont ->
             takeScreenshot(displayId, mainExecutor, object : TakeScreenshotCallback {
                 override fun onSuccess(result: ScreenshotResult) {
                     val encoded = runCatching {
@@ -304,63 +212,44 @@ class PhoneControlAccessibilityService : AccessibilityService() {
 
                 override fun onFailure(errorCode: Int) {
                     if (!cont.isActive) return
-                    val attempt = if (errorCode == ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) {
-                        ScreenshotAttempt.Throttled
-                    } else {
-                        ScreenshotAttempt.Failed
-                    }
-                    cont.resume(attempt)
+                    cont.resume(
+                        if (errorCode == ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) ScreenshotAttempt.Throttled else ScreenshotAttempt.Failed,
+                    )
                 }
             })
         }
-    }
 
     companion object {
         private val _instance = MutableStateFlow<PhoneControlAccessibilityService?>(null)
+
+        /** The connected service, or null while it is disabled or unbound. */
         val instance: StateFlow<PhoneControlAccessibilityService?> = _instance.asStateFlow()
 
-        fun isEnabled(context: Context): Boolean =
-            PrivacySafePauseStore.isAccessibilityServiceEnabled(
-                context = context,
-                component = ComponentName(context, PhoneControlAccessibilityService::class.java),
-                liveBound = _instance.value != null,
-            )
-
-        internal var disableSelfInvoker: (AccessibilityService) -> Unit = { service ->
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                service.disableSelf()
+        /** Whether the person enabled the service in Android's accessibility settings (bound or not yet bound). */
+        fun isEnabled(context: Context): Boolean {
+            if (_instance.value != null) return true
+            val component = ComponentName(context, PhoneControlAccessibilityService::class.java)
+            val enabled = runCatching {
+                Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
+            }.getOrNull().orEmpty()
+            return enabled.split(':').any { entry ->
+                entry.isNotBlank() && ComponentName.unflattenFromString(entry) == component
             }
-        }
-
-        /** Calls official AccessibilityService.disableSelf() when API >= 24 and an instance is live. */
-        fun requestDisableSelf(): Boolean {
-            val current = _instance.value ?: return false
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
-            return runCatching {
-                disableSelfInvoker(current)
-                true
-            }.getOrDefault(false)
         }
 
         internal const val SCREENSHOT_THROTTLE_RETRY_DELAY_MS = 1_050L
 
-        internal var screenshotOnceInvoker: (suspend (PhoneControlAccessibilityService, Int, Int, Int) -> ScreenshotAttempt)? = null
-
-        internal suspend fun captureScreenshotWithOverlayGuard(
-            overlay: TaskStatusOverlay?,
+        internal suspend fun captureScreenshotWithRetry(
             throttleRetryDelayMs: Long = SCREENSHOT_THROTTLE_RETRY_DELAY_MS,
             takeOnce: suspend () -> ScreenshotAttempt,
         ): ScreenshotCaptureResult {
-            suspend fun captureOnce(): ScreenshotAttempt =
-                if (overlay != null) overlay.hiddenWhile { takeOnce() } else takeOnce()
-
-            val first = captureOnce()
+            val first = takeOnce()
             if (first != ScreenshotAttempt.Throttled) {
                 return (first as? ScreenshotAttempt.Done)?.result
                     ?: ScreenshotCaptureResult(omittedReason = "capture_failed")
             }
             delay(throttleRetryDelayMs)
-            return (captureOnce() as? ScreenshotAttempt.Done)?.result
+            return (takeOnce() as? ScreenshotAttempt.Done)?.result
                 ?: ScreenshotCaptureResult(omittedReason = "capture_throttled")
         }
 

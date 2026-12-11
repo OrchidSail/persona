@@ -28,6 +28,8 @@ let slims: Record<string, Record<string, boolean> | undefined>;
 let writes: { manager: string; body: Record<string, unknown> }[];
 let rejectWrite = false;
 let rejectAutonomousOldHub = false;
+// A hub from before #29028 lets a saved slimming switch win under autonomous.
+let savedSlimWins = false;
 let mismatchedEcho: { manager?: string; orchestration_policy?: string } | null = null;
 const SLIMS = ["prompt_runtime_slim", "prompt_context_dedup", "prompt_worker_slim"] as const;
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status });
@@ -67,6 +69,7 @@ beforeEach(async () => {
   writes = [];
   rejectWrite = false;
   rejectAutonomousOldHub = false;
+  savedSlimWins = false;
   mismatchedEcho = null;
   vi.mocked(toast).mockClear();
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
@@ -76,7 +79,7 @@ beforeEach(async () => {
     // The hub reports each slimming switch's effective value: on under autonomous, what is stored otherwise.
     const view = () => {
       const stored = slims[manager];
-      const effective = stored && Object.fromEntries(SLIMS.map((f) => [f, policies[manager] === "autonomous" || stored[f]]));
+      const effective = stored && Object.fromEntries(SLIMS.map((f) => [f, (!savedSlimWins && policies[manager] === "autonomous") || stored[f]]));
       return { manager, ...(policies[manager] !== undefined ? { orchestration_policy: policies[manager] } : {}),
         ...(notices[manager] ? { orchestration_policy_notice: notices[manager] } : {}), ...effective };
     };
@@ -116,15 +119,17 @@ it("renders the two-tier picker, requires explicit confirmation for autonomous, 
   expect(group).not.toBeNull();
   expect(group.getAttribute("role")).toBe("radiogroup");
   expect(selectedValue()).toBe("guided");
-  expect([...group.querySelectorAll('[role="radio"]')].map((n) => n.textContent)).toEqual(["Default", "Autonomous"]);
+  expect([...group.querySelectorAll('[role="radio"]')].map((n) => n.textContent)).toEqual(["Guided", "Full autonomy"]);
   expect(optionButton("model_led")).toBeNull();
-  expect(host.textContent).toContain("step-by-step workflow guidance");
+  expect(host.textContent).toContain("step-by-step workflow and asks for the usual approvals");
 
   // Clicking Autonomous opens confirmation dialog and sends NO PUT until confirmed.
   await clickOption("autonomous");
   const dialog = document.body.querySelector("[data-autonomous-confirm-dialog]");
   expect(dialog).not.toBeNull();
-  expect(dialog!.textContent).toContain("physical passwords");
+  expect(dialog!.textContent).toContain("You still enter passwords");
+  expect(dialog!.textContent).toContain("Only you can turn on Full autonomy");
+  expect(dialog!.textContent).toContain("Switch back to Guided anytime");
   expect(writes).toHaveLength(0);
 
   // Cancelling keeps Default and sends zero PUTs.
@@ -148,7 +153,7 @@ it("renders the two-tier picker, requires explicit confirmation for autonomous, 
   expect(writes.at(-1)).toEqual({ manager: "assistant", body: { orchestration_policy: "guided" } });
 });
 
-it("tells the owner once that Balanced was retired, and never again after Got it", async () => {
+it("tells the owner once that Fewer check-ins was retired, and never again after Got it", async () => {
   notices = { assistant: "model_led_retired" };
   await render();
   const row = host.querySelector('[data-settings-row="orchestration-policy"]')!;
@@ -180,7 +185,7 @@ it("tells the owner once that Balanced was retired, and never again after Got it
 it("toggles each prompt option on its own under Default and locks all three on under Autonomous", async () => {
   await render();
   expect(SLIMS.map((f) => slimSwitch(f)?.getAttribute("aria-checked"))).toEqual(["false", "true", "false"]);
-  expect(host.textContent).not.toContain("Enabled with Autonomous");
+  expect(host.textContent).not.toContain("On with Full autonomy");
   await act(async () => slimSwitch("prompt_runtime_slim")!.click());
   await flush();
   expect(writes).toEqual([{ manager: "assistant", body: { prompt_runtime_slim: true } }]);
@@ -195,7 +200,7 @@ it("toggles each prompt option on its own under Default and locks all three on u
     const sw = slimSwitch(f)!;
     expect(sw.getAttribute("aria-checked")).toBe("true");
     expect(sw.disabled).toBe(true);
-    expect(host.querySelector(`[data-prompt-slim="${f}"]`)!.textContent).toContain("Enabled with Autonomous");
+    expect(host.querySelector(`[data-prompt-slim="${f}"]`)!.textContent).toContain("On with Full autonomy");
     await act(async () => sw.click());
   }
   await flush();
@@ -205,6 +210,36 @@ it("toggles each prompt option on its own under Default and locks all three on u
   await clickOption("guided");
   expect(SLIMS.map((f) => slimSwitch(f)?.getAttribute("aria-checked"))).toEqual(["true", "false", "false"]);
   expect(SLIMS.every((f) => !slimSwitch(f)!.disabled)).toBe(true);
+});
+
+it("shows an older hub's model_led by its old name, selecting neither tier, until the owner picks one", async () => {
+  policies = { assistant: "model_led", work: "guided" };
+  await render();
+  const row = host.querySelector('[data-settings-row="orchestration-policy"]')!;
+  expect(row.querySelector("[data-orchestration-policy-current]")?.textContent).toBe("Fewer check-ins");
+  expect(row.textContent).toContain(t("settings-assistantsettings.orchestration_policy_model_led_legacy"));
+  expect(selectedValue()).toBe("");
+  expect(optionButton("model_led")).toBeNull();
+  await clickOption("guided");
+  expect(selectedValue()).toBe("guided");
+  expect(row.querySelector("[data-orchestration-policy-current]")).toBeNull();
+  expect(writes).toEqual([{ manager: "assistant", body: { orchestration_policy: "guided" } }]);
+});
+
+it("keeps a switch an older hub reports off under autonomous editable, since there what is saved applies", async () => {
+  savedSlimWins = true;
+  policies = { assistant: "autonomous", work: "guided" };
+  await render();
+  // runtime false (saved), dedup true (saved), worker false (saved): only the one reported on is locked.
+  expect(SLIMS.map((f) => slimSwitch(f)?.getAttribute("aria-checked"))).toEqual(["false", "true", "false"]);
+  expect(SLIMS.map((f) => slimSwitch(f)!.disabled)).toEqual([false, true, false]);
+  expect(host.querySelector('[data-prompt-slim="prompt_context_dedup"]')!.textContent).toContain("On with Full autonomy");
+  expect(host.querySelector('[data-prompt-slim="prompt_runtime_slim"]')!.textContent).not.toContain("On with Full autonomy");
+  await act(async () => slimSwitch("prompt_runtime_slim")!.click());
+  await flush();
+  expect(writes).toEqual([{ manager: "assistant", body: { prompt_runtime_slim: true } }]);
+  expect(slimSwitch("prompt_runtime_slim")!.getAttribute("aria-checked")).toBe("true");
+  expect(slimSwitch("prompt_runtime_slim")!.disabled).toBe(true);
 });
 
 it("hides the prompt options for a hub that omits them, and the row for one that omits the policy", async () => {

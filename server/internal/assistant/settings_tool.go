@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/relaypriority"
 	"github.com/nwverse/persona/server/internal/assistant/settingcard"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
+	"github.com/nwverse/persona/server/internal/assistant/spacereview"
 	"github.com/nwverse/persona/server/internal/assistant/tooltelemetry"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -244,6 +245,20 @@ func (s *Service) allOwnSettings() []ownSetting {
 			set: s.setNotes},
 		s.offByDefaultBoolSetting("assistant.wait_until", "assistant-settings_tool.change_wait_until", getSet,
 			func(v *Settings) **bool { return &v.WaitUntil }),
+		s.offByDefaultBoolSetting(settings.AgentNotesDispatchKey, "assistant-settings_tool.change_agent_notes_dispatch", getSet,
+			func(v *Settings) **bool { return &v.AgentNotesDispatch }),
+		{Setting: settings.ManagerEntry(settings.AgentNotesDispatchBytesKey, getSet),
+			get: func(ctx context.Context) (string, error) { return fmt.Sprint(s.settings(ctx).NotesBudget()), nil },
+			set: func(ctx context.Context, raw json.RawMessage) (*ownChange, error) {
+				return s.setIntSetting(ctx, raw, settings.ValidAgentNotesDispatchBytes,
+					"assistant-settings_tool.bad_agent_notes_dispatch_bytes", s.settings(ctx).NotesBudget(), true,
+					"assistant-settings_tool.unchanged_agent_notes_dispatch_bytes", "assistant-settings_tool.change_agent_notes_dispatch_bytes", false,
+					func(v *Settings) **int { return &v.AgentNotesDispatchBytes }, "assistant-settings_tool.saved_agent_notes_dispatch_bytes")
+			}},
+		s.offByDefaultBoolSetting(settings.AgentBackgroundSearchKey, "assistant-settings_tool.change_agent_background_search", getSet,
+			func(v *Settings) **bool { return &v.AgentBackgroundSearch }),
+		s.offByDefaultBoolSetting(spacereview.SettingKey, "assistant-settings_tool.change_space_local_review", getSet,
+			func(v *Settings) **bool { return &v.SpaceLocalReview }),
 		s.promptSlimSetting(settings.PromptRuntimeSlimKey, "assistant-settings_tool.change_prompt_runtime_slim", getSet,
 			func(v *Settings) **bool { return &v.PromptRuntimeSlim }),
 		{Setting: settings.ManagerEntry(settings.ExtensionInstructionsModeKey, getSet),
@@ -266,6 +281,9 @@ func (s *Service) allOwnSettings() []ownSetting {
 			set: s.setApprovalMirrorMain},
 		s.offByDefaultBoolSetting(approvalPlainExplainKey, "assistant-settings_tool.change_approval_plain_explain", getSet,
 			func(v *Settings) **bool { return &v.ApprovalPlainExplain }),
+		s.offByDefaultBoolSetting("assistant.cross_space_borrow_enabled", "assistant-settings_tool.change_cross_space_borrow", getSet,
+			func(v *Settings) **bool { return &v.CrossSpaceBorrow }),
+		sidebarDerivedNavSetting(s, getSet),
 		s.promptSlimSetting(settings.PromptWorkerSlimKey, "assistant-settings_tool.change_prompt_worker_slim", getSet,
 			func(v *Settings) **bool { return &v.PromptWorkerSlim }),
 		{Setting: settings.ManagerEntry("assistant.start_requested_tasks", getSet),
@@ -302,8 +320,12 @@ func (s *Service) allOwnSettings() []ownSetting {
 		{Setting: settings.ManagerEntry("assistant.idle_release_minutes", getSet),
 			get: func(ctx context.Context) (string, error) { return fmt.Sprint(s.idleReleaseMinutes(ctx)), nil },
 			set: s.setIdleReleaseMinutes},
-		s.readonlyModeSetting(getSet),
-		s.orchestrationPolicySetting(getSet),
+		{Setting: settings.ManagerEntry(readonlyModeKey, getSet),
+			get: func(ctx context.Context) (string, error) { return readonlyModeOf(s.settings(ctx)), nil },
+			set: s.setReadonlyMode},
+		{Setting: settings.ManagerEntry(orchestrationPolicyKey, getSet),
+			get: func(ctx context.Context) (string, error) { return orchestrationPolicyOf(s.settings(ctx)), nil },
+			set: s.setOrchestrationPolicy},
 		{Setting: settings.ManagerEntry(settings.CapabilityPinningKey, getSet), set: s.setCapabilityPinning,
 			cardTitle: func(l i18n.Lang) string { return i18n.T(l, "assistant-capabilities.pinning_title") },
 			get: func(ctx context.Context) (string, error) {
@@ -344,17 +366,9 @@ func (s *Service) allOwnSettings() []ownSetting {
 				return fmt.Sprint(prioritizeOwnerRequestsOf(s.settings(ctx))), nil
 			},
 			set: s.setPrioritizeOwnerRequests},
-		s.modeSetting("assistant.task_workspace_preference", getSet, workspacePreferenceOf, func(v *Settings) *string { return &v.TaskWorkspacePreference },
-			func(raw json.RawMessage) (value string, err error) {
-				if err = json.Unmarshal(raw, &value); err != nil || !validWorkspacePreference(value) {
-					return "", fmt.Errorf("value must be prefer-existing or prefer-new")
-				}
-				return value, nil
-			}, func(l i18n.Lang, before, after string) string {
-				return i18n.T(l, "assistant-settings_tool.change_task_workspace_preference", i18n.Args{"before": before, "after": after})
-			}, func(value string) string {
-				return "assistant.task_workspace_preference is " + value + " for new task plans"
-			}),
+		{Setting: settings.ManagerEntry("assistant.task_workspace_preference", getSet),
+			get: func(ctx context.Context) (string, error) { return s.taskWorkspacePreference(ctx), nil },
+			set: s.setTaskWorkspacePreference},
 		{Setting: settings.ManagerEntry("assistant.recording_audio_days", getSet),
 			get: func(ctx context.Context) (string, error) {
 				return minutesDaysLabel(s.lang(ctx), s.recordingAudioDays(ctx)), nil
@@ -1241,6 +1255,43 @@ func (s *Service) setNotes(ctx context.Context, v json.RawMessage) (*ownChange, 
 	}, nil
 }
 
+func sidebarDerivedNavSetting(s *Service, actions []string) ownSetting {
+	base := s.offByDefaultBoolSetting("assistant.sidebar_derived_nav", "assistant-settings_tool.change_sidebar_derived_nav", actions,
+		func(v *Settings) **bool { return &v.SidebarDerivedNav })
+	origSet := base.set
+	base.set = func(ctx context.Context, raw json.RawMessage) (*ownChange, error) {
+		ch, err := origSet(ctx, raw)
+		if err != nil || ch == nil || ch.apply == nil {
+			return ch, err
+		}
+		origApply := ch.apply
+		ch.apply = func(ctx context.Context) (string, error) {
+			out, err := origApply(ctx)
+			if err == nil {
+				broadcastSettingsChanged(ctx, s)
+			}
+			return out, err
+		}
+		if ch.reversible != nil {
+			origAfter := ch.reversible.afterSave
+			ch.reversible.afterSave = func(ctx context.Context) {
+				if origAfter != nil {
+					origAfter(ctx)
+				}
+				broadcastSettingsChanged(ctx, s)
+			}
+		}
+		return ch, nil
+	}
+	return base
+}
+
+func broadcastSettingsChanged(ctx context.Context, s *Service) {
+	s.broadcastEvent(context.WithoutCancel(ctx), assistantwire.SettingsChangedEvent{
+		Type: assistantwire.SettingsChangedEventType, Manager: assistantwire.ManagerID(s.managerIdentity()),
+	})
+}
+
 // setBoolSetting changes one of the assistant's on/off settings: v is the new value, current reads it, unchanged is
 // the summary when v is what it already is, card the approval card's text (before → after, each "on" or "off" in the
 // card's language), field where Settings keeps it, and applied the tool's answer once it is (a format of the value).
@@ -1466,6 +1517,35 @@ func (s *Service) setStartRequestedTasks(ctx context.Context, v json.RawMessage)
 		return i18n.T(l, "assistant-settings_tool.change_start_requested_tasks", i18n.Args{"before": before, "after": after})
 	}, func(v *Settings) **bool { return &v.StartRequestedTasks },
 		"assistant.start_requested_tasks is %v for plans from now on.")
+}
+
+func (s *Service) setTaskWorkspacePreference(ctx context.Context, raw json.RawMessage) (*ownChange, error) {
+	var value string
+	if err := json.Unmarshal(raw, &value); err != nil || !validWorkspacePreference(value) {
+		return nil, fmt.Errorf("value must be prefer-existing or prefer-new")
+	}
+	before := s.taskWorkspacePreference(ctx)
+	if before == value {
+		return &ownChange{summary: "assistant.task_workspace_preference is unchanged"}, nil
+	}
+	if s.store() == nil {
+		return nil, fmt.Errorf("no database on this manager")
+	}
+	return &ownChange{
+		cardText: func(l i18n.Lang) string {
+			return i18n.T(l, "assistant-settings_tool.change_task_workspace_preference", i18n.Args{"before": before, "after": value})
+		},
+		apply: func(ctx context.Context) (string, error) {
+			if _, err := s.updateSettings(ctx, func(v *Settings) error { v.TaskWorkspacePreference = value; return nil }); err != nil {
+				return "", err
+			}
+			s.settingsChanged(ctx)
+			return "assistant.task_workspace_preference is " + value + " for new task plans", nil
+		},
+		reversible: s.settingsReversible(ctx, before, value, func(v Settings) any { return v.TaskWorkspacePreference },
+			func(v *Settings) error { v.TaskWorkspacePreference = value; return nil },
+			"assistant.task_workspace_preference is "+value+" for new task plans", nil),
+	}, nil
 }
 
 func (s *Service) setMainBackgroundFolded(ctx context.Context, v json.RawMessage) (*ownChange, error) {

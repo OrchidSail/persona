@@ -18,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -33,15 +34,18 @@ import org.robolectric.annotation.GraphicsMode
 import persona.core.contracts.api.OrchestrationPolicy
 import persona.core.designsystem.GroupPosition
 import persona.core.designsystem.JGroupItem
+import persona.core.designsystem.JSwitchRow
 import persona.core.designsystem.PersonaTheme
 import persona.core.designsystem.Tokens
+import persona.feature.assistant.R
 import java.io.File
 
 /**
- * The two-choice orchestration card (Default / Autonomous) with the three prompt slimming switches under it, light and dark,
- * in English, Simplified Chinese and Japanese: Default with switches that toggle, Autonomous with all three on and read-only
- * ("Enabled with Autonomous"), Default with the one-time notice after the hub retired `model_led`, and the Autonomous
- * confirmation.
+ * The two-choice orchestration card (Conservative / Autonomous) with the three prompt slimming switches inside it, light
+ * and dark, in English, Simplified Chinese and Japanese: Conservative with switches that toggle, Autonomous with all three
+ * on and read-only ("On with Autonomous"), Conservative with the one-time notice after the hub retired `model_led`, an
+ * older hub still on `model_led` (its old name, no segment selected), and the Autonomous confirmation. The card is followed
+ * by a grouped row as on the settings page, so the seam between the two can be checked in dark mode (#29028).
  * Images go to the `persona.shots` system property, else the module's `build/two-tier-shots`; nothing is committed.
  */
 @RunWith(AndroidJUnit4::class)
@@ -63,7 +67,7 @@ class OrchestrationPolicyShotsTest {
         var policy by mutableStateOf<OrchestrationPolicy>(OrchestrationPolicy.Guided)
         var confirming by mutableStateOf(false)
         var notice by mutableStateOf<String?>(null)
-        // Stored values as a Default hub reports them; Autonomous shows all three on whatever is stored.
+        // Saved values as a Conservative hub reports them; a hub from #29028 on reports all three on under Autonomous.
         val stored = mapOf(PromptSlimSwitch.RuntimeSlim to false, PromptSlimSwitch.ContextDedup to true, PromptSlimSwitch.WorkerSlim to false)
         rule.setContent {
             val configuration = Configuration(LocalConfiguration.current).apply {
@@ -76,14 +80,13 @@ class OrchestrationPolicyShotsTest {
                         Modifier.testTag("two-tier-shot").width(400.dp).background(PersonaTheme.palette.background)
                             .padding(Tokens.Space.m),
                     ) {
-                        AssistantOrchestrationPolicyCard(policy, enabled = true, onPick = {}, notice = notice)
+                        val autonomous = policy == OrchestrationPolicy.Autonomous
+                        val slims = PromptSlimSwitch.entries.map { it to (autonomous || stored.getValue(it)) }
+                        AssistantOrchestrationPolicyCard(policy, enabled = true, onPick = {}, notice = notice, slims = slims)
+                        // As on the settings page: the Supervise group follows after the same Tokens.Space.s spacer.
                         Spacer(Modifier.height(Tokens.Space.s))
-                        val switches = PromptSlimSwitch.entries
-                        switches.forEachIndexed { index, switch ->
-                            JGroupItem(GroupPosition.of(index, switches.size)) {
-                                AssistantPromptSlimRow(switch, stored.getValue(switch), policy == OrchestrationPolicy.Autonomous,
-                                    enabled = true, onToggle = {})
-                            }
+                        JGroupItem(GroupPosition.of(0, 1)) {
+                            JSwitchRow(stringResource(R.string.assistant_settings_supervise_own), checked = false, onCheckedChange = {})
                         }
                     }
                     if (confirming) AssistantAutonomousConfirmDialog(busy = false, onConfirm = {}, onDismiss = {})
@@ -93,9 +96,11 @@ class OrchestrationPolicyShotsTest {
         for (d in listOf(false, true)) {
             val appearance = if (d) "dark" else "light"
             dark = d
+            @Suppress("DEPRECATION")
             for ((name, p, n) in listOf(Triple("default", OrchestrationPolicy.Guided, null),
                 Triple("autonomous", OrchestrationPolicy.Autonomous, null),
-                Triple("migrated", OrchestrationPolicy.Guided, ModelLedRetiredNotice))) {
+                Triple("migrated", OrchestrationPolicy.Guided, ModelLedRetiredNotice),
+                Triple("legacy-hub", OrchestrationPolicy.ModelLed, null))) {
                 policy = p
                 notice = n
                 confirming = false

@@ -124,6 +124,7 @@ type Settings struct {
 	// changing it applies to new cards, and every existing copy still resolves with its authoritative card.
 	ApprovalMirrorMain   *bool `json:"approval_mirror_main,omitempty"`
 	ApprovalPlainExplain *bool `json:"approval_plain_explain,omitempty"`
+	CrossSpaceBorrow     *bool `json:"cross_space_borrow_enabled,omitempty"` // spaceborrow (#29609); nil is off
 	// ApprovalMirrorTools replaces the write-tool allowlist for new main-conversation and direct-bot
 	// copies. Nil uses the default; an empty list disables both routes. Existing copies still finish.
 	ApprovalMirrorTools    *[]string `json:"approval_mirror_tools,omitempty"`
@@ -136,20 +137,21 @@ type Settings struct {
 	// MainAutoCompactTurnEnd is opt-in (nil is off, preserving existing settle delay and relay queue behavior):
 	// when true alongside idle_auto_compact, an over-threshold main conversation compacts shortly after turn end
 	// and ahead of preemptible unattended supervision wakes.
-	MainAutoCompactTurnEnd    *bool `json:"main_auto_compact_turn_end,omitempty"`
-	IdleAutoRotate            *bool `json:"idle_auto_rotate,omitempty"`
-	IdleAutoRotateMinutes     *int  `json:"idle_auto_rotate_minutes,omitempty"`
-	IdleAutoRotateTurns       *int  `json:"idle_auto_rotate_turns,omitempty"`
-	IdleAutoRotateDays        *int  `json:"idle_auto_rotate_days,omitempty"`
-	AgyIdleAutoCompact        *bool `json:"agy_idle_auto_compact,omitempty"`
-	AgyIdleAutoCompactMinutes *int  `json:"agy_idle_auto_compact_minutes,omitempty"`
-	AgyIdleAutoCompactTokens  *int  `json:"agy_idle_auto_compact_tokens,omitempty"`
-	CacheKeepalive            *bool `json:"cache_keepalive,omitempty"`
-	CacheKeepaliveMinutes     *int  `json:"cache_keepalive_minutes,omitempty"`
-	CacheKeepaliveMax         *int  `json:"cache_keepalive_max,omitempty"`
-	IdleReleaseMinutes        *int  `json:"idle_release_minutes,omitempty"` // #12008, idle_compact_settings.go
+	MainAutoCompactTurnEnd    *bool                            `json:"main_auto_compact_turn_end,omitempty"`
+	IdleAutoRotate            *bool                            `json:"idle_auto_rotate,omitempty"`
+	IdleAutoRotateMinutes     *int                             `json:"idle_auto_rotate_minutes,omitempty"`
+	IdleAutoRotateTurns       *int                             `json:"idle_auto_rotate_turns,omitempty"`
+	IdleAutoRotateDays        *int                             `json:"idle_auto_rotate_days,omitempty"`
+	AgyIdleAutoCompact        *bool                            `json:"agy_idle_auto_compact,omitempty"`
+	AgyIdleAutoCompactMinutes *int                             `json:"agy_idle_auto_compact_minutes,omitempty"`
+	AgyIdleAutoCompactTokens  *int                             `json:"agy_idle_auto_compact_tokens,omitempty"`
+	CacheKeepalive            *bool                            `json:"cache_keepalive,omitempty"`
+	CacheKeepaliveMinutes     *int                             `json:"cache_keepalive_minutes,omitempty"`
+	CacheKeepaliveMax         *int                             `json:"cache_keepalive_max,omitempty"`
+	CacheKeepaliveCloudCode   assistantwire.CloudCodeKeepalive `json:"cache_keepalive_cloud_code,omitempty"`
+	IdleReleaseMinutes        *int                             `json:"idle_release_minutes,omitempty"` // #12008, idle_compact_settings.go
 	// AutoFreshSegment overrides only the fields the owner saves in Settings.
-	AutoFreshSegment *autoFreshSegmentPatch `json:"auto_fresh_segment,omitempty"`
+	AutoFreshSegment *assistantwire.AutoFreshSegmentPatch `json:"auto_fresh_segment,omitempty"`
 	// StartRequestedTasks: a task_plan task the user asked for in so many words starts without the card's "Start"
 	// (#2559). nil is on (the default).
 	StartRequestedTasks       *bool  `json:"start_requested_tasks,omitempty"`
@@ -239,6 +241,10 @@ type Settings struct {
 	PromptRuntimeSlim *bool `json:"prompt_runtime_slim,omitempty"`
 	// The retired prompt_profile is not a field: a value stored under it is never read, since autonomous orchestration
 	// alone selects the main conversation's direct prompt (settings.DirectPromptFor).
+	// AgentNotesDispatch, AgentNotesDispatchBytes and AgentBackgroundSearch are unset by default: off, 8 KiB, off.
+	AgentNotesDispatch      *bool `json:"agent_notes_dispatch,omitempty"`
+	AgentNotesDispatchBytes *int  `json:"agent_notes_dispatch_bytes,omitempty"`
+	AgentBackgroundSearch   *bool `json:"agent_background_search,omitempty"`
 	// ConversationTopicsContext adds the conversation's open topics to <persona-context> and to compaction recovery
 	// (#24589). The topic board itself does not depend on it. An unset preference is off.
 	ConversationTopicsContext *bool `json:"conversation_topics_context,omitempty"`
@@ -287,6 +293,8 @@ type Settings struct {
 	VisualAnswersLane2B  *bool  `json:"visual_answers_lane2b,omitempty"`
 	// WorktreeBuildCache opts into reusing warm Cargo target/ build caches across Git worktrees (#26264). nil is off (the default).
 	WorktreeBuildCache *bool `json:"worktree_build_cache,omitempty"`
+	// SidebarDerivedNav enables the 3-tab Assistant sidebar and derived work navigation across clients (#25221). nil is off (the default).
+	SidebarDerivedNav *bool `json:"sidebar_derived_nav,omitempty"`
 	// MemoryExtensionStandingBytes is how many bytes of the memory extension's standing (always-in-context) entries a
 	// standing channel carries when the extension states no budget, and the most it may state above 8192
 	// (memoryExtensionBatch.standingBudget, docs/assistant/health.md "Budgets"): 4096 (4 KB, the default when nil),
@@ -336,6 +344,8 @@ type Settings struct {
 	TaskLessons *bool `json:"task_lessons,omitempty"`
 	// WaitUntil lets an execution Agent yield on a durable external condition instead of polling. nil is off.
 	WaitUntil *bool `json:"wait_until,omitempty"`
+	// SpaceLocalReview is spacereview.SettingKey: an isolated space's tool-free draft review. nil is off.
+	SpaceLocalReview *bool `json:"space_local_review_enabled,omitempty"`
 	// MemoryDreaming consolidates durable preferences and explicit corrections from the idle main chat into
 	// dreaming.md (memory_dream.go). nil falls back to manager.json's assistant.memory_dreaming (default off).
 	MemoryDreaming *bool `json:"memory_dreaming,omitempty"`
@@ -711,6 +721,11 @@ func (v Settings) hasTaskWorkspaceSettings() bool {
 		v.todosV2DigestWindowMinutes() != todosV2DefaultDigestWindowMinutes || v.todosV2QuietHours() != ""
 }
 
+func (v Settings) restartAutoResumeOn() bool  { return settings.BoolOn(v.RestartAutoResume) }
+func (v Settings) agentsHighlightsOn() bool   { return settings.BoolOn(v.AgentsHighlights) }
+func (v Settings) timelineHighlightsOn() bool { return settings.BoolOn(v.TimelineHighlights) }
+func (v Settings) collaborationRolesOn() bool { return settings.BoolOn(v.CollaborationRoles) }
+
 // promptContextDedupOn groups supervision entries and leaves About me out of compaction recovery: when saved on, or
 // under autonomous (autonomy.PromptSlimSetting).
 func (v Settings) promptContextDedupOn() bool {
@@ -725,20 +740,6 @@ func (v Settings) promptRuntimeSlimOn() bool {
 // promptWorkerSlimOn gives newly started task workers their slim first instruction: when saved on, or under autonomous.
 func (v Settings) promptWorkerSlimOn() bool {
 	return autonomy.PromptSlimSetting(v.OrchestrationPolicy, v.PromptWorkerSlim)
-}
-
-func (v Settings) restartAutoResumeOn() bool {
-	return v.RestartAutoResume != nil && *v.RestartAutoResume
-}
-func (v Settings) agentsHighlightsOn() bool {
-	return v.AgentsHighlights != nil && *v.AgentsHighlights
-}
-func (v Settings) timelineHighlightsOn() bool {
-	return v.TimelineHighlights != nil && *v.TimelineHighlights
-}
-
-func (v Settings) collaborationRolesOn() bool {
-	return settings.BoolOn(v.CollaborationRoles)
 }
 
 func (s *Service) collaborationRolesEnabled(ctx context.Context) bool {
@@ -1299,29 +1300,30 @@ type assistantView struct {
 	SupervisedTasksQuietUnread bool               `json:"supervised_tasks_quiet_unread"`
 	// InternalFleetAutonomy is manager.json's assistant.internal_fleet_autonomy in effect (read only: the settings
 	// page shows the switch's state here, and only PUT /api/v1/settings/fleet-autonomy changes it).
-	InternalFleetAutonomy     bool     `json:"internal_fleet_autonomy"`
-	ApprovalPlainExplain      bool     `json:"approval_plain_explain"`
-	PromptWorkerSlim          bool     `json:"prompt_worker_slim"`
-	ApprovalMirrorMain        bool     `json:"approval_mirror_main"`
-	ApprovalMirrorTools       []string `json:"approval_mirror_tools"`
-	IdleAutoCompact           bool     `json:"idle_auto_compact"`
-	IdleAutoCompactMinutes    int      `json:"idle_auto_compact_minutes"`
-	IdleAutoCompactTokens     int      `json:"idle_auto_compact_tokens"`
-	MainAutoCompactTokens     int      `json:"main_auto_compact_tokens"`
-	MainAutoCompactTurnEnd    bool     `json:"main_auto_compact_turn_end"`
-	IdleAutoRotate            bool     `json:"idle_auto_rotate"`
-	IdleAutoRotateMinutes     int      `json:"idle_auto_rotate_minutes"`
-	IdleAutoRotateTurns       int      `json:"idle_auto_rotate_turns"`
-	IdleAutoRotateDays        int      `json:"idle_auto_rotate_days"`
-	AgyIdleAutoCompact        bool     `json:"agy_idle_auto_compact"`
-	AgyIdleAutoCompactMinutes int      `json:"agy_idle_auto_compact_minutes"`
-	AgyIdleAutoCompactTokens  int      `json:"agy_idle_auto_compact_tokens"`
-	CacheKeepalive            bool     `json:"cache_keepalive"`
-	CacheKeepaliveMinutes     int      `json:"cache_keepalive_minutes"`
-	CacheKeepaliveMax         int      `json:"cache_keepalive_max"`
-	IdleReleaseMinutes        int      `json:"idle_release_minutes"`
+	InternalFleetAutonomy     bool                             `json:"internal_fleet_autonomy"`
+	ApprovalPlainExplain      bool                             `json:"approval_plain_explain"`
+	PromptWorkerSlim          bool                             `json:"prompt_worker_slim"`
+	ApprovalMirrorMain        bool                             `json:"approval_mirror_main"`
+	ApprovalMirrorTools       []string                         `json:"approval_mirror_tools"`
+	IdleAutoCompact           bool                             `json:"idle_auto_compact"`
+	IdleAutoCompactMinutes    int                              `json:"idle_auto_compact_minutes"`
+	IdleAutoCompactTokens     int                              `json:"idle_auto_compact_tokens"`
+	MainAutoCompactTokens     int                              `json:"main_auto_compact_tokens"`
+	MainAutoCompactTurnEnd    bool                             `json:"main_auto_compact_turn_end"`
+	IdleAutoRotate            bool                             `json:"idle_auto_rotate"`
+	IdleAutoRotateMinutes     int                              `json:"idle_auto_rotate_minutes"`
+	IdleAutoRotateTurns       int                              `json:"idle_auto_rotate_turns"`
+	IdleAutoRotateDays        int                              `json:"idle_auto_rotate_days"`
+	AgyIdleAutoCompact        bool                             `json:"agy_idle_auto_compact"`
+	AgyIdleAutoCompactMinutes int                              `json:"agy_idle_auto_compact_minutes"`
+	AgyIdleAutoCompactTokens  int                              `json:"agy_idle_auto_compact_tokens"`
+	CacheKeepalive            bool                             `json:"cache_keepalive"`
+	CacheKeepaliveMinutes     int                              `json:"cache_keepalive_minutes"`
+	CacheKeepaliveMax         int                              `json:"cache_keepalive_max"`
+	CacheKeepaliveCloudCode   assistantwire.CloudCodeKeepalive `json:"cache_keepalive_cloud_code"`
+	IdleReleaseMinutes        int                              `json:"idle_release_minutes"`
 
-	AutoFreshSegment *autoFreshSegmentView `json:"auto_fresh_segment,omitempty"`
+	AutoFreshSegment *assistantwire.AutoFreshSegmentSettings `json:"auto_fresh_segment,omitempty"`
 	// StartRequestedTasks is in effect, like MainTasksQuiet.
 	StartRequestedTasks             bool   `json:"start_requested_tasks"`
 	HerdrTerminalReclaim            bool   `json:"herdr_terminal_reclaim"`
@@ -1356,6 +1358,9 @@ type assistantView struct {
 	RecentTaskChats              bool     `json:"recent_task_chats"`
 	WorkGuide                    bool     `json:"work_guide"`
 	PromptRuntimeSlim            bool     `json:"prompt_runtime_slim"`
+	AgentNotesDispatch           bool     `json:"agent_notes_dispatch"`
+	AgentNotesDispatchBytes      int      `json:"agent_notes_dispatch_bytes"`
+	AgentBackgroundSearch        bool     `json:"agent_background_search"`
 	ConversationTopicsContext    bool     `json:"conversation_topics_context"`
 	ConversationTopicsAuto       bool     `json:"conversation_topics_auto"`
 	TasksKernel                  bool     `json:"tasks_kernel"`
@@ -1375,6 +1380,7 @@ type assistantView struct {
 	IntelligentUIV1              bool     `json:"intelligent_ui_v1"`
 	VisualAnswersLane2B          bool     `json:"visual_answers_lane2b"`
 	WorktreeBuildCache           bool     `json:"worktree_build_cache"`
+	SidebarDerivedNav            bool     `json:"sidebar_derived_nav"`
 	LabsSeen                     []string `json:"labs_seen"`
 	// MemoryExtensionStandingBytes is in effect: 4096, 8192, 16384 or 32768.
 	MemoryExtensionStandingBytes int `json:"memory_extension_standing_bytes"`
@@ -1517,7 +1523,7 @@ func (s *Service) viewWithSettingsAndTopics(ctx context.Context, v Settings, wit
 		IdleAutoRotate: rotation.enabled, IdleAutoRotateMinutes: rotation.minutes, IdleAutoRotateTurns: rotation.turns, IdleAutoRotateDays: rotation.days,
 		AutoFreshSegment:   s.autoFreshSegmentView(v.AutoFreshSegment),
 		AgyIdleAutoCompact: agyIdleAutoCompactOf(v), AgyIdleAutoCompactMinutes: agyIdleAutoCompactMinutesOf(v), AgyIdleAutoCompactTokens: agyIdleAutoCompactTokensOf(v),
-		CacheKeepalive: cacheKeepaliveOf(v).Enabled, CacheKeepaliveMinutes: cacheKeepaliveOf(v).IntervalMinutes, CacheKeepaliveMax: cacheKeepaliveOf(v).MaxRequests,
+		CacheKeepalive: cacheKeepaliveOf(v).Enabled, CacheKeepaliveMinutes: cacheKeepaliveOf(v).IntervalMinutes, CacheKeepaliveMax: cacheKeepaliveOf(v).MaxRequests, CacheKeepaliveCloudCode: v.CacheKeepaliveCloudCode,
 		IdleReleaseMinutes: s.idleReleaseMinutes(ctx), MeetingAttendanceDefault: meetingAttendanceOf(v), KBTopics: quietOn(v.KBTopics),
 		Dashboards:                  v.Dashboards != nil && *v.Dashboards,
 		MeetingTranscriptionDefault: meetingTranscriptionDefaultOf(v), MeetingGlossary: meetingGlossaryOf(v),
@@ -1539,6 +1545,9 @@ func (s *Service) viewWithSettingsAndTopics(ctx context.Context, v Settings, wit
 		MainBackgroundHoldsTurn:         v.mainBackgroundHoldsTurn(),
 		WorkGuide:                       v.workGuideOn(),
 		PromptRuntimeSlim:               v.promptRuntimeSlimOn(),
+		AgentNotesDispatch:              v.NotesEnabled(),
+		AgentNotesDispatchBytes:         v.NotesBudget(),
+		AgentBackgroundSearch:           settings.BoolOn(v.AgentBackgroundSearch),
 		ConversationTopicsContext:       settings.BoolOn(v.ConversationTopicsContext),
 		ConversationTopicsAuto:          settings.BoolOn(v.ConversationTopicsAuto),
 		TasksKernel:                     true,
@@ -1558,6 +1567,7 @@ func (s *Service) viewWithSettingsAndTopics(ctx context.Context, v Settings, wit
 		IntelligentUIV1:                 settings.BoolOn(v.IntelligentUIV1),
 		VisualAnswersLane2B:             settings.BoolOn(v.VisualAnswersLane2B),
 		WorktreeBuildCache:              settings.BoolOn(v.WorktreeBuildCache),
+		SidebarDerivedNav:               settings.BoolOn(v.SidebarDerivedNav),
 		MemoryExtensionStandingBytes:    v.memoryExtensionStandingBytes(),
 		MemoryEntityNonMain:             s.memoryEntityNonMainOn(ctx),
 		MemoryApplicability:             s.memoryApplicabilityOn(ctx),
@@ -1611,6 +1621,9 @@ func (s *Service) viewWithSettingsAndTopics(ctx context.Context, v Settings, wit
 	out.Conversations = s.viewConversations(ctx, v, withArchived, sp)
 	if sp == "" {
 		out.Sidebar = sidebar.CountPtr(out.Conversations, s.managerIdentity())
+		if !s.fleetOn() {
+			s.fleet.sidebar.Observe(*out.Sidebar)
+		}
 	}
 	var (
 		topicsAvailable bool
@@ -1628,16 +1641,27 @@ func (s *Service) viewWithSettingsAndTopics(ctx context.Context, v Settings, wit
 func (s *Service) viewConversations(ctx context.Context, v Settings, withArchived bool, space string) []proto.Session {
 	convs := []proto.Session{}
 	if d, ok := s.device(ctx, v.MachineID); ok {
-		convs = sidebar.Append(convs, s.viewMachineConversations(ctx, d), "", space, withArchived, func(c proto.Session) (string, bool) { return s.conversationRowSpace(ctx, c) })
+		convs = sidebar.Append(convs, s.viewMachineConversations(ctx, d), "", space, true, func(c proto.Session) (string, bool) { return s.conversationRowSpace(ctx, c) })
 	}
-	if space == "" && s.hasExtraViewMachines(ctx, v) {
-		convs = s.appendExtraViewConversations(ctx, v, withArchived, convs)
+	if space == "" {
+		convs = s.appendExtraViewConversations(ctx, v, true, convs)
+	}
+	// Choose the authoritative copy before an archived row can expose a stale remote duplicate.
+	if !withArchived {
+		convs = slices.DeleteFunc(convs, func(c proto.Session) bool { return c.Archived })
 	}
 	return convs
 }
 
 func (s *Service) publishSidebar(ctx context.Context) {
-	s.fleet.sidebar.Publish(s.managerIdentity(), func() []proto.Session { return s.viewConversations(ctx, s.settings(ctx), false, "") }, func(event assistantwire.SidebarEvent) { s.broadcastEvent(ctx, event) })
+	var devices []Device
+	for _, m := range s.fleetMachines() {
+		devices = append(devices, Device{ID: m.ID, Home: m.Home, DataDir: m.DataDir})
+	}
+	ctx = withRequestDevices(ctx, devices...)
+	s.fleet.sidebar.Publish(s.managerIdentity(), func() []proto.Session { return s.viewConversations(ctx, s.settings(ctx), false, "") }, func(event assistantwire.SidebarEvent) {
+		s.broadcastEvent(ctx, assistantwire.SidebarEvent{Type: "assistant_settings", Manager: event.Manager, Sidebar: event.Sidebar})
+	})
 }
 
 func (s *Service) viewMachineConversations(ctx context.Context, d Device) []proto.Session {

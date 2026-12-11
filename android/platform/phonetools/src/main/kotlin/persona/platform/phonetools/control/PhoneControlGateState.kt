@@ -3,27 +3,26 @@ package persona.platform.phonetools.control
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Lock-free O(1) process-wide gate checked at the entry of AccessibilityService and
- * NotificationListenerService callbacks so disabled or idle state performs zero allocation.
+ * Process-wide switches read at the entry of the accessibility and notification callbacks, so a phone with remote
+ * screen control off does no work and allocates nothing there.
  */
 object PhoneControlGateState {
     private val masterEnabled = AtomicBoolean(false)
     private val otpAllowed = AtomicBoolean(true)
 
+    /** Recent notifications for verification codes; memory only, cleared whenever control or OTP reading turns off. */
     val notificationBuffer: NotificationBuffer = NotificationBuffer()
-
-    @Volatile
-    internal var activeOverlay: TaskStatusOverlay? = null
-
-    fun hideActiveOverlay() {
-        activeOverlay?.hide()
-    }
 
     fun isMasterEnabled(): Boolean = masterEnabled.get()
 
     fun isOtpAllowed(): Boolean = otpAllowed.get()
 
     fun isOtpIngestionActive(): Boolean = masterEnabled.get() && otpAllowed.get()
+
+    /** Buffers one notification from [PhoneControlNotificationListener]; dropped unless both switches are on. */
+    fun recordNotification(entry: NotificationEntry) {
+        if (isOtpIngestionActive()) notificationBuffer.record(entry)
+    }
 
     fun update(master: Boolean, otp: Boolean) {
         masterEnabled.set(master)
@@ -37,6 +36,5 @@ object PhoneControlGateState {
         masterEnabled.set(false)
         otpAllowed.set(true)
         notificationBuffer.clear()
-        activeOverlay = null
     }
 }

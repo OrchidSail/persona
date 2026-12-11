@@ -660,21 +660,9 @@ private fun SettingsHome(
                 item("supervise") { JSectionHeader(stringResource(R.string.assistant_settings_supervise_header)) }
                 if (policy != null) {
                     item("orchestration-policy") {
-                        AssistantOrchestrationPolicyCard(policy, ownerReady, orchestrationPolicy, config.orchestrationPolicyNotice)
-                    }
-                    // The prompt slimming switches: on and read-only under Autonomous, which turns them on with it.
-                    val slimRows: List<@Composable () -> Unit> = PromptSlimSwitch.entries.mapNotNull { switch ->
-                        switch.value(config)?.let { value ->
-                            @Composable {
-                                AssistantPromptSlimRow(switch, value, policy == OrchestrationPolicy.Autonomous, ownerReady) { on ->
-                                    promptSlim(switch, on)
-                                }
-                            }
-                        }
-                    }
-                    if (slimRows.isNotEmpty()) {
-                        item("prompt-slim-spacer") { Spacer(Modifier.height(Tokens.Space.s)) }
-                        rows("prompt-slim", slimRows)
+                        // The prompt slimming switches the hub reports sit inside the card; read-only where Autonomous turned them on.
+                        val slims = PromptSlimSwitch.entries.mapNotNull { switch -> switch.value(config)?.let { switch to it } }
+                        AssistantOrchestrationPolicyCard(policy, ownerReady, orchestrationPolicy, config.orchestrationPolicyNotice, slims, promptSlim)
                     }
                 }
                 val superviseRows = mutableListOf<@Composable () -> Unit>()

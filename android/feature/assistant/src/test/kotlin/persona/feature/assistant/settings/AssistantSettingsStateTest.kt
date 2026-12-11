@@ -1019,7 +1019,7 @@ class AssistantSettingsStateTest {
         assertTrue(state.state.value.notice?.error == true)
     }
 
-    @Test fun promptSlimIsReadOnlyUnderAutonomousAndIgnoredOnAnOlderHub() = runTest {
+    @Test fun promptSlimIsReadOnlyWhereAutonomousTurnedItOnAndIgnoredOnAnOlderHub() = runTest {
         val api = FakeApi().apply {
             config = config.copy(manager = "assistant", orchestrationPolicy = OrchestrationPolicy.Autonomous,
                 promptRuntimeSlim = true, promptContextDedup = true, promptWorkerSlim = true)
@@ -1028,6 +1028,17 @@ class AssistantSettingsStateTest {
         state.load()
         for (switch in PromptSlimSwitch.entries) assertFalse(state.setPromptSlim(switch, false))
         assertTrue(api.updates.isEmpty())
+
+        // A hub before #29028 lets the saved value win under Autonomous: a switch it reports off is still written.
+        val savedWinsApi = FakeApi().apply {
+            config = config.copy(manager = "assistant", orchestrationPolicy = OrchestrationPolicy.Autonomous,
+                promptRuntimeSlim = false, promptContextDedup = true, promptWorkerSlim = false)
+        }
+        val savedWins = AssistantSettingsState(savedWinsApi, Zone())
+        savedWins.load()
+        assertFalse(savedWins.setPromptSlim(PromptSlimSwitch.ContextDedup, false))
+        assertTrue(savedWins.setPromptSlim(PromptSlimSwitch.RuntimeSlim, true))
+        assertEquals(listOf(AssistantConfigUpdate(promptRuntimeSlim = true)), savedWinsApi.updates)
 
         val olderApi = FakeApi().apply { config = config.copy(manager = "assistant", orchestrationPolicy = OrchestrationPolicy.Guided) }
         val older = AssistantSettingsState(olderApi, Zone())
@@ -1053,7 +1064,7 @@ class AssistantSettingsStateTest {
         assertTrue(api.updates.isEmpty())
         state.cancelAutonomousConfirmation()
 
-        // Default from model_led saves in one tap, with only orchestration_policy in the body.
+        // Conservative (guided) from model_led saves in one tap, with only orchestration_policy in the body.
         state.chooseOrchestrationPolicy(OrchestrationPolicy.Guided)
         assertEquals(listOf(AssistantConfigUpdate(orchestrationPolicy = OrchestrationPolicy.Guided)), api.updates)
         val config = requireNotNull(state.state.value.config)

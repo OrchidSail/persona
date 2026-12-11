@@ -2,406 +2,157 @@ package persona.android.assist
 
 import android.app.Activity
 import android.app.Application
-import android.content.Intent
 import android.os.Looper
 import android.service.voice.VoiceInteractionSession
 import android.view.View
 import android.view.WindowManager
+import android.widget.FrameLayout
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
-import org.robolectric.Shadows
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import persona.feature.chat.AssistDraftBus
 import persona.platform.phonetools.control.AssistOverlayHandoverBus
-import persona.platform.phonetools.control.DeviceControlSnapshot
-import persona.platform.phonetools.control.DeviceControlStateProvider
-import persona.platform.phonetools.control.HandoverPhase
-import persona.platform.phonetools.control.PhoneControlExecutor
-import persona.platform.phonetools.control.PhoneControlPermissions
-import persona.platform.phonetools.control.SafetyGateConfig
 
+/**
+ * The assistant overlay during a fullscreen phone control handover (A9): it hides in place and lets every touch through
+ * while the bus is suspended, keeps its draft, ignores Back and system-dialog closes meanwhile, and comes back when the
+ * last hold is released. The ACTION_ASSIST activity follows the bus through [followAssistHandover].
+ */
 @RunWith(AndroidJUnit4::class)
+// A plain Application: the session is built directly, without the app's services starting around it.
 @Config(application = Application::class, sdk = [35])
 class AssistOverlayHandoverRestoreTest {
+    private val notTouchable = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+    private val notFocusable = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
 
-    @Before
-    fun setUp() {
+    @Before fun clean() {
         AssistOverlayHandoverBus.clearAll()
-        AssistActivityHandoverRestoreRegistry.clear()
         AssistDraftBus.clear()
     }
 
-    @After
-    fun tearDown() {
+    @After fun tearDown() {
         AssistOverlayHandoverBus.clearAll()
-        AssistActivityHandoverRestoreRegistry.clear()
         AssistDraftBus.clear()
     }
 
-    private fun testExecutor(): PhoneControlExecutor = PhoneControlExecutor(
-        screenFactory = { error("unused") },
-        masterEnabledProvider = { true },
-        safetyPolicyProvider = { SafetyGateConfig() },
-        deviceStateProvider = DeviceControlStateProvider {
-            DeviceControlSnapshot(
-                masterEnabled = true,
-                interactive = true,
-                keyguardShowing = false,
-                deviceLocked = false,
-                secure = false,
-                helperAvailable = true,
-                userUnlocked = true,
-                virtualDisplayActive = true,
-                overlayActive = true,
-                residentConnection = true,
-                permissions = PhoneControlPermissions(accessibility = true, overlay = true),
-            )
-        },
-        virtualDisplayActiveProvider = { true },
-        protectedFrameProvider = { false },
-    )
+    private fun idle() = shadowOf(Looper.getMainLooper()).idle()
 
     @Test
-    fun voiceInteractionSessionKeepsVisibleOnModeAAndSuspendsRestoresZeroLossOnModeB() {
-        val hostActivityController = Robolectric.buildActivity(Activity::class.java).create()
-        val hostWindow = hostActivityController.get().window
-        val app = ApplicationProvider.getApplicationContext<Application>()
-
-        val session = PersonaVoiceInteractionSession(app)
-        session.windowOverrideForTest = hostWindow
+    fun theSessionHidesInPlaceKeepsItsDraftAndComesBack() {
+        val host = Robolectric.buildActivity(Activity::class.java).create().get()
+        val session = PersonaVoiceInteractionSession(ApplicationProvider.getApplicationContext<Application>())
+        session.windowOverrideForTest = host.window
         session.onCreate()
-        val rootView = session.onCreateContentView()
+        val root = session.onCreateContentView()
         session.onShow(null, 0)
-        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        idle()
+        val controller = session.overlayControllerOrNull()!!
+        controller.updateDraftText("Draft about tomorrow's plans")
 
-        val controller = requireNotNull(session.overlayControllerOrNull())
-        val savedDraft = "帮我查一下明天的行程草稿" // i18n-ignore: test draft text
-        controller.updateDraftText(savedDraft)
+        val before = VoiceInteractionSession.Insets()
+        session.onComputeInsets(before)
+        assertEquals(VoiceInteractionSession.Insets.TOUCHABLE_INSETS_FRAME, before.touchableInsets)
 
-        assertEquals(View.VISIBLE, rootView.visibility)
-        assertFalse(session.isSuspendedForFullscreenHandover)
-        val initialInsets = VoiceInteractionSession.Insets()
-        session.onComputeInsets(initialInsets)
-        assertEquals(VoiceInteractionSession.Insets.TOUCHABLE_INSETS_FRAME, initialInsets.touchableInsets)
+        AssistOverlayHandoverBus.suspendForFullscreen("task-a")
+        idle()
+        assertTrue(session.isSuspendedForHandover)
+        assertEquals(View.GONE, root.visibility)
+        assertTrue(host.window.attributes.flags and notTouchable != 0)
+        assertTrue(host.window.attributes.flags and notFocusable != 0)
+        val during = VoiceInteractionSession.Insets()
+        session.onComputeInsets(during)
+        assertEquals(VoiceInteractionSession.Insets.TOUCHABLE_INSETS_REGION, during.touchableInsets)
+        assertTrue(during.touchableRegion.isEmpty)
 
-        val executor = testExecutor()
-        val _ = executor.syncSession(
-            buildJsonObject {
-                put("task_id", "t-vis-1")
-                put("status", "waiting_on_phone")
-                put("summary", "请在登录页输入静态密码") // i18n-ignore: test summary
-            },
-        )
-
-        // Mode A (INLINE): assistant overlay is NOT suspended, remains visible with draft intact
-        assertTrue(executor.openHandoverFromUser())
-        assertEquals(HandoverPhase.INLINE, executor.controlState.value.handoverPhase)
-        Shadows.shadowOf(Looper.getMainLooper()).idle()
-        assertFalse(AssistOverlayHandoverBus.isSuspended)
-        assertFalse(session.isSuspendedForFullscreenHandover)
-        assertEquals(View.VISIBLE, rootView.visibility)
-        assertEquals(savedDraft, controller.state.value.draftText)
-
-        // Switch to Mode B (FULLSCREEN): suspends window/insets without destroying controller or draft
-        assertTrue(executor.beginFullscreenInteractionFromUser())
-        Shadows.shadowOf(Looper.getMainLooper()).idle()
-        assertTrue(AssistOverlayHandoverBus.isSuspended)
-        assertTrue(session.isSuspendedForFullscreenHandover)
-        assertEquals(View.GONE, rootView.visibility)
-        val suspendedFlags = hostWindow.attributes.flags
-        assertTrue((suspendedFlags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0)
-        assertTrue((suspendedFlags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) != 0)
-
-        val suspendedInsets = VoiceInteractionSession.Insets()
-        session.onComputeInsets(suspendedInsets)
-        assertEquals(VoiceInteractionSession.Insets.TOUCHABLE_INSETS_REGION, suspendedInsets.touchableInsets)
-        assertTrue(suspendedInsets.touchableRegion.isEmpty)
-        assertEquals(savedDraft, controller.state.value.draftText)
-
-        // Re-entrant Mode B entry + system dialog / back callbacks while suspended keep session alive
-        assertTrue(executor.beginFullscreenInteractionFromUser())
-        session.onCloseSystemDialogs()
+        // Back and system-dialog closes belong to the app being handled; the session stays.
         session.onBackPressed()
-        Shadows.shadowOf(Looper.getMainLooper()).idle()
-        assertTrue(session.isSuspendedForFullscreenHandover)
-        assertEquals(savedDraft, controller.state.value.draftText)
+        session.onCloseSystemDialogs()
+        idle()
+        assertTrue(session.isSuspendedForHandover)
 
-        // Exit Mode B via "Done, return control" -> restores visibility, flags, TOUCHABLE_INSETS_FRAME, and draft
-        assertTrue(executor.resumeFromPhoneOverlay())
-        Shadows.shadowOf(Looper.getMainLooper()).idle()
-        assertFalse(AssistOverlayHandoverBus.isSuspended)
-        assertFalse(session.isSuspendedForFullscreenHandover)
-        assertEquals(View.VISIBLE, rootView.visibility)
-        val restoredFlags = hostWindow.attributes.flags
-        assertEquals(0, restoredFlags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
-        assertEquals(0, restoredFlags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
-        val restoredInsets = VoiceInteractionSession.Insets()
-        session.onComputeInsets(restoredInsets)
-        assertEquals(VoiceInteractionSession.Insets.TOUCHABLE_INSETS_FRAME, restoredInsets.touchableInsets)
-        assertEquals(savedDraft, controller.state.value.draftText)
-
-        // Exit Mode B via emergency stop -> also restores cleanly
-        val _ = executor.syncSession(
-            buildJsonObject {
-                put("task_id", "t-vis-2")
-                put("status", "waiting_on_phone")
-                put("summary", "请完成指纹验证") // i18n-ignore: test summary
-            },
-        )
-        assertTrue(executor.openHandoverFromUser())
-        Shadows.shadowOf(Looper.getMainLooper()).idle()
-        assertTrue(session.isSuspendedForFullscreenHandover)
-        assertEquals(View.GONE, rootView.visibility)
-
-        assertTrue(executor.emergencyStopFromOverlay())
-        Shadows.shadowOf(Looper.getMainLooper()).idle()
-        assertFalse(session.isSuspendedForFullscreenHandover)
-        assertEquals(View.VISIBLE, rootView.visibility)
-        assertEquals(savedDraft, controller.state.value.draftText)
-
-        // Exit Mode B via terminal task completion -> also restores cleanly
-        val _ = executor.syncSession(
-            buildJsonObject {
-                put("task_id", "t-vis-3")
-                put("status", "waiting_on_phone")
-                put("summary", "FLAG_SECURE protected screen")
-            },
-        )
-        assertTrue(executor.openHandoverFromUser())
-        Shadows.shadowOf(Looper.getMainLooper()).idle()
-        assertTrue(session.isSuspendedForFullscreenHandover)
-
-        val _ = executor.syncSession(
-            buildJsonObject {
-                put("task_id", "t-vis-3")
-                put("status", "done")
-                put("summary", "done")
-            },
-        )
-        Shadows.shadowOf(Looper.getMainLooper()).idle()
-        assertFalse(session.isSuspendedForFullscreenHandover)
-        assertEquals(View.VISIBLE, rootView.visibility)
-        assertEquals(savedDraft, controller.state.value.draftText)
-
-        session.onDestroy()
-        hostActivityController.destroy()
-    }
-
-    @Test
-    fun voiceInteractionSessionOnHideClearsSuspensionFlagsCleanly() {
-        val hostActivityController = Robolectric.buildActivity(Activity::class.java).create()
-        val hostWindow = hostActivityController.get().window
-        val app = ApplicationProvider.getApplicationContext<Application>()
-
-        val session = PersonaVoiceInteractionSession(app)
-        session.windowOverrideForTest = hostWindow
-        session.onCreate()
-        val rootView = session.onCreateContentView()
-        session.onShow(null, 0)
-        Shadows.shadowOf(Looper.getMainLooper()).idle()
-
-        AssistOverlayHandoverBus.suspendForFullscreen("test-owner")
-        Shadows.shadowOf(Looper.getMainLooper()).idle()
-        assertTrue(session.isSuspendedForFullscreenHandover)
-        assertEquals(View.GONE, rootView.visibility)
+        // A second hold keeps it suspended until both are released.
+        AssistOverlayHandoverBus.suspendForFullscreen("task-b")
+        AssistOverlayHandoverBus.releaseFullscreen("task-a")
+        idle()
+        assertTrue(session.isSuspendedForHandover)
+        AssistOverlayHandoverBus.releaseFullscreen("task-b")
+        idle()
+        assertFalse(session.isSuspendedForHandover)
+        assertEquals(View.VISIBLE, root.visibility)
+        assertEquals(0, host.window.attributes.flags and (notTouchable or notFocusable))
+        assertEquals("Draft about tomorrow's plans", controller.state.value.draftText)
+        val after = VoiceInteractionSession.Insets()
+        session.onComputeInsets(after)
+        assertEquals(VoiceInteractionSession.Insets.TOUCHABLE_INSETS_FRAME, after.touchableInsets)
 
         session.onHide()
-        Shadows.shadowOf(Looper.getMainLooper()).idle()
-        assertFalse(session.isSuspendedForFullscreenHandover)
-        assertEquals(View.VISIBLE, rootView.visibility)
-        assertEquals(0, hostWindow.attributes.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
-
         session.onDestroy()
-        hostActivityController.destroy()
     }
 
     @Test
-    fun modeBSuspensionAndRestoreDriveAssistOverlayPresence() {
-        val hostActivityController = Robolectric.buildActivity(Activity::class.java).create()
-        val app = ApplicationProvider.getApplicationContext<Application>()
-
-        val session = PersonaVoiceInteractionSession(app)
-        session.windowOverrideForTest = hostActivityController.get().window
+    fun aSessionShownDuringAHandoverStartsHiddenAndHidingItRestoresTheWindow() {
+        AssistOverlayHandoverBus.suspendForFullscreen("task-a")
+        val host = Robolectric.buildActivity(Activity::class.java).create().get()
+        val session = PersonaVoiceInteractionSession(ApplicationProvider.getApplicationContext<Application>())
+        session.windowOverrideForTest = host.window
         session.onCreate()
-        val _ = session.onCreateContentView()
-        assertFalse(AssistOverlayPresence.visible.value)
+        val root = session.onCreateContentView()
+        idle()
+        assertFalse("not on screen yet", session.isSuspendedForHandover)
 
-        // Shown over an unlocked phone: the overlay counts as Persona in the foreground.
         session.onShow(null, 0)
-        Shadows.shadowOf(Looper.getMainLooper()).idle()
-        assertTrue(AssistOverlayPresence.visible.value)
+        idle()
+        assertTrue(session.isSuspendedForHandover)
+        assertEquals(View.GONE, root.visibility)
 
-        // Mode B steps aside for the fullscreen app: presence is withdrawn while the session is kept.
-        AssistOverlayHandoverBus.suspendForFullscreen("presence-owner")
-        Shadows.shadowOf(Looper.getMainLooper()).idle()
-        assertTrue(session.isSuspendedForFullscreenHandover)
-        assertFalse(AssistOverlayPresence.visible.value)
-
-        // Mode B ends while the session is still showing: presence comes back.
-        AssistOverlayHandoverBus.releaseFullscreen("presence-owner")
-        Shadows.shadowOf(Looper.getMainLooper()).idle()
-        assertFalse(session.isSuspendedForFullscreenHandover)
-        assertTrue(AssistOverlayPresence.visible.value)
-
-        // Suspended again, then hidden: restoring on the way out must not report the hidden session as shown.
-        AssistOverlayHandoverBus.suspendForFullscreen("presence-owner")
-        Shadows.shadowOf(Looper.getMainLooper()).idle()
-        assertFalse(AssistOverlayPresence.visible.value)
         session.onHide()
-        Shadows.shadowOf(Looper.getMainLooper()).idle()
-        assertFalse(session.isSuspendedForFullscreenHandover)
-        assertFalse(AssistOverlayPresence.visible.value)
-
-        // A release after the session was hidden does not bring presence back either.
-        AssistOverlayHandoverBus.releaseFullscreen("presence-owner")
-        Shadows.shadowOf(Looper.getMainLooper()).idle()
-        assertFalse(AssistOverlayPresence.visible.value)
-
+        assertFalse(session.isSuspendedForHandover)
+        assertEquals(0, host.window.attributes.flags and notTouchable)
         session.onDestroy()
-        assertFalse(AssistOverlayPresence.visible.value)
-        hostActivityController.destroy()
     }
 
     @Test
-    fun onShowWhileModeBIsActiveDoesNotReportPresenceUntilRestored() {
-        val hostActivityController = Robolectric.buildActivity(Activity::class.java).create()
-        val app = ApplicationProvider.getApplicationContext<Application>()
-
-        val session = PersonaVoiceInteractionSession(app)
-        session.windowOverrideForTest = hostActivityController.get().window
-        session.onCreate()
-        val _ = session.onCreateContentView()
-
-        // A fullscreen handover is already running when the assistant is invoked.
-        AssistOverlayHandoverBus.suspendForFullscreen("presence-early")
-        Shadows.shadowOf(Looper.getMainLooper()).idle()
-        session.onShow(null, 0)
-        Shadows.shadowOf(Looper.getMainLooper()).idle()
-        assertTrue(session.isSuspendedForFullscreenHandover)
-        assertFalse(AssistOverlayPresence.visible.value)
-
-        AssistOverlayHandoverBus.releaseFullscreen("presence-early")
-        Shadows.shadowOf(Looper.getMainLooper()).idle()
-        assertFalse(session.isSuspendedForFullscreenHandover)
-        assertTrue(AssistOverlayPresence.visible.value)
-
-        session.onDestroy()
-        assertFalse(AssistOverlayPresence.visible.value)
-        hostActivityController.destroy()
-    }
-
-    @Test
-    fun assistActivityMovesToBackgroundOnModeBAndBringsLiveInstanceBackWithDraftIntact() {
-        val activityController = Robolectric.buildActivity(AssistActivity::class.java, Intent(Intent.ACTION_ASSIST))
-            .create()
-            .start()
-            .resume()
-        val activity = activityController.get()
-        var moveToBackCalls = 0
-        val broughtFrontIntents = mutableListOf<Intent>()
-        activity.moveToBackgroundAction = {
-            moveToBackCalls++
-            true
+    fun theAssistActivityFollowsTheBusWhileItLivesAndKeepsItsKeyboardSetting() {
+        val host = Robolectric.buildActivity(Activity::class.java).create().get()
+        val root = FrameLayout(host)
+        host.setContentView(root)
+        // The activity's own lifecycle, driven by hand: AssistActivity calls followAssistHandover in onPostCreate.
+        val owner = object : LifecycleOwner {
+            val registry = LifecycleRegistry(this)
+            override val lifecycle: Lifecycle get() = registry
         }
-        activity.bringToForegroundAction = { intent ->
-            val _ = broughtFrontIntents.add(intent)
-        }
+        owner.registry.currentState = Lifecycle.State.RESUMED
+        followAssistHandover(owner, host.window, root)
+        idle()
 
-        val savedDraft = "AssistActivity 待发送草稿" // i18n-ignore: test draft text
-        requireNotNull(activity.overlayControllerOrNull()).updateDraftText(savedDraft)
+        AssistOverlayHandoverBus.suspendForFullscreen("task-a")
+        idle()
+        assertEquals(View.GONE, root.visibility)
+        assertTrue(host.window.attributes.flags and notTouchable != 0)
 
-        // Enter Mode B -> moves to background, hides content, does NOT finish on onStop
-        AssistOverlayHandoverBus.suspendForFullscreen("exec-1")
-        Shadows.shadowOf(Looper.getMainLooper()).idle()
-        assertTrue(activity.isSuspendedForFullscreenHandover)
-        assertEquals(1, moveToBackCalls)
-        val contentRoot = activity.findViewById<View>(android.R.id.content)
-        assertEquals(View.GONE, contentRoot.visibility)
-        assertTrue((activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0)
-        assertTrue((activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) != 0)
+        AssistOverlayHandoverBus.releaseFullscreen("task-a")
+        idle()
+        assertEquals(View.VISIBLE, root.visibility)
+        assertEquals(0, host.window.attributes.flags and (notTouchable or notFocusable))
+        val adjust = host.window.attributes.softInputMode and WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST
+        assertEquals(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING, adjust)
 
-        // Repeated suspension is idempotent
-        AssistOverlayHandoverBus.suspendForFullscreen("exec-1")
-        Shadows.shadowOf(Looper.getMainLooper()).idle()
-        assertEquals(1, moveToBackCalls)
-
-        // Moving to background invokes pause/stop; Activity MUST stay alive while suspended for Mode B
-        activityController.pause().stop()
-        assertFalse(activity.isFinishing)
-        assertEquals(savedDraft, requireNotNull(activity.overlayControllerOrNull()).state.value.draftText)
-
-        // Exit Mode B while stopped in background -> restores window/content and brings live Activity back to front
-        AssistOverlayHandoverBus.releaseFullscreen("exec-1")
-        Shadows.shadowOf(Looper.getMainLooper()).idle()
-        assertFalse(activity.isSuspendedForFullscreenHandover)
-        assertEquals(View.VISIBLE, contentRoot.visibility)
-        assertEquals(0, activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE)
-        assertEquals(0, activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
-        assertEquals(1, broughtFrontIntents.size)
-        val relaunch = broughtFrontIntents.single()
-        assertEquals(AssistActivity::class.java.name, relaunch.component?.className)
-        assertTrue((relaunch.flags and Intent.FLAG_ACTIVITY_REORDER_TO_FRONT) != 0)
-        assertTrue((relaunch.flags and Intent.FLAG_ACTIVITY_SINGLE_TOP) != 0)
-        assertEquals(savedDraft, requireNotNull(activity.overlayControllerOrNull()).state.value.draftText)
-
-        activityController.destroy()
-    }
-
-    @Test
-    fun assistActivityReclaimedWhileSuspendedRelaunchesAndRestoresDraftOnModeBExit() {
-        val app = ApplicationProvider.getApplicationContext<Application>()
-        val relaunchedIntents = mutableListOf<Intent>()
-
-        AssistOverlayHandoverBus.suspendForFullscreen("exec-reclaim")
-        val savedDraft = "回收后恢复的草稿内容" // i18n-ignore: test draft text
-        AssistActivityHandoverRestoreRegistry.armRelaunchOnResume(
-            appContext = app,
-            draftText = savedDraft,
-            launch = { _, intent -> val _ = relaunchedIntents.add(intent) },
-        )
-        Shadows.shadowOf(Looper.getMainLooper()).idle()
-        assertTrue(AssistActivityHandoverRestoreRegistry.hasPendingRestore())
-        assertTrue(relaunchedIntents.isEmpty())
-
-        // Mode B ends -> registry relaunches AssistActivity
-        AssistOverlayHandoverBus.releaseFullscreen("exec-reclaim")
-        Shadows.shadowOf(Looper.getMainLooper()).idle()
-        assertEquals(1, relaunchedIntents.size)
-
-        // Relaunched AssistActivity consumes pending draft in onCreate
-        val recreated = Robolectric.buildActivity(AssistActivity::class.java, relaunchedIntents.single())
-            .create()
-        val activity = recreated.get()
-        assertNotNull(activity.overlayControllerOrNull())
-        assertEquals(savedDraft, activity.overlayControllerOrNull()!!.state.value.draftText)
-        assertFalse(AssistActivityHandoverRestoreRegistry.hasPendingRestore())
-
-        recreated.destroy()
-    }
-
-    @Test
-    fun assistActivityNormalStopWithoutModeBStillFinishesCleanly() {
-        val controller = Robolectric.buildActivity(AssistActivity::class.java, Intent(Intent.ACTION_ASSIST))
-            .create()
-            .start()
-            .resume()
-        val activity = controller.get()
-        assertFalse(activity.isFinishing)
-
-        controller.pause().stop()
-        assertTrue(activity.isFinishing)
-
-        controller.destroy()
+        // Once the activity is gone, the bus no longer reaches it.
+        owner.registry.currentState = Lifecycle.State.DESTROYED
+        AssistOverlayHandoverBus.suspendForFullscreen("task-b")
+        idle()
+        assertEquals(View.VISIBLE, root.visibility)
     }
 }

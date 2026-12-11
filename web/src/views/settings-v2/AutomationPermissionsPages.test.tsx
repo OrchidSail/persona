@@ -634,7 +634,7 @@ describe("Settings v2 AutomationPage", () => {
     for (const field of ["prompt_runtime_slim", "prompt_context_dedup", "prompt_worker_slim"]) {
       expect(slim(field)?.getAttribute("aria-checked")).toBe("true");
       expect(slim(field)?.disabled).toBe(true);
-      expect(host.querySelector(`[data-prompt-slim="${field}"]`)?.textContent).toContain("Enabled with Autonomous");
+      expect(host.querySelector(`[data-prompt-slim="${field}"]`)?.textContent).toContain("On with Full autonomy");
     }
 
     // Downgrading Autonomous -> Default works in one click with no confirmation dialog.
@@ -652,7 +652,7 @@ describe("Settings v2 AutomationPage", () => {
     await flush();
     expect(puts.at(-1)).toEqual({ prompt_context_dedup: true });
     expect(slim("prompt_context_dedup")?.getAttribute("aria-checked")).toBe("true");
-    expect(host.textContent).not.toContain("Enabled with Autonomous");
+    expect(host.textContent).not.toContain("On with Full autonomy");
   });
 
   it.each([false, true])("always renders workspace preference and WorkspaceNaming in Core AutomationPage when task-workspace is %s", async (moduleActive) => {

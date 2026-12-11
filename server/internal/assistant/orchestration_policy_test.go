@@ -12,140 +12,52 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/assistant/autonomy"
-	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
-	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistant/supervisionrole"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
-	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	rq "github.com/nwverse/persona/server/internal/resourcequeue"
 )
-
-// sendMainPolicy sends an owner's message to conv1 through the real dispatch and returns the policy it carried.
-func sendMainPolicy(t *testing.T, s *Service, f *fakeHub) string {
-	t.Helper()
-	if err := s.call(context.Background(), "server", DeviceAssistantSend, map[string]any{"session_id": "conv1", "text": "status check"}, nil); err != nil {
-		t.Fatal(err)
-	}
-	got, _ := f.lastSend(t)["supervision_instructions"].(string)
-	return got
-}
 
 func TestOrchestrationPolicyPromptBudgetAndZeroGuidedDrift(t *testing.T) {
 	if reversibleSettingAutoApproved(orchestrationPolicyKey) {
 		t.Fatal("assistant.orchestration_policy must NEVER be in reversibleSettingAutoApproved")
 	}
-	// Role isolation under model_led + live switching via real assistant send dispatch (with notesCarry).
+	// Role isolation under autonomous + live switching via real assistant send dispatch (with notesCarry).
 	s, f, _ := newSupervisedService(t)
+	ctx := context.Background()
 	f.setSessions("server", proto.Session{SessionID: "conv1", Assistant: true})
-	guidedPolicy := sendMainPolicy(t, s, f)
+	sendMain := func() string {
+		t.Helper()
+		p := map[string]any{"session_id": "conv1", "text": "status check"}
+		if err := s.call(ctx, "server", DeviceAssistantSend, p, nil); err != nil {
+			t.Fatal(err)
+		}
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		got, _ := f.sends[len(f.sends)-1]["supervision_instructions"].(string)
+		return got
+	}
+	guidedPolicy := sendMain()
 	if guidedPolicy != supervisionPolicy(supervisionrole.RoleMain()) {
 		t.Fatalf("guided main policy mismatch: got %d bytes, want %d", len(guidedPolicy), len(supervisionPolicy(supervisionrole.RoleMain())))
 	}
 	setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy = orchestrationAutonomous })
-	mlPolicy := sendMainPolicy(t, s, f)
+	mlPolicy := sendMain()
 	wantModelLed := (Settings{OrchestrationPolicy: orchestrationAutonomous}).supervisionPolicyFor(supervisionrole.RoleMain())
 	if mlPolicy != wantModelLed {
-		t.Fatalf("model_led main policy mismatch: got %d bytes, want %d", len(mlPolicy), len(wantModelLed))
+		t.Fatalf("autonomous main policy mismatch: got %d bytes, want %d", len(mlPolicy), len(wantModelLed))
 	}
 	if strings.Contains(mlPolicy, "Direction lead:") || strings.Contains(mlPolicy, "Background supervisor:") {
-		t.Fatalf("main model_led policy leaked other role sections:\n%s", mlPolicy)
+		t.Fatalf("main autonomous policy leaked other role sections:\n%s", mlPolicy)
 	}
 	// Roll back to guided cleanly.
 	setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy = orchestrationGuided })
-	backPolicy := sendMainPolicy(t, s, f)
+	backPolicy := sendMain()
 	if backPolicy != guidedPolicy {
 		t.Fatalf("rollback to guided failed: len=%d want=%d", len(backPolicy), len(guidedPolicy))
-	}
-}
-
-// Under autonomous the main conversation's policy is the direct pointer (a leader's is not) and supervision still works
-// through it; stepping down restores the complete policy.
-func TestDirectPromptProfileMainSupervisionFlow(t *testing.T) {
-	s, f, todo := newSupervisedService(t)
-	ctx := context.Background()
-	s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
-	t.Cleanup(func() { stopRelayTimer(s, "conv1") })
-	f.setSessions("server", proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle})
-	setSettings(t, s, func(v *Settings) {
-		v.Main, v.MachineID, v.OrchestrationPolicy = "conv1", "server", orchestrationAutonomous
-	})
-	cfg, pointer := s.settings(ctx), sendMainPolicy(t, s, f)
-	leader := cfg.supervisionParts(supervisionrole.RoleLeader())
-	if pointer != prompts.RenderSupervisionPointer(cfg.supervisionParts(supervisionrole.RoleMain())) || len(pointer) > 600 || leader.Direct {
-		t.Fatalf("direct main policy = %q, leader direct %v", pointer, leader.Direct)
-	}
-	_, _, _ = s.updateSupervision(ctx, todo.ID, func(v *Supervision) bool { v.State = reviewPending; return true })
-	g := superviseSignal{Todo: todo.ID, Kind: sigReview, Key: "review-" + todo.ID, Detail: "Needs supervisor review", To: "conv1", At: time.Now().UTC()}
-	s.updateSupervisePending(func(pending map[string]superviseSignal) { pending[g.id()] = g })
-	if !s.deliverDigest(ctx, cfg, "conv1", []superviseSignal{g}, "", time.Now(), time.Time{}) || f.lastSend(t)["supervision_instructions"] != pointer {
-		t.Fatal("the supervision wake did not reach the direct main conversation with its pointer")
-	}
-	args, _ := json.Marshal(map[string]any{"todo_id": todo.ID, "verdict": reviewAccepted, "note": "Verified the merged PR and both screenshots."})
-	if _, err := s.toolTaskReview(ctx, "conv1", args); err != nil {
-		t.Fatalf("task_review under the direct profile: %v", err)
-	}
-	if receipt, err := s.toolSupervisionFinish(ctx, "conv1", json.RawMessage(`{"visibility":"silent","summary":"Accepted."}`)); err != nil || !strings.Contains(receipt, `"visibility":"silent"`) {
-		t.Fatalf("supervision_finish under the direct profile: %q %v", receipt, err)
-	}
-	for _, policy := range []string{orchestrationAutonomous, orchestrationGuided} {
-		setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy = policy })
-		if got := sendMainPolicy(t, s, f); got != (Settings{OrchestrationPolicy: policy}).supervisionPolicyFor(supervisionrole.RoleMain()) {
-			t.Fatalf("stepping down to %s did not restore the complete main policy", policy)
-		}
-	}
-}
-
-// Only autonomous prepares the direct instructions, policy reference and main context (the node's digest moves, so the
-// idle main conversation restarts with them). A stored prompt_profile is never read, persona_settings answers the key
-// with the merge notice, and the model cannot raise the tier itself.
-func TestDirectPromptProfilePrepareAndContext(t *testing.T) {
-	f := claudeMDHub(Device{ID: "server", Name: "Server", Kind: "local"})
-	s := newTestService(t, f)
-	s.knowledge = newKnowledge(s, &knowledge.Options{Dir: "<hub>/data"})
-	ctx, call := t.Context(), ToolCall{MachineID: "server", SessionID: "main-1"}
-	f.setSessions("server", proto.Session{SessionID: "main-1", MachineID: "server", Assistant: true}, proto.Session{SessionID: "side-1", MachineID: "server", Assistant: true})
-	setSettings(t, s, func(v *Settings) { v.Main, v.MachineID = "main-1", "server" })
-	prepared := func(policy string) (map[string]any, string) {
-		setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy = policy })
-		if _, err := s.prepare(ctx, "server"); err != nil {
-			t.Fatal(err)
-		}
-		md, _ := f.prepared[len(f.prepared)-1]["claude_md"].(string)
-		return f.prepared[len(f.prepared)-1], md
-	}
-	_, guided := prepared(orchestrationGuided)
-	putErr := s.store().PutSetting(ctx, settingsKey, map[string]any{"main": "main-1", "machine_id": "server", "orchestration_policy": settings.LegacyOrchestrationModelLed, "prompt_profile": "direct"})
-	s.prefs.mu.Lock()
-	s.prefs.at = time.Time{}
-	s.prefs.mu.Unlock()
-	if _, err := s.prepare(ctx, "server"); putErr != nil || err != nil || f.prepared[len(f.prepared)-1]["prompt_profile"] != nil || s.settings(ctx).directPromptOn() {
-		t.Fatalf("model_led with a stored prompt_profile = direct did not prepare the standard profile: %v %v", putErr, err)
-	}
-	for _, args := range []string{`{"action":"get","key":"assistant.prompt_profile"}`, `{"action":"set","key":"assistant.prompt_profile","value":"direct"}`,
-		`{"changes":[{"action":"set","key":"assistant.prompt_profile","value":"direct"}]}`, `{"action":"set","key":"assistant.orchestration_policy","value":"autonomous"}`} {
-		if res := s.toolPersonaSettings(ctx, call, json.RawMessage(args)); !res.IsError || s.settings(ctx).directPromptOn() ||
-			strings.Contains(args, "prompt_profile") && !strings.Contains(res.Content[0].Text, "part of assistant.orchestration_policy") {
-			t.Fatalf("%s = %+v", args, res)
-		}
-	}
-	sideBefore := s.Context(ctx, ContextParams{MachineID: "server", SessionID: "side-1"}).Text
-	p, md := prepared(orchestrationAutonomous)
-	ref := prompts.RenderSupervisionReference(s.settings(ctx).supervisionParts(supervisionrole.RoleMain()))
-	if md == guided || !strings.HasPrefix(md, "# Persona\n") || len(md) > 3*1024 || p["work_guide_md"] != md || p["views_guide_md"] != md ||
-		p["prompt_profile"] != settings.PromptProfileDirect || p["supervision_reference"] != ref || strings.Contains(ref, prompts.SupervisionReferenceFile) {
-		t.Fatalf("autonomous prepare = %d bytes, profile %v", len(md), p["prompt_profile"])
-	}
-	main := s.Context(ctx, ContextParams{MachineID: "server", SessionID: "main-1"}).Text
-	if !strings.Contains(main, "这是主对话") || strings.Contains(main, "模型档位") || !strings.Contains(main, "需要时用工具查") ||
-		s.Context(ctx, ContextParams{MachineID: "server", SessionID: "side-1"}).Text != sideBefore {
-		t.Fatalf("direct main context or side chat changed:\n%s", main)
-	}
-	if p, md := prepared(orchestrationGuided); md != guided || p["prompt_profile"] != nil || p["supervision_reference"] != nil {
-		t.Fatal("stepping down to guided did not restore the standard instructions")
 	}
 }
 
@@ -234,11 +146,9 @@ func TestOrchestrationPolicyClassBCeremonySoftening(t *testing.T) {
 		if blocked, safety, _ := v.reworkBlockedForPolicy("", true); blocked || safety {
 			t.Fatalf("model_led should not block at round 2: blocked=%v safety=%v", blocked, safety)
 		}
-		// End-to-end toolTaskReview rework round 3 under autonomous (which took over model_led's rework rules) gives the ROI
-		// advisory once the stored cap of 2 is reached; autonomous alone would default the cap to 5.
+		// Rework round 3 under autonomous with a stored cap of 2 (its default is 5) gives the ROI advisory.
 		s, f, todo := newSupervisedService(t)
-		two := 2
-		setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy, v.MaxReworkRounds = orchestrationAutonomous, &two })
+		setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy, v.MaxReworkRounds = orchestrationAutonomous, new(2) })
 		f.setSessions(todo.Agents[0].MachineID, proto.Session{MachineID: todo.Agents[0].MachineID, SessionID: todo.Agents[0].SessionID, Status: proto.StatusIdle})
 		s.todos.mu.Lock()
 		s.todos.todos[todo.ID].Supervision.Round = 2
@@ -505,11 +415,9 @@ func TestOrchestrationPolicyClassAHardGuardrailsMatrix(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("A1_owner_step_never_autostarts", func(t *testing.T) {
-		// Under guided (and a stored retired model_led, which reads as guided) an owner step always waits for the user's
-		// Start; autonomous takes owner steps off the phone for a trusted caller by design (autonomy tests).
 		for _, step := range []string{ownerStepMoney, ownerStepOutward, ownerStepIrreversible} {
 			s, f := newQuietService(t)
-			setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy = settings.LegacyOrchestrationModelLed })
+			setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy = " MODEL_LED " }) // reads as guided
 			raw, _ := json.Marshal(map[string]any{"tasks": []map[string]any{{
 				"title":      "Sensitive action " + step,
 				"prompt":     "Perform sensitive step",
@@ -1275,4 +1183,109 @@ func TestWorkQueuePatrolLinesReachScheduledRounds(t *testing.T) {
 	if !strings.Contains(block, "\nActive tasks (21): ") {
 		t.Fatalf("queue lines lost:\n%s", block)
 	}
+}
+
+func TestRetireModelLedPolicyOnStartup(t *testing.T) { // the matrix and the audit are settings.TestRetireStoredModelLed
+	s := newServiceOn(t, newFakeHub().withMachine(), &memStore{})
+	_ = s.store().PutSetting(t.Context(), settingsKey, json.RawMessage(`{"main":"m1","orchestration_policy":" Model_Led "}`))
+	if s.retireModelLedPolicy(t.Context()); s.view(t.Context(), false).OrchestrationPolicyNotice != "model_led_retired" || s.settings(t.Context()).OrchestrationPolicy != orchestrationGuided {
+		t.Fatal("starting did not move the stored model_led to guided with the view's notice")
+	}
+}
+
+// Under autonomous the main conversation's policy is the direct pointer (a leader's is not) and supervision still works
+// through it; stepping down restores the complete policy.
+func TestDirectPromptProfileMainSupervisionFlow(t *testing.T) {
+	s, f, todo := newSupervisedService(t)
+	ctx := context.Background()
+	s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
+	t.Cleanup(func() { stopRelayTimer(s, "conv1") })
+	f.setSessions("server", proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle})
+	setSettings(t, s, func(v *Settings) {
+		v.Main, v.MachineID, v.OrchestrationPolicy = "conv1", "server", orchestrationAutonomous
+	})
+	cfg, pointer := s.settings(ctx), sendMainPolicy(t, s, f)
+	leader := cfg.supervisionParts(supervisionrole.RoleLeader())
+	if pointer != prompts.RenderSupervisionPointer(cfg.supervisionParts(supervisionrole.RoleMain())) || len(pointer) > 600 || leader.Direct {
+		t.Fatalf("direct main policy = %q, leader direct %v", pointer, leader.Direct)
+	}
+	_, _, _ = s.updateSupervision(ctx, todo.ID, func(v *Supervision) bool { v.State = reviewPending; return true })
+	g := superviseSignal{Todo: todo.ID, Kind: sigReview, Key: "review-" + todo.ID, Detail: "Needs supervisor review", To: "conv1", At: time.Now().UTC()}
+	s.updateSupervisePending(func(pending map[string]superviseSignal) { pending[g.id()] = g })
+	if !s.deliverDigest(ctx, cfg, "conv1", []superviseSignal{g}, "", time.Now(), time.Time{}) || f.lastSend(t)["supervision_instructions"] != pointer {
+		t.Fatal("the supervision wake did not reach the direct main conversation with its pointer")
+	}
+	args, _ := json.Marshal(map[string]any{"todo_id": todo.ID, "verdict": reviewAccepted, "note": "Verified the merged PR and both screenshots."})
+	if _, err := s.toolTaskReview(ctx, "conv1", args); err != nil {
+		t.Fatalf("task_review under the direct profile: %v", err)
+	}
+	if receipt, err := s.toolSupervisionFinish(ctx, "conv1", json.RawMessage(`{"visibility":"silent","summary":"Accepted."}`)); err != nil || !strings.Contains(receipt, `"visibility":"silent"`) {
+		t.Fatalf("supervision_finish under the direct profile: %q %v", receipt, err)
+	}
+	for _, policy := range []string{orchestrationAutonomous, orchestrationGuided} {
+		setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy = policy })
+		if got := sendMainPolicy(t, s, f); got != (Settings{OrchestrationPolicy: policy}).supervisionPolicyFor(supervisionrole.RoleMain()) {
+			t.Fatalf("stepping down to %s did not restore the complete main policy", policy)
+		}
+	}
+}
+
+// Only autonomous prepares the direct instructions, policy reference and main context (the node's digest moves, so the
+// idle main conversation restarts with them). A stored prompt_profile is never read, persona_settings answers the key
+// with the merge notice, and the model cannot raise the tier itself.
+func TestDirectPromptProfilePrepareAndContext(t *testing.T) {
+	f := claudeMDHub(Device{ID: "server", Name: "Server", Kind: "local"})
+	s := newTestService(t, f)
+	s.knowledge = newKnowledge(s, &knowledge.Options{Dir: "<hub>/data"})
+	ctx, call := t.Context(), ToolCall{MachineID: "server", SessionID: "main-1"}
+	f.setSessions("server", proto.Session{SessionID: "main-1", MachineID: "server", Assistant: true}, proto.Session{SessionID: "side-1", MachineID: "server", Assistant: true})
+	setSettings(t, s, func(v *Settings) { v.Main, v.MachineID = "main-1", "server" })
+	prepared := func(policy string) (map[string]any, string) {
+		setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy = policy })
+		if _, err := s.prepare(ctx, "server"); err != nil {
+			t.Fatal(err)
+		}
+		md, _ := f.prepared[len(f.prepared)-1]["claude_md"].(string)
+		return f.prepared[len(f.prepared)-1], md
+	}
+	_, guided := prepared(orchestrationGuided)
+	putErr := s.store().PutSetting(ctx, settingsKey, map[string]any{"main": "main-1", "machine_id": "server", "orchestration_policy": settings.LegacyOrchestrationModelLed, "prompt_profile": "direct"})
+	s.prefs.mu.Lock()
+	s.prefs.at = time.Time{}
+	s.prefs.mu.Unlock()
+	if _, err := s.prepare(ctx, "server"); putErr != nil || err != nil || f.prepared[len(f.prepared)-1]["prompt_profile"] != nil || s.settings(ctx).directPromptOn() {
+		t.Fatalf("model_led with a stored prompt_profile = direct did not prepare the standard profile: %v %v", putErr, err)
+	}
+	for _, args := range []string{`{"action":"get","key":"assistant.prompt_profile"}`, `{"action":"set","key":"assistant.prompt_profile","value":"direct"}`,
+		`{"changes":[{"action":"set","key":"assistant.prompt_profile","value":"direct"}]}`, `{"action":"set","key":"assistant.orchestration_policy","value":"autonomous"}`} {
+		if res := s.toolPersonaSettings(ctx, call, json.RawMessage(args)); !res.IsError || s.settings(ctx).directPromptOn() ||
+			strings.Contains(args, "prompt_profile") && !strings.Contains(res.Content[0].Text, "part of assistant.orchestration_policy") {
+			t.Fatalf("%s = %+v", args, res)
+		}
+	}
+	sideBefore := s.Context(ctx, ContextParams{MachineID: "server", SessionID: "side-1"}).Text
+	p, md := prepared(orchestrationAutonomous)
+	ref := prompts.RenderSupervisionReference(s.settings(ctx).supervisionParts(supervisionrole.RoleMain()))
+	if md == guided || !strings.HasPrefix(md, "# Persona\n") || len(md) > 3*1024 || p["work_guide_md"] != md || p["views_guide_md"] != md ||
+		p["prompt_profile"] != settings.PromptProfileDirect || p["supervision_reference"] != ref || strings.Contains(ref, prompts.SupervisionReferenceFile) {
+		t.Fatalf("autonomous prepare = %d bytes, profile %v", len(md), p["prompt_profile"])
+	}
+	main := s.Context(ctx, ContextParams{MachineID: "server", SessionID: "main-1"}).Text
+	if !strings.Contains(main, "这是主对话") || strings.Contains(main, "模型档位") || !strings.Contains(main, "需要时用工具查") ||
+		s.Context(ctx, ContextParams{MachineID: "server", SessionID: "side-1"}).Text != sideBefore {
+		t.Fatalf("direct main context or side chat changed:\n%s", main)
+	}
+	if p, md := prepared(orchestrationGuided); md != guided || p["prompt_profile"] != nil || p["supervision_reference"] != nil {
+		t.Fatal("stepping down to guided did not restore the standard instructions")
+	}
+}
+
+// sendMainPolicy sends an owner's message to conv1 through the real dispatch and returns the policy it carried.
+func sendMainPolicy(t *testing.T, s *Service, f *fakeHub) string {
+	t.Helper()
+	if err := s.call(context.Background(), "server", DeviceAssistantSend, map[string]any{"session_id": "conv1", "text": "status check"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := f.lastSend(t)["supervision_instructions"].(string)
+	return got
 }

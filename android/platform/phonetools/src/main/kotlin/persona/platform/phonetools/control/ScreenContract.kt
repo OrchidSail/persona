@@ -1,8 +1,6 @@
 package persona.platform.phonetools.control
 
-import kotlinx.serialization.Serializable
-
-@Serializable
+/** One visible, interactive or labeled node of the current screen, addressed by `ref` (`@e1`…). */
 data class UiElement(
     val ref: String,
     val role: String,
@@ -47,18 +45,18 @@ data class ScreenSnapshot(
     val visibleTexts: List<String>,
     val hasPasswordField: Boolean,
     val uiHash: Long,
-    val usingVirtualDisplay: Boolean = false,
     val imeVisible: Boolean = false,
     val windowDiagnostics: String? = null,
     val screenshot: ScreenshotPayload? = null,
     val screenshotOmittedReason: String? = null,
+    /** Parts of [screenshot] were covered because they showed a verification code already handed out. */
+    val screenshotRedacted: Boolean = false,
 ) {
     fun findRef(ref: String): UiElement? = elements.firstOrNull { it.ref == ref }
 
     /**
-     * Resolves the innermost element covering physical pixel coordinates (x, y).
-     * Used by `tap_xy` safety gate evaluation to prevent coordinate clicks from bypassing
-     * payment or login confirmation gates.
+     * The innermost labeled element covering (x, y), so a `tap_xy` is checked by the safety gate against the
+     * control it would hit, the same as a `tap` by ref.
      */
     fun findElementAt(x: Int, y: Int): UiElement? {
         val hits = elements.filter { it.containsPoint(x, y) }
@@ -68,9 +66,10 @@ data class ScreenSnapshot(
         return pool.minWithOrNull(compareBy<UiElement>({ it.area() }, { if (it.clickable) 0 else 1 }))
     }
 
+    /** A compact text table of the screen for a model prompt; secret fields show as `[secret]`. */
     fun toPromptSummary(maxElements: Int = 90): String {
         val sb = StringBuilder()
-        val _ = sb.appendLine("Display: id=$displayId (${width}x$height, virtual=$usingVirtualDisplay, ime_visible=$imeVisible) | TopPackage: ${topPackage ?: "(unknown)"}")
+        val _ = sb.appendLine("Display: id=$displayId (${width}x$height, ime_visible=$imeVisible) | TopPackage: ${topPackage ?: "(unknown)"}")
         if (hasPasswordField) {
             val _ = sb.appendLine("Notice: Screen contains a password/secret input field (masked).")
         }
@@ -104,7 +103,8 @@ data class LaunchableApp(
 )
 
 /**
- * Platform abstraction implemented by [AndroidScreenController] and faked in JVM unit tests.
+ * What the executor needs from the screen: read it, act on it and read verification codes. The Android implementation
+ * drives the accessibility service on the default display; JVM tests use a fake.
  */
 interface ScreenPort {
     suspend fun captureSnapshot(
@@ -123,7 +123,7 @@ interface ScreenPort {
     suspend fun pressBack(): ActionOutcome
     suspend fun pressHome(): ActionOutcome
     suspend fun pressRecents(): ActionOutcome
-    suspend fun launchApp(packageOrName: String, preferVirtualDisplay: Boolean = false): ActionOutcome
+    suspend fun launchApp(packageOrName: String): ActionOutcome
     suspend fun listLaunchableApps(): List<LaunchableApp>
     suspend fun findLatestOtp(
         windowMs: Long = 180_000L,
@@ -150,8 +150,7 @@ interface ScreenPort {
     ): ActionOutcome
 
     suspend fun waitMs(ms: Long)
+
+    /** Drops cached node references when a task ends. */
     fun clearCaches() = Unit
-    fun releaseVirtualDisplay() = Unit
-    fun syncActiveDisplay(displayId: Int) = Unit
-    fun isActuallyUsingVirtualDisplay(): Boolean = false
 }

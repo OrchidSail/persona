@@ -20,7 +20,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
-	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -328,25 +327,13 @@ func TestAutopullDisabledAndGuidedNoWake(t *testing.T) {
 		mutate    func(*fakeHub, *Settings)
 	}{
 		{"default_opt_in_false_under_autonomous", true, func(_ *fakeHub, v *Settings) { v.AutopullIdleDirections = nil }},
-		// Both switches stored true take effect only under autonomous: guided, an unset tier and the retired model_led
-		// (guided now) leave them dormant, and nothing rewrites what is stored.
 		{"guided_policy_with_flag_true", true, func(_ *fakeHub, v *Settings) { v.OrchestrationPolicy = orchestrationGuided }},
-		{"unset_policy_with_flags_true", true, func(_ *fakeHub, v *Settings) {
-			v.OrchestrationPolicy, v.AutopullReplenishIdleDirections = "", new(true)
-		}},
-		{"legacy_model_led_with_flags_true", true, func(_ *fakeHub, v *Settings) {
-			v.OrchestrationPolicy, v.AutopullReplenishIdleDirections = settings.LegacyOrchestrationModelLed, new(true)
-		}},
-		{"legacy_model_led_upper_with_flags_true", true, func(_ *fakeHub, v *Settings) {
-			v.OrchestrationPolicy, v.AutopullReplenishIdleDirections = " MODEL_LED ", new(true)
-		}},
 		{"supervision_off", false, func(_ *fakeHub, v *Settings) { v.AutoSupervisionMode = supervisionModeOff }},
 		{"standby", false, func(f *fakeHub, _ *Settings) { f.hello.Assistant.Standby = true }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, f, _, _ := newAutopullFixture(t, base, "lead1")
 			setSettings(t, s, func(v *Settings) { tc.mutate(f, v) })
-			stored := s.settings(ctx)
 			putTestTodo(s, &Todo{ID: "t1", Title: "Add unit tests for parser", DirectionID: "lead1", CreatedAt: base})
 			before := f.callCount()
 			if got := s.autopullIdleDirectionsTick(ctx); got != 0 || f.sent() != 0 || (tc.zeroCalls && f.callCount() != before) {
@@ -354,10 +341,6 @@ func TestAutopullDisabledAndGuidedNoWake(t *testing.T) {
 			}
 			if sc := s.collectSelfCheckAutopullStatus(ctx, base); sc == nil || sc.Active || sc.ReplenishActive || sc.LastSweepOutcome != assistantwire.SelfCheckAutopullDisabled {
 				t.Fatalf("%s: self-check=%+v, want active=false replenish_active=false disabled", tc.name, sc)
-			}
-			if got := s.settings(ctx); !reflect.DeepEqual(got.AutopullIdleDirections, stored.AutopullIdleDirections) ||
-				!reflect.DeepEqual(got.AutopullReplenishIdleDirections, stored.AutopullReplenishIdleDirections) || got.OrchestrationPolicy != stored.OrchestrationPolicy {
-				t.Fatalf("%s: a dormant tier rewrote the stored switches", tc.name)
 			}
 		})
 	}
@@ -911,8 +894,6 @@ func TestAutopullTodoFilterNegativeCases(t *testing.T) {
 			{ID: "t_source", Title: "External source chat task", DirectionID: "lead1", Source: &TodoSource{ChatID: "chat_2"}, CreatedAt: base},
 			{ID: "t_inbox", Title: "Inbox follow-up", DirectionID: "lead1", InboxItem: "inbox_1", CreatedAt: base},
 		}, nil},
-		// Autopull runs only under autonomous: its phrase guard (autopull.AutonomousRiskPhrase) lets releases and messages
-		// through and still stops spending, approvals and waits on someone else.
 		{"spending_waiting_or_p0_text", []*Todo{
 			{ID: "t_wait", Title: "Awaiting reply from external partner", DirectionID: "lead1", CreatedAt: base},
 			{ID: "t_buy", Title: "Buy a staging domain", DirectionID: "lead1", CreatedAt: base},
@@ -990,8 +971,6 @@ func TestAutopullQuietHoursSilentAndZeroP0Bypass(t *testing.T) {
 			Name:      "persona_settings",
 			MachineID: "server",
 			SessionID: "lead1",
-			// Autopull runs only under autonomous, where routine settings are cardless for a trusted caller; this one
-			// always asks the owner.
 			Arguments: json.RawMessage(`{"action":"set","key":"assistant.park_watch_auto_approve","value":true}`),
 		})
 	}()
@@ -1258,8 +1237,6 @@ func TestAutopullQuietHoursHardPushSuppressionEndToEnd(t *testing.T) {
 				Name:      "persona_settings",
 				MachineID: "server",
 				SessionID: "lead1",
-				// Autopull runs only under autonomous, where routine settings are cardless for a trusted caller; this one
-				// always asks the owner.
 				Arguments: json.RawMessage(`{"action":"set","key":"assistant.park_watch_auto_approve","value":true}`),
 			})
 		}()
@@ -1660,8 +1637,7 @@ func TestAutopullPhaseAncestorsConversationOutcomesPromptAndEviction(t *testing.
 
 	t.Run("prompt_boundary_sanitized_id_supervision_finish_and_p0_crash_allowed", func(t *testing.T) {
 		s, f, _, _ := newAutopullFixture(t, base, "lead1")
-		// Risk phrases inside Supervision.DoneWhen, Supervision.Criteria, Brief.Criteria, and P0 approval must block
-		// (autopull runs only under autonomous, so these are phrases autopull.AutonomousRiskPhrase stops).
+		// Risk phrases (autopull.AutonomousRiskPhrase) inside Supervision.DoneWhen, Supervision.Criteria, Brief.Criteria, and P0 approval must block.
 		putTestTodo(s, &Todo{ID: "t_donewhen_risk", Title: "Benign title", DirectionID: "lead1", Supervision: &Supervision{Supervisor: "lead1", DoneWhen: []string{"Complete the payment for the new plan"}}, CreatedAt: base})
 		putTestTodo(s, &Todo{ID: "t_criteria_risk", Title: "Benign title 2", DirectionID: "lead1", Supervision: &Supervision{Supervisor: "lead1", Criteria: []db.TodoCriterion{{Criterion: "Waiting for external sign-off"}}}, CreatedAt: base})
 		putTestTodo(s, &Todo{ID: "t_brief_criteria_risk", Title: "Benign title 3", DirectionID: "lead1", Brief: &TaskBrief{Criteria: []string{"Requires P0 approval before merge"}}, CreatedAt: base})

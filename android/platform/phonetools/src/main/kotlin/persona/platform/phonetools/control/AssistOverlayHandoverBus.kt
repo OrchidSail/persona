@@ -5,52 +5,37 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * Process-wide state bus linking remote phone control Mode B (main-display fullscreen handover)
- * with the Digital Assistant floating overlay (`PersonaVoiceInteractionSession` and `AssistActivity`).
+ * Tells Persona's assistant overlay (the digital assistant sheet in the app module) to step aside while a remote screen
+ * control task hands the phone's full screen to the person ([HandoverPhase.FULLSCREEN]), and to come back afterwards.
  *
- * Guarantees:
- * - Mode A (`HandoverPhase.INLINE`) NEVER acquires a hold, keeping the assistant overlay intact
- *   underneath [TaskStatusOverlay].
- * - Mode B (`HandoverPhase.FULLSCREEN`) acquires an idempotent keyed hold so the assistant overlay
- *   temporarily hides without destroying its session, conversation context, or draft text.
- * - Releasing all holds (on handback, cancel, emergency stop, terminal task status, reset, or
- *   error cleanup) immediately restores the assistant overlay in place.
+ * Holds are keyed, so taking one twice or releasing it twice is harmless; the overlay is suspended while any hold is
+ * held. An inline handover never takes a hold. The executor releases its hold on hand back, stop, the end of the task
+ * and every reset; the overlay keeps its conversation and draft while suspended.
  */
 object AssistOverlayHandoverBus {
     private val lock = Any()
-    private val activeHolders = LinkedHashSet<String>()
-    private val _suspendedForFullscreen = MutableStateFlow(false)
+    private val holders = LinkedHashSet<String>()
+    private val suspended = MutableStateFlow(false)
 
-    /** Emits `true` while at least one Mode B fullscreen handover requires the assistant overlay to yield. */
-    val suspendedForFullscreen: StateFlow<Boolean> = _suspendedForFullscreen.asStateFlow()
+    /** True while at least one fullscreen handover needs the assistant overlay out of the way. */
+    val suspendedForFullscreen: StateFlow<Boolean> = suspended.asStateFlow()
 
-    val isSuspended: Boolean
-        get() = _suspendedForFullscreen.value
+    val isSuspended: Boolean get() = suspended.value
 
-    fun suspendForFullscreen(ownerKey: String) {
-        val key = ownerKey.ifBlank { DEFAULT_OWNER_KEY }
-        synchronized(lock) {
-            val _ = activeHolders.add(key)
-            _suspendedForFullscreen.value = true
-        }
+    fun suspendForFullscreen(owner: String) = synchronized(lock) {
+        val _ = holders.add(owner)
+        suspended.value = true
     }
 
-    fun releaseFullscreen(ownerKey: String) {
-        val key = ownerKey.ifBlank { DEFAULT_OWNER_KEY }
-        synchronized(lock) {
-            val _ = activeHolders.remove(key)
-            _suspendedForFullscreen.value = activeHolders.isNotEmpty()
-        }
+    fun releaseFullscreen(owner: String) = synchronized(lock) {
+        val _ = holders.remove(owner)
+        suspended.value = holders.isNotEmpty()
     }
 
-    fun clearAll() {
-        synchronized(lock) {
-            activeHolders.clear()
-            _suspendedForFullscreen.value = false
-        }
+    fun clearAll() = synchronized(lock) {
+        holders.clear()
+        suspended.value = false
     }
 
-    internal fun activeHolderCount(): Int = synchronized(lock) { activeHolders.size }
-
-    private const val DEFAULT_OWNER_KEY = "default"
+    internal fun holderCount(): Int = synchronized(lock) { holders.size }
 }

@@ -3,10 +3,10 @@ package persona.platform.phonetools
 import android.content.Context
 import persona.core.contracts.HubScope
 import persona.core.contracts.api.*
-import persona.platform.phonetools.control.PhoneControlRuntime
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Semaphore
+import persona.platform.phonetools.control.PhoneControlRuntime
 
 /**
  * Owned by the paired hub scope, never by a settings screen or an Activity.
@@ -38,7 +38,9 @@ class PhoneToolsRuntime(
      * system providers. Defaults to the real `AndroidPhoneTools.execute`. */
     executeOverride: (suspend (String, kotlinx.serialization.json.JsonObject) -> PhoneToolResult)? = null,
     prepareConfirmationOverride: (suspend (String, kotlinx.serialization.json.JsonObject) -> PhonePreparedConfirmation)? = null,
+    /** The pairing's device relay transport; remote screen control registers `phone_control` on it. */
     relayTransport: DeviceRelayTransport? = null,
+    /** Called with true while a remote screen control task needs the hub connection kept alive, false after. */
     onControlKeepAliveChanged: (Boolean) -> Unit = {},
 ) : AutoCloseable {
     private val job = SupervisorJob(parentScope.coroutineContext[Job])
@@ -46,6 +48,7 @@ class PhoneToolsRuntime(
     val settings = PhoneToolSettings(context.applicationContext, hubScope, scope)
     val permissions = PhonePermissions(context.applicationContext)
     val confirmations = PhoneConfirmations(context.applicationContext)
+    /** Remote screen control (Settings › Connectors › This phone › Remote control); off by default. */
     val control = PhoneControlRuntime(
         context = context.applicationContext,
         deviceId = deviceId,
@@ -164,7 +167,7 @@ class PhoneToolsRuntime(
     fun refreshPermissions() { permissionRevision.value += 1; control.refreshPermissions() }
     override fun close() {
         control.close()
-        val _ = transport.register(deviceId, deviceName, simulator, emptyList())
+        transport.register(deviceId, deviceName, simulator, emptyList())
         confirmations.close(); outbox.close(); job.cancel(); transport.discardPending()
     }
 

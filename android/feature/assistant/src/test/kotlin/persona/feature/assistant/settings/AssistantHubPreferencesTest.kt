@@ -62,9 +62,9 @@ import persona.core.designsystem.PersonaTheme
 @Config(sdk = [35], qualifiers = "en-w400dp-h2600dp")
 class AssistantHubPreferencesTest {
     private companion object {
-        const val RUNTIME = "Runtime slim prompt"
-        const val DEDUP = "Context & recovery dedup"
-        const val WORKER = "Worker slim prompt"
+        const val RUNTIME = "Shorter Assistant instructions"
+        const val DEDUP = "Fewer repeated context"
+        const val WORKER = "Shorter task worker instructions"
     }
 
     @get:Rule val rule = createComposeRule()
@@ -137,15 +137,14 @@ class AssistantHubPreferencesTest {
         assertEquals(AutoSupervisionMode.Off, values.getValue("assistant").autoSupervisionMode)
         assertEquals(false, values.getValue("assistant").autoSupervisionMessages)
 
-        // Orchestration policy: two choices only (Default / Autonomous); Autonomous asks first, stepping down is one tap.
+        // Orchestration policy: two choices only (Conservative / Autonomous); Autonomous asks first, stepping down is one tap.
         rule.onNodeWithTag("assistant-orchestration-policy").performScrollTo()
-        policySegment("Default").assertIsSelected()
+        policySegment("Conservative").assertIsSelected()
         policySegment("Autonomous").assertIsNotSelected()
         rule.onAllNodes(hasRole(Role.Tab) and hasAnyAncestor(hasTestTag("assistant-orchestration-policy"))).assertCountEquals(2)
         rule.onAllNodesWithText("Balanced").assertCountEquals(0)
-        rule.onAllNodesWithText("Conservative").assertCountEquals(0)
 
-        // Escalating to Autonomous opens the dialog; cancelling leaves Default unchanged.
+        // Escalating to Autonomous opens the dialog; cancelling leaves Conservative unchanged.
         policySegment("Autonomous").performClick()
         rule.waitForIdle()
         rule.onNodeWithText("Enable Full Autonomy?").assertIsDisplayed()
@@ -161,8 +160,8 @@ class AssistantHubPreferencesTest {
         assertEquals(OrchestrationPolicy.Autonomous, values.getValue("assistant").orchestrationPolicy)
         policySegment("Autonomous").assertIsSelected()
 
-        // One-tap downgrade back to Default requires no dialog.
-        policySegment("Default").performClick()
+        // One-tap downgrade back to Conservative requires no dialog.
+        policySegment("Conservative").performClick()
         rule.waitForIdle()
         rule.onAllNodesWithText("Enable Full Autonomy?").assertCountEquals(0)
         assertEquals(OrchestrationPolicy.Guided, values.getValue("assistant").orchestrationPolicy)
@@ -296,12 +295,12 @@ class AssistantHubPreferencesTest {
         rule.waitForIdle()
         assertEquals(AutoSupervisionMode.All, values.getValue("assistant").autoSupervisionMode)
 
-        // An unknown policy stays visible without coercion: no segment is selected and Default switches to guided.
+        // An unknown policy stays visible without coercion: no segment is selected and Conservative switches to guided.
         rule.onNodeWithTag("assistant-orchestration-policy").performScrollTo()
         rule.onNodeWithText("custom_future").assertExists()
-        policySegment("Default").assertIsNotSelected()
+        policySegment("Conservative").assertIsNotSelected()
         policySegment("Autonomous").assertIsNotSelected()
-        policySegment("Default").assertIsEnabled().performClick()
+        policySegment("Conservative").assertIsEnabled().performClick()
         rule.waitForIdle()
         assertEquals(OrchestrationPolicy.Guided, values.getValue("assistant").orchestrationPolicy)
     }
@@ -330,12 +329,12 @@ class AssistantHubPreferencesTest {
         AssistantManagerChoice.choose("hub", null, "assistant")
         rule.waitForIdle()
 
-        // The hub moved a stored model_led to guided: Default is selected, the notice says so, and nothing else is shown.
+        // The hub moved a stored model_led to guided: Conservative is selected, the notice says so, and nothing else is shown.
         rule.onNodeWithTag("assistant-orchestration-policy").performScrollTo()
-        policySegment("Default").assertIsSelected()
+        policySegment("Conservative").assertIsSelected()
         rule.onAllNodesWithTag("assistant-orchestration-policy-current").assertCountEquals(0)
         rule.onNodeWithTag("assistant-orchestration-policy-notice").assertExists()
-        rule.onNodeWithText("The Balanced tier was retired", substring = true).assertExists()
+        rule.onNodeWithText("Balanced was retired", substring = true).assertExists()
         rule.onAllNodesWithText("Balanced").assertCountEquals(0)
 
         // Got it hides it, writes nothing to the hub, and is remembered on this device. (Opening the screen may save the
@@ -374,12 +373,14 @@ class AssistantHubPreferencesTest {
         AssistantManagerChoice.choose("hub", null, "assistant")
         rule.waitForIdle()
 
-        // Not passed off as Default: no segment is selected and the raw value is shown, with no Balanced pill or bundle.
+        // Not passed off as Conservative: no segment is selected, it reads by its old name with a hint to pick a tier, and
+        // there is no Balanced segment or bundle entry.
         rule.onNodeWithTag("assistant-orchestration-policy").performScrollTo()
-        rule.onNodeWithTag("assistant-orchestration-policy-current").assertTextEquals("model_led")
-        policySegment("Default").assertIsNotSelected()
+        rule.onNodeWithTag("assistant-orchestration-policy-current").assertTextEquals("Balanced")
+        rule.onNodeWithText("This hub still uses Balanced", substring = true).assertExists()
+        policySegment("Conservative").assertIsNotSelected()
         policySegment("Autonomous").assertIsNotSelected()
-        rule.onAllNodesWithText("Balanced", substring = true).assertCountEquals(0)
+        rule.onAllNodes(hasText("Balanced") and hasRole(Role.Tab)).assertCountEquals(0)
         rule.onAllNodesWithTag("assistant-model-led-bundle-entry").assertCountEquals(0)
         rule.onAllNodesWithTag("assistant-orchestration-policy-notice").assertCountEquals(0)
 
@@ -391,18 +392,18 @@ class AssistantHubPreferencesTest {
         rule.waitForIdle()
         assertEquals(legacy, values.getValue("assistant").orchestrationPolicy)
 
-        // Default switches in one tap, and the prompt slimming values are left as stored.
-        policySegment("Default").performClick()
+        // Conservative switches in one tap, and the prompt slimming values are left as stored.
+        policySegment("Conservative").performClick()
         rule.waitForIdle()
         assertEquals(OrchestrationPolicy.Guided, values.getValue("assistant").orchestrationPolicy)
-        policySegment("Default").assertIsSelected()
+        policySegment("Conservative").assertIsSelected()
         rule.onAllNodesWithTag("assistant-orchestration-policy-current").assertCountEquals(0)
         assertEquals(false, values.getValue("assistant").promptRuntimeSlim)
         assertEquals(true, values.getValue("assistant").promptContextDedup)
         assertEquals(false, values.getValue("assistant").promptWorkerSlim)
     }
 
-    @Test fun promptSlimSwitchesToggleUnderDefaultAndShowOnReadOnlyUnderAutonomous() {
+    @Test fun promptSlimSwitchesToggleUnderConservativeAndShowOnReadOnlyUnderAutonomous() {
         val values = mutableMapOf(
             "assistant" to AssistantConfig(
                 manager = "assistant",
@@ -425,12 +426,12 @@ class AssistantHubPreferencesTest {
         AssistantManagerChoice.choose("hub", null, "assistant")
         rule.waitForIdle()
 
-        // Default: each switch shows the stored value and writes only itself.
+        // Conservative: each switch shows the stored value and writes only itself.
         slimSwitch(RUNTIME).performScrollTo().assertIsEnabled().assertIsOff()
         slimSwitch(DEDUP).assertIsEnabled().assertIsOff()
         slimSwitch(WORKER).assertIsEnabled().assertIsOn()
-        rule.onNodeWithText("Shorter runtime instructions for the main chat.").assertExists()
-        rule.onAllNodesWithText("Enabled with Autonomous").assertCountEquals(0)
+        rule.onNodeWithText("Shorter instructions tailored to the active runtime.").assertExists()
+        rule.onAllNodesWithText("On with Autonomous").assertCountEquals(0)
         slimSwitch(RUNTIME).performClick()
         rule.waitForIdle()
         assertEquals(AssistantConfigUpdate(promptRuntimeSlim = true), hub.updates.last())
@@ -456,16 +457,50 @@ class AssistantHubPreferencesTest {
             slimSwitch(title).performClick()
         }
         rule.waitForIdle()
-        rule.onAllNodesWithText("Enabled with Autonomous").assertCountEquals(3)
+        rule.onAllNodesWithText("On with Autonomous").assertCountEquals(3)
         assertEquals(writes, hub.updates.size)
 
-        // Back to Default: the stored values come back unchanged and editable.
-        policySegment("Default").performClick()
+        // Back to Conservative: the stored values come back unchanged and editable.
+        policySegment("Conservative").performClick()
         rule.waitForIdle()
         assertEquals(AssistantConfigUpdate(orchestrationPolicy = OrchestrationPolicy.Guided), hub.updates.last())
         slimSwitch(RUNTIME).performScrollTo().assertIsEnabled().assertIsOn()
         slimSwitch(DEDUP).assertIsEnabled().assertIsOff()
         slimSwitch(WORKER).assertIsEnabled().assertIsOff()
+    }
+
+    @Test fun olderHubWhereTheSavedSwitchWinsKeepsAnOffSwitchEditableUnderAutonomous() {
+        val values = mutableMapOf(
+            "assistant" to AssistantConfig(
+                manager = "assistant",
+                machineId = "server",
+                mainSupervisesOwnTasks = false,
+                orchestrationPolicy = OrchestrationPolicy.Autonomous,
+                promptRuntimeSlim = false,
+                promptContextDedup = true,
+                promptWorkerSlim = false,
+            ),
+        )
+        val hub = AssistantSettingsManagerTest.Hub(values, savedSlimWins = true)
+        rule.setContent {
+            CompositionLocalProvider(LocalManagerRoster provides roster) {
+                PersonaTheme(reduceMotion = true) {
+                    AssistantSettingsScreen(hub, emptyList(), onBack = {})
+                }
+            }
+        }
+        AssistantManagerChoice.choose("hub", null, "assistant")
+        rule.waitForIdle()
+
+        // That hub applies what is saved, so the page shows it: the switch it reports on is read-only, the others edit.
+        slimSwitch(RUNTIME).performScrollTo().assertIsEnabled().assertIsOff()
+        slimSwitch(DEDUP).assertIsNotEnabled().assertIsOn()
+        slimSwitch(WORKER).assertIsEnabled().assertIsOff()
+        rule.onAllNodesWithText("On with Autonomous").assertCountEquals(1)
+        slimSwitch(RUNTIME).performClick()
+        rule.waitForIdle()
+        assertEquals(AssistantConfigUpdate(promptRuntimeSlim = true), hub.updates.last())
+        slimSwitch(RUNTIME).assertIsOn().assertIsNotEnabled()
     }
 
     @Test fun olderHubWithoutPromptSlimFieldsHidesTheSwitches() {

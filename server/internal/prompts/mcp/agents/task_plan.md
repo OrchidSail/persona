@@ -1,6 +1,6 @@
-Plan work. Main/lead, readonly, user_requested, preapproved start now. Other tasks and owner steps wait for 开始. Queued≠started. Edits require write mode and readonly=false. Honor org readonly. Explicit repo URL/path wins; skip lookup for non-repo work; not a required preflight. Rules: persona-work references/task-plan.md.
+Main/lead, readonly, user_requested or preapproved start now. Others and owner steps need 开始. Queued≠started. Edits need readonly=false. Honor org readonly. Explicit repo URL/path wins. Optional lookup only for repo work. See persona-work references/task-plan.md.
 
-`wait_seconds` observes up to 50s after dispatch, inline: `completed` (this input's `reply`), `question` (pending `interaction_id`), `timeout`/`cancelled`/`unavailable`/`interrupted`/`failed`, known input/session ids. Never answers questions, accepts tasks, resends or cancels. `task_review` supervision applies. Older nodes time out, never an unrelated reply. Only immediately dispatchable one-task plans wait.{{if .CollaborationRoles}} Choose a worker role handle in `tier`, or omit it to use the default role. Persona tries its ordered fallbacks on the selected computer. Set `model`, `effort` or `speed` only for an explicit user request.{{end}}{{template "shared/mcp_language" .}}
+wait_seconds observes inline up to 50s after dispatch: completed(this input's reply), question(pending interaction_id), timeout/cancelled/unavailable/interrupted/failed, known input/session IDs. Never answers questions, accepts tasks, resends or cancels. task_review supervision applies. Older nodes time out to avoid a wrong reply. Only immediate one-task dispatches wait.{{if .CollaborationRoles}} Choose a worker role handle in `tier`, or omit it to use the default role. Persona tries its ordered fallbacks on the selected computer. Set `model`, `effort` or `speed` only for an explicit user request.{{end}}{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -42,6 +42,7 @@ Plan work. Main/lead, readonly, user_requested, preapproved start now. Other tas
             "type": "string",
             "description": "goal, bounds, facts"
           },
+          "agent_notes": {{template "shared/agent_notes_schema" .}},
           "skip_project_memory": {
             "type": "boolean",
             "description": "default false; true: no project/direction memory in prompt"
@@ -52,7 +53,7 @@ Plan work. Main/lead, readonly, user_requested, preapproved start now. Other tas
           },
           "machine": {
             "type": "string",
-            "description": "machine id"
+            "description": "id"
           },
           "machine_policy": {
             "type": "string",
@@ -228,6 +229,7 @@ Plan work. Main/lead, readonly, user_requested, preapproved start now. Other tas
           },
           "audience": {
             "type": "string",
+            "description": "autonomous for caller, human for owner review",
             "enum": [
               "human",
               "autonomous"
@@ -261,8 +263,7 @@ Plan work. Main/lead, readonly, user_requested, preapproved start now. Other tas
           },
           "speed": {
             "type": "string",
-            "enum": ["standard", "fast", "ultrafast"],
-            "description": "speed: standard/fast/ultrafast"
+            "enum": ["standard", "fast", "ultrafast"]
           },
           "effort": {
             "type": "string",

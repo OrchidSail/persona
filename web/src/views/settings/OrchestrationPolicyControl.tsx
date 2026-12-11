@@ -5,13 +5,16 @@ import { Segmented } from "../assistant/parts";
 import { Row } from "./SettingsParts";
 
 /** The two autonomy tiers, in ascending autonomy order: Default (guided) and Autonomous. The hub retired model_led: it
- *  reads and saves it as guided and says so once with orchestration_policy_notice. */
+ *  reads and saves it as guided and says so once with orchestration_policy_notice (#29028). */
 export const ORCHESTRATION_POLICIES = ["guided", "autonomous"] as const;
 export type OrchestrationPolicy = (typeof ORCHESTRATION_POLICIES)[number];
 
 /** orchestration_policy_notice when the hub moved a stored or written model_led to guided. */
 export const MODEL_LED_RETIRED_NOTICE = "model_led_retired";
 const NOTICE_SEEN_KEY = "persona.settings.orchestration_policy_notice.model_led_retired";
+/** The retired middle tier. Only a hub from before #29028 still reports it; it shows by its old name, selecting neither
+ *  tier, until the owner picks one. */
+const LEGACY_MODEL_LED = "model_led";
 
 export function isKnownOrchestrationPolicy(value: string): value is OrchestrationPolicy {
   return (ORCHESTRATION_POLICIES as readonly string[]).includes(value);
@@ -33,7 +36,7 @@ function markNoticeSeen() {
   }
 }
 
-/** The one-time note that the Balanced tier was retired and this hub now runs Default. Dismissed once per browser. */
+/** The one-time note that the middle tier was retired and this hub now runs Default. Dismissed once per browser. */
 function ModelLedRetiredNotice() {
   const [open, setOpen] = useState(() => !noticeSeen());
   if (!open) return null;
@@ -62,13 +65,14 @@ function tierHint(value: string): string {
   if (isKnownOrchestrationPolicy(value)) {
     return t(`settings-assistantsettings.orchestration_policy_desc_${value}`);
   }
+  if (value === LEGACY_MODEL_LED) return t("settings-assistantsettings.orchestration_policy_model_led_legacy");
   return t("settings-assistantsettings.orchestration_policy_hint");
 }
 
 /**
  * Shared two-tier autonomy selector (Default / Autonomous) used by both Settings v2 AutomationPage and legacy
- * AssistantSettings. A value from a newer hub shows as it is and selects neither. notice is the hub's
- * orchestration_policy_notice.
+ * AssistantSettings. model_led from an older hub shows by its old name and a value from a newer hub as it is; neither
+ * selects a tier. notice is the hub's orchestration_policy_notice.
  */
 export function OrchestrationPolicyRow({
   value,
@@ -94,7 +98,11 @@ export function OrchestrationPolicyRow({
         stackOnNarrow
       >
         <div className="flex flex-wrap items-center gap-2">
-          {!isKnownOrchestrationPolicy(value) && <Pill data-orchestration-policy-current={value}>{value}</Pill>}
+          {!isKnownOrchestrationPolicy(value) && (
+            <Pill data-orchestration-policy-current={value}>
+              {value === LEGACY_MODEL_LED ? t("settings-assistantsettings.orchestration_policy_model_led") : value}
+            </Pill>
+          )}
           <Segmented<string>
             label={t("settings-assistantsettings.orchestration_policy")}
             testId="orchestration-policy-segmented"

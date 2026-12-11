@@ -1,6 +1,7 @@
 package persona.platform.phonetools.control
 
 import android.app.Notification
+import android.os.Bundle
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -8,54 +9,82 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * Listens for incoming SMS/app push notifications so remote phone control can read verification codes
- * when BOTH the master remote control switch AND the local OTP auto-login switch are enabled.
+ * Feeds [PhoneControlGateState.notificationBuffer] with incoming notifications, so remote screen control can read or
+ * fill a verification code (`read_verification_code`, `fill_verification_code`, `otp_consume`).
  *
- * Short-circuits in O(1) with zero allocation whenever either switch is OFF.
+ * The person grants it in Android's notification access settings. It records nothing unless remote screen control and
+ * "Verification codes from notifications" are both on: every callback checks that first and returns without
+ * allocating. Entries stay in memory only (bounded, cleared when either switch turns off), Persona's own
+ * notifications are skipped, and nothing here is logged.
  */
 class PhoneControlNotificationListener : NotificationListenerService() {
 
     override fun onListenerConnected() {
         super.onListenerConnected()
-        _isConnected.value = true
+        connected.value = true
         if (!PhoneControlGateState.isOtpIngestionActive()) return
-        val _ = runCatching { activeNotifications?.forEach(::recordIfAllowed) }
+        // Codes that arrived while the listener was unbound (for example right after access was granted).
+        val _ = runCatching { activeNotifications?.forEach(::record) }
     }
 
     override fun onListenerDisconnected() {
-        _isConnected.value = false
+        connected.value = false
         super.onListenerDisconnected()
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         if (!PhoneControlGateState.isOtpIngestionActive()) return
-        if (sbn != null) recordIfAllowed(sbn)
+        if (sbn != null) record(sbn)
     }
 
-    private fun recordIfAllowed(sbn: StatusBarNotification) {
-        if (!PhoneControlGateState.isOtpIngestionActive()) return
-        if (sbn.packageName == packageName) return
-        val extras = sbn.notification?.extras ?: return
-        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
-        val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty()
-        val text = bigText.ifBlank { extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty() }
-        val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString().orEmpty()
-        if (title.isBlank() && text.isBlank()) return
-
-        PhoneControlGateState.notificationBuffer.record(
-            NotificationEntry(
-                id = "${sbn.key}:${sbn.postTime}",
-                packageName = sbn.packageName.orEmpty(),
-                title = title,
-                text = text,
-                subText = subText,
-                postedAtMs = sbn.postTime.takeIf { it > 0L } ?: System.currentTimeMillis(),
-            ),
-        )
+    private fun record(sbn: StatusBarNotification) {
+        val entry = entryOf(
+            key = sbn.key.orEmpty(),
+            packageName = sbn.packageName.orEmpty(),
+            postTime = sbn.postTime,
+            extras = sbn.notification?.extras,
+            ownPackage = packageName,
+        ) ?: return
+        PhoneControlGateState.recordNotification(entry)
     }
 
     companion object {
-        private val _isConnected = MutableStateFlow(false)
-        val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
+        private val connected = MutableStateFlow(false)
+
+        /** True while Android has the listener bound, which means notification access is granted. */
+        val isConnected: StateFlow<Boolean> = connected.asStateFlow()
+
+        /**
+         * The buffered form of one notification: title, text (the expanded text when there is one) and sub text.
+         * Null for Persona's own notifications and for notifications without any text.
+         */
+        internal fun entryOf(
+            key: String,
+            packageName: String,
+            postTime: Long,
+            extras: Bundle?,
+            ownPackage: String,
+            now: () -> Long = System::currentTimeMillis,
+        ): NotificationEntry? {
+            if (packageName == ownPackage || extras == null) return null
+            val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
+            val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty()
+            val text = bigText.ifBlank { extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty() }
+            val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString().orEmpty()
+            if (title.isBlank() && text.isBlank()) return null
+            val postedAt = postTime.takeIf { it > 0L } ?: now()
+            return NotificationEntry(
+                id = "$key:$postedAt",
+                packageName = packageName,
+                title = title,
+                text = text,
+                subText = subText,
+                postedAtMs = postedAt,
+            )
+        }
+
+        internal fun setConnectedForTest(value: Boolean) {
+            connected.value = value
+        }
     }
 }

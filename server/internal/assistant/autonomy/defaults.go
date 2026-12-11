@@ -50,7 +50,7 @@ func BoolSetting(policy, key string, saved *bool) bool {
 // PromptSlimSetting is the effective value of one of the off-by-default prompt-slimming switches
 // (assistant.prompt_runtime_slim, assistant.prompt_context_dedup, assistant.prompt_worker_slim): on when the owner
 // turned it on, and always on under autonomous, which turns them on together with it. The saved value is never
-// rewritten by a tier change, so under guided and model_led each switch is exactly what is saved, as upstream.
+// rewritten by a tier change, so under guided each switch is exactly what is saved.
 func PromptSlimSetting(policy string, saved *bool) bool {
 	return (saved != nil && *saved) || autonomous(policy)
 }

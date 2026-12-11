@@ -26,7 +26,6 @@ import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.core.view.WindowCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -71,6 +70,9 @@ internal data class AssistScreenshotSettingsProbe(
  *   and offers a one-tap shortcut to system Digital Assistant settings.
  * - Configures `SOFT_INPUT_ADJUST_NOTHING` in `onCreateContentView`, immediately after `super.onShow`,
  *   and via `frame.post` so `VoiceInteractionWindow` never stacks `ADJUST_PAN` over Compose insets.
+ * - Steps aside while remote screen control hands the full screen to the person ([AssistOverlayHandoverBus]): the
+ *   content is hidden and the window lets every touch through, with the conversation and draft kept, until the
+ *   person hands back or the task ends.
  */
 class PersonaVoiceInteractionSession(context: Context) : VoiceInteractionSession(context) {
     private val uiContext: Context by lazy { AppLanguages.wrap(context) }
@@ -83,19 +85,15 @@ class PersonaVoiceInteractionSession(context: Context) : VoiceInteractionSession
     private lateinit var controller: AssistOverlayController
     private var rootFrame: FrameLayout? = null
     private var composeView: ComposeView? = null
-    private var handoverObserverJob: Job? = null
-    private var isShowingSession: Boolean = false
-    private var suspendedForFullscreenHandover: Boolean = false
+    private var showing = false
+    private var suspendedForHandover = false
 
+    /** Tests give the session a window, since Robolectric does not create the voice interaction window. */
     internal var windowOverrideForTest: Window? = null
 
-    internal val isSuspendedForFullscreenHandover: Boolean
-        get() = suspendedForFullscreenHandover
+    internal val isSuspendedForHandover: Boolean get() = suspendedForHandover
 
-    internal fun overlayControllerOrNull(): AssistOverlayController? =
-        if (::controller.isInitialized) controller else null
-
-    internal fun rootFrameOrNull(): FrameLayout? = rootFrame
+    internal fun overlayControllerOrNull(): AssistOverlayController? = if (::controller.isInitialized) controller else null
 
     private fun sessionWindow(): Window? = windowOverrideForTest ?: window?.window
 
@@ -116,34 +114,23 @@ class PersonaVoiceInteractionSession(context: Context) : VoiceInteractionSession
             launchFullApp = { targetSession -> launchMainActivity(targetSession) },
             dismiss = ::dismissOverlay,
         )
-        startHandoverObserver()
-    }
-
-    private fun startHandoverObserver() {
-        handoverObserverJob?.cancel()
-        handoverObserverJob = sessionScope.launch {
+        val _ = sessionScope.launch {
             AssistOverlayHandoverBus.suspendedForFullscreen.collect { suspended ->
-                if (suspended) {
-                    if (isShowingSession) {
-                        applyFullscreenHandoverSuspension(suspended = true)
-                    }
-                } else {
-                    applyFullscreenHandoverSuspension(suspended = false)
-                }
+                // A session that is not on screen picks the state up in onShow.
+                if (!suspended || showing) applyHandoverSuspension(suspended)
             }
         }
     }
 
     override fun onCreateContentView(): View {
-        val win = sessionWindow()
-        configureOverlayWindow(win)
+        configureOverlayWindow(sessionWindow())
         val frame = FrameLayout(uiContext).apply {
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
             )
         }
-        lifecycleOwner.attachTo(win?.peekDecorView(), frame)
+        lifecycleOwner.attachTo(sessionWindow()?.decorView, frame)
         val compose = ComposeView(uiContext).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent {
@@ -218,15 +205,14 @@ class PersonaVoiceInteractionSession(context: Context) : VoiceInteractionSession
                 expectScreenshotFromFlags = hasShot || showFlags == 0,
             )
         }
+        applyHandoverSuspension(AssistOverlayHandoverBus.isSuspended)
     }
 
     override fun onShow(args: Bundle?, showFlags: Int) {
         super.onShow(args, showFlags)
-        isShowingSession = true
+        showing = true
         // Re-apply AFTER super.onShow() to override VoiceInteractionWindow's default ADJUST_PAN.
-        if (!AssistOverlayHandoverBus.isSuspended) {
-            configureOverlayWindow(sessionWindow())
-        }
+        if (!suspendedForHandover) configureOverlayWindow(sessionWindow())
         val locked = isDeviceLocked(context)
         val probe = probeScreenshotSettings()
         val hasAssist = (showFlags and SHOW_WITH_ASSIST) != 0
@@ -242,21 +228,12 @@ class PersonaVoiceInteractionSession(context: Context) : VoiceInteractionSession
                 "hasArgs=${args != null} locked=$locked",
         )
         rootFrame?.let { frame ->
-            lifecycleOwner.attachTo(sessionWindow()?.peekDecorView(), frame)
-            frame.post {
-                if (!suspendedForFullscreenHandover) {
-                    configureOverlayWindow(sessionWindow())
-                }
-            }
+            lifecycleOwner.attachTo(sessionWindow()?.decorView, frame)
+            frame.post { if (!suspendedForHandover) configureOverlayWindow(sessionWindow()) }
         }
         lifecycleOwner.onShow()
         // Visible over an unlocked phone: phone tools may run and the connection keeps its live cadence.
-        // A session still suspended for a Mode B fullscreen handover is not on screen, so it does not count.
-        if (!locked && !suspendedForFullscreenHandover) {
-            AssistOverlayPresence.shown(presenceToken)
-        } else {
-            AssistOverlayPresence.hidden(presenceToken)
-        }
+        if (locked) AssistOverlayPresence.hidden(presenceToken) else AssistOverlayPresence.shown(presenceToken)
         if (::bridge.isInitialized && ::controller.isInitialized) {
             if (!locked) bridge.start()
             controller.beginSession(
@@ -267,11 +244,7 @@ class PersonaVoiceInteractionSession(context: Context) : VoiceInteractionSession
                 expectScreenshotFromFlags = hasShot || showFlags == 0,
             )
         }
-        if (AssistOverlayHandoverBus.isSuspended) {
-            applyFullscreenHandoverSuspension(suspended = true)
-        } else if (suspendedForFullscreenHandover) {
-            applyFullscreenHandoverSuspension(suspended = false)
-        }
+        applyHandoverSuspension(AssistOverlayHandoverBus.isSuspended)
     }
 
     override fun onHandleAssist(state: AssistState) {
@@ -321,11 +294,12 @@ class PersonaVoiceInteractionSession(context: Context) : VoiceInteractionSession
 
     override fun onComputeInsets(outInsets: Insets) {
         super.onComputeInsets(outInsets)
-        computeAssistTouchableInsets(outInsets, suspended = suspendedForFullscreenHandover)
+        computeAssistTouchableInsets(outInsets, suspended = suspendedForHandover)
     }
 
     override fun onBackPressed() {
-        if (suspendedForFullscreenHandover) return
+        // Back belongs to the app the person is handling while the overlay is suspended.
+        if (suspendedForHandover) return
         if (::controller.isInitialized && controller.state.value.modelPickerOpen) {
             controller.closeModelPicker()
             return
@@ -334,19 +308,15 @@ class PersonaVoiceInteractionSession(context: Context) : VoiceInteractionSession
     }
 
     override fun onCloseSystemDialogs() {
-        if (suspendedForFullscreenHandover || AssistOverlayHandoverBus.isSuspended) {
-            Log.i(ASSIST_LOG_TAG, "onCloseSystemDialogs ignored while suspended for fullscreen handover")
-            return
-        }
+        // Handling an app on the full screen can close system dialogs; that must not end the suspended session.
+        if (suspendedForHandover) return
         super.onCloseSystemDialogs()
     }
 
     override fun onHide() {
         Log.i(ASSIST_LOG_TAG, "onHide")
-        isShowingSession = false
-        if (suspendedForFullscreenHandover) {
-            applyFullscreenHandoverSuspension(suspended = false)
-        }
+        showing = false
+        if (suspendedForHandover) applyHandoverSuspension(false)
         AssistOverlayPresence.hidden(presenceToken)
         hideKeyboard()
         if (::controller.isInitialized) controller.endSession()
@@ -357,10 +327,8 @@ class PersonaVoiceInteractionSession(context: Context) : VoiceInteractionSession
 
     override fun onDestroy() {
         Log.i(ASSIST_LOG_TAG, "onDestroy")
-        isShowingSession = false
-        suspendedForFullscreenHandover = false
-        handoverObserverJob?.cancel()
-        handoverObserverJob = null
+        showing = false
+        suspendedForHandover = false
         AssistOverlayPresence.hidden(presenceToken)
         hideKeyboard()
         if (::controller.isInitialized) controller.endSession()
@@ -373,23 +341,12 @@ class PersonaVoiceInteractionSession(context: Context) : VoiceInteractionSession
         super.onDestroy()
     }
 
-    internal fun applyFullscreenHandoverSuspension(suspended: Boolean) {
-        if (suspended == suspendedForFullscreenHandover) return
-        suspendedForFullscreenHandover = suspended
-        if (suspended) {
-            Log.i(ASSIST_LOG_TAG, "Suspending assistant overlay for Mode B fullscreen handover (session preserved)")
-            hideKeyboard()
-            // The overlay steps aside for the fullscreen app: it no longer counts as Persona in the foreground.
-            AssistOverlayPresence.hidden(presenceToken)
-        } else {
-            Log.i(ASSIST_LOG_TAG, "Restoring assistant overlay after Mode B fullscreen handover")
-            if (isShowingSession && !isDeviceLocked(context)) AssistOverlayPresence.shown(presenceToken)
-        }
-        applyAssistWindowSuspension(
-            window = sessionWindow(),
-            rootFrame = rootFrame,
-            suspended = suspended,
-        )
+    internal fun applyHandoverSuspension(suspended: Boolean) {
+        if (suspended == suspendedForHandover) return
+        suspendedForHandover = suspended
+        Log.i(ASSIST_LOG_TAG, if (suspended) "Suspended for a fullscreen phone control handover" else "Restored after a phone control handover")
+        if (suspended) hideKeyboard()
+        applyAssistWindowSuspension(sessionWindow(), rootFrame, suspended)
     }
 
     private fun probeScreenshotSettings(): AssistScreenshotSettingsProbe {
@@ -419,12 +376,15 @@ class PersonaVoiceInteractionSession(context: Context) : VoiceInteractionSession
     }
 
     private fun hideKeyboard() {
-        val win = sessionWindow()
         val targetView = rootFrame?.takeIf { it.isAttachedToWindow }
-            ?: win?.peekDecorView()?.takeIf { it.isAttachedToWindow }
+            ?: sessionWindow()?.peekDecorView()?.takeIf { it.isAttachedToWindow }
             ?: rootFrame
-            ?: win?.peekDecorView()
-        hideAssistKeyboard(context, targetView)
+            ?: sessionWindow()?.peekDecorView()
+        targetView?.clearFocus()
+        val token = targetView?.windowToken ?: return
+        val _ = runCatching {
+            context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(token, 0)
+        }
     }
 
     private fun buildSafeContextCard(
@@ -513,58 +473,26 @@ internal fun isDeviceLocked(context: Context): Boolean = runCatching {
 }.getOrDefault(false)
 
 /**
- * Configures the transparent floating overlay window so WindowManager never applies `ADJUST_PAN`
- * on top of Compose's single-layer `WindowInsets.ime.union(WindowInsets.navigationBars)` avoidance.
+ * Hides or shows the assistant overlay in place for a fullscreen phone control handover: hidden, its content is gone and
+ * its window neither takes touches nor focus, so the person works in the app underneath; the controller, the hub bridge
+ * and the draft are untouched.
  */
-internal fun hideAssistKeyboard(context: Context, targetView: View?) {
-    targetView?.clearFocus()
-    val token = targetView?.windowToken ?: return
-    val _ = runCatching {
-        context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(token, 0)
-    }
-}
-
-/**
- * Suspends or restores an assistant overlay window during Mode B main-display fullscreen handover
- * without destroying the underlying controller, Hub bridge, conversation context, or draft text.
- */
-internal fun applyAssistWindowSuspension(
-    window: Window?,
-    rootFrame: View?,
-    suspended: Boolean,
-) {
+internal fun applyAssistWindowSuspension(window: Window?, root: View?, suspended: Boolean) {
+    val flags = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
     if (suspended) {
-        rootFrame?.visibility = View.GONE
-        window?.addFlags(
-            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
-        )
+        root?.visibility = View.GONE
+        window?.addFlags(flags)
     } else {
-        rootFrame?.visibility = View.VISIBLE
-        window?.let { win ->
-            win.clearFlags(
-                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM,
-            )
-            configureOverlayWindow(win)
-        }
+        root?.visibility = View.VISIBLE
+        window?.clearFlags(flags)
+        configureOverlayWindow(window)
     }
-    rootFrame?.let { frame ->
-        frame.requestLayout()
-        frame.invalidate()
-        frame.requestApplyInsets()
-    }
-    window?.peekDecorView()?.let { decor ->
-        decor.requestLayout()
-        decor.requestApplyInsets()
-    }
+    root?.requestLayout()
+    window?.peekDecorView()?.requestLayout()
 }
 
-internal fun computeAssistTouchableInsets(
-    outInsets: VoiceInteractionSession.Insets,
-    suspended: Boolean,
-) {
+/** The whole frame takes touches (a tap on the scrim dismisses), nothing while suspended for a handover. */
+internal fun computeAssistTouchableInsets(outInsets: VoiceInteractionSession.Insets, suspended: Boolean) {
     if (suspended) {
         outInsets.touchableInsets = VoiceInteractionSession.Insets.TOUCHABLE_INSETS_REGION
         outInsets.touchableRegion.setEmpty()
@@ -572,10 +500,13 @@ internal fun computeAssistTouchableInsets(
         // Full-frame touchable region so tapping the backdrop scrim dismisses cleanly while keeping
         // the underlying app unresized and system navigation gestures intact.
         outInsets.touchableInsets = VoiceInteractionSession.Insets.TOUCHABLE_INSETS_FRAME
-        outInsets.touchableRegion.setEmpty()
     }
 }
 
+/**
+ * Configures the transparent floating overlay window so WindowManager never applies `ADJUST_PAN`
+ * on top of Compose's single-layer `WindowInsets.ime.union(WindowInsets.navigationBars)` avoidance.
+ */
 internal fun configureOverlayWindow(window: Window?) {
     if (window == null) return
     window.setBackgroundDrawable(ColorDrawable(android.graphics.Color.TRANSPARENT))

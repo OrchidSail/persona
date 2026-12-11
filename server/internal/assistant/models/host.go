@@ -10,6 +10,7 @@ package models
 import (
 	"context"
 	"encoding/json"
+	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/modelbulk"
@@ -189,6 +190,8 @@ type Component struct {
 	refPrices          referencePrices
 	tierRank           tierRanker
 	followsDefaultsOn  func(context.Context, string, string, string) bool
+	// cursorPushMu sends one Cursor CLI history switch to the computers at a time (discovered_cursor_history.go).
+	cursorPushMu sync.Mutex
 }
 
 // New is the models component on h, its books empty as the Service's were.

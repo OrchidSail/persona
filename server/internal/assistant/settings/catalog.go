@@ -13,14 +13,20 @@ import (
 )
 
 const (
-	AutoFreshSegmentKey     = "assistant.auto_fresh_segment"
-	DiscoveredOptInKey      = "execution.discovered_opt_in"
-	PromptWorkerSlimKey     = "assistant.prompt_worker_slim"
-	PromptRuntimeSlimKey    = "assistant.prompt_runtime_slim"
-	PromptContextDedupKey   = "assistant.prompt_context_dedup"
-	ParkWatchAutoApproveKey = "assistant.park_watch_auto_approve"
-	CapabilityPinningKey    = "assistant.capability_pinning"
-	CapabilityUsageKey      = "assistant.capability_usage"
+	AutoFreshSegmentKey        = "assistant.auto_fresh_segment"
+	DiscoveredOptInKey         = "execution.discovered_opt_in"
+	PromptWorkerSlimKey        = "assistant.prompt_worker_slim"
+	PromptRuntimeSlimKey       = "assistant.prompt_runtime_slim"
+	PromptContextDedupKey      = "assistant.prompt_context_dedup"
+	ParkWatchAutoApproveKey    = "assistant.park_watch_auto_approve"
+	CapabilityPinningKey       = "assistant.capability_pinning"
+	CapabilityUsageKey         = "assistant.capability_usage"
+	AgentNotesDispatchKey      = "assistant.agent_notes_dispatch"
+	AgentNotesDispatchBytesKey = "assistant.agent_notes_dispatch_bytes"
+	AgentBackgroundSearchKey   = "assistant.agent_background_search"
+	// CrossSpaceBorrowKey lets the main conversation read a private space (spaceborrow.Key). Its on or off value shows on
+	// the approval card, and under Autonomous the card still waits for the owner (autonomy's settings gate).
+	CrossSpaceBorrowKey = "assistant.cross_space_borrow_enabled"
 )
 
 // promptSlimTierNote ends the catalog entry of each prompt-slimming switch (autonomy.PromptSlimSetting).
@@ -41,6 +47,14 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 		"assistant.wait_until": {
 			Title: "Let Agents wait for external results",
 			About: "off (the default): execution Agents keep their existing report and polling behavior. on: a verified Agent bound to its own open supervised task may call wait_until for a command watch, PR event or deployment containment; the hub checks without a model, resumes that exact session on a hit or timeout, and suppresses ordinary supervisor nudges while the wait is active. Command watches keep the existing exact-command approval rules",
+			Value: "true or false (default false)",
+		},
+		AgentNotesDispatchKey:      LocalizeAgentKnowledgeSetting(assistantwire.Setting{Key: AgentNotesDispatchKey}, i18n.En),
+		AgentNotesDispatchBytesKey: LocalizeAgentKnowledgeSetting(assistantwire.Setting{Key: AgentNotesDispatchBytesKey}, i18n.En),
+		AgentBackgroundSearchKey:   LocalizeAgentKnowledgeSetting(assistantwire.Setting{Key: AgentBackgroundSearchKey}, i18n.En),
+		"assistant.space_local_review_enabled": {
+			Title: "Quick draft review in private spaces",
+			About: "off (the default): nothing changes. on: conversations inside an isolated space (the health space, or one whose information stays out of the knowledge base and is confirmed before it leaves) may ask the plan review model for one stateless, tool-free second look at a draft they pass, only in a turn the user sent; nothing else is sent, nothing is stored, and no outbound confirmation is raised because the draft never leaves the space",
 			Value: "true or false (default false)",
 		},
 		"assistant.agent_communication": {
@@ -128,6 +142,11 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 			About: "Off by default. When on, the Sorting model receives the tool name and arguments of hard-to-summarize Web approvals to explain their effects.",
 			Value: "true or false",
 		},
+		"assistant.cross_space_borrow_enabled": {
+			Title: i18n.T(i18n.Default, "assistant-settings_tool.title_cross_space_borrow"),
+			About: "Off by default. When on, the user's own turn in the main conversation may read a private space's conversation (such as health) once, read-only, after a fresh confirmation on the phone each time; the turn that holds it is skipped by memory dreaming and chat search, and it cannot write the shared knowledge base",
+			Value: "true or false (default false)",
+		},
 		PromptWorkerSlimKey: {
 			Title: i18n.T(i18n.Default, "assistant-settings_tool.title_prompt_worker_slim"),
 			About: "Off by default. When on, newly started task workers receive shorter instructions tailored to their assignment." +
@@ -155,8 +174,10 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 		AutoFreshSegmentKey: {
 			Title: i18n.T(i18n.Default, "assistant-settings_tool.title_auto_fresh_segment"),
 			About: "Off by default. Start a new section within an idle long-running chat, keeping its earlier messages and carrying a summary forward. Only named fields change; the file still supplies the other policy settings.",
-			Value: fmt.Sprintf("partial object {enabled?, idle_minutes? (%d–%d, default %d), min_compactions? (0–%d, default %d)}",
-				segmentrotate.MinIdleMinutes, segmentrotate.MaxIdleMinutes, segmentrotate.DefaultIdleMinutes, segmentrotate.MaxMinCompactions, segmentrotate.DefaultMinCompactions),
+			Value: fmt.Sprintf("partial object {enabled?, idle_minutes? (%d–%d, default %d), min_compactions? (0–%d, default %d), max_items? (0–%d, default %d), max_tokens? (0–%d, default %d)}",
+				segmentrotate.MinIdleMinutes, segmentrotate.MaxIdleMinutes, segmentrotate.DefaultIdleMinutes,
+				segmentrotate.MaxMinCompactions, segmentrotate.DefaultMinCompactions,
+				segmentrotate.MaxItemsLimit, segmentrotate.DefaultMaxItems, segmentrotate.MaxTokensLimit, segmentrotate.DefaultMaxTokens),
 		},
 		"assistant.idle_auto_compact_minutes": {
 			Title: "Idle time before compaction",
@@ -376,6 +397,13 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 				"supervisor started (they stay in All chats and under Scheduled Tasks); on: Recent lists them by last activity with " +
 				"the user's other chats, within its usual count. One value for all of the user's devices. Display only: what runs " +
 				"is unchanged",
+			Value: "true or false",
+		},
+		"assistant.sidebar_derived_nav": {
+			Title: i18n.T(i18n.Default, "assistant-settings_tool.title_sidebar_derived_nav"),
+			About: "off (the default): uses the standard unified sidebar and navigation. on: splits the sidebar into Chats, Dispatched, " +
+				"and Local tabs with origin filters, inline derived work popovers, and session lineage links across connected clients. " +
+				"Display only: no conversations, to-dos, or sessions are altered",
 			Value: "true or false",
 		},
 		"assistant.meeting_attendance_default": {
@@ -940,6 +968,9 @@ func DirectionAutoReviewPolicyID(key string) (string, bool) {
 
 // CardTitleKeys maps static persona_settings keys to assistant-settings_tool i18n title keys.
 var CardTitleKeys = map[string]string{
+	AgentNotesDispatchKey:                           "title_agent_notes_dispatch",
+	AgentNotesDispatchBytesKey:                      "title_agent_notes_dispatch_bytes",
+	AgentBackgroundSearchKey:                        "title_agent_background_search",
 	"modules":                                       "title_modules",
 	"assistant.standing_authorizations":             "title_standing_authorizations",
 	"assistant.notes":                               "title_notes",
@@ -992,6 +1023,7 @@ var CardTitleKeys = map[string]string{
 	"assistant.claude_interactive":                  "title_claude_interactive",
 	"assistant.agent_tasks":                         "title_agent_tasks",
 	"assistant.wait_until":                          "title_wait_until",
+	"assistant.space_local_review_enabled":          "title_space_local_review",
 	"assistant.task_lessons":                        "title_task_lessons",
 	"assistant.memory_dreaming":                     "title_memory_dreaming",
 	"assistant.outbound_voice_gate":                 "title_outbound_voice_gate",
@@ -1022,6 +1054,7 @@ var CardTitleKeys = map[string]string{
 	"assistant.supervision_triage":                  "title_supervision_triage",
 	PromptContextDedupKey:                           "title_prompt_context_dedup",
 	"assistant.approval_plain_explain":              "title_approval_plain_explain",
+	"assistant.cross_space_borrow_enabled":          "title_cross_space_borrow",
 	PromptWorkerSlimKey:                             "title_prompt_worker_slim",
 	"assistant.load_all_tools":                      "title_load_all_tools",
 	"assistant.tool_folding":                        "title_tool_folding",
@@ -1036,7 +1069,29 @@ var CardTitleKeys = map[string]string{
 	"assistant.main_compact_window":                 "title_main_compact_window",
 	"assistant.memory_extension_standing_bytes":     "title_memory_extension_standing_bytes",
 	"assistant.recent_task_chats":                   "title_recent_task_chats",
+	"assistant.sidebar_derived_nav":                 "title_sidebar_derived_nav",
 	"assistant.admission":                           "title_admission",
 	"tasks.trust":                                   "title_task_trust",
 	"assistant.dashboards":                          "title_dashboards",
+}
+
+func LocalizeAgentKnowledgeSetting(entry assistantwire.Setting, lang i18n.Lang) assistantwire.Setting {
+	const prefix = "assistant-settings_tool."
+	switch entry.Key {
+	case AgentNotesDispatchKey:
+		entry.Title = i18n.T(lang, prefix+"title_agent_notes_dispatch")
+		entry.About = i18n.T(lang, prefix+"about_agent_notes_dispatch")
+	case AgentNotesDispatchBytesKey:
+		entry.Title = i18n.T(lang, prefix+"title_agent_notes_dispatch_bytes")
+		entry.About = i18n.T(lang, prefix+"about_agent_notes_dispatch_bytes")
+		entry.Value = i18n.T(lang, prefix+"value_agent_notes_dispatch_bytes")
+		return entry
+	case AgentBackgroundSearchKey:
+		entry.Title = i18n.T(lang, prefix+"title_agent_background_search")
+		entry.About = i18n.T(lang, prefix+"about_agent_background_search")
+	default:
+		return entry
+	}
+	entry.Value = i18n.T(lang, prefix+"agent_knowledge_boolean")
+	return entry
 }
