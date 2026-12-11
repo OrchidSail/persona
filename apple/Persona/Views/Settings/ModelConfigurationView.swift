@@ -49,8 +49,18 @@ struct ModelConfigurationView: View {
     @State private var profiles = ModelProfilesModel()
     @State private var advancedExpanded = false
     @State private var editing: ModelPurposeRoute?
+    @State private var editingCollaborationRole: CollaborationRoleEditSession?
     @State private var selectedProfile: ModelProfileSheetRoute?
     @State private var creatingProfile = false
+
+    private var showsCollaborationRoles: Bool {
+        showsAdvancedProviders && owner == .current && app.collaborationRolesEnabled
+    }
+
+    private var collaborationRoleScope: AssistantSettingsRequestScope? {
+        guard showsCollaborationRoles else { return nil }
+        return AssistantSettingsRequestScope(group: app.hub?.group ?? "", manager: app.assistantManagerID ?? app.assistantConfig?.manager)
+    }
 
     var body: some View {
         SettingsForm {
@@ -65,14 +75,21 @@ struct ModelConfigurationView: View {
             }
             if !page.purposes.isEmpty {
                 Section {
-                    ForEach(page.effectiveOverviewItems) { entry in
+                    ForEach(page.effectiveOverviewItems(roleCatalog: showsCollaborationRoles ? app.modelRoles.catalog : nil)) { entry in
                         overviewRow(entry)
                     }
                     overviewPresetsRow
                 } header: {
-                    Text("Running right now")
+                    if showsCollaborationRoles {
+                        Text("Daily models")
+                    } else {
+                        Text("Running right now")
+                    }
                 }
                 .accessibilityIdentifier("model-effective-overview")
+            }
+            if showsCollaborationRoles {
+                CollaborationRolesSection(roles: app.modelRoles, providers: page.providers, editing: $editingCollaborationRole)
             }
             ModelProfilesSection(
                 profiles: profiles,
@@ -134,6 +151,20 @@ struct ModelConfigurationView: View {
         .themedPage()
         .detailTitle(showsAdvancedProviders ? String(localized: "Models") : String(localized: "Model Settings [Launcher Model Picker 8cbcf7]"))
         .navigationBarTitleDisplayMode(.inline)
+        .task(id: collaborationRoleScope) {
+            if collaborationRoleScope != nil { await app.modelRoles.load() }
+        }
+        .onChange(of: collaborationRoleScope) { _, _ in editingCollaborationRole = nil }
+        .sheet(item: $editingCollaborationRole) { session in
+            CollaborationRoleEditor(
+                session: session, roles: app.modelRoles, providers: page.providers, api: collaborationRoleScope?.api(app),
+                onClose: { editingCollaborationRole = nil },
+                onChanged: {
+                    editingCollaborationRole = nil
+                    await reloadModelSettings()
+                }
+            )
+        }
         .sheet(item: $selectedProfile) { route in
             ModelProfileSheet(
                 profileID: route.id,
@@ -155,15 +186,19 @@ struct ModelConfigurationView: View {
         .task {
             page.owner = owner
             profiles.owner = owner
-            async let configLoad: Void = page.load()
-            async let profilesLoad: ModelProfilesCatalog? = profiles.load()
-            _ = await (configLoad, profilesLoad)
+            await reloadModelSettings()
         }
         .refreshable {
-            async let configLoad: Void = page.load()
-            async let profilesLoad: ModelProfilesCatalog? = profiles.load()
-            _ = await (configLoad, profilesLoad)
+            async let settings: Void = reloadModelSettings()
+            if showsCollaborationRoles { await app.modelRoles.load(force: true) }
+            await settings
         }
+    }
+
+    private func reloadModelSettings() async {
+        async let configLoad: Void = page.load()
+        async let profilesLoad: ModelProfilesCatalog? = profiles.load()
+        _ = await (configLoad, profilesLoad)
     }
 
     private func deactivateProfile() async {
@@ -732,7 +767,7 @@ struct ModelPurposeEditorView: View {
         Picker("Model Providers", selection: Binding(get: { page.draft.provider ?? "" }, set: { page.chooseProvider($0) })) {
             Text(page.followLabel ?? String(localized: "Default [Model Configuration View a44f9f]")).tag("")
             ForEach(page.candidates) { provider in
-                Text(provider.name).tag(provider.id)
+                Text(page.providerOptionLabels[provider.id] ?? provider.name).tag(provider.id)
             }
             if let id = page.draft.provider, !page.candidates.contains(where: { $0.id == id }) {
                 Text("\(id) (current) [Model Configuration View ebda83]").tag(id)

@@ -7,6 +7,7 @@ import type { ForwardChat, ForwardPick } from "../../lib/forward";
 import type { ShareImageSelectionSource, ShareImageSource } from "../../lib/share-image";
 import { SHARE_REDACT_TERMS_KEY } from "../../lib/share-redact";
 import type { Item, Session } from "../../lib/types";
+import { dropToastsSaying, Toasts } from "../../ui/atoms";
 import {
   clampShareWidth,
   computeStageScale,
@@ -20,6 +21,7 @@ import {
 } from "./ExportImage";
 import { loadSharePrefs, saveSharePrefs, SHARE_IMAGE_PREFS_KEY } from "./share-image-prefs";
 import { openShareImage, openShareMessage, openShareSelection } from "./share-image";
+import { REPO_URL_TEXT, ShareBrandFooter } from "./ShareImageParts";
 
 const toBlobMock = vi.hoisted(() => vi.fn());
 const getFontEmbedCSSMock = vi.hoisted(() => vi.fn());
@@ -184,6 +186,37 @@ afterEach(async () => {
 });
 
 describe("Share-Image Studio UI (#26357)", () => {
+  const previewImage = '[data-share-preview-body] [data-export-block-role="user"] img';
+  function screenshotSource(): ShareImageSource {
+    const picture: Item = { id: "u#2", seq: 2, role: "user", kind: "image", image: { mime: "image/png", lazy: true } };
+    const pick = { ...userPick, images: [picture] };
+    return { kind: "messages", chat: { ...chat, items: [items[0], picture] }, without: [pick], with: [pick] };
+  }
+
+  it("keeps a single screenshot whole in the exported user message", async () => {
+    act(() => root.render(<ExportImage source={screenshotSource()} onClose={() => {}} />));
+    await flushStudio(() => Boolean(document.querySelector(previewImage)));
+
+    const image = document.querySelector<HTMLImageElement>(previewImage);
+    expect(image).not.toBeNull();
+    expect(image!.classList.contains("object-contain")).toBe(true);
+    expect(image!.classList.contains("size-24")).toBe(false);
+  });
+
+  it("refreshes the export preview when an image URL arrives", async () => {
+    act(() => root.render(<ExportImage source={screenshotSource()} onClose={() => {}} />));
+    await flushStudio(() => Boolean(document.querySelector(previewImage)));
+    const staged = document.querySelector('[data-share-source-staging] [data-export-block-role="user"] img')!;
+    const url = "/sample-screenshot.png";
+
+    // The signed image renderer can set src after the preview has cloned the staging content.
+    act(() => staged.setAttribute("src", url));
+    const shownURL = () => document.querySelector(previewImage)?.getAttribute("src");
+    await flushStudio(() => shownURL() === url);
+
+    expect(shownURL()).toBe(url);
+  });
+
   it("renders and copies a user message's quote without either format of recovery block", async () => {
     const text = [
       '<persona-context kind="compaction-recovery" title="Compaction recovery" checkpoint="cp-1">[state | project] Private state</persona-context>',
@@ -217,8 +250,16 @@ describe("Share-Image Studio UI (#26357)", () => {
 
     const footer = sheet.querySelector<HTMLElement>("[data-export-brand-footer]")!;
     expect(footer.dataset.footerLayout).toBe("left");
-    expect(footer.textContent).toContain("Persona");
-    expect(footer.textContent).toContain("github.com/nwverse/persona");
+    expect(footer.querySelector(".share-footer-left-lines")).toBeNull();
+    const leftRow = footer.querySelector<HTMLElement>(".share-footer-left-row")!;
+    expect(leftRow).not.toBeNull();
+    expect(leftRow.classList.contains("min-w-0")).toBe(true);
+    expect(leftRow.classList.contains("flex-1")).toBe(true);
+    expect(leftRow.querySelector(".share-footer-left-brand")?.textContent).toBe("Persona");
+    expect(leftRow.querySelector(".share-footer-left-sep")?.textContent).toBe("·");
+    const leftNote = leftRow.querySelector<HTMLElement>(".share-footer-left-note")!;
+    expect(leftNote.textContent).toBe(REPO_URL_TEXT);
+    expect(leftNote.classList.contains("truncate")).toBe(true);
     expect(footer.textContent).not.toContain("· Asuna");
     const icon = footer.querySelector<HTMLImageElement>("[data-export-brand-icon]")!;
     expect(icon.dataset.exportBrandIcon).toBe("light");
@@ -250,6 +291,69 @@ describe("Share-Image Studio UI (#26357)", () => {
     expect(sheet.querySelector("[data-export-brand-footer]")?.getAttribute("data-footer-layout")).toBe("center");
     act(() => document.querySelector<HTMLButtonElement>('[data-fl="split"]')!.click());
     expect(sheet.querySelector("[data-export-brand-footer]")?.getAttribute("data-footer-layout")).toBe("split");
+  });
+
+  it("renders bottom-left brand footer as a single compact row with truncated long note and right-aligned pagination badge (#28227)", () => {
+    const longNote = "Weekly architecture review digest — shared with design and engineering teams across every workspace";
+    act(() => {
+      root.render(
+        <ShareBrandFooter
+          dark={false}
+          layout="left"
+          note={longNote}
+          page="1 / 3"
+        />,
+      );
+    });
+
+    const footer = host.querySelector<HTMLElement>('[data-export-brand-footer][data-footer-layout="left"]')!;
+    expect(footer).not.toBeNull();
+    expect(footer.querySelector(".share-footer-left-lines, .share-footer-primary-line, .share-footer-sub-line")).toBeNull();
+
+    const row = footer.querySelector<HTMLElement>(".share-footer-left-row")!;
+    expect(row).not.toBeNull();
+    expect(row.classList.contains("min-w-0")).toBe(true);
+    expect(row.classList.contains("flex-1")).toBe(true);
+
+    const icon = row.querySelector<HTMLImageElement>("[data-export-brand-icon]")!;
+    expect(icon.dataset.exportBrandIcon).toBe("light");
+    expect(icon.classList.contains("shrink-0")).toBe(true);
+
+    const brand = row.querySelector<HTMLElement>(".share-footer-left-brand")!;
+    expect(brand.textContent).toBe("Persona");
+    expect(brand.classList.contains("shrink-0")).toBe(true);
+
+    const sep = row.querySelector<HTMLElement>(".share-footer-left-sep")!;
+    expect(sep.textContent).toBe("·");
+    expect(sep.getAttribute("aria-hidden")).toBe("true");
+    expect(sep.classList.contains("shrink-0")).toBe(true);
+
+    const noteEl = row.querySelector<HTMLElement>(".share-footer-left-note")!;
+    expect(noteEl.textContent).toBe(longNote);
+    expect(noteEl.classList.contains("min-w-0")).toBe(true);
+    expect(noteEl.classList.contains("truncate")).toBe(true);
+
+    const pageTag = footer.querySelector<HTMLElement>(":scope > .share-page-tag")!;
+    expect(pageTag).not.toBeNull();
+    expect(pageTag.textContent).toBe("1 / 3");
+    expect(pageTag.classList.contains("shrink-0")).toBe(true);
+    expect(row.contains(pageTag)).toBe(false);
+
+    // Dark mode switches to dark brand icon and falls back to default repo URL when note is blank
+    act(() => {
+      root.render(
+        <ShareBrandFooter
+          dark
+          layout="left"
+          note="   "
+        />,
+      );
+    });
+    const darkFooter = host.querySelector<HTMLElement>('[data-export-brand-footer][data-footer-layout="left"]')!;
+    expect(darkFooter.querySelector<HTMLImageElement>("[data-export-brand-icon]")?.dataset.exportBrandIcon).toBe("dark");
+    expect(darkFooter.querySelector<HTMLImageElement>("[data-export-brand-icon]")?.getAttribute("src")).toContain("app-icon-dark-128.png");
+    expect(darkFooter.querySelector(".share-footer-left-note")?.textContent).toBe(REPO_URL_TEXT);
+    expect(darkFooter.querySelector(".share-page-tag")).toBeNull();
   });
 
   it("syncs 4 surface swatches with resolved light/dark theme, supports bidirectional theme & width switches, and triggers onPickInChat", async () => {
@@ -571,6 +675,7 @@ describe("Share-Image Studio UI (#26357)", () => {
       <div data-share-page-break>Break</div>
       <div data-share-resize-handle="right"><span class="share-resize-grip"></span></div>
       <div data-share-resize-badge>840px</div>
+      <div class="share-delete-hover-overlay" data-share-delete-hover="b:msg:1/body/0"><div class="share-delete-hover-box"><span data-share-delete-badge>Delete</span></div></div>
       <p>Kept text</p>
     `;
     expect(keep(wrapper.querySelector("[data-code-bar] span")!)).toBe(true);
@@ -582,6 +687,8 @@ describe("Share-Image Studio UI (#26357)", () => {
     expect(keep(wrapper.querySelector("[data-share-page-break]")!)).toBe(false);
     expect(keep(wrapper.querySelector("[data-share-resize-handle]")!)).toBe(false);
     expect(keep(wrapper.querySelector("[data-share-resize-badge]")!)).toBe(false);
+    expect(keep(wrapper.querySelector(".share-delete-hover-overlay")!)).toBe(false);
+    expect(keep(wrapper.querySelector("[data-share-delete-badge]")!)).toBe(false);
     expect(keep(wrapper.querySelector("p")!)).toBe(true);
   });
 
@@ -779,6 +886,325 @@ describe("Share-Image Studio UI (#26357)", () => {
   });
 });
 
+describe("Share-Image Studio canvas delete mode (#27073)", () => {
+  it("supports click-to-delete on headings, paragraphs, list items, table rows, code blocks, and blockquotes with hover overlay and empty-shell pruning", async () => {
+    const richText = [
+      "Keep this summary paragraph.",
+      "",
+      "## Trailing Heading To Remove",
+      "",
+      "- Alpha item",
+      "- Beta item",
+      "",
+      "| ColA | ColB |",
+      "| --- | --- |",
+      "| Row1A | Row1B |",
+      "| Row2A | Row2B |",
+      "",
+      "> Quoted note to prune",
+      "",
+      "```ts",
+      "const strayCode = 42;",
+      "```",
+    ].join("\n");
+    const richItem: Item = { id: "r#rich", seq: 2, role: "assistant", kind: "text", text: richText, ts: "2026-12-08T09:05:00Z" };
+    const richChat: ForwardChat = { ...chat, items: [richItem] };
+    const richPick: ForwardPick = { itemId: "r#rich", text: richText, isUser: false, ts: richItem.ts };
+    const richSource: ShareImageSource = { kind: "messages", chat: richChat, without: [richPick], with: [richPick] };
+
+    act(() => root.render(<ExportImage source={richSource} onClose={() => {}} />));
+    await flushStudio();
+
+    const card = () => document.querySelector<HTMLElement>("[data-export-card]")!;
+    const body = () => document.querySelector<HTMLElement>("[data-share-preview-body]")!;
+
+    // Switch to Delete brush mode
+    const deleteBtn = document.querySelector<HTMLButtonElement>('[data-brush="delete"]')!;
+    expect(deleteBtn).not.toBeNull();
+    act(() => deleteBtn.click());
+    expect(deleteBtn.getAttribute("aria-checked")).toBe("true");
+    expect(card().dataset.brushMode).toBe("delete");
+
+    // Hovering a heading shows the subtle hover outline & compact delete badge
+    const h2 = body().querySelector<HTMLElement>("h2")!;
+    expect(h2.textContent).toContain("Trailing Heading To Remove");
+    vi.spyOn(card(), "getBoundingClientRect").mockReturnValue({
+      left: 0, top: 0, width: 390, height: 600, right: 390, bottom: 600, x: 0, y: 0, toJSON: () => ({}),
+    } as DOMRect);
+    vi.spyOn(h2, "getBoundingClientRect").mockReturnValue({
+      left: 20, top: 60, width: 350, height: 28, right: 370, bottom: 88, x: 20, y: 60, toJSON: () => ({}),
+    } as DOMRect);
+    act(() => {
+      h2.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: 50, clientY: 70 }));
+    });
+    expect(document.querySelector("[data-share-delete-hover]")).not.toBeNull();
+    expect(document.querySelector("[data-share-delete-badge]")?.textContent).toContain("Delete");
+
+    // Exporting PNG while hovering strips the hover overlay cleanly
+    let exportedHasDeleteHover = true;
+    toBlobMock.mockImplementationOnce(async (node: HTMLElement) => {
+      exportedHasDeleteHover = Boolean(node.querySelector(".share-delete-hover-overlay, [data-share-delete-hover]"));
+      return new Blob(["png-clean"], { type: "image/png" });
+    });
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>('[data-testid="export-download"]')!.click();
+    });
+    await flushStudio(() => exportedHasDeleteHover === false);
+    expect(exportedHasDeleteHover).toBe(false);
+
+    // Click heading -> deleted cleanly
+    act(() => {
+      const liveH2 = body().querySelector<HTMLElement>("h2")!;
+      liveH2.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 50, clientY: 70 }));
+      document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, clientX: 50, clientY: 70 }));
+      liveH2.click();
+    });
+    expect(body().querySelector("h2")).toBeNull();
+    expect(body().textContent).not.toContain("Trailing Heading To Remove");
+
+    // Click both list items -> empty <ul> is pruned (no orphan bullet shell)
+    expect(body().querySelectorAll("ul li")).toHaveLength(2);
+    act(() => body().querySelector<HTMLElement>("ul li")!.click());
+    expect(body().querySelectorAll("ul li")).toHaveLength(1);
+    act(() => body().querySelector<HTMLElement>("ul li")!.click());
+    expect(body().querySelector("ul")).toBeNull();
+
+    // Click table rows until all rows are gone -> <tbody>, <thead>, <table>, and .md-table are pruned
+    expect(body().querySelectorAll("tr")).toHaveLength(3);
+    act(() => body().querySelector<HTMLElement>("tbody tr")!.click());
+    expect(body().textContent).not.toContain("Row1A");
+    expect(body().textContent).toContain("Row2A");
+    act(() => body().querySelector<HTMLElement>("tbody tr")!.click());
+    expect(body().querySelector("tbody")).toBeNull();
+    act(() => body().querySelector<HTMLElement>("thead tr")!.click());
+    expect(body().querySelector("table")).toBeNull();
+    expect(body().querySelector(".md-table")).toBeNull();
+
+    // Click blockquote paragraph -> empty <blockquote> is pruned
+    expect(body().querySelector("blockquote")).not.toBeNull();
+    act(() => body().querySelector<HTMLElement>("blockquote p")!.click());
+    expect(body().querySelector("blockquote")).toBeNull();
+
+    // Click code block -> whole .code-block is removed
+    expect(body().querySelector(".code-block, [data-code-block]")).not.toBeNull();
+    act(() => body().querySelector<HTMLElement>(".code-block, [data-code-block]")!.click());
+    expect(body().querySelector(".code-block, [data-code-block]")).toBeNull();
+    expect(body().textContent).not.toContain("strayCode");
+
+    // Summary paragraph still remains intact
+    expect(body().textContent).toContain("Keep this summary paragraph.");
+    // Original chat item was never mutated
+    expect(richItem.text).toContain("Trailing Heading To Remove");
+  });
+
+  it("supports drag-to-delete inline text (including 1-char selections and post-redaction offsets) without deleting the whole block, plus last-content guard", async () => {
+    const singleSource: ShareImageSelectionSource = {
+      kind: "selection",
+      chat,
+      role: "assistant",
+      speaker: "Persona",
+      snapshot: {
+        html: `<p>Contact ${SAMPLE_EMAIL} for updates (draft remark)!</p>`,
+        hasPartialEdges: false,
+        plainText: `Contact ${SAMPLE_EMAIL} for updates (draft remark)!`,
+      },
+    };
+
+    act(() => root.render(<ExportImage source={singleSource} onClose={() => {}} />));
+    await flushStudio();
+
+    const card = () => document.querySelector<HTMLElement>("[data-export-card]")!;
+    const body = () => document.querySelector<HTMLElement>("[data-share-preview-body]")!;
+    act(() => document.querySelector<HTMLButtonElement>('[data-brush="delete"]')!.click());
+
+    // Drag across " (draft remark)" AFTER the redacted email token -> must delete the exact snippet, NOT shifted characters
+    act(() => {
+      card().dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 40, clientY: 20 }));
+      selectTextInPreview(" (draft remark)");
+      document.dispatchEvent(new Event("selectionchange"));
+      document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, clientX: 140, clientY: 20 }));
+      // Synthetic click right after drag must NOT delete the entire paragraph
+      body().querySelector<HTMLElement>("p")!.click();
+    });
+    expect(body().textContent).toContain("for updates!");
+    expect(body().textContent).not.toContain("(draft remark)");
+    expect(body().querySelector("[data-redact-id]")).not.toBeNull();
+
+    // Drag a single character "!" (length >= 1)
+    act(() => {
+      card().dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 100, clientY: 20 }));
+      selectTextInPreview("!");
+      document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, clientX: 108, clientY: 20 }));
+    });
+    expect(body().textContent).toContain("for updates");
+    expect(body().textContent).not.toContain("!");
+
+    // Last-visible-content guard: clicking the only remaining paragraph must be blocked even with heading ON
+    act(() => {
+      const p = body().querySelector<HTMLElement>("p")!;
+      p.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 40, clientY: 20 }));
+      document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, clientX: 40, clientY: 20 }));
+      p.click();
+    });
+    expect(body().querySelector("p")).not.toBeNull();
+    expect(body().textContent).toContain("for updates");
+  });
+
+  it("recalculates redaction counts immediately after deletion, preserves deletions across theme/width/surface/mode switches, syncs Copy Redacted Text, and restores via Undo/Redo/Reset without touching localStorage", async () => {
+    act(() => root.render(<ExportImage source={defaultSource} onClose={() => {}} />));
+    await flushStudio();
+
+    const body = () => document.querySelector<HTMLElement>("[data-share-preview-body]")!;
+    const badge = () => document.querySelector<HTMLElement>("[data-redact-badge]")!;
+
+    // Initially 5 sensitive items in the second paragraph of r#2
+    expect(badge().textContent).toBe("Handled 5/5");
+    expect(document.querySelector('[data-cat-count="secrets"]')?.textContent).toBe("1");
+    expect(document.querySelector('[data-cat-count="pii"]')?.textContent).toBe("2");
+    expect(document.querySelector('[data-cat-count="networkPaths"]')?.textContent).toBe("2");
+
+    // Delete the sensitive paragraph
+    act(() => document.querySelector<HTMLButtonElement>('[data-brush="delete"]')!.click());
+    const paragraphs = Array.from(body().querySelectorAll<HTMLElement>("p"));
+    const sensitivePara = paragraphs.find((p) => p.textContent?.includes("Remove key"))!;
+    expect(sensitivePara).toBeDefined();
+    act(() => sensitivePara.click());
+
+    // Sensitive counts drop immediately to 0 and badge reports clean
+    expect(document.querySelector('[data-cat-count="secrets"]')?.textContent).toBe("0");
+    expect(document.querySelector('[data-cat-count="pii"]')?.textContent).toBe("0");
+    expect(document.querySelector('[data-cat-count="networkPaths"]')?.textContent).toBe("0");
+    expect(badge().textContent).toBe("No sensitive items");
+    expect(badge().classList.contains("clean")).toBe(true);
+    expect(body().textContent).not.toContain("Remove key");
+    expect(body().textContent).toContain("exponential backoff");
+
+    // Switching theme, surface, width, and redaction mode preserves the deletion
+    act(() => document.querySelector<HTMLButtonElement>('[data-theme-option="dark"]')!.click());
+    act(() => document.querySelector<HTMLButtonElement>('[data-surface-option="aurora"]')!.click());
+    act(() => document.querySelector<HTMLButtonElement>('[data-width-option="wide"]')!.click());
+    act(() => document.querySelector<HTMLButtonElement>('[data-mode="mask-solid"]')!.click());
+    expect(body().textContent).not.toContain("Remove key");
+    expect(body().textContent).toContain("exponential backoff");
+    expect(badge().textContent).toBe("No sensitive items");
+
+    // Copy redacted text matches post-deletion preview 100%
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>('[data-testid="export-copy-text"]')!.click();
+    });
+    expect(clipboardText).toContain("exponential backoff");
+    expect(clipboardText).not.toContain("Remove key");
+    expect(clipboardText).not.toContain(SAMPLE_KEY);
+    expect(clipboardText).not.toContain(SAMPLE_EMAIL);
+
+    // Deletions are never persisted to localStorage
+    const savedRaw = localStorage.getItem(SHARE_IMAGE_PREFS_KEY) ?? "";
+    expect(savedRaw).not.toContain("removedBlockIds");
+    expect(savedRaw).not.toContain("removedTextOps");
+
+    // Ctrl+Z undoes deletion and immediately restores sensitive counts
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "z", ctrlKey: true, bubbles: true }));
+    });
+    expect(body().textContent).toContain("Remove key");
+    expect(badge().textContent).toBe("Handled 5/5");
+    expect(document.querySelector('[data-cat-count="secrets"]')?.textContent).toBe("1");
+
+    // Ctrl+Shift+Z redoes deletion
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "z", ctrlKey: true, shiftKey: true, bubbles: true }));
+    });
+    expect(body().textContent).not.toContain("Remove key");
+    expect(badge().textContent).toBe("No sensitive items");
+
+    // Toolbar Restore button restores deleted content (and is itself undoable)
+    const restoreBtn = document.querySelector<HTMLButtonElement>("[data-restore-deleted]")!;
+    expect(restoreBtn).not.toBeNull();
+    act(() => restoreBtn.click());
+    expect(body().textContent).toContain("Remove key");
+    expect(badge().textContent).toBe("Handled 5/5");
+
+    // Undo restore -> deleted again; Reset defaults restores everything cleanly
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "z", ctrlKey: true, bubbles: true }));
+    });
+    expect(body().textContent).not.toContain("Remove key");
+    act(() => document.querySelector<HTMLButtonElement>('button[aria-label="Reset defaults"]')!.click());
+    expect(body().textContent).toContain("Remove key");
+    expect(badge().textContent).toBe("Handled 5/5");
+
+    // Original chat items remain untouched
+    expect(items[1]!.text).toContain(SAMPLE_KEY);
+  });
+
+  it("deletes Mermaid diagram containers, prunes nested lists and emptied message speakers, and keeps session state clean on reopen", async () => {
+    const selectionWithDiagram: ShareImageSelectionSource = {
+      kind: "selection",
+      chat,
+      role: "assistant",
+      speaker: "Persona",
+      question: userPick,
+      initialInclude: true,
+      snapshot: {
+        html: [
+          "<ul><li>Parent<ul><li>Nested leaf</li></ul></li></ul>",
+          '<div data-mermaid=""><div data-mermaid-diagram=""><svg><text>Flow</text></svg></div></div>',
+          "<h2>二、核心约定（双方对齐项）</h2>",
+          "<p>Final kept sentence.</p>",
+        ].join(""),
+        hasPartialEdges: false,
+        plainText: "Parent\nNested leaf\n二、核心约定（双方对齐项）\nFinal kept sentence.",
+      },
+    };
+
+    act(() => root.render(<ExportImage source={selectionWithDiagram} onClose={() => {}} />));
+    await flushStudio();
+
+    const body = () => document.querySelector<HTMLElement>("[data-share-preview-body]")!;
+    act(() => document.querySelector<HTMLButtonElement>('[data-brush="delete"]')!.click());
+
+    // Delete the trailing Chinese heading
+    const heading = body().querySelector<HTMLElement>("h2")!;
+    expect(heading.textContent).toBe("二、核心约定（双方对齐项）");
+    act(() => heading.click());
+    expect(body().querySelector("h2")).toBeNull();
+
+    // Delete the Mermaid diagram container cleanly by clicking its inner SVG
+    const svg = body().querySelector<SVGElement>("[data-mermaid] svg")!;
+    expect(svg).not.toBeNull();
+    act(() => svg.dispatchEvent(new MouseEvent("click", { bubbles: true })));
+    expect(body().querySelector("[data-mermaid]")).toBeNull();
+
+    // Delete nested list leaf -> inner <ul> is pruned while parent <li> remains
+    const innerLi = body().querySelector<HTMLElement>("ul ul li")!;
+    act(() => innerLi.click());
+    expect(body().querySelector("ul ul")).toBeNull();
+    expect(body().querySelectorAll("ul > li")).toHaveLength(1);
+
+    // Delete user question bubble -> emptied user [data-export-block] is pruned cleanly
+    const userBubble = body().querySelector<HTMLElement>("[data-share-user-bubble]")!;
+    act(() => userBubble.click());
+    expect(body().querySelector("[data-share-user-bubble]")).toBeNull();
+    expect(body().textContent).not.toContain("How do I configure Nebula retries?");
+
+    // Copy redacted text matches remaining content only
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>('[data-testid="export-copy-text"]')!.click();
+    });
+    expect(clipboardText).toContain("Final kept sentence.");
+    expect(clipboardText).not.toContain("二、核心约定");
+    expect(clipboardText).not.toContain("Nested leaf");
+    expect(clipboardText).not.toContain("How do I configure Nebula retries?");
+
+    // Reopening Studio starts fresh with zero carried-over deletions
+    act(() => root.render(null));
+    act(() => root.render(<ExportImage source={selectionWithDiagram} onClose={() => {}} />));
+    await flushStudio();
+    expect(body().querySelector("h2")?.textContent).toBe("二、核心约定（双方对齐项）");
+    expect(body().querySelector("[data-mermaid]")).not.toBeNull();
+  });
+});
+
 describe("unified lazy share-image entry (views/chat/share-image.ts)", () => {
   it("mounts a single reusable host across repeated openShareImage / openShareMessage calls", async () => {
     await act(async () => {
@@ -854,5 +1280,30 @@ describe("unified lazy share-image entry (views/chat/share-image.ts)", () => {
     expect(document.querySelector("[data-export-selection='user']")?.textContent).toContain("configure retries");
     expect(document.querySelector('[data-opt="expandEdges"]')).toBeNull();
     expect(document.querySelector('[data-opt="includeQuestion"]')).toBeNull();
+  });
+
+  it("emits a single redacted-text copied toast instead of stacking a duplicate Copied toast", async () => {
+    act(() => root.render(<><ExportImage source={defaultSource} onClose={() => {}} /><Toasts /></>));
+    await flushStudio();
+    act(() => {
+      for (const span of document.querySelectorAll('[aria-live="polite"] > div span')) {
+        if (span.textContent) dropToastsSaying(span.textContent);
+      }
+    });
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 10_000);
+    try {
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>('[data-testid="export-copy-text"]')!.click();
+        await Promise.resolve();
+      });
+      const toasts = [...document.querySelectorAll('[aria-live="polite"] > div')].map((el) => el.textContent);
+      expect(toasts).toEqual(["Copied redacted text"]);
+    } finally {
+      nowSpy.mockRestore();
+      act(() => {
+        dropToastsSaying("Copied");
+        dropToastsSaying("Copied redacted text");
+      });
+    }
   });
 });

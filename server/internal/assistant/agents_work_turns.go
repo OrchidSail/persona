@@ -7,6 +7,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/safetyrefusal"
+	"github.com/nwverse/persona/server/internal/assistant/turnread"
 	"github.com/nwverse/persona/server/internal/assistant/turnrecovery"
 	"github.com/nwverse/persona/server/internal/closeout"
 	"github.com/nwverse/persona/server/internal/db"
@@ -287,7 +288,8 @@ func (s *Service) triageTurn(ctx context.Context, v *workView, machine string, c
 	s.work.mu.Lock()
 	s.work.init()
 	prev, had := s.work.entries[k]
-	if c.Assistant && !quotaWait && (!had || prev.Work.On != proto.WaitTransient) && !turnErrorTransient(c) {
+	invalidArgumentGoesOn := s.invalidArgumentRecovers(ctx, c)
+	if c.Assistant && !quotaWait && (!had || prev.Work.On != proto.WaitTransient) && !turnErrorTransient(c) && !invalidArgumentGoesOn {
 		s.work.mu.Unlock()
 		return
 	}
@@ -335,6 +337,11 @@ func (s *Service) triageTurn(ctx context.Context, v *workView, machine string, c
 	start := time.Now()
 	var same bool // the model says it still waits on the step the user approved
 	w, by, skip := triageRules(c, s.location(ctx), s.lang(ctx))
+	if invalidArgumentGoesOn && w != nil && w.On == proto.WaitUser {
+		// The autonomous tier continues the service's bare 400 by itself, within bounds (turn_error_desync.go).
+		w = &proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitTransient, Line: workT(s.lang(ctx), "upstream_invalid_argument_retrying"),
+			Wait: clip(oneLine(c.TurnError), 200)}
+	}
 	if skip {
 		return // the agent asks itself (or its terminal does): the list shows that
 	}
@@ -364,7 +371,7 @@ func (s *Service) triageTurn(ctx context.Context, v *workView, machine string, c
 		// triage enabled. triageTurnModel reuses the read so the task can settle on the reported wait.
 		_, reply := s.triageRead(ctx, machine, c)
 		if reply == "" {
-			reply = turnReplyText(c.LastText, false) // as triageTurnModel reads it
+			reply = turnread.ReplyText(c.LastText, false) // as triageTurnModel reads it
 		}
 		if co, _, ok := closeout.Parse(reply); ok && closeoutWaitsOnPerson(co) {
 			w, by, personWait = nil, "", true
@@ -423,7 +430,7 @@ func (s *Service) triageTurn(ctx context.Context, v *workView, machine string, c
 	}
 	if e.WakeAt != nil && e.Work.On == proto.WaitExternal && e.Work.ResetsAt.IsZero() {
 		if !task.hasTaskRuntime() && ciWaitIntent(&e.Work) {
-			ask, reply, _ := s.lastTurnOf(ctx, machine, c.SessionID)
+			ask, reply, _ := turnread.LastOf(ctx, s, machine, c.SessionID)
 			startCIWatch(c, &e, time.Now(), ask, reply)
 		}
 		if e.Work.CI != nil {
@@ -583,14 +590,16 @@ func triageRules(c proto.Session, loc *time.Location, l i18n.Lang) (w *proto.Wor
 				line = clip(oneLine(workT(l, "upstream_unavailable_retrying", i18n.Args{"error": e})), 120)
 			} else if runtimeStepDesync(c) {
 				line = workT(l, "runtime_step_desync_retrying")
-			} else if upstreamInvalidArgument(c) {
-				line = workT(l, "upstream_invalid_argument_retrying")
 			}
 			return &proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitTransient, Line: line,
 				Wait: clip(oneLine(e), 200)}, "rule", false
 		}
-		return &proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitUser, Line: clip(oneLine(workT(l, "model_error", i18n.Args{"error": e})), 60),
-			Questions: []proto.Question{{Question: workT(l, "model_error_ask", i18n.Args{"error": clip(oneLine(e), 300)}), Header: workT(l, "header_model"),
+		line, ask := "model_error", "model_error_ask"
+		if upstreamInvalidArgument(c) { // the service's bare 400: no tier continues it, the apps offer another model or Retry
+			line, ask = "upstream_invalid_argument_stopped", "upstream_invalid_argument_ask"
+		}
+		return &proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitUser, Line: clip(oneLine(workT(l, line, i18n.Args{"error": e})), 60),
+			Questions: []proto.Question{{Question: workT(l, ask, i18n.Args{"error": clip(oneLine(e), 300)}), Header: workT(l, "header_model"),
 				Options: []proto.QuestionOption{{Label: answerLabel(l, answerHandled)}, {Label: answerLabel(l, answerSkip)}}}}}, "rule", false
 	}
 	if n := runningInBackground(c); n > 0 {
@@ -688,8 +697,10 @@ func turnErrorTransient(c proto.Session) bool {
 		code == proto.TurnErrorModelRoute && !modelretry.GatewayOrUpstreamFailure(c.TurnError) {
 		return false
 	}
-	if runtimeStepDesync(c) || upstreamInvalidArgument(c) {
-		return true // the runtime vouches for it: CANCELED (#18239) or a bare 400 in the text says nothing permanent
+	if runtimeStepDesync(c) {
+		return true // the runtime says it cancelled its own steps: CANCELED in the text is no one's cancel (#18239)
+	} else if upstreamInvalidArgument(c) {
+		return false // transient to its runtime, but the manager never continues it by itself (turn_error_desync.go)
 	}
 	switch c.TurnErrorKind {
 	case proto.TurnErrorTransient:

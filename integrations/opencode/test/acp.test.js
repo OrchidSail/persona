@@ -219,3 +219,144 @@ test('OpencodeAcpClient.prompt aborts before sending session/prompt if signal ab
   )
   assert.equal(spawnedCount, 0, 'pre-aborted signal must not spawn a child process')
 })
+
+test('OpencodeAcpClient._start() rejects and preserves clean state when stop() or stopChild()+restart races initialize reply', async () => {
+  // Case 1: stop() synchronously after initialize stdout arrives must reject ensureStarted() and keep capabilities/agentInfo null.
+  let child1
+  let replyChild1
+  let child1InitSeen
+  const child1InitReady = new Promise((r) => { child1InitSeen = r })
+  const client1 = new OpencodeAcpClient({
+    spawn: () => {
+      child1 = makeFakeChild()
+      child1.stdin.on('data', (buf) => {
+        for (const line of String(buf).split('\n').filter(Boolean)) {
+          const msg = JSON.parse(line)
+          if (msg.method === 'initialize') {
+            replyChild1 = () => child1.stdout.write(`${JSON.stringify({
+              jsonrpc: '2.0',
+              id: msg.id,
+              result: { agentCapabilities: { loadSession: true }, agentInfo: { name: 'opencode', version: '1.0.0' } },
+            })}\n`)
+            child1InitSeen()
+          }
+        }
+      })
+      return child1
+    },
+  })
+
+  const start1 = client1.ensureStarted()
+  await child1InitReady
+  // Deliver initialize reply synchronously, then stop() before _start()'s await continuation runs.
+  replyChild1()
+  const stop1 = client1.stop()
+  await assert.rejects(start1, /stopped/)
+  await stop1
+  assert.equal(client1.capabilities, null, 'stopped client must not retain stale capabilities')
+  assert.equal(client1.agentInfo, null, 'stopped client must not retain stale agentInfo')
+
+  // Case 2: stopChild() + immediate restart while child1 initialize is resolving must spawn child2 cleanly without clobbering state.
+  const children = []
+  let replyFirst
+  let firstInitSeen
+  const firstInitReady = new Promise((r) => { firstInitSeen = r })
+  const client2 = new OpencodeAcpClient({
+    spawn: () => {
+      const idx = children.length
+      const c = makeFakeChild()
+      children.push(c)
+      c.stdin.on('data', (buf) => {
+        for (const line of String(buf).split('\n').filter(Boolean)) {
+          const msg = JSON.parse(line)
+          if (msg.method === 'initialize') {
+            if (idx === 0) {
+              replyFirst = () => c.stdout.write(`${JSON.stringify({
+                jsonrpc: '2.0',
+                id: msg.id,
+                result: { agentCapabilities: { stale: true }, agentInfo: { version: 'old-v1' } },
+              })}\n`)
+              firstInitSeen()
+            } else {
+              c.stdout.write(`${JSON.stringify({
+                jsonrpc: '2.0',
+                id: msg.id,
+                result: { agentCapabilities: { fresh: true }, agentInfo: { version: 'new-v2' } },
+              })}\n`)
+            }
+          }
+        }
+      })
+      return c
+    },
+  })
+
+  const firstStart = client2.ensureStarted()
+  await firstInitReady
+  replyFirst()
+  const stopChildPromise = client2.stopChild()
+  const secondStart = client2.ensureStarted()
+  await assert.rejects(firstStart, /stopped/)
+  await stopChildPromise
+  const secondResult = await secondStart
+  assert.equal(children.length, 2, 'restart after stopChild() must spawn a new child rather than reusing dying startup promise')
+  assert.deepEqual(secondResult.capabilities, { fresh: true })
+  assert.deepEqual(secondResult.agentInfo, { version: 'new-v2' })
+  assert.deepEqual(client2.capabilities, { fresh: true })
+  assert.deepEqual(client2.agentInfo, { version: 'new-v2' })
+  await client2.stop()
+})
+
+test('sync stdin.write throw retires broken child and fails other pending calls fast', async () => {
+  const child = makeFakeChild()
+  const logs = []
+  child.stdin.on('data', (buf) => {
+    for (const line of String(buf).split('\n').filter(Boolean)) {
+      const msg = JSON.parse(line)
+      if (msg.method === 'initialize') {
+        child.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { agentCapabilities: {} } })}\n`)
+      }
+    }
+  })
+  const client = new OpencodeAcpClient({ spawn: () => child, log: (m) => logs.push(m) })
+  await client.ensureStarted()
+
+  const inFlight = client._callRaw('session/prompt', { sessionId: 's1' }, 5_000)
+  child.stdin.write = () => { throw new Error('broken pipe in write') }
+
+  await assert.rejects(client._callRaw('session/list', {}, 5_000), /broken pipe in write/)
+  await assert.rejects(inFlight, /broken pipe in write/)
+  assert.equal(client.proc, null, 'sync stdin.write throw must clear this.proc')
+  assert.ok(child.kills.includes('SIGTERM'), 'sync stdin.write throw must terminate the broken child')
+  assert.ok(logs.some((l) => l.includes('broken pipe in write')))
+  await client.stop()
+})
+
+test('stdout and stderr error events do not crash and stdout error retires the child', async () => {
+  const child = makeFakeChild()
+  const logs = []
+  child.stdin.on('data', (buf) => {
+    for (const line of String(buf).split('\n').filter(Boolean)) {
+      const msg = JSON.parse(line)
+      if (msg.method === 'initialize') {
+        child.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { agentCapabilities: {} } })}\n`)
+      }
+    }
+  })
+  const client = new OpencodeAcpClient({ spawn: () => child, log: (m) => logs.push(m) })
+  await client.ensureStarted()
+
+  // stderr error logs without crashing or killing a healthy child.
+  assert.doesNotThrow(() => child.stderr.emit('error', new Error('stderr reset')))
+  assert.equal(client.proc, child)
+  assert.ok(logs.some((l) => l.includes('stderr reset')))
+
+  // stdout error fails pending calls, clears proc, and terminates the child without crashing.
+  const inFlight = client._callRaw('session/prompt', { sessionId: 's1' }, 5_000)
+  assert.doesNotThrow(() => child.stdout.emit('error', new Error('stdout reset')))
+  await assert.rejects(inFlight, /stdout reset/)
+  assert.equal(client.proc, null)
+  assert.ok(child.kills.includes('SIGTERM'))
+  await client.stop()
+})
+

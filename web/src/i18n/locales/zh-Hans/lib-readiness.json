@@ -27,6 +27,6 @@
   "turn_tool_search_unsupported": "模型未连接：该网关不支持按需加载工具",
   "turn_tool_search_unsupported_detail": "请重试。",
   "turn_upstream_invalid_argument": "模型服务拒绝了这次请求",
-  "turn_upstream_invalid_argument_detail": "这通常是偶发问题。换个模型或重试一次即可继续，已完成的步骤不会重复执行。",
+  "turn_upstream_invalid_argument_detail": "设置没有问题，计划中的步骤也还没执行。换个模型或重试即可继续。",
   "turn_upstream_invalid_argument_switch": "换个模型"
 }

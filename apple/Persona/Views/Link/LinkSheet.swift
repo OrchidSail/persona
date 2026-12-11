@@ -34,6 +34,11 @@ nonisolated struct ContextRef: Identifiable, Hashable, Sendable, Codable {
 
     var host: String { URL(string: url)?.host ?? url }
 
+    var directionID: String? {
+        guard kind == "context", !url.isEmpty, let id = extra?["direction_id"], !id.isEmpty else { return nil }
+        return id
+    }
+
     /// The extra attributes in the order they are written: a forward's metadata and a workspace's location first, then
     /// any others by name.
     static let extraOrder = ["role", "author", "chat", "project", "machine", "cwd", "branch", "time"]
@@ -52,6 +57,7 @@ nonisolated struct ContextRef: Identifiable, Hashable, Sendable, Codable {
     }
 
     private static let attrRe = try! NSRegularExpression(pattern: #"(\w+)="([^"]*)""#)
+    private static let inlineDirectionAnchor = try! NSRegularExpression(pattern: #"(?m)(?:^|\r?\n\r?\n)<!-- persona-inline-v1 \[[^\r\n]*"#)
 
     /// The attributes that have fields of their own; the rest go to `extra`.
     private static let ownAttributes: Set<String> = ["kind", "title", "url", "msg", "part"]
@@ -59,6 +65,12 @@ nonisolated struct ContextRef: Identifiable, Hashable, Sendable, Codable {
     /// The hub's mid-turn interject note title (server/internal/prompts/assistant/interject.md, pinned by
     /// assistant_interject_test.go): model instructions in a context block, never a quote the owner picked (#6595).
     static let interjectTitle = "插话" // i18n-ignore: canonical hub prompt title
+
+    private static let legacyCompactionRecoveryTitles: Set<String> = [
+        "Compaction recovery",
+        "压缩恢复块", // i18n-ignore: canonical persisted prompt title
+        "圧縮後の復元", // i18n-ignore: canonical persisted prompt title
+    ]
 
     /// The hub's side-conversation wrapping (server/internal/prompts/assistant/side_conversation.md, #24294): a separate
     /// request to an Agent that holds another conversation's task. Its note for the Agent is no ref, and its standalone
@@ -86,19 +98,32 @@ nonisolated struct ContextRef: Identifiable, Hashable, Sendable, Codable {
             for am in attrRe.matches(in: block.attributes, range: NSRange(location: 0, length: attrs.length)) {
                 a[attrs.substring(with: am.range(at: 1))] = unescape(attrs.substring(with: am.range(at: 2)))
             }
+            let kind = a["kind"] ?? "context"
             // Provenance and protected-user sentinels are transport metadata, never selectable context cards.
-            guard a["kind"] != "message-source" else { continue }
+            guard kind != "message-source" else { continue }
             // The hub's interject note is instructions for the model, not an owner-bubble quote (#6595).
-            guard (a["kind"] ?? "context") != "context" || a["title"] != interjectTitle else { continue }
+            guard kind != "context" || a["title"] != interjectTitle else { continue }
             // The hub's side-conversation note is for the Agent: the bubble's line says what it means (#24294).
-            guard a["kind"] != sideRequestKind else { continue }
+            guard kind != sideRequestKind else { continue }
+            guard kind != "compaction-recovery" else { continue }
+            // Match Web: old recovery headers carry a checkpoint and omit the URL that picked quotes serialize.
+            if kind == "context", a["url"] == nil,
+               let checkpoint = a["checkpoint"], !checkpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               a["title"].map(legacyCompactionRecoveryTitles.contains) ?? true {
+                continue
+            }
             let extra = a.filter { !Self.ownAttributes.contains($0.key) }
             let decodedBody = ContextText.fromBlock(block.body).trimmingCharacters(in: .whitespacesAndNewlines)
-            refs.append(ContextRef(kind: a["kind"] ?? "context", title: a["title"] ?? "", url: a["url"] ?? "",
+            refs.append(ContextRef(kind: kind, title: a["title"] ?? "", url: a["url"] ?? "",
                                    text: decodedBody, msg: a["msg"] ?? "", part: a["part"],
                                    extra: extra.isEmpty ? nil : extra))
         }
-        let rest = withoutSideMarker(HubNaming.stripContextBlocks(text, replacement: "", trimTrailingWhitespace: true))
+        var rest = withoutSideMarker(HubNaming.stripContextBlocks(text, replacement: "", trimTrailingWhitespace: true))
+        // Web sends cursor anchors as display metadata. Apple shows the parsed references with its existing quote UI.
+        if rest.contains("<!-- persona-inline-v1 "), refs.contains(where: { $0.directionID != nil }) {
+            rest = inlineDirectionAnchor.stringByReplacingMatches(
+                in: rest, range: NSRange(rest.startIndex..., in: rest), withTemplate: "")
+        }
         return (refs, rest.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 

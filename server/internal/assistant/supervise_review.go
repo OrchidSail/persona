@@ -401,7 +401,9 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 	if parkDelayConsent {
 		// An internal date delay is not admitted silently. Turn this same call into a needs_user consent decision;
 		// the original park is kept on the review and appended only after the owner explicitly agrees.
-		decision = parkDelayDecisionForLang(s.botLang(ctx), park, s.location(ctx))
+		loc := s.location(ctx)
+		plan, _ := s.loadPlan(ctx, t.PlanID)
+		decision = parkDelayDecisionForLang(s.botLang(ctx), park, committedDue(t, plan, loc), loc)
 		decided = true
 		verdict = reviewNeedsUser
 		checkSource = parkDelayCheck
@@ -1538,8 +1540,13 @@ func (s *Service) afterReviewClose(ctx context.Context, before Todo, row db.Todo
 }
 
 // pickTaskAgent is the agent of a task that most needs what is sent to it: one waiting for the user, then working,
-// then done unseen, then the latest.
+// then done unseen, then the latest. No agent picks no agent: every caller lists a task's agents and checks the list
+// before sending, and one that cannot must get the zero Session — an index past the end here reaches a background
+// goroutine with no recover, which takes the whole manager down with it (#27079).
 func pickTaskAgent(agents []proto.Session) proto.Session {
+	if len(agents) == 0 {
+		return proto.Session{}
+	}
 	rank := map[string]int{proto.StateNeedsYou: 0, proto.StateWorking: 1, proto.StateUnread: 2}
 	list := slices.Clone(agents)
 	sort.SliceStable(list, func(i, j int) bool {
@@ -1642,7 +1649,7 @@ func (s *Service) sendTaskInputTo(ctx context.Context, t Todo, c proto.Session, 
 				return nil
 			}
 		}
-		if err := s.call(ctx, c.MachineID, DeviceSessionSend, map[string]any{"session_id": c.SessionID, "text": text}, nil); err != nil {
+		if err := s.call(ctx, c.MachineID, DeviceSessionSend, map[string]any{"session_id": c.SessionID, "text": text, "message_source": prompts.TaskInputSource(cmp.Or(t.Origin, supervisorOf(t)), text)}, nil); err != nil { // Persona's words, not the owner typing there (#28883)
 			return err
 		}
 		_, err := s.appendFeed(ctx, cmp.Or(t.Origin, supervisorOf(t)), feedRouted, t.ID, map[string]string{"text": text, "from": routedFromAssistant,
@@ -1787,7 +1794,7 @@ func (s *Service) pushOwnerAccepted(ctx context.Context, self string, t Todo, no
 	body := cmp.Or(strings.TrimSpace(first), clip(oneLine(reason), 120), "验收通过") // i18n-ignore: as the review's reason above
 	c, _ := ctx.Value(toolCallerKey{}).(toolCaller)                              // the machine; the hub's own call carries none
 	// Asked: no separate finished push for this conversation follows (service.go push).
-	s.push(ctx, Notification{Subtitle: "Persona", DeviceID: c.machine, SessionID: self, Title: t.Title, Body: body, Asked: true})
+	s.push(withCard(ctx, cardOwnerAccepted), Notification{Subtitle: "Persona", DeviceID: c.machine, SessionID: self, Title: t.Title, Body: body, Asked: true})
 	s.channelsPushed(c.machine, self, t.Title, body)
 	s.recordNotify(ctx, c.machine, self, "")
 }

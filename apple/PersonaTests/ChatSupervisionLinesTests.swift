@@ -1,4 +1,5 @@
 import Foundation
+import PersonaWire
 import Testing
 @testable import Persona
 
@@ -12,10 +13,11 @@ import Testing
         value.injected = Injected(kind: "system", state: "supervise", line: "Synthetic supervision", level: level)
         return value
     }
-    private func build(_ items: [Item], open: Set<String> = [], active: Bool = false, streaming: Bool = false) -> [ChatLine] {
+    private func build(_ items: [Item], open: Set<String> = [], active: Bool = false, streaming: Bool = false,
+                       collaborationRoles: Bool = false) -> [ChatLine] {
         let blocks = ChatStore.rebuild(items, settled: nil).blocks
         let live = active ? blocks.last.flatMap { if case .turn(let t) = $0 { t.id } else { nil } } : nil
-        return ChatLines(openWork: [], foldSupervision: true, openSupervision: open, active: active)
+        return ChatLines(openWork: [], collaborationRoles: collaborationRoles, foldSupervision: true, openSupervision: open, active: active)
             .build(blocks, live: live, streaming: streaming)
     }
     private func quiet(_ lines: [ChatLine]) -> ChatLine? {
@@ -26,6 +28,68 @@ import Testing
         var value = item(seq, text: "Checking synthetic evidence")
         value.narration = true
         return value
+    }
+
+    // Synthetic projection of the Phase 1 supervision prompt envelope.
+    private let review = """
+    📋 督办：你派出去的任务有 1 个要你处理
+    （这是 Persona 的督办消息，不是用户发的。请检查。）
+    <persona-supervision level="user" />
+    1. 任务「Review the garden guide」（todo_garden，signal=review+report，链接 https://example.com/todos/todo_garden，来源对话：「Garden notes」（garden-chat））：The draft is ready；在 Sample Mac session_id=sample-session
+       它说：The examples are checked.
+       它在问：Can we share it?
+       它给的证据：https://example.com/garden
+    """ // i18n-ignore: synthetic hub envelope
+
+    @Test func promotedSupervisionKeepsReplyAndLinksWithLabsOnAndOff() throws {
+        var trigger = input(level: "user")
+        trigger.text = review
+        var answer = item(2, text: "Would you like me to share the garden guide?")
+        answer.model = "claude-sonnet-4-6"
+        let legacy = build([trigger, answer])
+        let enabled = build([trigger, answer], collaborationRoles: true)
+        #expect(enabled.map(\.id) == legacy.map(\.id))
+        #expect(legacy.allSatisfy { $0.supervisionActivity == nil })
+        #expect(enabled.last?.holds(answer.id) == true)
+        let card = try #require(enabled.first?.supervisionActivity)
+        let task = try #require(card.tasks?.first)
+        #expect(card.status == .handled)
+        #expect(card.modelName == answer.model.map(replyModelName))
+        #expect(task.id == "todo_garden")
+        #expect(task.url?.absoluteString == "https://example.com/todos/todo_garden")
+        #expect(task.session == "sample-session" && task.machine == "Sample Mac")
+        #expect(task.originID == "garden-chat" && task.originTitle == "Garden notes")
+        #expect(task.sections.map(\.kind) == [.report, .question, .evidence])
+        #expect(task.sections.map(\.text).prefix(2) == ["The examples are checked.", "Can we share it?"])
+    }
+
+    @Test func quietOlderPromptFallsBackAndContinuesToRequireManualToolExpansion() throws {
+        var trigger = input()
+        trigger.text = "Older notification with https://example.com/detail"
+        var call = item(2, kind: .toolUse)
+        call.toolName = "Bash"
+        call.toolUseID = "synthetic-audit"
+        let items = [trigger, call]
+        let collapsed = build(items, active: true, collaborationRoles: true)
+        let header = try #require(quiet(collapsed))
+        #expect(header.supervisionActivity?.status == .processing)
+        #expect(header.supervisionActivity?.tasks == nil)
+        #expect(collapsed.count == 1)
+        let expanded = build(items, open: [header.id], active: true, collaborationRoles: true)
+        #expect(!expanded.contains { if case .supervisionInput = $0.content { true } else { false } })
+        #expect(expanded.contains { if case .work = $0.content { true } else { false } })
+        #expect(!expanded.contains { if case .workStep = $0.content { true } else { false } })
+    }
+
+    @Test func rejectsIncompleteOrExplicitlyUserAuthoredSupervisionFrames() {
+        let userSource = #"""
+        <persona-context kind="message-source" url="">
+        {"author":"user"}
+        </persona-context>
+        """#
+        #expect(SupervisionActivity.parse(userSource + "\n" + review) == nil)
+        let incomplete = review.replacingOccurrences(of: "1.", with: "2.")
+        #expect(SupervisionActivity.parse(incomplete) == nil)
     }
 
     @Test func quietRoundIsOneLineAndExpansionRestoresOriginalInputAndAnswer() {
@@ -228,5 +292,61 @@ import Testing
         let baseline = ChatLines(openWork: []).build(blocks, live: nil)
         #expect(quiet(baseline) == nil)
         #expect(baseline.count == 2)
+    }
+
+    @Test func enabledRoleCallsAreSiblingsOfSupervisionAndCollapsedOrdinaryWork() {
+        let role = tool(4, "mcp__persona__task_spawn", ["tier": .string("@review")])
+        let ordinary = tool(5, "Read")
+        let otherRole = tool(6, "agent_start", ["tier": .string("audit")])
+        var result = item(7, role: "user", kind: .toolResult, text: #"{"session_id":"review-thread"}"#)
+        result.toolUseID = role.toolUseID
+        let blocks = ChatStore.rebuild([input(), narration(2), item(3, role: "user"), role, ordinary, otherRole, result, item(8)],
+                                       settled: nil).blocks
+
+        let enabled = ChatLines(openWork: [], collaborationRoles: true, foldSupervision: true).build(blocks, live: nil)
+        #expect(quiet(enabled) != nil)
+        #expect(enabled.compactMap { line -> String? in
+            if case .collaboration(let activity) = line.content { return activity.handle }
+            return nil
+        } == ["review", "audit"])
+        guard let workIndex = enabled.firstIndex(where: { if case .work = $0.content { return true } else { return false } }),
+              case .work(let workID, let steps, _, _, _) = enabled[workIndex].content else {
+            Issue.record("Expected collapsed ordinary work")
+            return
+        }
+        #expect(steps.map(\.id) == [ToolStep.call(ToolCall(use: ordinary)).id])
+        #expect(enabled[workIndex - 1].holds(role.id))
+        #expect(enabled[workIndex - 1].holds(result.id))
+        #expect(enabled[workIndex + 1].holds(otherRole.id))
+
+        let opened = ChatLines(openWork: [workID], collaborationRoles: true, foldSupervision: true).build(blocks, live: nil)
+        #expect(opened.filter { $0.holds(role.id) }.count == 1)
+        #expect(opened.contains { if case .workStep = $0.content { return true } else { return false } })
+
+        let disabled = ChatLines(openWork: [], foldSupervision: true).build(blocks, live: nil)
+        #expect(disabled.allSatisfy { if case .collaboration = $0.content { return false } else { return true } })
+        #expect(disabled.contains { line in
+            if case .work(_, let steps, _, _, _) = line.content {
+                return steps.contains { if case .step(.call(let call)) = $0 { return call.id == role.id } else { return false } }
+            }
+            return false
+        })
+    }
+
+    @Test func onlyPersonaDispatchCallsWithRoleArgumentsBecomeCollaborationRows() {
+        #expect(CollaborationCall.handle(ToolCall(use: tool(1, "mcp_persona_task_spawn"))) == "")
+        #expect(CollaborationCall.handle(ToolCall(use: tool(2, "mcp__other__task_spawn", ["tier": .string("review")]))) == nil)
+        #expect(CollaborationCall.handle(ToolCall(use: tool(3, "agent_start", ["tier": .string("some model")]))) == nil)
+        let task: JSONValue = .object(["tier": .string("@review")])
+        #expect(CollaborationCall.handle(ToolCall(use: tool(4, "task_plan", ["tasks": .array([task])]))) == "review")
+        #expect(CollaborationCall.handle(ToolCall(use: tool(5, "task_plan", ["tasks": .array([task, task])]))) == nil)
+    }
+
+    private func tool(_ seq: Int, _ name: String, _ arguments: [String: JSONValue] = [:]) -> Item {
+        var result = item(seq, kind: .toolUse)
+        result.toolName = name
+        result.toolUseID = "synthetic-tool-\(seq)"
+        result.toolInput = .object(arguments)
+        return result
     }
 }

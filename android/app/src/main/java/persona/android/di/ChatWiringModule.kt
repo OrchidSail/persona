@@ -133,7 +133,8 @@ internal suspend fun createChatWiring(
         tasks = persona.core.domain.tasks.TasksStore(persona.core.hub.HttpTasksApi(connection), group, data.coroutineScope,
             repositories.snapshots.todoCache(), quickResults = quickResults),
         execution = persona.core.hub.HttpExecutionConfig(connection),
-        review = persona.core.hub.HttpReviewApi(connection, ::current))
+        review = persona.core.hub.HttpReviewApi(connection, ::current),
+        uiPlacements = persona.core.hub.UIPlacementsReader(data.coroutineScope, connection))
 }
 
 /** Resolve each operation against the current route and reject late replies from a previous route. */
@@ -158,6 +159,9 @@ private class RoutedAssistantManagement(
     override suspend fun dismissReadiness(dismissed: Boolean) = api().dismissReadiness(dismissed)
     override suspend fun config() = api().config()
     override suspend fun updateConfig(update: AssistantConfigUpdate) = api().updateConfig(update)
+    override suspend fun modelRoles() = api().modelRoles()
+    override suspend fun saveModelRole(id: String, input: ModelRoleSaveInput) = api().saveModelRole(id, input)
+    override suspend fun deleteModelRole(id: String, revision: Long) = api().deleteModelRole(id, revision)
     override suspend fun modelLedBundlePreview() = api().modelLedBundlePreview()
     override suspend fun applyModelLedBundle(request: ModelLedBundleApplyRequest) = api().applyModelLedBundle(request)
     override suspend fun launchers(machineId: String) = api().launchers(machineId)

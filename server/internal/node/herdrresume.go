@@ -21,8 +21,8 @@ import (
 // When herdr's server restarts it restores its panes and, once a client attaches, resumes the agents in them with its
 // built-in command: a bare `claude --resume <id>` (session.resume_agents_on_restore, on by default). For a Claude
 // Persona started that drops everything Persona started it with — the launcher (a gateway's credentials: the
-// session silently moved to the user's own subscription), --settings, --mcp-config, Persona's hooks — and a session
-// without a transcript stopped at Claude's login screen (2026-11-04, #1879).
+// session silently moved to another account), --settings, --mcp-config, Persona's hooks — and a session without a
+// transcript stopped at Claude's login screen (#1879).
 //
 // herdr v0.9.5 has no per-pane switch to turn its resume off, but it takes a per-pane resume command: when herdr
 // detects the agent process in the pane (or a reporter claims an unrecognized one), pane.report_agent_session may
@@ -107,7 +107,7 @@ func (n *Node) claudeCommandLine(spec claudeLaunch, args string, q func(string) 
 	}
 	// This builder also produces the herdr resume_argv and launcher-switch command, which can be constructed
 	// without a fresh startOnce. Refresh the shared mcp.json from the same snapshot the --allowedTools list below
-	// reads, so a resumed Agent registers exactly the namespace set it is permitted (ST3a lifecycle closure). The
+	// reads, so a resumed Agent registers exactly the namespace set it is permitted. The
 	// write is best effort here; the start boundary and node startup write the same file authoritatively.
 	if err := n.writeAgentMCPConfig(); err != nil {
 		n.logf("write agent mcp config for claude command: %v", err)
@@ -329,7 +329,7 @@ func (n *Node) agentResumeArgv(spec agentLaunch, id string) (argv []string, ok b
 			if kind == agyAgent {
 				launcher = n.agyPaneLauncherQ(launcher, q)
 				resumeID = spec.AgyConversation
-				model = agyEffortModel(model, effort)
+				model, _ = n.agyRuntimeModelEffort(spec.Launcher, model, effort)
 				if proto.IsOrchestratorModelID(model) {
 					effort = ""
 				}

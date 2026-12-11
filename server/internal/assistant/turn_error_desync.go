@@ -14,8 +14,8 @@ import (
 // tool steps and then failed on them (agy 1.5.19 when another agy process revives the running conversation). The
 // runtime sets the code only when it did not cancel the turn itself and the error follows the turn's last input, so
 // the word CANCELED in the text is not a cancel by anyone: the structured code goes ahead of modelretry.Permanent.
-// The manager continues it once per input (docs/assistant/agent-work.md "Runtime step desync"). The words are read
-// in turnrecovery, as are those of the service's bare 400 (proto.TurnErrorUpstreamInvalidArgument) below.
+// The manager continues it once per input (docs/assistant/agent-work.md "Runtime step desync"). turnrecovery reads
+// the words, as it does those of the service's bare 400 (upstreamInvalidArgument).
 
 // runtimeStepDesync: c's turn ended in a runtime step desync its runtime vouches for.
 func runtimeStepDesync(c proto.Session) bool {
@@ -38,14 +38,23 @@ func desyncCarries(c proto.Session, lastWait string) bool {
 	return !runtimeStepDesync(c) || turnrecovery.DesyncWords(lastWait)
 }
 
+// upstreamInvalidArgument: c's turn ended on the model service's bare generic 400 its runtime vouches for (the code,
+// kind transient, words that name no cause). Ahead of modelretry.Permanent, as a desync is. Only the autonomous tier
+// continues it by itself, within bounds (invalidArgumentGoesOn); every other tier stops on a card
+// (docs/assistant/agent-work.md "Upstream invalid argument").
+func upstreamInvalidArgument(c proto.Session) bool {
+	return c.TurnErrorCode == proto.TurnErrorUpstreamInvalidArgument && c.TurnErrorKind == proto.TurnErrorTransient &&
+		turnrecovery.InvalidArgumentWords(c.TurnError)
+}
+
 func desyncStoppedLine(l i18n.Lang, errText string) string {
 	return clip(oneLine(workT(l, "runtime_step_desync_stopped", i18n.Args{"error": errText})), 120)
 }
 
-// upstreamInvalidArgument: c's turn ended on the model service's bare generic 400, as its runtime vouches for
-// (docs/assistant/agent-work.md "Upstream invalid argument"). Ahead of modelretry.Permanent, as a desync is.
-func upstreamInvalidArgument(c proto.Session) bool {
-	return turnrecovery.UpstreamInvalidArgument(c.TurnErrorCode, c.TurnErrorKind, c.TurnError)
+// invalidArgumentRecovers: c's bare 400 is one the manager may continue by itself: only under the autonomous tier
+// (personal build; upstream stops every tier on a card). invalidArgumentGoesOn bounds the continues.
+func (s *Service) invalidArgumentRecovers(ctx context.Context, c proto.Session) bool {
+	return upstreamInvalidArgument(c) && s.autonomousOrchestration(ctx)
 }
 
 // invalidArgumentGoesOn: the manager continues c's bare 400 by itself, sent continues for the failed turn so far:

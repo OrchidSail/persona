@@ -132,6 +132,15 @@ func TestDoctorHealthyNode(t *testing.T) {
 	}
 }
 
+func TestDoctorRuntimeSocketReportsReachabilityWithoutRegistration(t *testing.T) {
+	e := newDoctorEnv(t)
+	listenPlain(t, e.opts.RuntimeSock, func(p string) (net.Listener, error) { return net.Listen("unix", p) })
+	check := checkRuntimeSocketIn(t.Context(), e.opts.RuntimeSock, "en")
+	if check.Status != DoctorOK || check.Detail != "Endpoint reachable. Runtime instance registration is unverified." {
+		t.Fatalf("a socket with no runtime protocol returned %+v", check)
+	}
+}
+
 func TestDoctorStaleAndMissingFiles(t *testing.T) {
 	e := newDoctorEnv(t)
 	e.healthy(t)
@@ -799,7 +808,7 @@ func TestCheckAgentSandbox(t *testing.T) {
 		if got.Status != DoctorOK {
 			t.Fatalf("%+v", got)
 		}
-		for _, want := range []string{"已开启", "已在沙箱里", "node 重启", "一并重启", "node.sock"} {
+		for _, want := range []string{"已开启", "已在沙箱里", "这台电脑上的 Persona 重启后", "一并重启", "node.sock"} {
 			if !strings.Contains(got.Detail, want) {
 				t.Errorf("%q not in %q", want, got.Detail)
 			}

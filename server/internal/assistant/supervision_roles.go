@@ -78,7 +78,7 @@ func (v Settings) supervisionParts(role supervisionrole.Role) prompts.Supervisio
 		StartRemedies:    !role.IsBackground(),
 		ModelLed:         v.modelLedOn(),
 		Autonomous:       v.autonomousOn(),
-		TasksKernel:      v.tasksKernelOn(),
+		TasksKernel:      true,
 		LeaderAcceptance: v.LeaderAcceptancePrompt,
 	}
 }

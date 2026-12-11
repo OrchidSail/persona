@@ -44,6 +44,7 @@ export function OrchestrationPolicyRow({
       label={t("settings-assistantsettings.orchestration_policy")}
       hint={tierHint(value)}
       wrapHint
+      wrapLabel
       stackOnNarrow
     >
       <div className="flex flex-wrap items-center gap-2">
@@ -54,6 +55,7 @@ export function OrchestrationPolicyRow({
           value={offered ? value : ""}
           disabled={disabled}
           compact
+          wrap
           options={PERSONAL_ORCHESTRATION_POLICIES.map((policy) => ({
             v: policy,
             label: t(`settings-assistantsettings.orchestration_policy_${policy}`),

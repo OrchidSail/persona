@@ -622,9 +622,9 @@ func failInvalidArg(t *testing.T, s *Service, f *fakeHub, c proto.Session) (e db
 // never a backup launcher; the count survives a restart. guided never continues; a fixed model is never switched.
 func TestUpstreamInvalidArgumentRecovery(t *testing.T) {
 	c, ctx := invalidArgTurn(0, nil), context.Background()
-	if !turnErrorTransient(c) || sessionTurnErrorCode(c) != proto.TurnErrorUpstreamInvalidArgument || transientRateLimited(c) ||
+	if turnErrorTransient(c) || sessionTurnErrorCode(c) != proto.TurnErrorUpstreamInvalidArgument || transientRateLimited(c) ||
 		turnErrorTransient(apiErrorTurn("s1", "INVALID_ARGUMENT (code 400): Request contains an invalid argument.")) || limitFallbackModelRoute(c) {
-		t.Fatal("the runtime's bare 400 is not read as its own transient code, or its words alone are")
+		t.Fatal("the runtime's bare 400 is not read as its own code (continued only under autonomous), or its words alone are")
 	}
 	f, st := newFakeHub(), &workMemStore{}
 	s := invalidArgService(t, f, st, orchestrationAutonomous)

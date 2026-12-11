@@ -21,9 +21,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/agentnaming"
 	"github.com/nwverse/persona/server/internal/assistant/chatsearch"
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/relaypriority"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
+	"github.com/nwverse/persona/server/internal/assistant/sessionreview"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/conversationlog"
 	"github.com/nwverse/persona/server/internal/db"
@@ -49,7 +52,7 @@ type fleetDevs struct {
 	machines     map[string]*fleetNode
 	order        []string
 	usage        assistantwire.UsageSummary
-	capacity     proto.CapacitySnapshot // what CapacitySnapshot answers (capacity_test.go)
+	capacity     proto.CapacitySnapshot // what CapacitySnapshot answers (candidate_routing_trial_test.go)
 	accounts     []proto.UsageAccount   // what UsageAccounts answers (candidate_headroom_test.go)
 	gatewayRetry func(source, provider string, now time.Time) time.Time
 	gateways     proto.GatewayAccounts
@@ -1104,7 +1107,7 @@ func (m *memA2AStore) A2ACreate(_ context.Context, r db.A2ARow) (*db.A2ARow, err
 	}
 	if r.State == a2aSubmitted {
 		for _, old := range m.rows {
-			if old.TargetMachine == r.TargetMachine && old.TargetSession == r.TargetSession && !a2aTerminal(old.State) {
+			if old.TargetMachine == r.TargetMachine && old.TargetSession == r.TargetSession && !relaypriority.A2ATerminal(old.State) {
 				r.State = a2aQueued
 				break
 			}
@@ -1185,7 +1188,7 @@ func (m *memA2AStore) A2AClaim(_ context.Context, limit int) ([]db.A2ARow, error
 	defer m.mu.Unlock()
 	var out []db.A2ARow
 	for _, r := range m.rows {
-		if !a2aTerminal(r.State) && r.State != a2aQueued {
+		if !relaypriority.A2ATerminal(r.State) && r.State != a2aQueued {
 			out = append(out, r)
 			if limit > 0 && len(out) >= limit {
 				break
@@ -1210,7 +1213,7 @@ func (m *memA2AStore) A2ADispatches(_ context.Context, owner, machine, session s
 		if r.Owner != owner && !isTarget {
 			continue
 		}
-		if isTarget || !r.Created.Before(since) || !a2aTerminal(r.State) {
+		if isTarget || !r.Created.Before(since) || !relaypriority.A2ATerminal(r.State) {
 			out = append(out, r)
 		}
 	}
@@ -1809,18 +1812,19 @@ func switchTool(ft *fleetTest, args map[string]any) (string, error) {
 	return ft.s.runTool(context.Background(), "server", "conv1", "agent_switch", raw)
 }
 
+// cardAwaited: card id's waiter is done announcing it (its route, the relay and lists that publishes) and waits on it.
+func cardAwaited(s *Service, id string) bool {
+	s.fleet.mu.Lock()
+	defer s.fleet.mu.Unlock()
+	p := s.fleet.interactions[id] // await makes resolved once the announcement is done (awaitOnce)
+	return p != nil && p.resolved != nil
+}
+
 func waitAgentTabNaming(t *testing.T, s *Service) {
 	t.Helper()
 	done := make(chan struct{})
-	go func() {
-		s.agentNames.runs.Wait()
-		close(done)
-	}()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("background tab naming did not finish")
-	}
+	go func() { s.agentNaming().NamingPasses().Wait(); close(done) }()
+	recvWithin(t, done, 5*time.Second, "background tab naming did not finish")
 }
 
 // agentTasksOn turns assistant.agent_tasks on.
@@ -2158,6 +2162,7 @@ const (
 	sessionReviewMachine  = "mac"
 	sessionReviewSource   = "source"
 	sessionReviewSourceWD = "/code/app"
+	sessionReviewPrefix   = sessionreview.ReviewIDPrefix // the review cards' ids start with it
 )
 
 type sessionReviewFixture struct {
@@ -2274,8 +2279,8 @@ func sessionReviewOneCard(t *testing.T, s *Service) proto.Interaction {
 	return cards[0]
 }
 
-// finish delivers the reviewer turn end through the same manager entry point as
-// a node turn end, then waits for this result (not an older pending result).
+// finish delivers the reviewer turn end through the same manager entry point as a node turn end, then waits for this
+// result (not an older pending result) and for that turn end to finish: it stops the reviewer after the card is up.
 func (fx *sessionReviewFixture) finish(t *testing.T, reviewer, raw, displayed string) proto.Interaction {
 	t.Helper()
 	fx.node.answer(fx.ft.f, reviewer, raw)
@@ -2283,7 +2288,7 @@ func (fx *sessionReviewFixture) finish(t *testing.T, reviewer, raw, displayed st
 	waitFor(t, "the finished session-review card", func() bool {
 		for _, ix := range sessionReviewCards(fx.ft.s) {
 			if strings.Contains(ix.ReviewReport, displayed) {
-				return true
+				return fx.ft.s.sessionReviewComp().TakingCountForTest() == 0 // sessionReviewTurnEnded took this run before its card
 			}
 		}
 		return false
@@ -2315,11 +2320,7 @@ func waitFleetOrder(t *testing.T, s *Service) {
 	t.Helper()
 	done := make(chan struct{})
 	s.inOrder(func() { close(done) })
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("fleet event queue did not drain")
-	}
+	recvWithin(t, done, 5*time.Second, "fleet event queue did not drain")
 }
 
 func autoContinueTextForTest(text string) string {
@@ -2778,11 +2779,11 @@ func answerFleet(t *testing.T) (*fleetTest, proto.Interaction, chan proto.Resolu
 	return ft, ix, done
 }
 
-// startAttention runs s's liveLoop until the test ends: its devices keep every summary it hands over.
+// startAttention runs s's live loop until the test ends: its devices keep every summary it hands over.
 func startAttention(t *testing.T, s *Service) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	go s.liveLoop(ctx)
+	go s.fleetLive().Loop(ctx)
 }
 
 // Screens with a dialog the manager can read (screen.ParseDialog). Raw node UI
@@ -4729,7 +4730,7 @@ func releaseDigest(s *Service) {
 
 // ledgerDown is a database whose supervision ledger cannot be written while down is set.
 type ledgerDown struct {
-	*db.DB
+	DB   *db.DB
 	down atomic.Bool
 }
 
@@ -4841,9 +4842,9 @@ func (d *listCountingDevs) Sessions(id string) ([]proto.Session, bool) {
 
 func (d *listCountingDevs) lists() int { return int(d.n.Load()) }
 
-// settle waits until no background pass has copied a machine's whole list for a quiet window (longer than liveLoop's
-// 100 ms coalescing): a pass the fixture started counts too, so the count after it belongs to the call under test
-// alone, not to whenever the background work happened to land.
+// settle waits until no background pass has copied a machine's whole list for a quiet window (longer than the live
+// loop's 100 ms coalescing): a pass the fixture started counts too, so the count after it belongs to the call under
+// test alone, not to whenever the background work happened to land.
 func (d *listCountingDevs) settle() {
 	poll := time.NewTicker(200 * time.Millisecond)
 	defer poll.Stop()
@@ -4942,10 +4943,8 @@ func a2aAssistantWakeFixture(t *testing.T) (*Service, *a2aTestHub, *memA2AStore,
 	return s, h, st, cfg, a2aSessionCaller(caller), target
 }
 
-func agentNameRecordOf(s *Service, machine, sid string) agentNameRecord {
-	s.agentNames.mu.Lock()
-	defer s.agentNames.mu.Unlock()
-	return s.agentNames.records[agentNameKey(machine, sid)]
+func agentNameRecordOf(s *Service, machine, sid string) agentnaming.Record {
+	return s.agentNaming().LedgerRecord(agentnaming.Key(machine, sid))
 }
 
 func namingFixture(t *testing.T, answer func(http.ResponseWriter, *http.Request)) (*Service, *fakeHub, *atomic.Int32) {
@@ -5229,4 +5228,29 @@ func taskLedger(t *testing.T, s *Service, convs ...string) string {
 		t.Fatal(err)
 	}
 	return string(b)
+}
+
+// failTodoLoadStore: its todo book (to-dos and their agents, #22980) cannot be read; the rest delegates to memory.
+type failTodoLoadStore struct {
+	*profileTaskStore
+	todoStore
+	block <-chan struct{}
+}
+
+func newFailTodoLoadStore() *failTodoLoadStore {
+	return &failTodoLoadStore{profileTaskStore: &profileTaskStore{
+		memStore: &memStore{}, plans: map[string]db.TaskPlanRow{}}}
+}
+func (st *failTodoLoadStore) ListAllTodoAgents(context.Context) ([]db.TodoAgentRow, error) {
+	return nil, errors.New("the todo book is unavailable")
+}
+func (st *failTodoLoadStore) ListTodos(ctx context.Context) ([]db.TodoRow, error) {
+	if st.block != nil {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-st.block:
+		}
+	}
+	return nil, errors.New("the todo book is unavailable")
 }

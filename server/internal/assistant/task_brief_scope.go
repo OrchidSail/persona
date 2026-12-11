@@ -11,6 +11,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 )
@@ -79,8 +80,7 @@ func (s *Service) addedDeliverySteps(ctx context.Context, before, after assistan
 	return steps
 }
 
-// ownerOnlyWords are the risky words (riskyWords) naming a step only the owner decides (decision rights,
-// docs/designs/decision-rights-20261123.md): speaking for them to other people (3), spending their money (4), deleting
+// ownerOnlyWords are the risky words (riskyWords) naming a step only the owner decides: speaking for them to other people (3), spending their money (4), deleting
 // what is theirs (5). Merging, pushing, releasing and deploying work the owner ordered belong to the supervisor: a
 // deploy with a backup and an automatic rollback is reversible, so it is not the owner's, and a task's scope may add
 // it without asking anyone.
@@ -308,8 +308,8 @@ func (s *Service) applyScope(ctx context.Context, t Todo, c scopeChange) (TaskBr
 			return TaskBrief{}, fmt.Errorf("updating task title failed, scope change rolled back: %w", err)
 		}
 	}
-	// Invalidate the previous personal-verification round and its stale Pass card.
-	if criteriaChanged || contractChanged || c.DoneWhen != nil && t.Supervision.state(t) == reviewUserCheck {
+	// Invalidate the previous review round and its stale Pass card (#28527).
+	if taskapp.ScopeChangeReopensVerification(t.Supervision.state(t), criteriaChanged, contractChanged) {
 		if err := s.reopenTodo(ctx, t.ID); err != nil {
 			return TaskBrief{}, fmt.Errorf("scope saved, but restarting personal verification failed: %w; retry task_scope", err)
 		}

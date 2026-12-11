@@ -380,6 +380,7 @@ func (c *Component) ReadModelProfiles(ctx context.Context) (ModelProfiles, bool,
 			}
 		}
 		migrateSeededTiers(p)
+		p.DefaultRole = configuredRole(p.Tiers, p.DefaultRole)
 	}
 	return ps, ok, err
 }
@@ -421,6 +422,9 @@ func migrateSeededTiers(p *ModelProfile) {
 		t.Normalize()
 		tiers[to] = t
 		p.Tiers = tiers
+		if string(p.DefaultRole) == from {
+			p.DefaultRole = assistantwire.CollaborationRoleHandle(to)
+		}
 	}
 }
 

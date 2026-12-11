@@ -948,6 +948,7 @@ func mergeTwoSignals(cur, g superviseSignal) superviseSignal {
 	}
 	g = preserveIdleHandoff(cur, g)
 	g.P0 = g.P0 || cur.P0
+	g.ParkWake = g.ParkWake || cur.ParkWake
 	if g.digestUrgency == "" {
 		g.digestUrgency = cur.digestUrgency
 	}
@@ -1204,6 +1205,12 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 	if g.Kind == sigReport && g.DeliveryAssociationPR != "" && s.deliveryAssociationResolved(ctx, t, g.DeliveryAssociationPR) {
 		return prompts.SuperviseEntry{}, false
 	}
+	if at, ok := strings.CutPrefix(g.Key, "wait-until-dialog@"); g.Kind == sigReport && ok {
+		when, _ := time.Parse(time.RFC3339Nano, at)
+		if r := agentWaitReviewAt(t, when); r == nil || !r.AgentWait.WakeSentAt.IsZero() || r.AgentWait.LastError == "" {
+			return prompts.SuperviseEntry{}, false
+		}
+	}
 	if g.Kind == sigReport && strings.HasPrefix(g.Key, "missing-delivery-pr:") && !s.taskMissingDeliveryPR(ctx, t) {
 		return prompts.SuperviseEntry{}, false
 	}
@@ -1326,7 +1333,7 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 			g.Detail = strings.TrimSpace(g.Detail + " " + r.ExternalPR.detail(r))
 		}
 	case sigReviewNudge:
-		if !s.settings(ctx).todosV2On() || st != reviewPending || v.handoffResult() != nil {
+		if st != reviewPending || v.handoffResult() != nil {
 			return prompts.SuperviseEntry{}, false
 		}
 	case sigNeedsYou:

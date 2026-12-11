@@ -135,19 +135,7 @@ func recoveryReports(t *testing.T, s *Service) []superviseSignal {
 func TestRestartRecoveryPostgresPolicySwitch(t *testing.T) {
 	s, f, database, task, now := restartRecoveryFixture(t)
 	setTodosV2Enabled(t, s, false)
-	if err := s.RecordSupervisedTaskActive(t.Context(), task.ID, "mac", "s-recovery", "boot-before"); err != nil {
-		t.Fatal(err)
-	}
-	if _, found, err := database.GetTodoRecoveryState(t.Context(), task.ID); err != nil || found {
-		t.Fatalf("both flags off wrote a checkpoint: found=%t err=%v", found, err)
-	}
 	seedRecoveryCheckpoint(t, database, task, "boot-before")
-	s.superviseWatch(t.Context(), now)
-	if len(recoveryReports(t, s)) != 0 || len(sentToAgent(f)) != 0 {
-		t.Fatal("both flags off must leave a prior checkpoint dormant")
-	}
-
-	setBlockersTodosV2Flag(t, s, true, false)
 	s.superviseWatch(t.Context(), now)
 	reports := recoveryReports(t, s)
 	if len(reports) != 1 || reports[0].Todo != task.ID || reports[0].Machine != "mac" ||
@@ -170,8 +158,7 @@ func TestRestartRecoveryPostgresPolicySwitch(t *testing.T) {
 		t.Fatalf("supervisor received %d restart reports, want one", len(got))
 	}
 
-	// A new node interruption uses the new policy, even on the legacy to-do track.
-	setBlockersTodosV2Flag(t, s, false, true)
+	// A new node interruption uses the new policy.
 	next := now.Add(2 * time.Hour)
 	f.mu.Lock()
 	f.sessions["mac"][0].UpdatedAt = next.Add(-time.Minute)

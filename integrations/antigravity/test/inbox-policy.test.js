@@ -622,7 +622,10 @@ test('inbox permission gate hard-denies secrets before bypass, always gates Bash
   assert.deepEqual(responses().at(-1).result, { action: 'cancel' })
   assert.equal(f.n.asked.length, askedBeforeElicit, 'inbox elicitation must never pop a question card')
 
-  // 6. session.modes rejects plan/auto and session.fork is blocked for inbox sessions.
+  // 6. Listed capabilities advertise rewind=false and fork=false, session.modes rejects plan/auto, and session.fork is blocked.
+  const listedInbox = f.n.last('runtime.sessions')?.sessions?.find((s) => s.session_id === pid)
+  assert.equal(listedInbox?.capabilities?.rewind, false, 'inbox row must advertise rewind: false')
+  assert.equal(listedInbox?.capabilities?.fork, false, 'inbox row must advertise fork: false')
   for (const mode of ['plan', 'auto']) {
     await assert.rejects(
       f.n.peer.call('session.modes', { session_id: pid, permission_mode: mode, origin: 'inbox' }),
@@ -2349,6 +2352,84 @@ test('Grep/grep_search content regex pattern is not falsely denied as a filesyst
     ['Glob hostile pattern', { toolName: 'Glob', toolInput: { path: wsDir, pattern: '../secret.key' } }],
     ['find_by_name hostile pattern', { toolName: 'find_by_name', toolInput: { SearchDirectory: wsDir, Pattern: '../secret.key' } }],
     ['mismatched toolName=Grep rawToolCall=find_by_name', { toolName: 'Grep', toolInput: { path: wsDir, pattern: '../secret.key' }, rawToolCall: { name: 'find_by_name', rawInput: { Pattern: '../secret.key', SearchDirectory: wsDir } } }],
+  ]) {
+    assert.equal(
+      isInboxToolPermissionDenied({
+        baseCwd: wsDir,
+        home,
+        denyPatterns: deny,
+        ...opts,
+      }),
+      true,
+      `${label} must remain denied`,
+    )
+  }
+})
+
+test('isInboxToolPermissionDenied: edit_file Target text snippets are not treated as filesystem paths', (t) => {
+  const base = mkdtempSync(join(tmpdir(), 'persona-inbox-edit-target-'))
+  t.after(() => rmSync(base, { recursive: true, force: true }))
+  const home = join(base, 'home')
+  const agyDir = join(home, '.gemini', 'antigravity-cli')
+  const wsDir = join(base, 'workspace', 'repo')
+  mkdirSync(agyDir, { recursive: true })
+  mkdirSync(wsDir, { recursive: true })
+  const safeFile = join(wsDir, 'README.md')
+  const secretFile = join(home, '.persona', 'secret.key')
+  const deny = [
+    join(home, '.ssh') + '/**',
+    join(home, '.persona') + '/**',
+    agyDir + '/**',
+  ]
+
+  const snippets = [
+    '~/.ssh/id_rsa',
+    secretFile,
+    'file://%ZZ/bad',
+    'file://evil.example/foo',
+    'old line\n…（已截断，共 99 字节）',
+  ]
+  for (const snippet of snippets) {
+    for (const [toolName, rawName] of [
+      ['Edit', 'edit_file'],
+      ['edit_file', 'edit_file'],
+      ['MultiEdit', 'multi_replace_file_content'],
+      ['replace_file_content', 'replace_file_content'],
+    ]) {
+      assert.equal(
+        isInboxToolPermissionDenied({
+          toolName,
+          toolInput: { Path: safeFile, Target: snippet, Replacement: 'updated' },
+          rawToolCall: { name: rawName, rawInput: { Path: safeFile, Target: snippet, Replacement: 'updated' } },
+          baseCwd: wsDir,
+          home,
+          denyPatterns: deny,
+        }),
+        false,
+        `${toolName}/${rawName} Target snippet ${snippet} on safe file must not be denied`,
+      )
+      assert.equal(
+        isInboxToolPermissionDenied({
+          toolName,
+          toolInput: { Path: safeFile, Edits: [{ Target: snippet, Replacement: 'updated' }] },
+          rawToolCall: { name: rawName, rawInput: { Path: safeFile, Edits: [{ Target: snippet, Replacement: 'updated' }] } },
+          baseCwd: wsDir,
+          home,
+          denyPatterns: deny,
+        }),
+        false,
+        `${toolName}/${rawName} Edits[].Target snippet ${snippet} on safe file must not be denied`,
+      )
+    }
+  }
+
+  for (const [label, opts] of [
+    ['edit_file secret Path', { toolName: 'edit_file', toolInput: { Path: secretFile, Target: 'a', Replacement: 'b' }, rawToolCall: { name: 'edit_file' } }],
+    ['edit_file secret TargetFile', { toolName: 'edit_file', toolInput: { TargetFile: secretFile, Target: 'a', Replacement: 'b' }, rawToolCall: { name: 'edit_file' } }],
+    ['edit_file nested path inside Target object', { toolName: 'edit_file', toolInput: { Path: safeFile, Target: { path: secretFile } }, rawToolCall: { name: 'edit_file' } }],
+    ['move_file secret target', { toolName: 'move_file', toolInput: { source: safeFile, target: secretFile } }],
+    ['copy_file secret target', { toolName: 'copy_file', toolInput: { source: safeFile, target: '~/.ssh/authorized_keys' } }],
+    ['mismatched toolName=edit_file rawToolCall=move_file', { toolName: 'edit_file', toolInput: { Path: safeFile, target: secretFile }, rawToolCall: { name: 'move_file', rawInput: { source: safeFile, target: secretFile } } }],
   ]) {
     assert.equal(
       isInboxToolPermissionDenied({

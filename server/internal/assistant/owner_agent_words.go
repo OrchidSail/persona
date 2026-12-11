@@ -44,20 +44,20 @@ type ownerWordsHost struct {
 func (h ownerWordsHost) Canonical(id string) string             { return h.s.canonical(id) }
 func (h ownerWordsHost) PurposeModel(id string) *ai.Client      { return h.s.models().PurposeModel(id) }
 func (h ownerWordsHost) TasksKernelOn(ctx context.Context) bool { return h.s.tasksKernelEnabled(ctx) }
-func (h ownerWordsHost) TriageSetting(ctx context.Context) []byte {
-	return moduleStored(h.s.settings(ctx), modapi.OwnerWordsTriageEnabledKey)
+func (h ownerWordsHost) TriageSetting(ctx context.Context, key string) []byte {
+	return moduleStored(h.s.settings(ctx), key)
 }
 
 // CreateTask is task_create's create path, with the triage's id for the task.
 func (h ownerWordsHost) CreateTask(ctx context.Context, id, title, notes, project string) error {
 	row := h.s.newTaskTodoRow(ctx, id, title, notes, "", "", project, "", "", "")
-	row.ItemType = db.ItemTypeTask
+	row.ItemType, row.OwnerRequested = db.ItemTypeTask, true
 	_, err := h.s.insertTodo(ctx, row)
 	return err
 }
 
 func (h ownerWordsHost) PersonaConversations(ctx context.Context, since time.Time) []proto.Session {
-	list, main := h.s.searchConversations(ctx) // the older ones too: the live list keeps a week (#25046)
+	list, main := h.s.searchIndex().Conversations(ctx) // the older ones too: the live list keeps a week (#25046)
 	out := list[:0]
 	for _, c := range list {
 		if (c.UpdatedAt.IsZero() || !c.UpdatedAt.Before(since)) && runSpace(c) != SpaceHealth {

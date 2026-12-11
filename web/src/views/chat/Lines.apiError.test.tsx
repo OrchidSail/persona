@@ -118,10 +118,10 @@ describe("a gateway that refused on-demand tools (tool_search_unsupported)", () 
   });
 });
 
-describe("a request the model service refused once (upstream_invalid_argument)", () => {
+describe("a request the model service refused with its bare 400 (upstream_invalid_argument)", () => {
   const bare = "API Error: INVALID_ARGUMENT (code 400): Request contains an invalid argument. (not run: run_command)";
 
-  it("offers switching the chat's model and Retry, in words of its own", () => {
+  it("offers switching the chat's model beside Retry, in words of its own", () => {
     const host = document.createElement("div");
     document.body.append(host);
     const root = createRoot(host);
@@ -130,7 +130,7 @@ describe("a request the model service refused once (upstream_invalid_argument)",
     const fix = { ...turnErrorFix("upstream_invalid_argument", "agy")!, onPickModel };
     act(() => root.render(<ErrorBanner line={line(bare)} assistant fix={fix} onRetry={onRetry} onDismiss={() => {}} />));
     expect(host.textContent).toContain("agy · 模型服务拒绝了这次请求");
-    expect(host.textContent).toContain("已完成的步骤不会重复执行");
+    expect(host.textContent).toContain("计划中的步骤也还没执行");
     const buttons = [...host.querySelectorAll("button")];
     expect(buttons.some((b) => b.textContent === "修复")).toBe(false);
     act(() => buttons.find((b) => b.textContent === "换个模型")!.click());
@@ -141,8 +141,11 @@ describe("a request the model service refused once (upstream_invalid_argument)",
     host.remove();
   });
 
-  it("is only Persona's own conversations' card", () => {
+  it("is only Persona's own conversations' card; model_route keeps Fix it without Retry", () => {
     expect(banner(bare, false, { fix: turnErrorFix("upstream_invalid_argument") })).not.toContain("换个模型");
+    const route = banner("There's an issue with the selected model (x).", true, { fix: turnErrorFix("model_route") });
+    expect(route).toContain("修复");
+    expect(route).not.toContain(">重试</button>");
   });
 });
 

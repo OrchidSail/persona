@@ -1,5 +1,14 @@
 # Lessons: Claude Code, Codex, and herdr
 
+## Check Persona tool discovery after Antigravity loads a session (#28905)
+
+Antigravity can acknowledge an ACP session while Persona MCP discovery is still failing. The local companion
+requires a nonempty `tools/list` from its Persona proxy before sending a prompt. The proxy records the response
+for the ACP request that started it. Retries stay on that ACP worker, and a replacement worker obtains its own
+confirmation. The node fetches empty catalogs again so a transient empty response can recover. Tool folding and
+the legacy proxy return an empty list when discovery finds zero tools. Guest and Inbox workers complete
+attestation before any Persona MCP setup.
+
 ## A node that has just started has not looked yet: no live Agent is not a stopped one (#25955)
 
 A node restart (an update) leaves the host's server and the Agents in its panes running, but the new node's agent
@@ -15,6 +24,19 @@ Decide a stop from evidence, not from an empty list: the pane's host has answere
 failure or a timeout is not an answer), and no claude process has the session open. Until both hold, the row stays
 offline and nothing is recorded; a later list marks an Agent that did stop. Seeing the Agent run in its pane clears
 a cause recorded by mistake (`recordRunning`).
+
+## A session id an Agent builds itself is a guess; refuse one the computer never lists (#27110)
+
+An Agent in one T3 Code thread started another over T3 Code's MCP launch tool, got the thread id `mcp:<uuid>`, built
+`t3code-<uuid>` from it and linked that to a task with the owner's token. The real session is
+`t3code-mcp_<uuid>-<hash>` (`docs/integrations/engines.md`, T3 Code). The link route stored the guess with an empty
+title and answered `ok`, the Agent read the empty title as "not synced yet", and the task read "working" while the real
+session waited for the owner. A link whose id the computer never lists is a link no state reaches. Answer
+`agent_not_listed` with `Retry-After` when the computer is on and the live node confirms the id missing, so a session
+that has just started gets linked on a retry and a wrong id fails where the caller can see it. Confirm absence with
+`probeUnlistedSession` (or `sessionState`), never with the hub's cached read alone: that read also misses a session the
+node has during a reconnect or a slow list push, and refusing on it rejected valid links (#27139). Callers read ids
+from the session list; they never build them from another tool's ids.
 
 ## Deferred notification is separate from decision visibility (#21149)
 
@@ -59,6 +81,17 @@ result as its error and kept the launcher failing (#24079), and the PR watch scr
 `"verbose":false` overrides both. Pass it with every `--output-format json` run, and still accept the array form and
 take its last `"type":"result"` element (`claudeResult`), since a launcher alias or a configured command can add
 `--verbose` itself. `stream-json` callers already pass `--verbose` and read line by line, so they are unaffected.
+
+## A concrete sub-Agent variable is a pin, not a default (2026-12-10, #28427)
+
+Gateway starts wrote the start model into every model variable so a gateway never got a Claude ID it lacks. For the
+tiers that is right: an unset `ANTHROPIC_DEFAULT_HAIKU_MODEL` makes a sub-Agent that asks for `haiku` send
+`claude-haiku-…`. For the sub-Agent routes it was wrong: a concrete `CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL` replaces the
+model every workflow `agent()` names, and a concrete `CLAUDE_CODE_SUBAGENT_MODEL` keeps every step that names none on
+the start model after `/model` (Claude Code 2.1.341). `inherit` already keeps them on a model the gateway serves, the
+session's own. Before pinning a variable to guard a gateway, check with a fake gateway what Claude Code does with it set,
+set to `inherit` and unset, and whether a model the caller names still wins; the table is in
+`docs/integrations/claude-integration.md` ("Sub-Agent and workflow models").
 
 ## A background probe that limits the setting sources must carry the directory's own sign-in keys (2026-12-08, #25907)
 
@@ -286,7 +319,7 @@ the new snapshot decides whether the record still belongs to the pane's Agent.
 
 ## Visibility-only `TurnErrorCode` values must not trip `readinessBlocks` or `CutOff` on node `TurnError` (#13372)
 
-- `readinessBlocks` (`server/internal/assistant/readiness.go`) defaults every `StepProblem` code to `mode: "setup"` unless explicitly excluded. Any non-user-fix `TurnErrorCode` (such as `upstream_unavailable`, alongside `rate_limited`, `model_fallback_unavailable`, and `tool_search_unsupported`) must be excluded in `readinessBlocks` and paired with `test_assistant` and plain-language readiness strings, or an upstream outage locks every client's composer with "Connect a model first".
+- `readiness.Blocks` (`server/internal/assistant/readiness/readiness.go`; `readinessBlocks` before #7891 moved it) defaults every `StepProblem` code to `mode: "setup"` unless explicitly excluded. Any non-user-fix `TurnErrorCode` (such as `upstream_unavailable`, alongside `rate_limited`, `model_fallback_unavailable`, and `tool_search_unsupported`) must be excluded in `readiness.Blocks` and paired with `test_assistant` and plain-language readiness strings, or an upstream outage locks every client's composer with "Connect a model first".
 - Apply `assistantwire.CutOff` (`"API Error:"` prefix check) only when falling back to `Session.LastText`, never to a node-populated `Session.TurnError` (`latestTurnError`): Codex rollouts and runtime bridges report `5xx` errors as plain messages (`unexpected status 503 Service Unavailable`) that do not start with `"API Error:"`.
 - When tracking multi-turn streaks in `transcript.Meta`, copy the streak fields in `Tail.Settle` (`server/internal/transcript/branch.go`) and preserve/merge them in `mergeModelFallback` (`server/internal/node/model_refusal.go`), which otherwise resets `m.turnErr.code` on every `bgScan` merge.
 
@@ -2165,6 +2198,14 @@ argue the model round in the inbox prompt (#5965). Things that cost time while m
 - The plugin API types are written per Claude Code build (`plugin-authoring` skill, `types/claude-code.d.ts`); read the
   build you test against, not an older copy.
 
+## A missing launcher is not a failed shell (2026-12-10, #29066)
+
+Exit status 127 alone cannot distinguish an undefined launcher from a startup file that exits or a launcher whose
+child command is missing. Check `builtin command -v` inside the probe after shell startup: a completed negative lookup
+can return unseen, while startup and launcher exit errors must still refuse profile selection and Agent startup
+(#27960). Resume tests that expect a particular launcher must define it or use `knownProbes`; an undefined name is not
+proof of its agent type. Cover both bash and zsh, including rc-file exits and failures inside a defined launcher.
+
 ## A check before every message must not start a login shell (2026-11-16, #8947)
 
 The assistant's profile check (#4310) ran the launcher probe before every message. That probe is an interactive login
@@ -2629,7 +2670,7 @@ A background command's shell under `claude` carries no task id on its command li
 
 ## Every conversation in a runner: what the direct path used to hide (#23868)
 
-Removing the switch that let a node start Claude and Codex as its own children (E1 of the session host plan) put every
+Removing the switch that let a node start Claude and Codex as its own children put every
 conversation in a runner, and four assumptions of the direct path broke at once:
 
 - **A runner's systemd scope is per launch, not per conversation.** `systemd-run --user --scope --unit=<name>` refuses a

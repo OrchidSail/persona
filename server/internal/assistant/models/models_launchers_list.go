@@ -249,8 +249,10 @@ func (c *Component) launcherViewsFrom(ctx context.Context, zshrc []ZshrcLauncher
 				v.builtinCompanion = true
 			}
 			agent := viewAgent(LauncherView{Name: l.Name, Agent: l.Agent})
-			// agy on remote agents runs only in a terminal pane; the node refuses model requests through it.
-			if modelRunSourceSupported(l.Source, agent, l.BuiltinCompanion) && !l.RemoteAgent && !slices.Contains(v.ModelRunMachines, m.MachineID) {
+			// agy on remote agents runs only in a terminal pane; the node refuses model requests through it. ModelRun: the
+			// node answers model.run for this runtime launcher with its own CLI, an external agy companion on its own agy
+			// sign-in too (#28936).
+			if modelRunSourceSupported(l.Source, agent, l.BuiltinCompanion || l.ModelRun) && !l.RemoteAgent && !slices.Contains(v.ModelRunMachines, m.MachineID) {
 				v.ModelRunMachines = append(v.ModelRunMachines, m.MachineID)
 			}
 			if l.Assistant && !slices.Contains(v.assistantMachines, m.MachineID) {
@@ -798,7 +800,11 @@ func (s *Component) AskLauncherModels(ctx context.Context, machine, name string,
 		l, _ = s.gatewayModelSnapshot(ctx, l, false, false)
 		if l.GatewayCatalog != nil {
 			if bindings := s.gatewayModelBindings(ctx); bindings != nil {
-				l.Models, _ = reconcileGatewayCatalog(l, bindings[l.Name])
+				catalogRows, _ := reconcileGatewayCatalog(l, bindings[l.Name])
+				// Usage surfaces (chat/new-Agent picker) offer only the checked selection, enriched from the
+				// catalog, plus models currently bound to a purpose or a tier slot. The full catalog stays in
+				// LauncherView.CatalogModels for the settings browser (#25509 conflated the two).
+				l.Models = offeredGatewayModels(l, catalogRows, bindings[l.Name])
 				res = gatewayLauncherModelRows(res, l)
 			} else {
 				l.GatewayCatalog = nil // the active bindings could not be read; keep the old list for this read

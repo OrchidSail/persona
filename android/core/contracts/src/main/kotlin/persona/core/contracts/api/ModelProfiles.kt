@@ -5,8 +5,8 @@ package persona.core.contracts.api
 import kotlinx.serialization.KeepGeneratedSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -46,25 +46,6 @@ data class ModelProfileLauncherModels(
             sonnetModel == null && haikuModel == null && fableModel == null && effort == null
 }
 
-/** One ordered fallback candidate inside an Agent preset (`ModelTier.candidates`). */
-@KeepGeneratedSerializer
-@Serializable(with = ModelProfileTierCandidateSerializer::class)
-data class ModelProfileTierCandidate(
-    @SerialName("launcher") val launcher: String = "",
-    @SerialName("model") val model: String? = null,
-    @SerialName("effort") val effort: String? = null,
-    @SerialName("speed") val speed: String? = null,
-    @SerialName("permission_mode") val permissionMode: String? = null,
-) {
-    fun toJson(): JsonObject = buildJsonObject {
-        put("launcher", launcher)
-        model?.takeIf(String::isNotBlank)?.let { put("model", it) }
-        effort?.takeIf(String::isNotBlank)?.let { put("effort", it) }
-        speed?.trim()?.takeIf { it.isNotEmpty() && it != "standard" }?.let { put("speed", it) }
-        permissionMode?.takeIf(String::isNotBlank)?.let { put("permission_mode", it) }
-    }
-}
-
 @KeepGeneratedSerializer
 @Serializable(with = ModelProfileTierSerializer::class)
 data class ModelProfileTier(
@@ -76,13 +57,19 @@ data class ModelProfileTier(
     @SerialName("speed") val speed: String? = null,
     @SerialName("permission_mode") val permissionMode: String? = null,
     @SerialName("description") val description: String? = null,
-    @SerialName("candidates") val candidates: List<ModelProfileTierCandidate>? = null,
-    @SerialName("aliases") val aliases: List<String>? = null,
     @SerialName("orchestrator") val orchestrator: OrchestratorConfig? = null,
+    @SerialName("display_name") val displayName: String? = null,
+    @SerialName("prompt") val prompt: String? = null,
+    @SerialName("candidates") val candidates: List<ModelProfileTierCandidate> = emptyList(),
+    @SerialName("aliases") val aliases: List<String> = emptyList(),
+    @SerialName("host") val host: String? = null,
+    @SerialName("candidate_policy") val candidatePolicy: String? = null,
 ) {
+    fun firstCandidate() = ModelProfileTierCandidate(launcher, model, effort, runtime, channel, speed, permissionMode, orchestrator)
+
     /** Effective ordered candidate chain: explicit [candidates] when present, else the flat single candidate. */
     fun effectiveCandidates(): List<ModelProfileTierCandidate> =
-        candidates?.takeIf { it.isNotEmpty() } ?: listOf(
+        candidates.takeIf { it.isNotEmpty() } ?: listOf(
             ModelProfileTierCandidate(
                 launcher = launcher,
                 model = model,
@@ -93,6 +80,30 @@ data class ModelProfileTier(
         )
 
     fun toJson(): JsonObject = buildJsonObject {
+        firstCandidate().toJson().forEach { (name, value) -> put(name, value) }
+        description?.let { put("description", it) }
+        displayName?.let { put("display_name", it) }
+        prompt?.let { put("prompt", it) }
+        if (candidates.isNotEmpty()) put("candidates", JsonArray(candidates.map { it.toJson() }))
+        if (aliases.isNotEmpty()) put("aliases", JsonArray(aliases.map(::JsonPrimitive)))
+        host?.let { put("host", it) }
+        candidatePolicy?.takeIf(String::isNotBlank)?.let { put("candidate_policy", it) }
+    }
+}
+
+@KeepGeneratedSerializer
+@Serializable(with = ModelProfileTierCandidateSerializer::class)
+data class ModelProfileTierCandidate(
+    @SerialName("launcher") val launcher: String = "",
+    @SerialName("model") val model: String? = null,
+    @SerialName("effort") val effort: String? = null,
+    @SerialName("runtime") val runtime: String? = null,
+    @SerialName("channel") val channel: String? = null,
+    @SerialName("speed") val speed: String? = null,
+    @SerialName("permission_mode") val permissionMode: String? = null,
+    @SerialName("orchestrator") val orchestrator: OrchestratorConfig? = null,
+) {
+    fun toJson(): JsonObject = buildJsonObject {
         put("launcher", launcher)
         model?.takeIf(String::isNotBlank)?.let { put("model", it) }
         effort?.takeIf(String::isNotBlank)?.let { put("effort", it) }
@@ -100,13 +111,6 @@ data class ModelProfileTier(
         channel?.takeIf(String::isNotBlank)?.let { put("channel", it) }
         speed?.trim()?.takeIf { it.isNotEmpty() && it != "standard" }?.let { put("speed", it) }
         permissionMode?.takeIf(String::isNotBlank)?.let { put("permission_mode", it) }
-        description?.takeIf(String::isNotBlank)?.let { put("description", it) }
-        candidates?.takeIf { it.isNotEmpty() }?.let { list ->
-            put("candidates", JsonArray(list.map(ModelProfileTierCandidate::toJson)))
-        }
-        aliases?.map(String::trim)?.filter(String::isNotEmpty)?.takeIf { it.isNotEmpty() }?.let { list ->
-            put("aliases", JsonArray(list.map(::JsonPrimitive)))
-        }
         orchestrator?.normalized()?.let { put("orchestrator", it.toJson()) }
     }
 }
@@ -295,8 +299,8 @@ sealed interface ModelProfileSave {
 }
 
 object ModelProfileLauncherModelsSerializer : WireSerializer<ModelProfileLauncherModels>(ModelProfileLauncherModels.generatedSerializer())
-object ModelProfileTierCandidateSerializer : WireSerializer<ModelProfileTierCandidate>(ModelProfileTierCandidate.generatedSerializer())
 object ModelProfileTierSerializer : WireSerializer<ModelProfileTier>(ModelProfileTier.generatedSerializer())
+object ModelProfileTierCandidateSerializer : WireSerializer<ModelProfileTierCandidate>(ModelProfileTierCandidate.generatedSerializer())
 object ModelProfileTrialSerializer : WireSerializer<ModelProfileTrial>(ModelProfileTrial.generatedSerializer())
 object ModelProfileCandidateHeadroomSerializer : WireSerializer<ModelProfileCandidateHeadroom>(ModelProfileCandidateHeadroom.generatedSerializer())
 object ModelProfileCandidateStatsSerializer : WireSerializer<ModelProfileCandidateStats>(ModelProfileCandidateStats.generatedSerializer())

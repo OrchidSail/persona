@@ -245,7 +245,7 @@ func (s *Service) workWake(ctx context.Context, v *workView, k [2]string, now ti
 	}
 	sw := s.triageSwitches(ctx)
 	if e.Work.On == proto.WaitTransient {
-		if !turnErrorTransient(c) {
+		if !turnErrorTransient(c) && !s.invalidArgumentRecovers(ctx, c) {
 			clearWorkWake(&e)
 			s.putWork(ctx, e)
 			return
@@ -334,8 +334,8 @@ func (s *Service) workWake(ctx context.Context, v *workView, k [2]string, now ti
 		e.Retries++
 		text, kind = continueText, "continued"
 		if runtimeStepDesync(c) {
-			text = prompts.RenderRuntimeStepDesyncContinue(answerLanguage(s.hello(ctx).Locale), turnrecovery.DesyncTools(c.TurnError),
-				turnrecovery.DesyncCollision(c.TurnError))
+			text = prompts.RenderRuntimeStepDesyncContinue(answerLanguage(s.hello(ctx).Locale),
+				turnrecovery.DesyncTools(c.TurnError), turnrecovery.DesyncCollision(c.TurnError))
 		} else if upstreamInvalidArgument(c) {
 			if e.Retries == 2 { // the second continue: another healthy model of the launcher, for this send only
 				if retryModel = s.invalidArgumentModel(ctx, k[0], c); retryModel == "" { // gone since it was set: stop

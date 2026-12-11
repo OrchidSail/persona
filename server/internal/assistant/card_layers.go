@@ -18,7 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// The card ledger: rule 4 of the decision-rights design (2026-11-23, "who decides what"). The owner decides only six
+// The card ledger records the decision rights behind each card or push. The owner decides only six
 // kinds of things; every card or push the manager sends to the owner's phone is recorded with which of the six it is
 // (or none), its source and its owner, counted per day of the owner's time zone. Once a day, after the morning
 // briefing's time, the main conversation (it supervises everything) is told the day before's count: how many, how many
@@ -97,7 +97,7 @@ const (
 	cardNotifyUser         = "notify_user"          // tools.go: notify_user
 	cardNotifyScheduled    = "notify_scheduled"     // tools.go: notify_user from an owner-subscribed scheduled or watch task
 	cardNotifyOwnerAsked   = "notify_owner_asked"   // tools.go: notify_user verified by a one-time owner_quote in the conversation
-	cardUrgentCall         = "urgent_call"          // urgent_call_tool.go
+	cardUrgentCall         = "urgent_call"          // urgentcall/urgent_call_tool.go
 	cardDecisionDeadline   = "decision_deadline"    // decision_deadline.go: an ask_user decision past its deadline
 	cardScheduleFailed     = "schedule_failed"      // schedule.go: a scheduled run failed
 	cardScheduleSkipped    = "schedule_skipped"     // schedule.go tellWaitingSkip
@@ -105,6 +105,7 @@ const (
 	cardScheduleRecovered  = "schedule_recovered"   // schedule_failure_notices.go
 	cardScheduleLimitRetry = "schedule_limit_retry" // schedule_limit_retry.go
 	cardStaleTodoOwner     = "stale_todo_owner"     // stale_todo_owner.go: the configurable stale-to-do owner escalation (#25944)
+	cardOwnerAccepted      = "owner_accepted"       // supervise_review.go pushOwnerAccepted: work the owner asked for is accepted (#27015)
 	cardMemoryMerge        = "memory_merge"         // memory_merge.go
 	cardCaptureSorted      = "capture_sorted"       // capture_sort.go
 	cardKBHistory          = "kb_history"           // kbhistory_service.go
@@ -121,7 +122,7 @@ const (
 	cardAskEscalatedIrreversible = "ask_escalated_irreversible" // ask_route.go: ask_escalate with why_owner irreversible
 
 	// Producer-stamped decision-class sources (untagged legacy sources above stay category 0).
-	cardHealthTellFailed     = "health_tell_failed"    // health_tell.go: isolated Health track unconfirmed failure; owner must inspect in person
+	cardHealthTellFailed     = "health_tell_failed"    // healthtell_wire.go: isolated Health track unconfirmed failure; owner must inspect in person
 	cardSettingsDirection    = "settings_direction"    // persona_settings: goals, direction, delivery bar or autonomy rules
 	cardSettingsOwnerKnows   = "settings_owner_knows"  // persona_settings: personal facts, triage rules, notification or privacy preferences
 	cardSettingsOutward      = "settings_outward"      // persona_settings: outward identity or reply-relay settings
@@ -195,6 +196,7 @@ var cardCategories = map[string]int{
 	cardNotifyScheduled:   cardCatSubscribed, // an owner-subscribed scheduled or watch task's notify_user
 	cardNotifyOwnerAsked:  cardCatSubscribed, // a one-time notify_user verified against the owner's own request in chat
 	cardStaleTodoOwner:    cardCatSubscribed, // the configurable stale-to-do owner escalation: a reminder with a deep link, not a decision card (#25944)
+	cardOwnerAccepted:     cardCatSubscribed, // the owner asked for the work themselves: its acceptance is the one push about it (#27015)
 
 	// 0, none of the six: a bug each time it reaches the owner.
 	cardConfirmOutbound:    cardCatNone, // work handed to another Agent: nobody outside sees it, the owner's identity is not used

@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -70,7 +71,10 @@ const MCPScopeDesktop = "desktop"
 
 // Request is one line a client sends on the node socket; the node answers with one line.
 type Request struct {
-	Kind string `json:"kind"`
+	CompactScheduleOnce bool                            `json:"compact_schedule_once,omitempty"`
+	WithSOTASurface     bool                            `json:"with_sota_surface,omitempty"`
+	SOTAClient          *assistantwire.SOTAClientBudget `json:"sota_client,omitempty"`
+	Kind                string                          `json:"kind"`
 	// Locale is an optional display language for reports such as kind=preflight. Older nodes ignore it; absent keeps
 	// their legacy zh-Hans wording. Machine protocol fields never use it.
 	Locale    string          `json:"locale,omitempty"`
@@ -100,6 +104,8 @@ type Request struct {
 	// keeps it while it waits out a hub switch (mcpserver callNode), and the node hands it on to the hub. Older
 	// clients omit it; the node then makes one.
 	OpID string `json:"op_id,omitempty"`
+	// Via is optional attribution for the Manager's mcp.call counters. It is independent of call authorization.
+	Via proto.MCPCallVia `json:"via,omitempty"`
 	// Attempt is the hook process's own id, the same on each reconnect; Resume marks those reconnects.
 	Attempt string `json:"attempt,omitempty"`
 	Resume  bool   `json:"resume,omitempty"`

@@ -948,7 +948,7 @@ func TestSupervisionTriageDeliversWakeAndListsDeferral(t *testing.T) {
 	}
 	needsBriefingModule(t)
 	at := time.Now().Add(time.Second)
-	brief, _ := s.briefingRunner()
+	brief, _ := s.briefingRunner(t.Context())
 	for _, kind := range []string{"morning", "evening"} {
 		facts := brief.FactsAt(ctx, at, kind)
 		if rows := brief.Body(facts, kind).DeferredSupervision; len(rows) != 1 || rows[0].TodoID.String() != todo.ID || rows[0].Reason != "Can wait until the next briefing." {
@@ -1330,7 +1330,7 @@ func TestOwnerResultDeliveryPersistsWithReview(t *testing.T) {
 
 func TestOwnerResultDeliveryRollsBackWhenAgentResumes(t *testing.T) {
 	st := &reviewActivityStore{DB: todoTestDB(t)}
-	s, f, todo, at := ownerDeliveryTask(t, st)
+	s, f, todo, at := ownerDeliveryTask(t, overrideDB(st.DB, st))
 	if err := s.holdPushes(t.Context(), todo.Origin); err != nil {
 		t.Fatal(err)
 	}
@@ -1344,7 +1344,7 @@ func TestOwnerResultDeliveryRollsBackWhenAgentResumes(t *testing.T) {
 		"verdict": reviewAccepted, "note": investigationAnswer,
 	}))
 	assertOwnerResultRefused(t, s, todo.ID, err)
-	if row, err := st.GetTodo(t.Context(), todo.ID); err != nil || row.DoneAt != nil {
+	if row, err := st.DB.GetTodo(t.Context(), todo.ID); err != nil || row.DoneAt != nil {
 		t.Fatalf("stale closure escaped rollback: %+v, %v", row, err)
 	}
 	items, err := s.feedItems(t.Context(), todo.Origin, time.Time{})

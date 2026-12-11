@@ -258,9 +258,9 @@ export interface TurnFix {
   detail: string;
   action: string;
   launcher?: string;
-  /** The action button's words when "Fix it" says too little (switching the model of a chat the service refused once). */
+  /** The action button's own words, where "Fix it" would say too little (switching a chat's model after one refusal). */
   label?: string;
-  /** Retry stays offered beside the action: the error may pass on another try, as well as on another model. */
+  /** Retry stays offered beside the action: the error may pass on another try as well as on another model. */
   retry?: boolean;
   onPickModel?: () => boolean;
   back?: { label: string; run: () => void };
@@ -293,9 +293,10 @@ export function turnErrorFix(code: string | undefined, launcher?: string): TurnF
     case "tool_search_unsupported":
       return { title: t("lib-readiness.turn_tool_search_unsupported"), detail: t("lib-readiness.turn_tool_search_unsupported_detail"), action: "retry" };
     case "upstream_invalid_argument":
-      // The model service refused one request with its bare generic 400: nothing to set up. Another model for this
-      // chat, or simply another try; never model_route's backup-launcher switch, which carries only a summary over.
-      return { title: title("lib-readiness.turn_upstream_invalid_argument"), detail: t("lib-readiness.turn_upstream_invalid_argument_detail"), action: "pick_model", launcher: name, label: t("lib-readiness.turn_upstream_invalid_argument_switch"), retry: true };
+      // The model service refused one request with its bare generic 400: nothing to set up, and no tier continues it by
+      // itself. Another model for this chat (its own panel), or simply another try; never model_route's card.
+      return { title: title("lib-readiness.turn_upstream_invalid_argument"), detail: t("lib-readiness.turn_upstream_invalid_argument_detail"),
+        action: "pick_model", launcher: name, label: t("lib-readiness.turn_upstream_invalid_argument_switch"), retry: true };
   }
   return null;
 }

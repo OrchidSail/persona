@@ -26,6 +26,7 @@ import { supervisorHeld } from "./supervisor-held";
 import { inFolderFilter } from "./inbox-folders";
 import type { ChainEntry, InboxHandling, InboxRelated, InboxStatus, InboxSuggestion, InboxSuggestionAttempt, SuggestionAction } from "./inbox-events";
 import { actedText, actOnSuggestion, statusOf } from "./inbox-suggestion"; // not inbox-events.ts: that one is the Inbox page's
+import { plainMarkdown } from "./plain-markdown";
 import type { MailAccount } from "./agent-settings";
 import type { ExternalRef } from "../features/external-sources/api";
 import type { CoreTaskPhase, TaskID, TaskTitle } from "./task-core-wire";
@@ -345,6 +346,33 @@ export function isDone(it: InboxItem): boolean {
   return Boolean(it.done_at);
 }
 
+/** How old an open Needs you item's last activity must be for "Mark {days}d+ as done" (explicit, scoped exception to
+ *  group-clear.ts's "no batch action on Needs you" rule, asked for by the user: a batch there usually misses something,
+ *  but one bounded to items nobody has touched in a week carries that risk only for items that were already stale,
+ *  not for anything live. Changing this changes both this check and the button / dialog copy that names it. */
+export const STALE_ACTION_DAYS = 7;
+
+/** An open item whose last activity (`updated_at`) is at least STALE_ACTION_DAYS old. Deliberately `updated_at`, not
+ *  `started_at`: a thread keeps getting new `updated_at` stamps for as long as it stays active, however long ago it
+ *  started, so this never catches something that just came in, only one nobody (and no reply) has touched in a while. */
+export function isStaleAction(it: InboxItem, now: number): boolean {
+  const at = it.updated_at ? Date.parse(it.updated_at) : NaN;
+  return Number.isFinite(at) && now - at >= STALE_ACTION_DAYS * 24 * 60 * 60 * 1000;
+}
+
+/** Re-resolves `items` against the live list and keeps only the ones still open and still stale (codex review,
+ *  #1105 bulk-action contract): the confirm dialog can sit open for a while, and an item it named can turn fresh (a
+ *  new message lands) or already leave (done elsewhere) before the user confirms. `setAllDone` itself re-resolves
+ *  each target through the live list too, so without this a newly-active item would go through on its *current*
+ *  version rather than be skipped: it was never stale when sent, so the server has no way to tell. Call this with a
+ *  fresh `now` right before building the confirmation and right before sending, not once at the button's click. */
+export function liveStaleActionItems(items: InboxItem[], now: number): InboxItem[] {
+  return items.flatMap((it) => {
+    const current = listed(it) ?? it;
+    return !isDone(current) && isStaleAction(current, now) ? [current] : [];
+  });
+}
+
 export function isLark(it: InboxItem): boolean {
   return it.source === "lark";
 }
@@ -569,6 +597,18 @@ export function interactionAsk(ix: Interaction): string {
     default:
       return ix.summary || "";
   }
+}
+
+/** Cards whose ask is not Markdown: a tool approval asks with its command (or the agent's plain description of it), a
+ *  terminal prompt with the screen's own text. */
+const LITERAL_ASKS = new Set<Interaction["kind"]>(["permission", "screen"]);
+
+/** What it asks as one line of plain text, for a row, a notification or an answered card's receipt: a question's or a
+ *  form's words without their Markdown; a tool approval's and a terminal prompt's exactly as the card shows them, whitespace
+ *  folded (a command's glob keeps its stars, `__init__.py` its underscores). */
+export function interactionAskLine(ix: Interaction): string {
+  const ask = interactionAsk(ix);
+  return (LITERAL_ASKS.has(ix.kind) ? ask : plainMarkdown(ask)).replace(/\s+/g, " ").trim();
 }
 
 export function waitingAgents(interactions: Interaction[], sessions: Record<string, Session[]>, mutes: AgentMutes, f: InboxFilter): Interaction[] {

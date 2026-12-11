@@ -8,14 +8,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
 const (
-	desyncText  = "agent executor error: expected pending tool step at index 667, got status CORTEX_STEP_STATUS_CANCELED"
-	doneText    = "agent executor error: expected pending tool step at index 293, got status CORTEX_STEP_STATUS_DONE"
-	plannerText = "agent executor error: expected tool step at index 781, got CORTEX_STEP_TYPE_PLANNER_RESPONSE"
+	desyncText  = "agent executor error: expected pending tool step at index 7, got status CORTEX_STEP_STATUS_CANCELED"
+	doneText    = "agent executor error: expected pending tool step at index 5, got status CORTEX_STEP_STATUS_DONE"
+	plannerText = "agent executor error: expected tool step at index 6, got CORTEX_STEP_TYPE_PLANNER_RESPONSE"
 )
 
 // desyncTurn is s1's turn ended by a runtime step desync its runtime vouches for (#18239).
@@ -59,6 +60,29 @@ func TestRuntimeStepDesyncIsTransientOnlyWithItsCode(t *testing.T) {
 	}
 }
 
+// The service's bare 400 the runtime vouches for keeps its own code over the words of a 400 and stops on its own card in
+// the default tier: no continue, no wake, no backup launcher, no wake after an outage. The words without the code stay as
+// before. The autonomous tier's bounded recovery is pinned in agents_work_transient_test.go.
+func TestUpstreamInvalidArgumentStopsOutsideAutonomous(t *testing.T) {
+	bare := apiErrorTurn("s1", "INVALID_ARGUMENT (code 400): Request contains an invalid argument. (not run: run_command)")
+	bare.TurnErrorKind, bare.TurnErrorCode = proto.TurnErrorTransient, proto.TurnErrorUpstreamInvalidArgument
+	if c := bare; !upstreamInvalidArgument(c) || sessionTurnErrorCode(c) != proto.TurnErrorUpstreamInvalidArgument || turnErrorTransient(c) ||
+		transientRateLimited(c) || limitFallbackModelRoute(c) || sessionResumableAfterOutage(c) || upstreamInvalidArgument(apiErrorTurn("s1", c.TurnError)) {
+		t.Fatal("the bare 400 is not read as its own code that nothing continues, or its words alone are")
+	}
+	for _, tier := range []string{orchestrationGuided, orchestrationModelLed} {
+		s, f := workService(t) // the triage on, with automatic continuation and wakes
+		setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy = tier })
+		f.setSessions("box", bare)
+		triage(t, s, "s1")
+		s.workTick(context.Background(), time.Now().Add(time.Hour))
+		e, want := entryOf(t, s, "s1"), workT(s.lang(context.Background()), "upstream_invalid_argument_ask", i18n.Args{"error": bare.TurnError})
+		if e.WakeAt != nil || e.Work.On != proto.WaitUser || len(e.Work.Questions) != 1 || e.Work.Questions[0].Question != want || len(f.sentToAgents()) != 0 {
+			t.Fatalf("%s: %+v, sent %v; want a stop on the bare-400 card", tier, e, f.sentToAgents())
+		}
+	}
+}
+
 func TestRuntimeStepDesyncContinuesOncePerInput(t *testing.T) {
 	s, f := transientService(t)
 	text := desyncText + " (not run: mcp_github_search)"
@@ -73,7 +97,7 @@ func TestRuntimeStepDesyncContinuesOncePerInput(t *testing.T) {
 	}
 	s.workTick(context.Background(), *e.WakeAt)
 	got := f.sentToAgents()
-	if len(got) != 1 || !strings.Contains(got[0], "mcp_github_search") || strings.Contains(got[0], "index 667") ||
+	if len(got) != 1 || !strings.Contains(got[0], "mcp_github_search") || strings.Contains(got[0], "index 7") ||
 		got[0] == "s1: "+autoContinueTextForTest(continueText) {
 		t.Fatalf("desync continuation = %v, want the runtime-cancel message naming the tool", got)
 	}
