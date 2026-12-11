@@ -48,6 +48,7 @@ import persona.core.contracts.api.DeviceRelayTransport
 import persona.core.contracts.api.HubConnection
 import persona.core.contracts.api.SocketHello
 import persona.platform.phonetools.PhoneToolSettings
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.ContinuationInterceptor
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -121,6 +122,8 @@ class PhoneControlRuntimeTest {
         val connection: FakeConnection,
         val keepAlive: MutableList<Boolean>,
         val scope: CoroutineScope,
+        /** What the fake device state reports as `resident_connection`; the app sets it with the runtime's own. */
+        val resident: AtomicBoolean,
     )
 
     private fun TestScope.harness(hubId: String, accessibility: () -> Boolean = { true }, screenGate: CompletableDeferred<Unit>? = null): Harness {
@@ -132,6 +135,7 @@ class PhoneControlRuntimeTest {
         val transport = FakeRelayTransport()
         val connection = FakeConnection()
         val keepAlive = mutableListOf<Boolean>()
+        val resident = AtomicBoolean(false)
         val runtime = PhoneControlRuntime(
             context = context,
             deviceId = "device-1",
@@ -152,13 +156,14 @@ class PhoneControlRuntimeTest {
                     secure = true,
                     helperAvailable = accessibility(),
                     userUnlocked = true,
+                    residentConnection = resident.get(),
                     permissions = PhoneControlPermissions(accessibility = accessibility()),
                     safetyPolicy = SafetyGateConfig(blockRealPayment = settings.blockRealPayment.value),
                 )
             },
             disconnectGraceMs = 1_000L,
         )
-        return Harness(runtime, settings, transport, connection, keepAlive, scope)
+        return Harness(runtime, settings, transport, connection, keepAlive, scope, resident)
     }
 
     @After
@@ -212,8 +217,10 @@ class PhoneControlRuntimeTest {
         assertEquals(2, h.transport.registrations.size)
         assertFalse(h.transport.registrations.last().meta["safety_policy"]!!.jsonObject["block_real_payment"]!!.jsonPrimitive.boolean)
 
+        h.resident.set(true)
         h.runtime.setResidentConnection(true)
         advanceUntilIdle()
+        assertEquals(3, h.transport.registrations.size)
         assertTrue(h.transport.registrations.last().meta["runtime"]!!.jsonObject["resident_connection"]!!.jsonPrimitive.boolean)
         val beforeReconnect = h.transport.registrations.size
 
