@@ -122,6 +122,14 @@ class PhoneHandoverPhaseTest {
         assertFalse(attention.last()!!.fullscreen)
         ex.waitOnPhone("Pick the seat") { put("handover_hint", "fullscreen") }
         assertTrue(attention.last()!!.fullscreen)
+        // Hints of the wrong shape count as absent: the call still succeeds and the rules decide.
+        ex.waitOnPhone("Verify your fingerprint") {
+            put("requires_foreground", buildJsonObject { put("x", 1) })
+            put("handover_hint", kotlinx.serialization.json.JsonArray(emptyList()))
+        }
+        assertTrue(attention.last()!!.fullscreen)
+        ex.waitOnPhone("Pick the seat") { put("requires_foreground", buildJsonObject {}) }
+        assertFalse(attention.last()!!.fullscreen)
     }
 
     @Test

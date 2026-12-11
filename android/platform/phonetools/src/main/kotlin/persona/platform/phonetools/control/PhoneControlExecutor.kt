@@ -8,6 +8,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.booleanOrNull
@@ -465,8 +466,9 @@ class PhoneControlExecutor(
                 val reason = summary.ifBlank { copy.attentionNeeded }
                 // The hub's hint wins (`requires_foreground`, then `handover_hint`); otherwise only hardware and system
                 // limits need the full screen.
-                val fullscreen = body["requires_foreground"]?.jsonPrimitive?.booleanOrNull
-                    ?: (body.string("handover_hint").equals("fullscreen", ignoreCase = true) ||
+                // Read leniently: a hint of the wrong shape counts as absent rather than failing the call.
+                val fullscreen = (body["requires_foreground"] as? JsonPrimitive)?.booleanOrNull
+                    ?: ((body["handover_hint"] as? JsonPrimitive)?.contentOrNull.equals("fullscreen", ignoreCase = true) ||
                         HandoverRules.needsFullscreen(waitingFor, reason, lastApp))
                 val request = AttentionRequest(taskId, waitingFor, reason, lastApp, fullscreen)
                 // Once the person has taken over, the request is already answered on the phone.
