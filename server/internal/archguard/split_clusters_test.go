@@ -240,6 +240,18 @@ var movedClusters = []struct {
 	// rule for hiding a session, and the forwarders service.go and bus.go call) matches no prefix; the root's
 	// integration tests keep their file's name.
 	{"assistant", "assistant/entitylinks", []string{"entity_links"}, nil},
+	// The Task Workspace board's projection (#7891; step 2 of the move plan on #19908): the status groups with goal
+	// folding, the direction groups, the sidebar tree and counts, the project groups and a to-do's effective direction.
+	// todo_board_rows.go (the listed rows as the projection reads them, and the one-line functions the rest of the root
+	// calls) and todo_board_contract.go stay in the root and match no prefix.
+	{"assistant", "assistant/task/workspace", []string{"todo_board_projection"}, nil},
+	// The execution gates' rules that read no to-do (#7891; step 3 of the move plan on #19908): the shared blockers, a
+	// PR reference's normal form, the blocked_by_pr list, the order of resolutions and the delivery gate over a task's
+	// target repositories. gates_wire.go (projectRepoGate, the gate states' root names and the forwarders the files of
+	// #19908's lane call) and the rest of the gates (todo_blockers_reconcile.go, todo_blocker_pr_watch.go,
+	// todo_blockers_routes.go, todo_readiness.go) stay in the root and match neither prefix; the root's integration
+	// tests keep their files' names.
+	{"assistant", "assistant/task/gates", []string{"todo_blockers_engine", "todo_repo_gate"}, nil},
 }
 
 const clusterHint = "put the code in the subpackage instead (docs/server/architecture.md, tracking issue #7891)"
