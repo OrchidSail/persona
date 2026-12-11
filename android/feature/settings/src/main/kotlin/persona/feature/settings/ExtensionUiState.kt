@@ -180,17 +180,6 @@ internal object ExtensionViewText {
         return parts[0] to parts[2]
     }
 
-    /**
-     * Exact whitelist for the local "This phone" settings deep link (`persona://settings/connectors/phone`).
-     * Rejects other schemes, query parameters, fragments, user info, and any other path.
-     */
-    fun isPhoneConnectorSettings(url: String?): Boolean {
-        val uri = runCatching { java.net.URI(url ?: return false) }.getOrNull() ?: return false
-        if (uri.scheme?.lowercase() != "persona" || uri.userInfo != null || uri.rawAuthority != "settings") return false
-        if (uri.rawQuery != null || uri.rawFragment != null) return false
-        return uri.rawPath == "/connectors/phone"
-    }
-
     /** Parses `persona://open/settings?tab=models&item=extension.<id>` so an extension UI page can jump straight to its own Hub model purpose. */
     fun modelPurpose(url: String?): String? {
         if (url.isNullOrBlank()) return null
@@ -225,9 +214,17 @@ internal object ExtensionViewText {
         }
     }
 
-    /** Which `open_url` a button may bring back: https, this page's own settings, this phone's local settings link, its own model purpose link, and the reserved pages' links. */
+    /**
+     * The phone's own settings (Settings › Connectors › This Phone), which any extension page may open: the hub allows
+     * exactly this link (`extension.PhoneSettingsURL`, #24954), so a trailing slash, query, fragment or case change is not it.
+     */
+    const val PHONE_SETTINGS_URL = "persona://settings/connectors/phone"
+
+    fun isPhoneSettings(url: String?): Boolean = url == PHONE_SETTINGS_URL
+
+    /** Which `open_url` a button may bring back: https, this page's own settings, the phone's settings, its own model purpose link, and the reserved pages' links. */
     fun opens(extension: String, url: String?): Boolean =
-        isHttps(url) || settings(extension, url) != null || isPhoneConnectorSettings(url) || modelPurpose(url) != null ||
+        isHttps(url) || settings(extension, url) != null || isPhoneSettings(url) || modelPurpose(url) != null ||
             askFrom(extension, url) != null || composeFrom(extension, url) != null ||
             extension == "space-conversations" && spaceConversation(url) != null
 

@@ -121,8 +121,8 @@ fun ExtensionUiPage(extensions: ExtensionManagement?, extensionId: String, uiId:
                     onPush: (ExtensionUiRoute) -> Unit = {}, manager: String? = null, onAsk: ((String) -> Unit)? = null,
                     onCompose: ((String, String?) -> Unit)? = null,
                     onSettings: ((String, String?) -> Unit)? = null,
-                    onConversation: ((String, String) -> Unit)? = null,
                     onPhoneSettings: (() -> Unit)? = null,
+                    onConversation: ((String, String) -> Unit)? = null,
                     onModelPurpose: ((String) -> Unit)? = null,
                     onOpenTask: ((String) -> Unit)? = null,
                     notificationActionToken: String? = null,
@@ -210,7 +210,7 @@ fun ExtensionUiPage(extensions: ExtensionManagement?, extensionId: String, uiId:
         // The bar hides Back at a regular-width root; a stream pop still leaves the page (onBack).
         NativeExtensionStreamPage(adapter, title, onBack, showBack = barBack != null, onPush = { push ->
             ExtensionViewText.pushed(extensionId, uiId, title, depth, push, binding?.manager ?: pageManager)?.let(onPush)
-        }, onPhoneSettings = onPhoneSettings, onModelPurpose = onModelPurpose, presentations = owned?.presentations, onOpenTarget = routeOpenTarget)
+        }, presentations = owned?.presentations, onOpenTarget = routeOpenTarget, onPhoneSettings = onPhoneSettings, onModelPurpose = onModelPurpose)
         return
     }
     if (extensions == null) {
@@ -229,7 +229,7 @@ fun ExtensionUiPage(extensions: ExtensionManagement?, extensionId: String, uiId:
     val ask = onAsk
     val handle = rememberExtensionView(model, appLink = { url ->
         val settings = ExtensionViewText.settings(extensionId, url)
-        if (ExtensionViewText.isPhoneConnectorSettings(url) && onPhoneSettings != null) {
+        if (ExtensionViewText.isPhoneSettings(url) && onPhoneSettings != null) {
             onPhoneSettings()
             true
         } else if (ExtensionViewText.modelPurpose(url) != null && onModelPurpose != null) {

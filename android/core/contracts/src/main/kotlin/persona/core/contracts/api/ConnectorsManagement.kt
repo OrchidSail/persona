@@ -117,7 +117,7 @@ data class HubConnector(
     @SerialName("last_event") val lastEvent: String? = null,
     val capabilities: List<String>? = null,
     val hosts: List<String>? = null,
-    /** Owning extension's id when this connector is hosted by an extension (`connector.Info.extension_id`). */
+    /** The extension hosting this connector (`extension_id`); null for built-in connectors and from older hubs. */
     @SerialName("extension_id") val extensionId: String? = null,
     val enabled: Boolean? = null,
     val archive: Boolean? = null,

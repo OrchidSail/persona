@@ -407,7 +407,7 @@ class ExtensionUiStateTest {
 
     @Test fun phoneConnectorSettingsLinkIsStrictlyWhitelisted() = runBlocking {
         val allowed = "persona://settings/connectors/phone"
-        assertTrue(ExtensionViewText.isPhoneConnectorSettings(allowed))
+        assertTrue(ExtensionViewText.isPhoneSettings(allowed))
         assertTrue(ExtensionViewText.opens("persona-phone", allowed))
         listOf(
             "persona://settings/connectors/phone/",
@@ -422,7 +422,7 @@ class ExtensionUiStateTest {
             "javascript:alert(1)",
             "intent://settings/connectors/phone",
         ).forEach { bad ->
-            assertFalse(bad, ExtensionViewText.isPhoneConnectorSettings(bad))
+            assertFalse(bad, ExtensionViewText.isPhoneSettings(bad))
             assertFalse(bad, ExtensionViewText.opens("persona-phone", bad))
         }
         val api = FakeUi()

@@ -85,6 +85,7 @@ internal fun NativeExtensionStreamPage(adapter: NativeExtensionStreamAdapter, ti
     /** False at a regular-width sidebar root: the shell's sidebar button replaces Back (iOS sidebarRootPage). A stream pop still calls [onBack]. */
     showBack: Boolean = true,
     onPush: (persona.core.contracts.api.ExtensionViewPush) -> Unit = {},
+    /** Opens Settings › Connectors › This Phone for the exact [ExtensionViewText.PHONE_SETTINGS_URL]; null: ignored. */
     onPhoneSettings: (() -> Unit)? = null,
     onModelPurpose: ((String) -> Unit)? = null,
     presentations: kotlinx.coroutines.flow.Flow<NativeStreamPresentation>? = null,
@@ -121,7 +122,7 @@ internal fun NativeExtensionStreamPage(adapter: NativeExtensionStreamAdapter, ti
             result.toast?.let { feedback?.notice(it) }
             result.openUrl?.let { url ->
                 when {
-                    ExtensionViewText.isPhoneConnectorSettings(url) -> phoneSettings?.invoke()
+                    ExtensionViewText.isPhoneSettings(url) -> phoneSettings?.invoke()
                     ExtensionViewText.modelPurpose(url) != null -> ExtensionViewText.modelPurpose(url)?.let { modelPurpose?.invoke(it) }
                     ExtensionViewText.isHttps(url) -> { val _ = runCatching { uri.openUri(url) } }
                 }
