@@ -157,7 +157,11 @@ func (s *Service) autonomousParkDelay(ctx context.Context, self string, t Todo, 
 }
 
 // internalParkChain counts the internal date parks ending v's reviews while it is still parked (no agent turn between).
+// A task with no supervision record has no chain.
 func internalParkChain(v *Supervision) (n int) {
+	if v == nil {
+		return 0
+	}
 	for i := len(v.Reviews) - 1; v.parking() != nil && i >= 0 && v.Reviews[i].Verdict == reviewParked &&
 		internalParkDelay(Parked{Reason: v.Reviews[i].Reason, WaitingOn: v.Reviews[i].WaitingOn, Evidence: v.Reviews[i].Evidence}); i-- {
 		n++
