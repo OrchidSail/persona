@@ -8,8 +8,9 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import persona.platform.phonetools.R
+import androidx.core.net.toUri
 import java.util.concurrent.atomic.AtomicReference
+import persona.platform.phonetools.R
 
 /** Receives what the person picks on a remote screen control notification. */
 internal fun interface PhoneControlNotificationHandler {
@@ -105,7 +106,7 @@ internal class PhoneControlNotifications(context: Context) {
     private fun pendingIntent(action: String, taskId: String, requestCode: Int): PendingIntent {
         val intent = Intent(appContext, PhoneControlNotificationReceiver::class.java)
             .setAction(action)
-            .setData(Uri.parse("persona-phone-control://task/$requestCode/${Uri.encode(taskId)}"))
+            .setData("persona-phone-control://task/$requestCode/${Uri.encode(taskId)}".toUri())
             .putExtra(EXTRA_TASK_ID, taskId)
         return PendingIntent.getBroadcast(appContext, requestCode, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     }

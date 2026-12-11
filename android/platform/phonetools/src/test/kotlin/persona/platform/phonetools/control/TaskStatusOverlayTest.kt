@@ -73,10 +73,14 @@ class TaskStatusOverlayTest {
         assertEquals("Running · Step 4", view.titleText.toString())
         assertFalse("starts as a pill", view.isExpanded)
 
-        // Expanded by the person (a tap on the pill): summary and controls.
-        overlay.toggleExpanded()
+        // Expanded by the person: a click on the header, which is also what TalkBack and switch access send.
+        val header = view.getChildAt(0)
+        assertTrue(header.hasOnClickListeners())
+        assertTrue(header.performClick())
         assertTrue(view.isExpanded)
         assertEquals("Searching for the order", view.summaryText.toString())
+        // Labels stay on one line, so three buttons side by side never wrap or clip.
+        assertEquals(1, view.findViewWithTag<TextView>(OverlayButton.TakeOver).maxLines)
         view.press(OverlayButton.Pause)
         view.press(OverlayButton.TakeOver)
         view.press(OverlayButton.Stop)
@@ -87,6 +91,8 @@ class TaskStatusOverlayTest {
         assertEquals(listOf(OverlayButton.Resume, OverlayButton.TakeOver, OverlayButton.Stop), view.shownButtons)
         view.press(OverlayButton.Resume)
         assertEquals("resume", pressed.last())
+        assertTrue(header.performClick())
+        assertFalse("a second click collapses it", view.isExpanded)
         overlay.close()
         idle()
     }
