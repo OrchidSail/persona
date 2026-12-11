@@ -5,6 +5,8 @@ import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
@@ -81,7 +83,8 @@ class OrchestrationPolicyShotsTest {
                         val autonomous = policy == OrchestrationPolicy.Autonomous
                         val slims = PromptSlimSwitch.entries.map { it to (autonomous || stored.getValue(it)) }
                         AssistantOrchestrationPolicyCard(policy, enabled = true, onPick = {}, notice = notice, slims = slims)
-                        // The next group on the settings page (Supervise own tasks …) starts right under the card.
+                        // As on the settings page: the Supervise group follows after the same Tokens.Space.s spacer.
+                        Spacer(Modifier.height(Tokens.Space.s))
                         JGroupItem(GroupPosition.of(0, 1)) {
                             JSwitchRow(stringResource(R.string.assistant_settings_supervise_own), checked = false, onCheckedChange = {})
                         }
