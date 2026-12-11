@@ -227,7 +227,7 @@
     <string name="assistant_settings_orchestration_policy_desc_guided">遵循线上默认行为：使用标准提示词与审慎的分步流程，保留常规审批确认。</string>
     <string name="assistant_settings_orchestration_policy_desc_autonomous">全托管（手动开启）。除物理密码、凭证表单与登录确认外均自动推进。同时为主对话和常驻方向主管开启精简（直通）提示词，并开启下方三项提示词精简。随时可一键切回默认。</string>
     <string name="assistant_settings_orchestration_policy_unconfirmed">助手未能确认任务编排方式设置，请重新加载后再试。</string>
-    <string name="assistant_settings_orchestration_policy_model_led_retired">此助手原为「均衡」档，该档已下线。现已改为「默认」，其他设置未变。它的行为已并入「全托管」，可在此开启。</string>
+    <string name="assistant_settings_orchestration_policy_model_led_retired">均衡档已停用，它的能力已并入全托管。这台 hub 原先是均衡档，现已切换为默认；如需更多自动处理，请开启全托管。</string>
     <string name="assistant_settings_orchestration_policy_notice_dismiss">知道了</string>
     <string name="assistant_settings_prompt_slim_header">提示词精简</string>
     <string name="assistant_settings_prompt_runtime_slim">运行时精简指令</string>

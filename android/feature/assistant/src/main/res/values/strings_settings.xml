@@ -233,7 +233,7 @@
     <string name="assistant_settings_orchestration_policy_desc_guided">Follows Persona\'s standard behavior: standard prompts and a careful, step-by-step workflow with the usual approval prompts.</string>
     <string name="assistant_settings_orchestration_policy_desc_autonomous">Full autonomy (opt-in). Runs automatically except physical passwords, credential forms and sign-in confirmations. Also turns on the slim (direct) prompt for the main chat and standing direction leads, and the three prompt slimming switches below. Step back to Default anytime with one tap.</string>
     <string name="assistant_settings_orchestration_policy_unconfirmed">The assistant did not confirm the task orchestration policy. Reload before trying again.</string>
-    <string name="assistant_settings_orchestration_policy_model_led_retired">This assistant was on Balanced, which has been retired. It is now on Default and nothing else changed. Its behaviour is part of Autonomous, which you can turn on here.</string>
+    <string name="assistant_settings_orchestration_policy_model_led_retired">The Balanced tier was retired and its behaviour is now part of Autonomous. This hub was on Balanced, so it now uses Default; turn on Autonomous if you want more done automatically.</string>
     <string name="assistant_settings_orchestration_policy_notice_dismiss">Got it</string>
     <string name="assistant_settings_prompt_slim_header">Prompt slimming</string>
     <string name="assistant_settings_prompt_runtime_slim">Runtime slim prompt</string>

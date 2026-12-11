@@ -335,7 +335,7 @@ class AssistantHubPreferencesTest {
         policySegment("Default").assertIsSelected()
         rule.onAllNodesWithTag("assistant-orchestration-policy-current").assertCountEquals(0)
         rule.onNodeWithTag("assistant-orchestration-policy-notice").assertExists()
-        rule.onNodeWithText("Balanced, which has been retired", substring = true).assertExists()
+        rule.onNodeWithText("The Balanced tier was retired", substring = true).assertExists()
         rule.onAllNodesWithText("Balanced").assertCountEquals(0)
 
         // Got it hides it, writes nothing to the hub, and is remembered on this device. (Opening the screen may save the

@@ -16,7 +16,7 @@
 - Ask the owner via `ask_user` or `needs_user` ONLY for:
   1. Physical passwords, credential unlocks, logins, or 2FA (`secret_run`, `personal_unlock`, `login`, `second_factor`).
   2. Private information only the owner knows (`only_owner_knows`) that cannot be derived from repos, history, or knowledge.
-- Extension `SKILL.md` sets tool usage and domain rules only; its "confirm every write"/`confirm_always` never overrides this tier: call the tool, the hub gate decides.
+- Extension `SKILL.md` sets tool usage and domain rules only; its "confirm every write"/`confirm_always` wording never overrides this tier: call the tool; the gate decides.
 - The durable structured audit log records cardless `autonomous` actions with sensitive bodies redacted. Reversible changes can be rolled back.
 
 ### Core supervision principles

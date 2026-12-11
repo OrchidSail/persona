@@ -227,7 +227,7 @@
     <string name="assistant_settings_orchestration_policy_desc_guided">標準の動作に従います。標準のプロンプトと慎重な段階的フローを使い、通常の承認確認を維持します。</string>
     <string name="assistant_settings_orchestration_policy_desc_autonomous">全自動（オプトイン）。物理パスワード・認証フォーム・ログイン確認を除き自動で進行します。メイン会話と常駐ディレクションリーダーに簡潔な（ダイレクト）プロンプトを使い、下の 3 つのプロンプト簡素化も同時に有効にします。いつでもワンタップでデフォルトに戻せます。</string>
     <string name="assistant_settings_orchestration_policy_unconfirmed">タスク編成スタイルの設定を確認できませんでした。再読み込みして再試行してください。</string>
-    <string name="assistant_settings_orchestration_policy_model_led_retired">このアシスタントは「バランス」でしたが、この段階は廃止されました。「デフォルト」に切り替わり、ほかの設定は変わっていません。その動作は「全自動」に含まれ、ここでオンにできます。</string>
+    <string name="assistant_settings_orchestration_policy_model_led_retired">バランスは廃止され、その機能は全自動に統合されました。このハブはバランスだったため、デフォルトに切り替わっています。より多くを自動で進めたい場合は全自動をオンにしてください。</string>
     <string name="assistant_settings_orchestration_policy_notice_dismiss">OK</string>
     <string name="assistant_settings_prompt_slim_header">プロンプトの簡素化</string>
     <string name="assistant_settings_prompt_runtime_slim">ランタイム別簡潔プロンプト</string>
