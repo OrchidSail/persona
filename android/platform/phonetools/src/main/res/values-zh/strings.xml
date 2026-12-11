@@ -88,4 +88,7 @@
     <string name="phonetools_health_rationale_store">Persona 只读不写，也不在手机上另存这些数据。读到的汇总经你自己的 hub 进入那次对话的上下文。</string>
     <string name="phonetools_health_rationale_off">随时可以关掉</string>
     <string name="phonetools_health_rationale_off_detail">在 Persona › 设置 › 连接器 › 这台手机 关掉「健康」，Persona 就看不到这个工具；也可以在 Health Connect 里撤销 Persona 的权限。</string>
+    <!-- Remote screen control (phone_control) accessibility service. -->
+    <string name="phonetools_control_a11y_label">Persona 远程屏幕操控</string>
+    <string name="phonetools_control_a11y_description">仅在 Persona 里打开「远程屏幕操控」后，允许你的 Persona 服务器上的扩展读取屏幕内容，并在这台手机上点按或输入。</string>
 </resources>

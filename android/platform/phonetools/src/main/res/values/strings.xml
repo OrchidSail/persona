@@ -89,4 +89,7 @@
     <string name="phonetools_health_rationale_store">Persona only reads, never writes, and doesn\'t keep a copy on the phone. The totals go through your own hub and become part of that chat\'s context.</string>
     <string name="phonetools_health_rationale_off">Turn it off any time</string>
     <string name="phonetools_health_rationale_off_detail">Turn off Health in Persona › Settings › Connectors › This phone and Persona no longer sees this tool. You can also revoke Persona\'s access in Health Connect.</string>
+    <!-- Remote screen control (phone_control) accessibility service. -->
+    <string name="phonetools_control_a11y_label">Persona Remote Screen Control</string>
+    <string name="phonetools_control_a11y_description">Lets extensions on your Persona server read the screen and tap or type on this phone, only while Remote screen control is on in Persona.</string>
 </resources>
