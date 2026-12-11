@@ -295,4 +295,3 @@ func TestAutonomousParkDelayWithoutSupervisionRecord(t *testing.T) {
 		t.Fatal("a trusted supervisor's 12-hour internal park of a task with no supervision record should park directly")
 	}
 }
-
