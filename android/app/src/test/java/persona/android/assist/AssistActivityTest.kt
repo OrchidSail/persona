@@ -66,7 +66,9 @@ class AssistActivityTest {
 
     @Test
     fun stepsAsideInPlaceDuringAFullscreenPhoneControlHandoverAndComesBack() {
-        val controller = Robolectric.buildActivity(AssistActivity::class.java, Intent(Intent.ACTION_ASSIST)).setup()
+        // Created and post-created only (where the bus is observed): a visible activity would keep Compose drawing
+        // frames, which idling the main looper never finishes.
+        val controller = Robolectric.buildActivity(AssistActivity::class.java, Intent(Intent.ACTION_ASSIST)).create().postCreate(null)
         val activity = controller.get()
         val content = activity.findViewById<View>(android.R.id.content)
 
