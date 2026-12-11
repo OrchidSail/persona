@@ -608,7 +608,6 @@ describe("Settings v2 AutomationPage", () => {
     expect(seg).not.toBeNull();
     expect(host.querySelector('[data-testid="orchestration-policy-guided"]')?.getAttribute("aria-checked")).toBe("true");
     expect(host.querySelector('[data-testid="orchestration-policy-model_led"]')).toBeNull();
-    expect(host.querySelector('[data-settings-row="model-led-bundle"]')).toBeNull();
 
     // The first read comes from a hub without the prompt options, so they stay hidden until a reply reports them.
     const slim = (field: string) => host.querySelector<HTMLButtonElement>(`[data-prompt-slim="${field}"] [role="switch"]`);
@@ -638,13 +637,12 @@ describe("Settings v2 AutomationPage", () => {
       expect(host.querySelector(`[data-prompt-slim="${field}"]`)?.textContent).toContain("Enabled with Autonomous");
     }
 
-    // Downgrading Autonomous -> Default works in one click with no confirmation dialog or bundle popup.
+    // Downgrading Autonomous -> Default works in one click with no confirmation dialog.
     await act(async () => {
       host.querySelector<HTMLButtonElement>('[data-testid="orchestration-policy-guided"]')!.click();
     });
     await flush();
     expect(document.body.querySelector("[data-autonomous-confirm-dialog]")).toBeNull();
-    expect(document.body.querySelector("[data-model-led-bundle-dialog]")).toBeNull();
     expect(puts.at(-1)).toEqual({ orchestration_policy: "guided" });
     expect(host.querySelector('[data-testid="orchestration-policy-guided"]')?.getAttribute("aria-checked")).toBe("true");
 

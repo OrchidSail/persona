@@ -167,8 +167,10 @@ interface AssistantState extends AgentAutoNamingState, AutoCompactProfile, Todos
   stale_todo_owner_after_minutes?: number;
   /** Three-tier PR/Issue delivery closeout gate (#12034): "off", "merged" (default), or "live"; unset from a hub before it. */
   delivery_gate?: string;
-  /** Task orchestration policy: "guided" (default), "model_led", or "autonomous"; unset from a hub before it. */
+  /** Task orchestration policy: "guided" (default) or "autonomous"; unset from a hub before it. */
   orchestration_policy?: string;
+  /** "model_led_retired" when the hub moved the retired model_led tier to guided: tell the owner once. */
+  orchestration_policy_notice?: string;
   autopull_idle_directions?: boolean;
   /** Days a closed session stays listed before it archives itself (#3618, docs/assistant/todos.md "Closed sessions
    *  archive themselves"): 0 is never, at most 3650; unset from a hub before it. */
@@ -1365,6 +1367,7 @@ function AssistantSettingsForManager({ manager, owner, bare, revealAnchor }: { m
               {typeof info.orchestration_policy === "string" && (
                 <OrchestrationPolicyRow
                   value={info.orchestration_policy}
+                  notice={info.orchestration_policy_notice}
                   disabled={info.manager !== manager || orchestrationBusy}
                   onSelect={(policy) => void setOrchestrationPolicy(policy)}
                 />

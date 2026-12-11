@@ -79,6 +79,8 @@ interface AutomationProfile extends AgentAutoNamingState, AutoCompactProfile, To
   stale_todo_owner_after_minutes?: number;
   delivery_gate?: string;
   orchestration_policy?: string;
+  /** "model_led_retired" when the hub moved the retired model_led tier to guided. */
+  orchestration_policy_notice?: string;
   task_lessons?: boolean;
   wait_until?: boolean;
   autopull_idle_directions?: boolean;
@@ -1091,6 +1093,7 @@ function AutomationPageInner({
           {typeof info.orchestration_policy === "string" && (
             <OrchestrationPolicyRow
               value={info.orchestration_policy}
+              notice={info.orchestration_policy_notice}
               disabled={readOnly || busyField === "orchestration_policy"}
               onSelect={(pol) => {
                 void chooseOrchestrationPolicy(pol);

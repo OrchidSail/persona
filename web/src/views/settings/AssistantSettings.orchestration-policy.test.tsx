@@ -23,6 +23,7 @@ import { AssistantSettings } from "./AssistantSettings";
 let root: Root;
 let host: HTMLDivElement;
 let policies: Record<string, string | undefined>;
+let notices: Record<string, string | undefined>;
 let slims: Record<string, Record<string, boolean> | undefined>;
 let writes: { manager: string; body: Record<string, unknown> }[];
 let rejectWrite = false;
@@ -59,7 +60,9 @@ beforeEach(async () => {
   await initI18n("en");
   history.replaceState(null, "", "/settings?tab=assistant");
   resetManagerChoice(); setRosterDefault("assistant");
-  policies = { assistant: "guided", work: "model_led" };
+  policies = { assistant: "guided", work: "future_tier" };
+  notices = {};
+  localStorage.clear();
   slims = { assistant: { prompt_runtime_slim: false, prompt_context_dedup: true, prompt_worker_slim: false }, work: undefined };
   writes = [];
   rejectWrite = false;
@@ -74,7 +77,8 @@ beforeEach(async () => {
     const view = () => {
       const stored = slims[manager];
       const effective = stored && Object.fromEntries(SLIMS.map((f) => [f, policies[manager] === "autonomous" || stored[f]]));
-      return { manager, ...(policies[manager] !== undefined ? { orchestration_policy: policies[manager] } : {}), ...effective };
+      return { manager, ...(policies[manager] !== undefined ? { orchestration_policy: policies[manager] } : {}),
+        ...(notices[manager] ? { orchestration_policy_notice: notices[manager] } : {}), ...effective };
     };
     if (path.endsWith("/assistant")) {
       if (init?.method === "PUT") {
@@ -92,7 +96,6 @@ beforeEach(async () => {
       }
       return json(view());
     }
-    if (path.endsWith("/model-led-bundle")) throw new Error("the personal build never opens the model_led bundle");
     if (path.endsWith("/tasks")) return json({ tasks: [] });
     if (path.endsWith("/memory")) return json({ files: [] });
     throw new Error(`Unexpected path: ${path}`);
@@ -115,7 +118,6 @@ it("renders the two-tier picker, requires explicit confirmation for autonomous, 
   expect(selectedValue()).toBe("guided");
   expect([...group.querySelectorAll('[role="radio"]')].map((n) => n.textContent)).toEqual(["Default", "Autonomous"]);
   expect(optionButton("model_led")).toBeNull();
-  expect(host.querySelector('[data-settings-row="model-led-bundle"]')).toBeNull();
   expect(host.textContent).toContain("step-by-step workflow guidance");
 
   // Clicking Autonomous opens confirmation dialog and sends NO PUT until confirmed.
@@ -146,17 +148,33 @@ it("renders the two-tier picker, requires explicit confirmation for autonomous, 
   expect(writes.at(-1)).toEqual({ manager: "assistant", body: { orchestration_policy: "guided" } });
 });
 
-it("shows a hub's model_led as it is and lets the owner move to either tier", async () => {
-  policies = { assistant: "model_led", work: "guided" };
+it("tells the owner once that Balanced was retired, and never again after Got it", async () => {
+  notices = { assistant: "model_led_retired" };
   await render();
   const row = host.querySelector('[data-settings-row="orchestration-policy"]')!;
-  expect(row.querySelector("[data-orchestration-policy-current]")?.textContent).toBe("Balanced (model_led)");
-  expect(row.textContent).toContain("no longer offers");
-  expect(selectedValue()).toBe("");
-  await clickOption("guided");
+  // Under the row at full width, in the row's own wrapper (the row's control column does not let text wrap).
+  const item = row.parentElement!;
+  const notice = () => item.querySelector('[data-orchestration-policy-notice="model_led_retired"]');
   expect(selectedValue()).toBe("guided");
   expect(row.querySelector("[data-orchestration-policy-current]")).toBeNull();
-  expect(writes).toEqual([{ manager: "assistant", body: { orchestration_policy: "guided" } }]);
+  expect(notice()?.textContent).toContain(t("settings-assistantsettings.orchestration_policy_model_led_retired"));
+  expect(notice()?.getAttribute("role")).toBe("status");
+  expect(row.contains(notice())).toBe(false);
+  await act(async () => item.querySelector<HTMLButtonElement>('[data-testid="orchestration-policy-notice-dismiss"]')!.click());
+  await flush();
+  expect(notice()).toBeNull();
+  expect(writes).toHaveLength(0);
+
+  act(() => root.unmount()); root = createRoot(host);
+  await render();
+  expect(host.querySelector('[data-orchestration-policy-notice]')).toBeNull();
+
+  // A hub without the notice never shows it, whatever the browser remembers.
+  localStorage.clear();
+  notices = {};
+  act(() => root.unmount()); root = createRoot(host);
+  await render();
+  expect(host.querySelector('[data-orchestration-policy-notice]')).toBeNull();
 });
 
 it("toggles each prompt option on its own under Default and locks all three on under Autonomous", async () => {
@@ -249,7 +267,7 @@ it("loads and saves each manager independently", async () => {
 });
 
 it("ignores a late save response after switching managers", async () => {
-  policies = { assistant: "autonomous", work: "model_led" };
+  policies = { assistant: "autonomous", work: "future_tier" };
   await render();
   let finish: ((response: Response) => void) | undefined;
   const realFetch = globalThis.fetch;
