@@ -2990,8 +2990,10 @@ ASSISTANT_CONFIG = {"machine_id": "server", "launcher": "claude", "timezone": "A
                     "task_lessons": False,
                     # Memory dreaming (#18472), off by default.
                     "memory_dreaming": False,
-                    # Task orchestration policy: guided (default) or model_led.
+                    # Task orchestration policy: guided (default) or autonomous.
                     "orchestration_policy": "guided",
+                    # MOCK_MODEL_LED_RETIRED=1: the hub just moved a stored model_led to guided and says so once.
+                    **({"orchestration_policy_notice": "model_led_retired"} if os.environ.get("MOCK_MODEL_LED_RETIRED") == "1" else {}),
                     # The manager's next-message suggestions (#4644), off by default; MOCK_NEXT_SUGGESTIONS=1 starts on.
                     "next_suggestions": os.environ.get("MOCK_NEXT_SUGGESTIONS") == "1",
                     # Claude chats in interactive Claude Code (#10058), off by default; MOCK_CLAUDE_INTERACTIVE=on starts on,
@@ -3052,6 +3054,8 @@ def assistant_state(space="", archived=False):
         out["work_guide"] = MANAGER_WORK_GUIDES.get(MANAGERS["default"], WORK_GUIDE_DEFAULT)
         out["todos_v2"] = MANAGER_TODOS_V2.get(MANAGERS["default"], TODOS_V2_DEFAULT)
         out["integrations_v2"] = MANAGER_INTEGRATIONS_V2.get(MANAGERS["default"], INTEGRATIONS_V2_DEFAULT)
+        if cfg.get("orchestration_policy_notice"):  # the hub moved a model_led to guided (MOCK_MODEL_LED_RETIRED, or a PUT)
+            out["orchestration_policy_notice"] = cfg["orchestration_policy_notice"]
         out.update(agent_tasks=cfg["agent_tasks"], task_lessons=cfg["task_lessons"], memory_dreaming=cfg["memory_dreaming"], orchestration_policy=cfg["orchestration_policy"], close_ended_terminals=cfg["close_ended_terminals"], inbox_signals=cfg["inbox_signals"], archive_closed_days=cfg["archive_closed_days"],
                    idle_close_hours=cfg["idle_close_hours"], kb_topics=cfg["kb_topics"],
                    main_supervises_own_tasks=cfg["main_supervises_own_tasks"], next_suggestions=cfg["next_suggestions"],
@@ -5185,6 +5189,11 @@ MANAGER_MEMORY_DREAMING = {}
 MANAGER_ORCHESTRATION_POLICY = {}
 
 
+def mock_model_led(val):
+    """The retired balanced tier in any case or spacing, which the hub accepts and saves as guided."""
+    return type(val) is str and val.strip().lower() == "model_led"
+
+
 def validate_orchestration_policy_put(h, body):
     """Matches hub explicitSettingsTarget, role, enum, and confirm_autonomous validation for orchestration_policy."""
     if "orchestration_policy" not in body:
@@ -5198,8 +5207,8 @@ def validate_orchestration_policy_put(h, body):
     if is_read_only(h):
         return ({"error": "only devices with full credentials can do this", "code": "forbidden"}, 403)
     val = body["orchestration_policy"]
-    if type(val) is not str or val not in ("guided", "model_led", "autonomous"):
-        return ({"error": "Task orchestration policy must be guided, model_led, or autonomous.", "code": "bad_request"}, 400)
+    if type(val) is not str or (val not in ("guided", "autonomous") and not mock_model_led(val)):
+        return ({"error": "Task orchestration policy must be guided or autonomous.", "code": "bad_request"}, 400)
     if val == "autonomous":
         confirm = body.get("confirm_autonomous")
         if confirm is not True:
@@ -30276,7 +30285,11 @@ class H(BaseHTTPRequestHandler):
                 ASSISTANT_CONFIG["task_lessons"] = body["task_lessons"]
             if isinstance(body.get("memory_dreaming"), bool) and not os.environ.get("MOCK_LEGACY_HUB"):
                 ASSISTANT_CONFIG["memory_dreaming"] = body["memory_dreaming"]
-            if body.get("orchestration_policy") in ("guided", "model_led", "autonomous") and not os.environ.get("MOCK_LEGACY_HUB"):
+            if mock_model_led(body.get("orchestration_policy")) and not os.environ.get("MOCK_LEGACY_HUB"):
+                # The retired balanced tier is saved as guided, with the hub's one-time notice.
+                ASSISTANT_CONFIG["orchestration_policy"] = "guided"
+                ASSISTANT_CONFIG["orchestration_policy_notice"] = "model_led_retired"
+            elif body.get("orchestration_policy") in ("guided", "autonomous") and not os.environ.get("MOCK_LEGACY_HUB"):
                 ASSISTANT_CONFIG["orchestration_policy"] = body["orchestration_policy"]
             if isinstance(body.get("inbox_signals"), bool):
                 ASSISTANT_CONFIG["inbox_signals"] = body["inbox_signals"]

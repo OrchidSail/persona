@@ -401,15 +401,6 @@ private fun AssistantSettingsDetails(
             onDismiss = controller::cancelAutonomousConfirmation,
         )
     }
-    if (state.modelLedBundle.preview != null) {
-        AssistantModelLedBundleSheet(
-            bundle = state.modelLedBundle,
-            onDismiss = controller::dismissModelLedBundle,
-            onApply = { settingKeys, directoryKeys ->
-                scope.launch { controller.applyModelLedBundle(settingKeys, directoryKeys) }
-            },
-        )
-    }
 }
 
 /**
@@ -669,7 +660,7 @@ private fun SettingsHome(
                 item("supervise") { JSectionHeader(stringResource(R.string.assistant_settings_supervise_header)) }
                 if (policy != null) {
                     item("orchestration-policy") {
-                        AssistantOrchestrationPolicyCard(policy, ownerReady, orchestrationPolicy)
+                        AssistantOrchestrationPolicyCard(policy, ownerReady, orchestrationPolicy, config.orchestrationPolicyNotice)
                     }
                     // The prompt slimming switches: on and read-only under Autonomous, which turns them on with it.
                     val slimRows: List<@Composable () -> Unit> = PromptSlimSwitch.entries.mapNotNull { switch ->

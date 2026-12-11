@@ -1,10 +1,12 @@
 package persona.feature.assistant.settings
 
+import android.content.Context
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.Role
+import androidx.test.core.app.ApplicationProvider
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertCountEquals
@@ -35,6 +37,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -303,13 +306,59 @@ class AssistantHubPreferencesTest {
         assertEquals(OrchestrationPolicy.Guided, values.getValue("assistant").orchestrationPolicy)
     }
 
-    @Test fun modelLedHubIsShownHonestlyAndSwitchesToDefaultOrAutonomousInOneTap() {
+    @Test fun retiredBalancedNoticeShowsOnceUntilGotIt() {
         val values = mutableMapOf(
             "assistant" to AssistantConfig(
                 manager = "assistant",
                 machineId = "server",
                 mainSupervisesOwnTasks = false,
-                orchestrationPolicy = OrchestrationPolicy.ModelLed,
+                orchestrationPolicy = OrchestrationPolicy.Guided,
+                orchestrationPolicyNotice = ModelLedRetiredNotice,
+                promptRuntimeSlim = false,
+                promptContextDedup = true,
+                promptWorkerSlim = false,
+            ),
+        )
+        val hub = AssistantSettingsManagerTest.Hub(values)
+        rule.setContent {
+            CompositionLocalProvider(LocalManagerRoster provides roster) {
+                PersonaTheme(reduceMotion = true) {
+                    AssistantSettingsScreen(hub, emptyList(), onBack = {})
+                }
+            }
+        }
+        AssistantManagerChoice.choose("hub", null, "assistant")
+        rule.waitForIdle()
+
+        // The hub moved a stored model_led to guided: Default is selected, the notice says so, and nothing else is shown.
+        rule.onNodeWithTag("assistant-orchestration-policy").performScrollTo()
+        policySegment("Default").assertIsSelected()
+        rule.onAllNodesWithTag("assistant-orchestration-policy-current").assertCountEquals(0)
+        rule.onNodeWithTag("assistant-orchestration-policy-notice").assertExists()
+        rule.onNodeWithText("Balanced, which has been retired", substring = true).assertExists()
+        rule.onAllNodesWithText("Balanced").assertCountEquals(0)
+
+        // Got it hides it, writes nothing to the hub, and is remembered on this device. (Opening the screen may save the
+        // device's time zone; the notice never writes the tier.)
+        val before = hub.updates.size
+        rule.onNodeWithTag("assistant-orchestration-policy-notice-dismiss").performScrollTo().performClick()
+        rule.waitForIdle()
+        rule.onAllNodesWithTag("assistant-orchestration-policy-notice").assertCountEquals(0)
+        assertEquals(before, hub.updates.size)
+        assertTrue(hub.updates.none { it.orchestrationPolicy != null })
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        assertTrue(OrchestrationNoticeSeen(context).seen(ModelLedRetiredNotice))
+    }
+
+    @Test fun olderHubStillOnModelLedShowsItsValueAndSwitchesInOneTap() {
+        @Suppress("DEPRECATION")
+        val legacy = OrchestrationPolicy.ModelLed
+        val values = mutableMapOf(
+            "assistant" to AssistantConfig(
+                manager = "assistant",
+                machineId = "server",
+                mainSupervisesOwnTasks = false,
+                orchestrationPolicy = legacy,
                 promptRuntimeSlim = false,
                 promptContextDedup = true,
                 promptWorkerSlim = false,
@@ -325,14 +374,14 @@ class AssistantHubPreferencesTest {
         AssistantManagerChoice.choose("hub", null, "assistant")
         rule.waitForIdle()
 
-        // Not passed off as Default: no segment is selected and the card says Balanced (model_led).
+        // Not passed off as Default: no segment is selected and the raw value is shown, with no Balanced pill or bundle.
         rule.onNodeWithTag("assistant-orchestration-policy").performScrollTo()
-        rule.onNodeWithTag("assistant-orchestration-policy-current").assertTextEquals("Balanced (model_led)")
-        rule.onNodeWithText("no longer offered here", substring = true).assertExists()
+        rule.onNodeWithTag("assistant-orchestration-policy-current").assertTextEquals("model_led")
         policySegment("Default").assertIsNotSelected()
         policySegment("Autonomous").assertIsNotSelected()
-        rule.onAllNodesWithText("Balanced").assertCountEquals(0)
+        rule.onAllNodesWithText("Balanced", substring = true).assertCountEquals(0)
         rule.onAllNodesWithTag("assistant-model-led-bundle-entry").assertCountEquals(0)
+        rule.onAllNodesWithTag("assistant-orchestration-policy-notice").assertCountEquals(0)
 
         // Autonomous still asks first; cancelling writes nothing.
         policySegment("Autonomous").performClick()
@@ -340,7 +389,7 @@ class AssistantHubPreferencesTest {
         rule.onNodeWithText("Enable Full Autonomy?").assertIsDisplayed()
         rule.onNodeWithText("Cancel").performClick()
         rule.waitForIdle()
-        assertEquals(OrchestrationPolicy.ModelLed, values.getValue("assistant").orchestrationPolicy)
+        assertEquals(legacy, values.getValue("assistant").orchestrationPolicy)
 
         // Default switches in one tap, and the prompt slimming values are left as stored.
         policySegment("Default").performClick()

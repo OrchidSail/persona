@@ -1,5 +1,6 @@
 package persona.feature.assistant.settings
 
+import android.content.Context
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -18,6 +19,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
@@ -28,6 +30,8 @@ import persona.core.contracts.api.OrchestrationPolicy
 import persona.core.contracts.api.StandingMemoryBytes
 import persona.core.designsystem.GroupPosition
 import persona.core.designsystem.JButton
+import persona.core.designsystem.JButtonKind
+import persona.core.designsystem.JButtonSize
 import persona.core.designsystem.JCard
 import persona.core.designsystem.JDialog
 import persona.core.designsystem.JGroupItem
@@ -46,17 +50,15 @@ import persona.feature.assistant.R
 @Composable
 internal fun orchestrationPolicyLabel(policy: OrchestrationPolicy): String = when (policy) {
     OrchestrationPolicy.Guided -> stringResource(R.string.assistant_settings_orchestration_policy_guided)
-    OrchestrationPolicy.ModelLed -> stringResource(R.string.assistant_settings_orchestration_policy_model_led)
     OrchestrationPolicy.Autonomous -> stringResource(R.string.assistant_settings_orchestration_policy_autonomous)
-    is OrchestrationPolicy.Unknown -> policy.wire
+    else -> policy.wire
 }
 
 @Composable
 internal fun orchestrationPolicyDescription(policy: OrchestrationPolicy): String = when (policy) {
     OrchestrationPolicy.Guided -> stringResource(R.string.assistant_settings_orchestration_policy_desc_guided)
-    OrchestrationPolicy.ModelLed -> stringResource(R.string.assistant_settings_orchestration_policy_desc_model_led)
     OrchestrationPolicy.Autonomous -> stringResource(R.string.assistant_settings_orchestration_policy_desc_autonomous)
-    is OrchestrationPolicy.Unknown -> stringResource(R.string.assistant_settings_orchestration_policy_caption)
+    else -> stringResource(R.string.assistant_settings_orchestration_policy_caption)
 }
 
 @Composable
@@ -128,28 +130,43 @@ internal fun AssistantFollowUpBehaviorRow(
     }
 }
 
-/** The orchestration choices Settings offers: Default (`guided`) and Autonomous; `model_led` stays supported but is not offered. */
-internal val OrchestrationPolicyChoices: List<OrchestrationPolicy> = listOf(OrchestrationPolicy.Guided, OrchestrationPolicy.Autonomous)
+/** The orchestration choices Settings offers: Default (`guided`) and Autonomous. */
+internal val OrchestrationPolicyChoices: List<OrchestrationPolicy> = OrchestrationPolicy.OPTIONS
+
+/** The hub's `orchestration_policy_notice` after it moved a retired `model_led` to `guided`. */
+internal const val ModelLedRetiredNotice = "model_led_retired"
+
+/** Remembers on this device that the owner has read the one-time Balanced-retired notice. */
+internal class OrchestrationNoticeSeen(context: Context) {
+    private val prefs = context.applicationContext.getSharedPreferences("persona-assistant", Context.MODE_PRIVATE)
+    fun seen(notice: String): Boolean = prefs.getBoolean(KEY_PREFIX + notice, false)
+    fun markSeen(notice: String) = prefs.edit().putBoolean(KEY_PREFIX + notice, true).apply()
+
+    private companion object {
+        const val KEY_PREFIX = "orchestration_policy_notice."
+    }
+}
 
 /**
  * Two-choice task orchestration policy segmented control (Default / Autonomous),
  * rendered natively across Glass, Brief, and Board via [JSegmented] inside a [JCard].
- * Shown only when the hub reports `orchestration_policy`. A hub on `model_led` (or an unknown future value) is shown as it
- * is, with no segment selected, and either choice switches it in one tap (Autonomous still asks first).
+ * Shown only when the hub reports `orchestration_policy`. A value this app does not offer (an older hub's `model_led`, a
+ * newer hub's tier) is shown as it is, with no segment selected; either choice switches it in one tap (Autonomous still
+ * asks first). [notice] is the hub's one-time `orchestration_policy_notice`, shown until the owner taps Got it.
  */
 @Composable
 internal fun AssistantOrchestrationPolicyCard(
     policy: OrchestrationPolicy,
     enabled: Boolean,
     onPick: (OrchestrationPolicy) -> Unit,
+    notice: String? = null,
 ) {
     val options = OrchestrationPolicyChoices
     val selected = options.indexOf(policy)
-    val current = when (policy) {
-        OrchestrationPolicy.ModelLed -> stringResource(R.string.assistant_settings_orchestration_policy_model_led_current)
-        is OrchestrationPolicy.Unknown -> policy.wire
-        else -> null
-    }
+    val current = policy.wire.takeIf { policy !in options }
+    val context = LocalContext.current
+    val seen = remember(context) { OrchestrationNoticeSeen(context) }
+    var showNotice by remember(notice) { mutableStateOf(notice == ModelLedRetiredNotice && !seen.seen(notice)) }
     JCard(Modifier.testTag("assistant-orchestration-policy")) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -183,11 +200,30 @@ internal fun AssistantOrchestrationPolicyCard(
         )
         Spacer(Modifier.height(Tokens.Space.s))
         Text(
-            if (policy == OrchestrationPolicy.ModelLed) stringResource(R.string.assistant_settings_orchestration_policy_model_led_hint)
-            else orchestrationPolicyDescription(policy),
+            orchestrationPolicyDescription(policy),
             style = PersonaTheme.type.caption,
             color = PersonaTheme.palette.ink2,
         )
+        if (showNotice && notice != null) {
+            Spacer(Modifier.height(Tokens.Space.m))
+            Column(Modifier.fillMaxWidth().testTag("assistant-orchestration-policy-notice")) {
+                Text(
+                    stringResource(R.string.assistant_settings_orchestration_policy_model_led_retired),
+                    style = PersonaTheme.type.caption,
+                    color = PersonaTheme.palette.ink,
+                )
+                JButton(
+                    stringResource(R.string.assistant_settings_orchestration_policy_notice_dismiss),
+                    {
+                        seen.markSeen(notice)
+                        showNotice = false
+                    },
+                    Modifier.padding(top = Tokens.Space.s).testTag("assistant-orchestration-policy-notice-dismiss"),
+                    kind = JButtonKind.Secondary,
+                    size = JButtonSize.Small,
+                )
+            }
+        }
     }
 }
 

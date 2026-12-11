@@ -5,8 +5,6 @@ import persona.core.contracts.api.AssistantConfigUpdate
 import persona.core.contracts.api.hubCodedFailure
 import persona.core.contracts.api.isAssistantConfigurationConflict
 import persona.core.contracts.api.AutoSupervisionMode
-import persona.core.contracts.api.ModelLedBundleApplyRequest
-import persona.core.contracts.api.ModelLedBundleSettingKey
 import persona.core.contracts.api.OrchestrationPolicy
 import persona.core.contracts.api.StandingMemoryBytes
 import kotlinx.coroutines.runBlocking
@@ -267,14 +265,18 @@ class AssistantConfigTest {
             assertEquals("work", getReq.getHeader(ManagerHeader))
             assertEquals("work", getReq.requestUrl?.queryParameter(ManagerQuery))
 
-            server.enqueue(MockResponse().setBody("""{"manager":"work","orchestration_policy":"model_led"}"""))
-            val saved = api.updateConfig(AssistantConfigUpdate(orchestrationPolicy = OrchestrationPolicy.ModelLed))
+            // A hub that retired model_led answers guided with a one-time notice.
+            server.enqueue(MockResponse().setBody(
+                """{"manager":"work","orchestration_policy":"guided","orchestration_policy_notice":"model_led_retired"}""",
+            ))
+            val saved = api.updateConfig(AssistantConfigUpdate(orchestrationPolicy = OrchestrationPolicy.Guided))
             val req = server.takeRequest()
             assertEquals("PUT", req.method)
             assertEquals("work", req.getHeader(ManagerHeader))
             assertEquals("work", req.requestUrl?.queryParameter(ManagerQuery))
-            assertEquals("""{"orchestration_policy":"model_led"}""", req.body.readUtf8())
-            assertEquals(OrchestrationPolicy.ModelLed, saved.effectiveOrchestrationPolicy)
+            assertEquals("""{"orchestration_policy":"guided"}""", req.body.readUtf8())
+            assertEquals(OrchestrationPolicy.Guided, saved.effectiveOrchestrationPolicy)
+            assertEquals("model_led_retired", saved.orchestrationPolicyNotice)
 
             server.enqueue(MockResponse().setBody("""{"manager":"work","orchestration_policy":"autonomous"}"""))
             val autoSaved = api.updateConfig(
@@ -297,10 +299,10 @@ class AssistantConfigTest {
         MockWebServer().use { server ->
             val api = HttpAssistantManagement(server.url("/").toString(), "test-token", OkHttpClient()).forManager("work")
             server.enqueue(MockResponse().setBody(
-                """{"manager":"work","orchestration_policy":"model_led","prompt_runtime_slim":false,"prompt_context_dedup":true,"prompt_worker_slim":false}""",
+                """{"manager":"work","orchestration_policy":"guided","prompt_runtime_slim":false,"prompt_context_dedup":true,"prompt_worker_slim":false}""",
             ))
             val initial = api.config()
-            assertEquals(OrchestrationPolicy.ModelLed, initial.effectiveOrchestrationPolicy)
+            assertEquals(OrchestrationPolicy.Guided, initial.effectiveOrchestrationPolicy)
             assertEquals(false, initial.promptRuntimeSlim)
             assertEquals(true, initial.promptContextDedup)
             assertEquals(false, initial.promptWorkerSlim)
@@ -331,73 +333,6 @@ class AssistantConfigTest {
             assertNull(older.promptContextDedup)
             assertNull(older.promptWorkerSlim)
             server.takeRequest()
-            Unit
-        }
-    }
-
-    @Test fun modelLedBundlePreviewAndApplyRoundTripWithScopedManager(): Unit = runBlocking {
-        MockWebServer().use { server ->
-            val api = HttpAssistantManagement(server.url("/").toString(), "test-token", OkHttpClient()).forManager("work")
-
-            server.enqueue(MockResponse().setResponseCode(404).setBody("""{"error":"not found"}"""))
-            assertNull(api.modelLedBundlePreview())
-            val missingReq = server.takeRequest()
-            assertEquals("GET", missingReq.method)
-            assertEquals("/api/v1/assistant/settings/model-led-bundle", missingReq.requestUrl?.encodedPath)
-            assertEquals("work", missingReq.getHeader(ManagerHeader))
-
-            server.enqueue(
-                MockResponse().setBody(
-                    """{
-                      "manager":"work",
-                      "current_policy":"guided",
-                      "target_policy":"model_led",
-                      "policy_already_met":false,
-                      "settings":[
-                        {"key":"agent_card_supervision","current":"main_only","recommended":"supervised","value_kind":"enum","already_met":false,"default_checked":true}
-                      ],
-                      "directories":[
-                        {"key":"m1|/srv/app|edit","machine":"m1","machine_name":"Box","directory":"/srv/app","online":true,"default_checked":true}
-                      ],
-                      "already_trusted_count":1,
-                      "skipped_offline_count":0
-                    }""",
-                ),
-            )
-            val preview = api.modelLedBundlePreview()!!
-            assertEquals("work", preview.manager)
-            assertEquals(1, preview.pendingSettings.size)
-            assertEquals(1, preview.directories.size)
-            server.takeRequest()
-
-            server.enqueue(
-                MockResponse().setBody(
-                    """{
-                      "manager":"work",
-                      "orchestration_policy":"model_led",
-                      "agent_card_supervision":"supervised",
-                      "task_lessons":false,
-                      "auto_supervision_mode":"all",
-                      "autopull_idle_directions":false,
-                      "supervision_batch_minutes":0,
-                      "applied_settings":["agent_card_supervision"],
-                      "added_trust_keys":["m1|/srv/app|edit"]
-                    }""",
-                ),
-            )
-            val applied = api.applyModelLedBundle(
-                ModelLedBundleApplyRequest(
-                    settingKeys = listOf(ModelLedBundleSettingKey.AgentCardSupervision),
-                    directoryKeys = listOf("m1|/srv/app|edit"),
-                ),
-            )
-            val postReq = server.takeRequest()
-            assertEquals("POST", postReq.method)
-            assertEquals("/api/v1/assistant/settings/model-led-bundle", postReq.requestUrl?.encodedPath)
-            assertEquals("work", postReq.getHeader(ManagerHeader))
-            assertEquals("model_led", applied.orchestrationPolicy)
-            assertEquals("supervised", applied.agentCardSupervision)
-            assertEquals(listOf("m1|/srv/app|edit"), applied.addedTrustKeys)
             Unit
         }
     }

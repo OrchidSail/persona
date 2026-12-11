@@ -39,8 +39,9 @@ import java.io.File
 
 /**
  * The two-choice orchestration card (Default / Autonomous) with the three prompt slimming switches under it, light and dark,
- * in English and Simplified Chinese: Default with switches that toggle, Autonomous with all three on and read-only
- * ("Enabled with Autonomous"), a hub still on `model_led` shown as it is, and the Autonomous confirmation.
+ * in English, Simplified Chinese and Japanese: Default with switches that toggle, Autonomous with all three on and read-only
+ * ("Enabled with Autonomous"), Default with the one-time notice after the hub retired `model_led`, and the Autonomous
+ * confirmation.
  * Images go to the `persona.shots` system property, else the module's `build/two-tier-shots`; nothing is committed.
  */
 @RunWith(AndroidJUnit4::class)
@@ -54,10 +55,14 @@ class OrchestrationPolicyShotsTest {
     @Config(sdk = [35], qualifiers = "zh-w400dp-h1200dp-xhdpi")
     @Test fun simplifiedChineseCardsSwitchesAndConfirmation() = shots("zh-hans")
 
+    @Config(sdk = [35], qualifiers = "ja-w400dp-h1200dp-xhdpi")
+    @Test fun japaneseCardsSwitchesAndConfirmation() = shots("ja")
+
     private fun shots(locale: String) {
         var dark by mutableStateOf(false)
         var policy by mutableStateOf<OrchestrationPolicy>(OrchestrationPolicy.Guided)
         var confirming by mutableStateOf(false)
+        var notice by mutableStateOf<String?>(null)
         // Stored values as a Default hub reports them; Autonomous shows all three on whatever is stored.
         val stored = mapOf(PromptSlimSwitch.RuntimeSlim to false, PromptSlimSwitch.ContextDedup to true, PromptSlimSwitch.WorkerSlim to false)
         rule.setContent {
@@ -71,7 +76,7 @@ class OrchestrationPolicyShotsTest {
                         Modifier.testTag("two-tier-shot").width(400.dp).background(PersonaTheme.palette.background)
                             .padding(Tokens.Space.m),
                     ) {
-                        AssistantOrchestrationPolicyCard(policy, enabled = true, onPick = {})
+                        AssistantOrchestrationPolicyCard(policy, enabled = true, onPick = {}, notice = notice)
                         Spacer(Modifier.height(Tokens.Space.s))
                         val switches = PromptSlimSwitch.entries
                         switches.forEachIndexed { index, switch ->
@@ -88,9 +93,11 @@ class OrchestrationPolicyShotsTest {
         for (d in listOf(false, true)) {
             val appearance = if (d) "dark" else "light"
             dark = d
-            for ((name, p) in listOf("default" to OrchestrationPolicy.Guided, "autonomous" to OrchestrationPolicy.Autonomous,
-                "model-led" to OrchestrationPolicy.ModelLed)) {
+            for ((name, p, n) in listOf(Triple("default", OrchestrationPolicy.Guided, null),
+                Triple("autonomous", OrchestrationPolicy.Autonomous, null),
+                Triple("migrated", OrchestrationPolicy.Guided, ModelLedRetiredNotice))) {
                 policy = p
+                notice = n
                 confirming = false
                 Snapshot.sendApplyNotifications()
                 rule.waitForIdle()
@@ -98,6 +105,7 @@ class OrchestrationPolicyShotsTest {
                     "android-two-tier-$name-$locale-$appearance")
             }
             policy = OrchestrationPolicy.Guided
+            notice = null
             confirming = true
             Snapshot.sendApplyNotifications()
             rule.waitForIdle()

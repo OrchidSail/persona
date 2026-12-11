@@ -173,7 +173,7 @@ class AssistantSettingsManagerTest {
             "assistant" to AssistantConfig(manager = "assistant", mainSupervisesOwnTasks = false,
                 orchestrationPolicy = OrchestrationPolicy.Guided, promptContextDedup = false),
             "work" to AssistantConfig(manager = "work", mainSupervisesOwnTasks = false,
-                orchestrationPolicy = OrchestrationPolicy.ModelLed, promptContextDedup = false),
+                orchestrationPolicy = OrchestrationPolicy.Unknown("future_tier"), promptContextDedup = false),
         )
         val roster = ManagerRoster(listOf(HubManager("assistant", "Personal", online = true, isDefault = true),
             HubManager("work", "Work", online = true)), "assistant")
@@ -189,8 +189,8 @@ class AssistantSettingsManagerTest {
         rule.waitForIdle()
         val inCard = hasAnyAncestor(hasTestTag("assistant-orchestration-policy"))
         rule.onNodeWithTag("assistant-orchestration-policy").performScrollTo()
-        // The work assistant is on model_led: shown as it is, with only Default and Autonomous to pick.
-        rule.onNodeWithText("Balanced (model_led)").assertExists()
+        // The work assistant is on a tier this app does not know: shown as it is, with only Default and Autonomous to pick.
+        rule.onNodeWithText("future_tier").assertExists()
         rule.onNode(hasText("Default") and inCard).assertIsNotSelected()
         rule.onAllNodes(hasText("Balanced") and inCard).assertCountEquals(0)
         rule.onNode(hasText("Context & recovery dedup") and isToggleable()).performScrollTo().performClick()

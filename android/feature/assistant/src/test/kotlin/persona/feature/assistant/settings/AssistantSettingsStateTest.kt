@@ -894,49 +894,53 @@ class AssistantSettingsStateTest {
         assertTrue(state.state.value.notice?.error == true)
     }
 
-    @Test fun orchestrationPolicyConfirmsEchoAndRejectsUnconfirmedUnknownOrAbsent() = runTest {
+    @Test fun orchestrationPolicyConfirmsEchoAndRejectsUnconfirmedUnknownRetiredOrAbsent() = runTest {
+        @Suppress("DEPRECATION")
+        val legacy = OrchestrationPolicy.ModelLed
         val absentApi = FakeApi()
         val absentState = AssistantSettingsState(absentApi, Zone())
         absentState.load()
-        absentState.setOrchestrationPolicy(OrchestrationPolicy.ModelLed)
+        absentState.setOrchestrationPolicy(OrchestrationPolicy.Guided)
         assertTrue(absentApi.updates.isEmpty())
 
         val api = FakeApi().apply {
-            config = config.copy(manager = "assistant", orchestrationPolicy = OrchestrationPolicy.Guided)
+            config = config.copy(manager = "assistant", orchestrationPolicy = OrchestrationPolicy.Autonomous)
         }
         val state = AssistantSettingsState(api, Zone())
         state.load()
-        assertEquals(OrchestrationPolicy.Guided, state.state.value.config?.effectiveOrchestrationPolicy)
+        assertEquals(OrchestrationPolicy.Autonomous, state.state.value.config?.effectiveOrchestrationPolicy)
 
-        // Unknown / invalid value is ignored without sending a request.
+        // Unknown values and the retired model_led are never written.
         state.setOrchestrationPolicy(OrchestrationPolicy.Unknown("bogus"))
+        state.setOrchestrationPolicy(legacy)
+        state.chooseOrchestrationPolicy(legacy)
         assertTrue(api.updates.isEmpty())
 
         // Valid switch writes only orchestration_policy and updates on confirmed echo.
-        state.setOrchestrationPolicy(OrchestrationPolicy.ModelLed)
-        assertEquals(listOf(AssistantConfigUpdate(orchestrationPolicy = OrchestrationPolicy.ModelLed)), api.updates)
-        assertEquals(OrchestrationPolicy.ModelLed, state.state.value.config?.effectiveOrchestrationPolicy)
+        state.setOrchestrationPolicy(OrchestrationPolicy.Guided)
+        assertEquals(listOf(AssistantConfigUpdate(orchestrationPolicy = OrchestrationPolicy.Guided)), api.updates)
+        assertEquals(OrchestrationPolicy.Guided, state.state.value.config?.effectiveOrchestrationPolicy)
         assertNull(state.state.value.notice)
 
-        // Unconfirmed echo keeps ModelLed and sets error notice.
-        api.updateAnswer = { api.config.copy(orchestrationPolicy = OrchestrationPolicy.ModelLed) }
-        state.setOrchestrationPolicy(OrchestrationPolicy.Guided)
-        assertEquals(OrchestrationPolicy.ModelLed, state.state.value.config?.effectiveOrchestrationPolicy)
+        // Unconfirmed echo keeps Guided and sets error notice.
+        api.updateAnswer = { api.config.copy(orchestrationPolicy = OrchestrationPolicy.Guided) }
+        state.setOrchestrationPolicy(OrchestrationPolicy.Autonomous, confirmAutonomous = true)
+        assertEquals(OrchestrationPolicy.Guided, state.state.value.config?.effectiveOrchestrationPolicy)
         assertTrue(state.state.value.notice?.error == true)
         assertEquals(res.getString(persona.feature.assistant.R.string.assistant_settings_orchestration_policy_unconfirmed),
             state.state.value.notice?.shown)
 
         // Manager mismatch also fails confirmation without mutating the confirmed value.
-        api.updateAnswer = { api.config.copy(manager = "other", orchestrationPolicy = OrchestrationPolicy.Guided) }
-        state.setOrchestrationPolicy(OrchestrationPolicy.Guided)
-        assertEquals(OrchestrationPolicy.ModelLed, state.state.value.config?.effectiveOrchestrationPolicy)
+        api.updateAnswer = { api.config.copy(manager = "other", orchestrationPolicy = OrchestrationPolicy.Autonomous) }
+        state.setOrchestrationPolicy(OrchestrationPolicy.Autonomous, confirmAutonomous = true)
+        assertEquals(OrchestrationPolicy.Guided, state.state.value.config?.effectiveOrchestrationPolicy)
         assertTrue(state.state.value.notice?.error == true)
 
-        // Refusal leaves ModelLed unchanged.
+        // Refusal leaves Guided unchanged.
         api.updateAnswer = null
         api.fail = true
-        state.setOrchestrationPolicy(OrchestrationPolicy.Guided)
-        assertEquals(OrchestrationPolicy.ModelLed, state.state.value.config?.effectiveOrchestrationPolicy)
+        state.setOrchestrationPolicy(OrchestrationPolicy.Autonomous, confirmAutonomous = true)
+        assertEquals(OrchestrationPolicy.Guided, state.state.value.config?.effectiveOrchestrationPolicy)
         assertTrue(state.state.value.notice?.error == true)
     }
 
@@ -972,13 +976,7 @@ class AssistantSettingsStateTest {
         )
         assertEquals(OrchestrationPolicy.Autonomous, state.state.value.config?.effectiveOrchestrationPolicy)
 
-        // One-tap downgrade Autonomous -> ModelLed writes directly without confirmAutonomous and without bundle sheet.
-        state.chooseOrchestrationPolicy(OrchestrationPolicy.ModelLed)
-        assertNull(state.state.value.modelLedBundle.preview)
-        assertEquals(AssistantConfigUpdate(orchestrationPolicy = OrchestrationPolicy.ModelLed), api.updates.last())
-        assertEquals(OrchestrationPolicy.ModelLed, state.state.value.config?.effectiveOrchestrationPolicy)
-
-        // One-tap downgrade ModelLed -> Guided writes directly without confirmAutonomous.
+        // One-tap downgrade Autonomous -> Guided writes directly without confirmAutonomous.
         state.chooseOrchestrationPolicy(OrchestrationPolicy.Guided)
         assertEquals(AssistantConfigUpdate(orchestrationPolicy = OrchestrationPolicy.Guided), api.updates.last())
         assertEquals(OrchestrationPolicy.Guided, state.state.value.config?.effectiveOrchestrationPolicy)
@@ -1038,14 +1036,16 @@ class AssistantSettingsStateTest {
         assertTrue(olderApi.updates.isEmpty())
     }
 
-    @Test fun switchingFromModelLedWritesOnlyThePolicyAndKeepsPromptSlimValues() = runTest {
+    @Test fun switchingFromAnOlderHubsModelLedWritesOnlyThePolicyAndKeepsPromptSlimValues() = runTest {
+        @Suppress("DEPRECATION")
+        val legacy = OrchestrationPolicy.ModelLed
         val api = FakeApi().apply {
-            config = config.copy(manager = "assistant", orchestrationPolicy = OrchestrationPolicy.ModelLed,
+            config = config.copy(manager = "assistant", orchestrationPolicy = legacy,
                 promptRuntimeSlim = false, promptContextDedup = true, promptWorkerSlim = false)
         }
         val state = AssistantSettingsState(api, Zone())
         state.load()
-        assertEquals(OrchestrationPolicy.ModelLed, state.state.value.config?.effectiveOrchestrationPolicy)
+        assertEquals(legacy, state.state.value.config?.effectiveOrchestrationPolicy)
 
         // Autonomous from model_led still asks first and sends nothing until confirmed.
         state.chooseOrchestrationPolicy(OrchestrationPolicy.Autonomous)
@@ -1055,7 +1055,6 @@ class AssistantSettingsStateTest {
 
         // Default from model_led saves in one tap, with only orchestration_policy in the body.
         state.chooseOrchestrationPolicy(OrchestrationPolicy.Guided)
-        assertNull(state.state.value.modelLedBundle.preview)
         assertEquals(listOf(AssistantConfigUpdate(orchestrationPolicy = OrchestrationPolicy.Guided)), api.updates)
         val config = requireNotNull(state.state.value.config)
         assertEquals(OrchestrationPolicy.Guided, config.effectiveOrchestrationPolicy)
