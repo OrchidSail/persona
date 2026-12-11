@@ -263,16 +263,19 @@ func readOnlyGit(words []shellWord) (string, bool) {
 	args := wordValues(words)
 	for len(args) > 0 {
 		option, _, inline := strings.Cut(args[0], "=")
-		switch option {
-		case "-P", "--no-pager", "--no-optional-locks", "--no-replace-objects", "--literal-pathspecs", "--no-literal-pathspecs", "--no-lazy-fetch":
+		switch {
+		case option == "-P", option == "--no-pager", option == "--no-optional-locks", option == "--no-replace-objects",
+			option == "--literal-pathspecs", option == "--no-literal-pathspecs", option == "--no-lazy-fetch":
 			args = args[1:]
-		case "--version", "--help", "-v":
+		case option == "--version", option == "--help", option == "-v":
 			return option, len(args) == 1
-		case "-C", "--git-dir", "--work-tree", "--namespace":
+		case option == "-C", option == "--git-dir", option == "--work-tree", option == "--namespace":
 			args = args[1:]
 			if !inline && len(args) > 0 {
 				args = args[1:]
 			}
+		case strings.HasPrefix(args[0], "-C") && len(args[0]) > 2:
+			args = args[1:]
 		default:
 			return args[0], gitSubcommandReadOnly(args[0], args[1:])
 		}
@@ -327,26 +330,46 @@ func gitSubcommandReadOnly(sub string, args []string) bool {
 }
 
 func refList(args, extras []string) bool {
-	list := len(args) == 0
-	for _, arg := range args {
+	list := false
+	hasPositional := false
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
 		switch arg {
 		case "-l", "--list":
 			list = true
 		case "--":
-			return list
-		default:
-			flag, _, inline := strings.Cut(arg, "=")
-			if slices.Contains(extras, arg) {
-				list = true
-			} else if strings.HasPrefix(arg, "-") && !(inline && slices.Contains([]string{"--format", "--sort", "--color"}, flag)) {
-				return false
-			} else if !list {
-				// A positional name without --list creates a ref.
+			if i+1 < len(args) {
+				hasPositional = true
+			}
+			return !hasPositional || list
+		case "--color", "--no-color":
+		case "--format", "--sort":
+			if i+1 >= len(args) {
 				return false
 			}
+			i++
+		default:
+			if slices.Contains(extras, arg) {
+				list = true
+				continue
+			}
+			flag, _, inline := strings.Cut(arg, "=")
+			switch flag {
+			case "--merged", "--no-merged", "--contains", "--no-contains", "--points-at":
+				list = true
+				continue
+			case "--format", "--sort", "--color":
+				if inline {
+					continue
+				}
+			}
+			if strings.HasPrefix(arg, "-") {
+				return false
+			}
+			hasPositional = true
 		}
 	}
-	return list
+	return !hasPositional || list
 }
 
 func readOnlyGH(words []shellWord) bool {
@@ -387,11 +410,11 @@ func readOnlyUtility(command string, args []shellWord) bool {
 	case "rg", "grep", "egrep", "fgrep":
 		return readOnlyGrepArgs(values)
 	case "sort":
-		_, ok := fileOperandsWithShortArgs(args, "bcdfghiMmnRrsuVz", "kt", []string{
+		_, ok := fileOperandsWithArgs(args, "bcdfghiMmnRrsuVz", "kt", []string{
 			"--reverse", "--unique", "--numeric-sort", "--version-sort", "--human-numeric-sort",
 			"--general-numeric-sort", "--ignore-case", "--ignore-leading-blanks", "--dictionary-order",
 			"--month-sort", "--stable", "--zero-terminated", "--check",
-		})
+		}, []string{"--key", "--field-separator"})
 		return ok
 	case "uniq":
 		paths, ok := uniqReadOnlyOperands(args)
