@@ -308,7 +308,7 @@ internal class TaskOverlayView(
         toggle.gravity = Gravity.CENTER
         val toggleSize = res.getDimensionPixelSize(R.dimen.phonetools_overlay_toggle_size)
         header.addView(toggle, LayoutParams(toggleSize, toggleSize).apply { marginStart = res.getDimensionPixelSize(R.dimen.phonetools_overlay_gap) })
-        header.setOnTouchListener(DragOrTap(context, onDrag) { onToggleExpanded() })
+        installDragOrTap(header) { onToggleExpanded() }
         addView(header, LayoutParams(res.getDimensionPixelSize(R.dimen.phonetools_overlay_width), LayoutParams.WRAP_CONTENT))
 
         summaryView.maxLines = 4
@@ -320,6 +320,8 @@ internal class TaskOverlayView(
             },
         )
         buttonRow.orientation = HORIZONTAL
+        // Labels of different lengths must not shift buttons vertically.
+        buttonRow.isBaselineAligned = false
         addView(
             buttonRow,
             LayoutParams(res.getDimensionPixelSize(R.dimen.phonetools_overlay_width), LayoutParams.WRAP_CONTENT).apply {
@@ -419,7 +421,15 @@ internal class TaskOverlayView(
         return text(R.dimen.phonetools_overlay_button_text, R.color.phonetools_overlay_button_text, bold = true).apply {
             text = res.getString(label)
             gravity = Gravity.CENTER
-            maxLines = 2
+            // One line: a long label (Japanese, three buttons side by side) shrinks to fit, then ellipsizes.
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setAutoSizeTextTypeUniformWithConfiguration(
+                res.getDimensionPixelSize(R.dimen.phonetools_overlay_button_text_min),
+                res.getDimensionPixelSize(R.dimen.phonetools_overlay_button_text),
+                1,
+                TypedValue.COMPLEX_UNIT_PX,
+            )
             minHeight = res.getDimensionPixelSize(R.dimen.phonetools_overlay_button_height)
             val pad = res.getDimensionPixelSize(R.dimen.phonetools_overlay_button_padding)
             setPadding(pad, 0, pad, 0)
@@ -454,8 +464,18 @@ internal class TaskOverlayView(
         OverlayTone.Failed -> R.color.phonetools_overlay_dot_failed
     }
 
-    /** A vertical drag moves the window; a tap without movement toggles the card. */
-    private class DragOrTap(context: Context, private val onDrag: (Float) -> Unit, private val onTap: () -> Unit) : OnTouchListener {
+    /**
+     * The header toggles the card through an ordinary click listener, so TalkBack and switch access can use it; the
+     * touch listener only adds the vertical drag and turns a tap without movement into that click.
+     */
+    @SuppressLint("ClickableViewAccessibility") // DragOrTap calls performClick(); the click listener does the work.
+    private fun installDragOrTap(view: View, onClick: () -> Unit) {
+        view.setOnClickListener { onClick() }
+        view.setOnTouchListener(DragOrTap(context, onDrag))
+    }
+
+    /** A vertical drag moves the window; a tap without movement is a click. */
+    private class DragOrTap(context: Context, private val onDrag: (Float) -> Unit) : OnTouchListener {
         private val slop = ViewConfiguration.get(context).scaledTouchSlop
         private var downY = 0f
         private var lastY = 0f
@@ -478,7 +498,6 @@ internal class TaskOverlayView(
                 }
                 MotionEvent.ACTION_UP -> if (!dragging) {
                     val _ = v.performClick()
-                    onTap()
                 }
             }
             return true
