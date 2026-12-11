@@ -60,7 +60,7 @@ type fakeV4Host struct {
 	pinStore    memSettingsStore
 	pinBook     modelbulk.DirectionPinBook
 
-	notLoggedIn      map[assistantwire.ModelProviderID]bool
+	notLoggedIn       map[assistantwire.ModelProviderID]bool
 	directAPICallable map[assistantwire.ModelProviderID]bool
 	backgroundOnlyAPI map[assistantwire.ModelProviderID]bool
 
@@ -68,9 +68,9 @@ type fakeV4Host struct {
 	applyV4Cnt  int
 	createdPID  assistantwire.ModelProfileID
 
-	handoffFn    func(machine wireids.MachineID, session wireids.SessionID, launcher, model, effort string) (assistantwire.ModelSwitchOperationID, bool, bool, error)
-	opStateFn    func(machine wireids.MachineID, session wireids.SessionID, opID assistantwire.ModelSwitchOperationID) (assistantwire.ModelSwitchBatchItemState, string)
-	pinHandoffs  []string
+	handoffFn   func(machine wireids.MachineID, session wireids.SessionID, launcher, model, effort string) (assistantwire.ModelSwitchOperationID, bool, bool, error)
+	opStateFn   func(machine wireids.MachineID, session wireids.SessionID, opID assistantwire.ModelSwitchOperationID) (assistantwire.ModelSwitchBatchItemState, string)
+	pinHandoffs []string
 }
 
 func newFakeV4Host() *fakeV4Host {
@@ -210,14 +210,14 @@ func TestBuildSwitchSourcesThreeGroupsHealthQuotaAndCapabilities(t *testing.T) {
 			{ID: "m2", Name: "Linux Box", Online: true},
 		},
 		Channels: []modelbulk.SourceChannelInput{{
-			Name:        "team-gw",
-			DisplayName: "Team Gateway",
-			QuotaSource: "gw-pool",
+			Name:          "team-gw",
+			DisplayName:   "Team Gateway",
+			QuotaSource:   "gw-pool",
 			QuotaProvider: "claude",
 			ExtensionSync: &assistantwire.ModelSwitchExtensionSync{
-				ExtensionID: "ext.gw",
-				Mode:        proto.ChannelExtensionLive,
-				HealthState: proto.ChannelExtensionHealthLive,
+				ExtensionID:  "ext.gw",
+				Mode:         proto.ChannelExtensionLive,
+				HealthState:  proto.ChannelExtensionHealthLive,
 				LastSyncedAt: now.Add(-5 * time.Minute),
 			},
 			Entries: []modelbulk.SourceChannelEntryInput{
@@ -326,7 +326,9 @@ func TestBuildSwitchSourcesThreeGroupsHealthQuotaAndCapabilities(t *testing.T) {
 }
 
 func TestBalancedScoringCrossFamilyFairnessAndWindowlessAntiBlackhole(t *testing.T) {
-	known := func(h float64) modelbulk.CandidateHeadroom { return modelbulk.CandidateHeadroom{Known: true, H: h, Percent: h * 100} }
+	known := func(h float64) modelbulk.CandidateHeadroom {
+		return modelbulk.CandidateHeadroom{Known: true, H: h, Percent: h * 100}
+	}
 	none := modelbulk.CandidateStats{}
 	isCodex := func(l, a string) bool { return l == "codex" || a == "codex" }
 	repPrio := func(l, a string) int {
@@ -615,7 +617,9 @@ func TestComposeRollbackImagePreservesCreatedProfileFallbacksAndPins(t *testing.
 }
 
 func TestScoreCandidatesDefaultPaceMatrix(t *testing.T) {
-	known := func(h float64) modelbulk.CandidateHeadroom { return modelbulk.CandidateHeadroom{Known: true, H: h, Percent: h * 100} }
+	known := func(h float64) modelbulk.CandidateHeadroom {
+		return modelbulk.CandidateHeadroom{Known: true, H: h, Percent: h * 100}
+	}
 	c := func(i int, usable bool, h modelbulk.CandidateHeadroom, st modelbulk.CandidateStats) modelbulk.ScoreInput {
 		return modelbulk.ScoreInput{Index: i, Launcher: "launcher-" + string(rune('a'+i)), Model: "model-x", Usable: usable, Headroom: h, Stats: st}
 	}
