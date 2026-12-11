@@ -225,7 +225,8 @@ func TestParkDelayGuidedUnchanged(t *testing.T) {
 		r.ParkDelay.Evidence.Wake != "The owner decides whether to postpone; after consent, the recorded time arrives" {
 		t.Fatalf("guided consent review changed: %+v", r.ParkDelay)
 	}
-	want2 := parkDelayDecisionForLang(s.botLang(context.Background()), Parked{Reason: a["reason"].(string), Until: until}, s.location(context.Background()))
+	loc := s.location(context.Background())
+	want2 := parkDelayDecisionForLang(s.botLang(context.Background()), Parked{Reason: a["reason"].(string), Until: until}, committedDue(cur, nil, loc), loc)
 	if ask.Recommend != want2.Recommend || len(ask.Options) != len(want2.Options) {
 		t.Fatalf("guided card changed: %+v", ask)
 	}

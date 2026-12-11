@@ -288,7 +288,7 @@ func TestDefaultBalancedTierPickPacesByHeadroom(t *testing.T) {
 	c, _ := newBalancedTierComponent(t, &p)
 	ctx := t.Context()
 	r := &headroomRanker{headroom: map[string]int{"agy": 10, "claude": 60}}
-	c.SetTierRank(r.rank)
+	c.tierRank = r.rank
 	tier := c.DefaultBalancedTier(ctx)
 	pick, err := c.PickTierCandidate(ctx, tier, TierFacts{TaskDispatch: true})
 	if err != nil {
@@ -312,7 +312,7 @@ func TestTaskStartLauncherFollowsResolveOrder(t *testing.T) {
 	p := balancedProfile("dev")
 	c, h := newBalancedTierComponent(t, &p)
 	ctx := t.Context()
-	c.SetTierRank((&headroomRanker{headroom: map[string]int{"agy": 90, "claude": 1}}).rank)
+	c.tierRank = (&headroomRanker{headroom: map[string]int{"agy": 90, "claude": 1}}).rank
 	if err := c.SetDirectionModelPin(ctx, assistantwire.DirectionModelPin{DirectionID: "dir-pinned", Provider: "launcher.codex", Model: "gpt"}); err != nil {
 		t.Fatal(err)
 	}
@@ -351,7 +351,7 @@ func TestResolveLaunchUntieredJoinsBalancedPool(t *testing.T) {
 	p := balancedProfile("dev")
 	c, _ := newBalancedTierComponent(t, &p)
 	ctx := t.Context()
-	c.SetTierRank((&headroomRanker{headroom: map[string]int{"agy": 90, "claude": 1}}).rank)
+	c.tierRank = (&headroomRanker{headroom: map[string]int{"agy": 90, "claude": 1}}).rank
 	resolve := func(c *Component, draft assistantwire.LaunchDraftInput) *TierPick {
 		t.Helper()
 		_, pick, err := c.ResolveLaunch(ctx, LaunchResolveReq{Draft: draft, DraftFn: launchadapt.DraftFromTaskPlan,

@@ -265,7 +265,7 @@ func (s *Service) contextSnapshotRev(ctx context.Context, scope string, backgrou
 	}
 	if !main && !background && scope != "" && cfg.directPromptOn() && s.isLeader(ctx, scope) {
 		// A direction leader under the autonomous tier: the direct snapshot of what its own scope shows.
-		return prompts.RenderSnapshotDirect(scopeSnapshot(out, scope), answerLanguage(s.hello(ctx).Locale)), cs.rev.readLive(func() {})
+		return prompts.RenderSnapshotDirect(livesnapshot.Scope(out, scope), answerLanguage(s.hello(ctx).Locale)), cs.rev.readLive(func() {})
 	}
 	if cfg.collaborationRolesOn() {
 		s.addSnapshotRoles(ctx, &out)

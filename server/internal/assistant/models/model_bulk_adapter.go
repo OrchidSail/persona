@@ -501,7 +501,7 @@ func (h modelBulkHost) SwitchSourcesSnapshot(ctx context.Context) (modelbulk.Swi
 		out.ActiveProfileID, out.ActiveProfileName, out.ActiveTiers = pid, pname, tiers
 	}
 	h.c.models.Mu.Unlock()
-	for _, d := range h.c.host.Devices(ctx) {
+	for _, d := range h.c.host.DeviceList(ctx) {
 		out.Machines = append(out.Machines, modelbulk.SourceMachineInput{ID: wireids.MachineID(d.ID), Name: cmp.Or(d.Name, d.ID), Online: d.Online || d.Reachable})
 	}
 	for _, hr := range h.c.healthRecordsFor(ctx, "", "", "") {
