@@ -122,14 +122,30 @@ class PhoneHandoverPhaseTest {
         assertFalse(attention.last()!!.fullscreen)
         ex.waitOnPhone("Pick the seat") { put("handover_hint", "fullscreen") }
         assertTrue(attention.last()!!.fullscreen)
-        // Hints of the wrong shape count as absent: the call still succeeds and the rules decide.
-        ex.waitOnPhone("Verify your fingerprint") {
-            put("requires_foreground", buildJsonObject { put("x", 1) })
-            put("handover_hint", kotlinx.serialization.json.JsonArray(emptyList()))
+    }
+
+    @Test
+    fun aHintOfTheWrongShapeIsInvalidParams() = runTest {
+        val ex = executor()
+        for (bad in listOf<Pair<String, kotlinx.serialization.json.JsonElement>>(
+            "requires_foreground" to buildJsonObject { put("x", 1) },
+            "handover_hint" to kotlinx.serialization.json.JsonArray(emptyList()),
+        )) {
+            val res = ex.execute(
+                PhoneControlCall(
+                    "c${System.nanoTime()}", "", "session", 30_000L,
+                    buildJsonObject {
+                        put("task_id", "t1")
+                        put("status", "waiting_on_phone")
+                        put("summary", "Pick the seat")
+                        put(bad.first, bad.second)
+                    },
+                ),
+            )
+            assertFalse(res.ok)
+            assertEquals("invalid_params", res.error?.code)
         }
-        assertTrue(attention.last()!!.fullscreen)
-        ex.waitOnPhone("Pick the seat") { put("requires_foreground", buildJsonObject {}) }
-        assertFalse(attention.last()!!.fullscreen)
+        assertFalse("nothing was asked of the person", AssistOverlayHandoverBus.isSuspended)
     }
 
     @Test

@@ -59,6 +59,12 @@ func fileOperands(args []shellWord, short string, long []string) ([]shellWord, b
 // fileOperandsWithShortArgs additionally accepts valued short options in valuedShort
 // (either attached, e.g. -k2,2n / -t: / -L2, or consuming the next argument).
 func fileOperandsWithShortArgs(args []shellWord, short, valuedShort string, long []string) ([]shellWord, bool) {
+	return fileOperandsWithArgs(args, short, valuedShort, long, nil)
+}
+
+// fileOperandsWithArgs additionally accepts valued long options in valuedLong
+// (either inline, e.g. --key=2,2, or consuming the next argument).
+func fileOperandsWithArgs(args []shellWord, short, valuedShort string, long, valuedLong []string) ([]shellWord, bool) {
 	var paths []shellWord
 	options := true
 	for i := 0; i < len(args); i++ {
@@ -70,9 +76,24 @@ func fileOperandsWithShortArgs(args []shellWord, short, valuedShort string, long
 			if word.text == "--" {
 				options = false
 			} else if strings.HasPrefix(word.text, "--") {
-				if !slices.Contains(long, word.text) {
-					return nil, false
+				flag, val, inline := strings.Cut(word.text, "=")
+				if !inline && slices.Contains(long, flag) {
+					continue
 				}
+				if slices.Contains(valuedLong, flag) {
+					if inline {
+						if val == "" {
+							return nil, false
+						}
+						continue
+					}
+					if i+1 >= len(args) || args[i+1].dynamic {
+						return nil, false
+					}
+					i++
+					continue
+				}
+				return nil, false
 			} else {
 				flags := word.text[1:]
 				for j := 0; j < len(flags); j++ {
@@ -241,7 +262,7 @@ func isInertSedScript(script string) bool {
 	}
 	for ; i < len(s); i++ {
 		c := s[i]
-		if c != 'g' && c != 'I' && c != 'p' && (c < '0' || c > '9') {
+		if c != 'g' && c != 'i' && c != 'I' && c != 'm' && c != 'M' && c != 'p' && (c < '0' || c > '9') {
 			return false
 		}
 	}
@@ -275,12 +296,9 @@ func (c *shellCheck) sed(args []shellWord, state *shellState) {
 			case strings.HasPrefix(arg.text, "--expression="):
 				scripts = append(scripts, shellWord{text: strings.TrimPrefix(arg.text, "--expression=")})
 				continue
-			case strings.HasPrefix(arg.text, "-i") || arg.text == "--in-place" || strings.HasPrefix(arg.text, "--in-place="):
+			case arg.text == "--in-place" || strings.HasPrefix(arg.text, "--in-place="):
 				inPlace = true
-				// BSD sed may take a separate empty backup suffix. Only the empty suffix has no second write path.
-				if arg.text == "-i" && i+1 < len(args) && args[i+1].text == "" && !args[i+1].dynamic {
-					i++
-				} else if arg.text != "-i" && arg.text != "--in-place" && arg.text != "--in-place=" {
+				if arg.text != "--in-place" && arg.text != "--in-place=" {
 					c.refuse("unverified sed backup path", "sed "+arg.text)
 					return
 				}
@@ -293,6 +311,16 @@ func (c *shellCheck) sed(args []shellWord, state *shellState) {
 				for j := 0; j < len(flags); j++ {
 					switch flags[j] {
 					case 'n', 'E', 'r', 'u':
+					case 'i':
+						inPlace = true
+						if j+1 < len(flags) {
+							c.refuse("unverified sed backup path", "sed "+arg.text)
+							return
+						}
+						// BSD sed may take a separate empty backup suffix. Only the empty suffix has no second write path.
+						if i+1 < len(args) && args[i+1].text == "" && !args[i+1].dynamic {
+							i++
+						}
 					case 'e':
 						if j+1 < len(flags) {
 							scripts = append(scripts, shellWord{text: flags[j+1:]})
