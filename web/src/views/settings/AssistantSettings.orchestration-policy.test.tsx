@@ -121,13 +121,15 @@ it("renders the two-tier picker, requires explicit confirmation for autonomous, 
   expect(selectedValue()).toBe("guided");
   expect([...group.querySelectorAll('[role="radio"]')].map((n) => n.textContent)).toEqual(["Guided", "Full autonomy"]);
   expect(optionButton("model_led")).toBeNull();
-  expect(host.textContent).toContain("follows a step-by-step workflow");
+  expect(host.textContent).toContain("step-by-step workflow and asks for the usual approvals");
 
   // Clicking Autonomous opens confirmation dialog and sends NO PUT until confirmed.
   await clickOption("autonomous");
   const dialog = document.body.querySelector("[data-autonomous-confirm-dialog]");
   expect(dialog).not.toBeNull();
-  expect(dialog!.textContent).toContain("physical passwords");
+  expect(dialog!.textContent).toContain("You still enter passwords");
+  expect(dialog!.textContent).toContain("Only you can turn on Full autonomy");
+  expect(dialog!.textContent).toContain("Switch back to Guided anytime");
   expect(writes).toHaveLength(0);
 
   // Cancelling keeps Default and sends zero PUTs.
