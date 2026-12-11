@@ -21,7 +21,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -49,6 +48,7 @@ import persona.core.designsystem.JSwitch
 import persona.core.designsystem.JTextField
 import persona.core.designsystem.PersonaTheme
 import persona.core.designsystem.Tokens
+import persona.core.designsystem.stableAlpha
 import persona.core.designsystem.icons.PersonaIcons
 import persona.feature.assistant.R
 
@@ -297,7 +297,7 @@ internal fun AssistantPromptSlimRow(
     Row(
         Modifier.fillMaxWidth().testTag(switch.tag)
             .toggleable(value = value, enabled = active, role = Role.Switch, onValueChange = { if (!locked) onToggle(it) })
-            .alpha(if (active) 1f else 0.45f)
+            .stableAlpha(if (active) 1f else 0.45f)
             .padding(vertical = Tokens.Space.xs),
         verticalAlignment = Alignment.CenterVertically,
     ) {
