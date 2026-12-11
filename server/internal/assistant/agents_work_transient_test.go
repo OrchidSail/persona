@@ -654,7 +654,7 @@ func TestUpstreamInvalidArgumentRecovery(t *testing.T) {
 	if p, _ := s.models().ModelPickOf(ctx, "box", "s1"); p.Model != "" || m(0, nil) != "gemini-flash" || m(3, pick) != "" || m(4, solo) != "" || m(5, mainChat) != "" {
 		t.Fatalf("pick %+v; other model %q, picked %q, solo %q, main %q", p, m(0, nil), m(3, pick), m(4, solo), m(5, mainChat))
 	}
-	g := newFakeHub() // guided (model_led alike) never continues by itself
+	g := newFakeHub() // guided never continues by itself
 	if e, sent := failInvalidArg(t, invalidArgService(t, g, &memStore{}, orchestrationGuided), g, invalidArgTurn(0, nil)); sent != nil || e.WakeAt != nil {
 		t.Fatalf("guided continued: %v (%+v)", sent, e)
 	}

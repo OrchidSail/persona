@@ -28,7 +28,7 @@ func TestInvalidArgumentContinueIsBoundedAndAutonomousOnly(t *testing.T) {
 		sent              int
 		goOn, otherModel  bool
 	}{
-		{false, true, 0, false, false}, // guided and model_led: never by itself
+		{false, true, 0, false, false}, // guided: never by itself
 		{false, true, 1, false, false},
 		{true, true, 0, true, false},
 		{true, false, 0, true, false},

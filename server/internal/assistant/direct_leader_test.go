@@ -31,11 +31,11 @@ func stableContext(text string) string {
 // The direct prompt profile for direction leaders (docs/assistant/assistant.md "Prompt profiles"). Under every tier a
 // leader's system prompt is its complete role policy followed by its direction's notes, byte for byte (never a pointer
 // or a file). Under autonomous its per-turn context is the direct one, keeping its role line, the direction's name and
-// project status and the owner's rulebooks and decisions. Under guided and model_led the main conversation's and the
-// leaders' contexts and policies are the bytes the build before this profile rendered (testdata/direct_leader, recorded
-// from that build with stableContext; UPDATE_GOLDEN=1 rewrites them).
+// project status and the owner's rulebooks and decisions. Under guided (which a stored or written model_led now becomes)
+// the main conversation's and the leaders' contexts and policies are the bytes the build before this profile rendered
+// (testdata/direct_leader, recorded from that build with stableContext; UPDATE_GOLDEN=1 rewrites them).
 func TestDirectLeaderProfile(t *testing.T) {
-	for _, policy := range []string{orchestrationGuided, orchestrationModelLed, orchestrationAutonomous} {
+	for _, policy := range []string{orchestrationGuided, orchestrationAutonomous} {
 		s, _ := notesEnv(t)
 		ctx := context.Background()
 		setSettings(t, s, func(v *Settings) { v.Main, v.MachineID, v.OrchestrationPolicy = "conv1", "server", policy })
