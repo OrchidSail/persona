@@ -47,7 +47,7 @@ internal fun SettingsHomePage(
         services.safePause?.refresh()
     }
 
-    val preferencesHomeRows = listOf(
+    val preferencesHomeRows = listOfNotNull(
         pageEntry(SettingsPage.General, R.string.settings_home_general, PersonaIcons.settings, R.string.settings_home_general_detail, R.string.settings_search_general_aliases, updateValue),
         pageEntry(SettingsPage.Appearance, R.string.settings_style_title, PersonaIcons.lightMode, aliases = R.string.settings_search_appearance_aliases, value = PersonaTheme.style.label),
         pageEntry(SettingsPage.Persona, R.string.settings_avatar_title, PersonaIcons.persona,
