@@ -120,7 +120,7 @@ internal fun NativeExtensionStreamPage(adapter: NativeExtensionStreamAdapter, ti
             result.toast?.let { feedback?.notice(it) }
             result.openUrl?.let { url ->
                 if (ExtensionViewText.isPhoneSettings(url)) phoneSettings?.invoke()
-                else if (ExtensionViewText.isHttps(url)) runCatching { uri.openUri(url) }
+                else if (ExtensionViewText.isHttps(url)) { val _ = runCatching { uri.openUri(url) } }
             }
             result.push?.let { push(persona.core.contracts.api.ExtensionViewPush(ui = it.ui, state = it.state, title = it.title)) }
             if (result.pop == true) back()
