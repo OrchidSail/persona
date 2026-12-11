@@ -148,15 +148,16 @@ func (h modelBulkHost) PurposeSnapshot(ctx context.Context, id assistantwire.Mod
 }
 
 func (h modelBulkHost) checkPurposeBinding(ctx context.Context, p ModelPurpose, b assistantwire.ModelBinding, effortSet, validate bool, providers []ModelProvider) (map[string]any, int, error) {
-	base, _, err := h.c.ModelBaseline(ctx, p)
-	if err != nil {
+	// ResolveModelEdit checks the final screening binding, as a single edit does (docs/assistant/model-config.md).
+	effective, err := h.c.ResolveModelEdit(ctx, p, b)
+	if refusal := (*triageWriteError)(nil); errors.As(err, &refusal) {
+		if len(refusal.plugins) == 0 {
+			return nil, 503, refusal.cause
+		}
+		return map[string]any{"code": "triage_model_in_use", "plugins": refusal.plugins,
+			"error": i18n.Localize(refusal.cause, h.c.RequestCtxLang(ctx))}, 422, nil
+	} else if err != nil {
 		return nil, 500, err
-	}
-	effective := EffectiveModel(p, base, b)
-	if body, err := h.c.TriageInUse(ctx, p.ID, effective); err != nil {
-		return nil, 503, err
-	} else if body != nil {
-		return body, 422, nil
 	}
 	if effortSet && p.Kind == "api" {
 		config, err := h.c.ApiConfig(ctx, effective)

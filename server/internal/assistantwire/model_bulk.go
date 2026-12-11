@@ -6,9 +6,6 @@ import (
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
-// ModelPurposeID names one model configuration purpose (e.g. "assistant", "agent.new", "kb", "meeting.room").
-type ModelPurposeID string
-
 // ModelProviderID names one model configuration provider (e.g. "launcher.claude", "launcher.openai-api").
 type ModelProviderID string
 
