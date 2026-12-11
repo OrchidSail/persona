@@ -1680,7 +1680,7 @@ export function ModelSwitchAllCard({ manager, providers, activeProfileName, onCh
             expanded={expanded}
             onClick={() => (expanded ? closePanel() : openPanel())}
           >
-            {inlineOpen ? t("settings-modelconfiguration.bulk_collapse_action") : t("settings-modelconfiguration.bulk_open_action")}
+            {inlineOpen ? t("ui-disclosure.collapse") : t("settings-modelconfiguration.bulk_open_action")}
           </Button>
         </div>
       </div>

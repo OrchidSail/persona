@@ -311,7 +311,6 @@
   "bulk_batch_item_failed": "已回退下轮",
   "bulk_batch_item_skipped": "已跳过",
   "bulk_open_action": "切换",
-  "bulk_collapse_action": "收起",
   "bulk_collapsed_current": "当前默认：{name}",
   "bulk_collapsed_balanced": "平衡使用中：{names}",
   "bulk_collapsed_none": "把同一个模型一键用到所有兼容用途",

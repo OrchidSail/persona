@@ -311,7 +311,6 @@
   "bulk_batch_item_failed": "次回フォールバック",
   "bulk_batch_item_skipped": "スキップ",
   "bulk_open_action": "切り替え",
-  "bulk_collapse_action": "閉じる",
   "bulk_collapsed_current": "現在のデフォルト：{name}",
   "bulk_collapsed_balanced": "バランス使用中：{names}",
   "bulk_collapsed_none": "互換性のあるすべての用途に同じモデルを一括適用",

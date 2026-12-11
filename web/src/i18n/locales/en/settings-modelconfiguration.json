@@ -313,7 +313,6 @@
   "bulk_batch_item_failed": "Fallback next turn",
   "bulk_batch_item_skipped": "Skipped",
   "bulk_open_action": "Switch",
-  "bulk_collapse_action": "Collapse",
   "bulk_collapsed_current": "Default: {name}",
   "bulk_collapsed_balanced": "Balanced: {names}",
   "bulk_collapsed_none": "Apply one model to every compatible use",
