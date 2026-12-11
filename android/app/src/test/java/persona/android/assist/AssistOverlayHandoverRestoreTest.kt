@@ -2,7 +2,6 @@ package persona.android.assist
 
 import android.app.Activity
 import android.app.Application
-import android.content.Intent
 import android.os.Looper
 import android.service.voice.VoiceInteractionSession
 import android.view.View
@@ -25,10 +24,11 @@ import persona.platform.phonetools.control.AssistOverlayHandoverBus
 /**
  * The assistant overlay during a fullscreen phone control handover (A9): it hides in place and lets every touch through
  * while the bus is suspended, keeps its draft, ignores Back and system-dialog closes meanwhile, and comes back when the
- * last hold is released. Both entry points: the voice interaction session and the ACTION_ASSIST activity.
+ * last hold is released. The ACTION_ASSIST activity is covered in [AssistActivityTest].
  */
 @RunWith(AndroidJUnit4::class)
-@Config(sdk = [35])
+// A plain Application: the session is built directly, without the app's services starting around it.
+@Config(application = Application::class, sdk = [35])
 class AssistOverlayHandoverRestoreTest {
     private val notTouchable = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
     private val notFocusable = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
@@ -117,26 +117,5 @@ class AssistOverlayHandoverRestoreTest {
         assertFalse(session.isSuspendedForHandover)
         assertEquals(0, host.window.attributes.flags and notTouchable)
         session.onDestroy()
-    }
-
-    @Test
-    fun theAssistActivityStepsAsideAndComesBack() {
-        val controller = Robolectric.buildActivity(AssistActivity::class.java, Intent(Intent.ACTION_ASSIST)).setup()
-        val activity = controller.get()
-        val content = activity.findViewById<View>(android.R.id.content)
-
-        AssistOverlayHandoverBus.suspendForFullscreen("task-a")
-        idle()
-        assertEquals(View.GONE, content.visibility)
-        assertTrue(activity.window.attributes.flags and notTouchable != 0)
-        assertFalse(activity.isFinishing)
-
-        AssistOverlayHandoverBus.releaseFullscreen("task-a")
-        idle()
-        assertEquals(View.VISIBLE, content.visibility)
-        assertEquals(0, activity.window.attributes.flags and (notTouchable or notFocusable))
-        val adjust = activity.window.attributes.softInputMode and WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST
-        assertEquals(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING, adjust)
-        controller.destroy()
     }
 }

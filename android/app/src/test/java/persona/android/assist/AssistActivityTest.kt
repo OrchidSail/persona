@@ -2,18 +2,22 @@ package persona.android.assist
 
 import android.content.Intent
 import android.net.Uri
+import android.os.Looper
+import android.view.View
 import android.view.WindowManager
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import persona.feature.chat.AssistDraftBus
+import persona.platform.phonetools.control.AssistOverlayHandoverBus
 
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [35])
@@ -21,6 +25,7 @@ class AssistActivityTest {
     @After
     fun cleanUp() {
         AssistDraftBus.clear()
+        AssistOverlayHandoverBus.clearAll()
     }
 
     @Test
@@ -56,6 +61,28 @@ class AssistActivityTest {
         assertNull(shadowOf(activity).nextStartedActivity)
         assertNull(AssistDraftBus.current())
 
+        controller.destroy()
+    }
+
+    @Test
+    fun stepsAsideInPlaceDuringAFullscreenPhoneControlHandoverAndComesBack() {
+        val controller = Robolectric.buildActivity(AssistActivity::class.java, Intent(Intent.ACTION_ASSIST)).setup()
+        val activity = controller.get()
+        val content = activity.findViewById<View>(android.R.id.content)
+
+        AssistOverlayHandoverBus.suspendForFullscreen("task-a")
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(View.GONE, content.visibility)
+        assertTrue(activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE != 0)
+        assertFalse(activity.isFinishing)
+
+        AssistOverlayHandoverBus.releaseFullscreen("task-a")
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(View.VISIBLE, content.visibility)
+        val blocked = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        assertEquals(0, activity.window.attributes.flags and blocked)
+        val adjust = activity.window.attributes.softInputMode and WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST
+        assertEquals(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING, adjust)
         controller.destroy()
     }
 }
