@@ -398,6 +398,13 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 	verdict, note := a.Verdict, clip(a.Note, 2000)
 	checkSource := scheduledCheckOf(ctx)
 	parkDelayConsent := parkRequested && internalParkDelay(park)
+	autonomousDelay := false
+	if parkDelayConsent && s.autonomousParkDelayAllowed(ctx, self, t, park, time.Now()) {
+		// Autonomous: the supervisor's own reversible postponement is parked as asked, with no owner card
+		// (park_delay_consent.go). Past the task's due time, too far ahead or repeated, it still asks.
+		parkDelayConsent, autonomousDelay = false, true
+		park.Evidence = autonomousParkDelayEvidence(park.Evidence)
+	}
 	if parkDelayConsent {
 		// An internal date delay is not admitted silently. Turn this same call into a needs_user consent decision;
 		// the original park is kept on the review and appended only after the owner explicitly agrees.
@@ -1178,6 +1185,11 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 			s.schedule().WatchWakeOn(p.Evidence.WakeOn)
 		}
 		ans := parkedAnswerForPolicy(t.ID, park, s.location(ctx), modelLed)
+		if autonomousDelay {
+			ans += fmt.Sprintf(" This was your own postponement under the autonomous tier, so it was parked without asking the owner; "+
+				"the task shows the reason and the wake time. A postponement past the task's due time, more than %d hours "+
+				"ahead, or more than %d in a row still asks the owner.", int(autonomousParkDelayMax.Hours()), autonomousParkDelayMaxChain)
+		}
 		if waitReading == nil && modelLed && park.Count > maxReparks {
 			left := max(0, 1+reparkLimitForPolicy(true)-park.Count)
 			if left > 0 {
