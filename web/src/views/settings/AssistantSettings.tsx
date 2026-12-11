@@ -44,7 +44,7 @@ import { TaskAttentionSettingsCard } from "./TaskAttentionSettingsCard";
 import { DirectionNotes, directionNotesDeps } from "./DirectionNotes";
 import { PageBoundary } from "../PageBoundary";
 import { AutonomousConfirmDialog, OrchestrationPolicyRow, type OrchestrationPolicy } from "./OrchestrationPolicyControl";
-import { hasPromptSlim, PromptSlimRows, type PromptSlimField, type PromptSlimInfo } from "./PromptSlimSwitches";
+import { hasPromptSlim, PromptSlimRows, promptSlimOf, type PromptSlimField, type PromptSlimInfo } from "./PromptSlimSwitches";
 import { resolveWorkspaceCleanupRetention, WorkspaceCleanupRetentionRow } from "./WorkspaceCleanupRetention";
 import { ParkWatchAutoApprove } from "./ParkWatchAutoApprove";
 import { SupervisionDigestRows, supportsSupervisionDigest, type SupervisionDigestPatch } from "./SupervisionDigestRows";
@@ -450,7 +450,8 @@ function AssistantSettingsForManager({ manager, owner, bare, revealAnchor }: { m
     const r = await scopedApi<AssistantState>("/assistant", { method: "PUT", json: payload });
     if (!mountedRef.current) return;
     if (r.manager !== manager || r.orchestration_policy !== policy) throw new Error(t("settings-assistantsettings.orchestration_policy_unconfirmed"));
-    setInfo((i) => i ? { ...i, orchestration_policy: r.orchestration_policy } : i);
+    // The tier decides what the slimming switches apply, so take the effective values the hub now reports.
+    setInfo((i) => i ? { ...i, orchestration_policy: r.orchestration_policy, ...promptSlimOf(r) } : i);
   };
   const setOrchestrationPolicy = async (policy: OrchestrationPolicy) => {
     if (orchestrationBusy || policy === info?.orchestration_policy) return;

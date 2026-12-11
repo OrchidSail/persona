@@ -14,6 +14,16 @@ const ANCHORS: Record<PromptSlimField, string> = {
   prompt_worker_slim: "prompt-worker-slim",
 };
 
+/** The switches the hub reported in a reply, so a tier change can take the effective values it now applies. */
+export function promptSlimOf(info: PromptSlimInfo | null | undefined): Partial<Record<PromptSlimField, boolean>> {
+  const out: Partial<Record<PromptSlimField, boolean>> = {};
+  for (const field of PROMPT_SLIM_FIELDS) {
+    const value = info?.[field];
+    if (typeof value === "boolean") out[field] = value;
+  }
+  return out;
+}
+
 /** True when the hub reports at least one of the switches (an older hub leaves them out, and they stay hidden). */
 export function hasPromptSlim(info: PromptSlimInfo | null | undefined): boolean {
   return PROMPT_SLIM_FIELDS.some((field) => typeof info?.[field] === "boolean");
@@ -22,7 +32,7 @@ export function hasPromptSlim(info: PromptSlimInfo | null | undefined): boolean 
 /**
  * The switches under the orchestration tier, shared by Settings v2 AutomationPage and legacy AssistantSettings. Each
  * shows the effective value the hub reports. Under Autonomous a switch the hub reports on is read-only, labelled
- * "Enabled with Autonomous", and never writes; otherwise each one saves only its own field through onChange.
+ * "On with Full autonomy", and never writes; otherwise each one saves only its own field through onChange.
  *
  * A hub from before #29028 lets a saved value win under Autonomous and may report a switch off there: that switch stays
  * editable, because on that hub what is saved is what applies, so the page never shows a value the hub does not use.

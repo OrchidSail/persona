@@ -121,7 +121,7 @@ it("renders the two-tier picker, requires explicit confirmation for autonomous, 
   expect(selectedValue()).toBe("guided");
   expect([...group.querySelectorAll('[role="radio"]')].map((n) => n.textContent)).toEqual(["Guided", "Full autonomy"]);
   expect(optionButton("model_led")).toBeNull();
-  expect(host.textContent).toContain("step-by-step workflow guidance");
+  expect(host.textContent).toContain("follows a step-by-step workflow");
 
   // Clicking Autonomous opens confirmation dialog and sends NO PUT until confirmed.
   await clickOption("autonomous");
