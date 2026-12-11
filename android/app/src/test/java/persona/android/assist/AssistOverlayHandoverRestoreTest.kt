@@ -6,6 +6,10 @@ import android.os.Looper
 import android.service.voice.VoiceInteractionSession
 import android.view.View
 import android.view.WindowManager
+import android.widget.FrameLayout
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.After
@@ -24,7 +28,7 @@ import persona.platform.phonetools.control.AssistOverlayHandoverBus
 /**
  * The assistant overlay during a fullscreen phone control handover (A9): it hides in place and lets every touch through
  * while the bus is suspended, keeps its draft, ignores Back and system-dialog closes meanwhile, and comes back when the
- * last hold is released. The ACTION_ASSIST activity is covered in [AssistActivityTest].
+ * last hold is released. The ACTION_ASSIST activity follows the bus through [followAssistHandover].
  */
 @RunWith(AndroidJUnit4::class)
 // A plain Application: the session is built directly, without the app's services starting around it.
@@ -117,5 +121,38 @@ class AssistOverlayHandoverRestoreTest {
         assertFalse(session.isSuspendedForHandover)
         assertEquals(0, host.window.attributes.flags and notTouchable)
         session.onDestroy()
+    }
+
+    @Test
+    fun theAssistActivityFollowsTheBusWhileItLivesAndKeepsItsKeyboardSetting() {
+        val host = Robolectric.buildActivity(Activity::class.java).create().get()
+        val root = FrameLayout(host)
+        host.setContentView(root)
+        // The activity's own lifecycle, driven by hand: AssistActivity calls followAssistHandover in onPostCreate.
+        val owner = object : LifecycleOwner {
+            val registry = LifecycleRegistry(this)
+            override val lifecycle: Lifecycle get() = registry
+        }
+        owner.registry.currentState = Lifecycle.State.RESUMED
+        followAssistHandover(owner, host.window, root)
+        idle()
+
+        AssistOverlayHandoverBus.suspendForFullscreen("task-a")
+        idle()
+        assertEquals(View.GONE, root.visibility)
+        assertTrue(host.window.attributes.flags and notTouchable != 0)
+
+        AssistOverlayHandoverBus.releaseFullscreen("task-a")
+        idle()
+        assertEquals(View.VISIBLE, root.visibility)
+        assertEquals(0, host.window.attributes.flags and (notTouchable or notFocusable))
+        val adjust = host.window.attributes.softInputMode and WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST
+        assertEquals(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING, adjust)
+
+        // Once the activity is gone, the bus no longer reaches it.
+        owner.registry.currentState = Lifecycle.State.DESTROYED
+        AssistOverlayHandoverBus.suspendForFullscreen("task-b")
+        idle()
+        assertEquals(View.VISIBLE, root.visibility)
     }
 }

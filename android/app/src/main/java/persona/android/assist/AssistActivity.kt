@@ -5,11 +5,14 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.view.View
+import android.view.Window
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 import persona.core.designsystem.AppLanguages
@@ -111,11 +114,7 @@ class AssistActivity : ComponentActivity() {
 
     override fun onPostCreate(savedInstanceState: Bundle?) {
         super.onPostCreate(savedInstanceState)
-        val _ = lifecycleScope.launch {
-            AssistOverlayHandoverBus.suspendedForFullscreen.collect { suspended ->
-                applyAssistWindowSuspension(window, findViewById(android.R.id.content), suspended)
-            }
-        }
+        followAssistHandover(this, window, findViewById(android.R.id.content))
     }
 
     override fun onDestroy() {
@@ -152,3 +151,16 @@ class AssistActivity : ComponentActivity() {
         finish()
     }
 }
+
+/**
+ * Hides [root] and lets touches through [window] while a fullscreen phone control handover holds
+ * [AssistOverlayHandoverBus], and restores them when it is released, for as long as [owner] lives.
+ */
+internal fun followAssistHandover(owner: LifecycleOwner, window: Window?, root: View?) {
+    val _ = owner.lifecycleScope.launch {
+        AssistOverlayHandoverBus.suspendedForFullscreen.collect { suspended ->
+            applyAssistWindowSuspension(window, root, suspended)
+        }
+    }
+}
+
