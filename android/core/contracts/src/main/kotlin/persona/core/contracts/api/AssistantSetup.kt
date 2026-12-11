@@ -600,4 +600,3 @@ object StandingMemoryBytesSerializer : KSerializer<StandingMemoryBytes> {
     override fun deserialize(decoder: Decoder): StandingMemoryBytes = StandingMemoryBytes.fromBytes(decoder.decodeInt())
     override fun serialize(encoder: Encoder, value: StandingMemoryBytes) = encoder.encodeInt(value.bytes)
 }
-
