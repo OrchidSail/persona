@@ -15,7 +15,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import persona.core.designsystem.GroupPosition
@@ -30,7 +29,7 @@ import persona.core.designsystem.JSwitchRow
 import persona.core.designsystem.JTag
 import persona.core.designsystem.PersonaTheme
 import persona.core.designsystem.Status
-import persona.core.designsystem.dense
+import persona.core.designsystem.Tokens
 import persona.platform.phonetools.PhoneToolSettings
 import persona.platform.phonetools.R
 
@@ -75,7 +74,7 @@ internal fun PhoneControlSection(
     // One lazy-list item: a Column keeps the header above the group instead of stacking them.
     Column(Modifier.fillMaxWidth()) {
         JSectionHeader(stringResource(R.string.phonetools_control_section_title), sub = true)
-        JGroupItem(GroupPosition.Single, Modifier.padding(bottom = 12.dp.dense).testTag("phonetools-remote-control")) {
+        JGroupItem(GroupPosition.Single, Modifier.padding(bottom = Tokens.Space.m).testTag("phonetools-remote-control")) {
             JSwitchRow(
                 title = stringResource(R.string.phonetools_control_title),
                 checked = enabled,
@@ -94,7 +93,7 @@ internal fun PhoneControlSection(
                 },
             )
             val status = phoneControlStatus(enabled, current.permissions.accessibility)
-            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp.dense).padding(bottom = 16.dp.dense)) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = Tokens.Space.l).padding(bottom = Tokens.Space.l)) {
                 when (status) {
                     PhoneControlStatus.Off -> JTag(stringResource(R.string.phonetools_control_status_off))
                     PhoneControlStatus.NeedsAccessibility ->
@@ -105,8 +104,8 @@ internal fun PhoneControlSection(
             if (enabled) {
                 JDivider()
                 Column(
-                    Modifier.fillMaxWidth().padding(16.dp.dense),
-                    verticalArrangement = Arrangement.spacedBy(8.dp.dense),
+                    Modifier.fillMaxWidth().padding(Tokens.Space.l),
+                    verticalArrangement = Arrangement.spacedBy(Tokens.Space.s),
                 ) {
                     Text(
                         stringResource(R.string.phonetools_control_perm_a11y_title),
@@ -118,7 +117,7 @@ internal fun PhoneControlSection(
                         style = PersonaTheme.type.caption,
                         color = PersonaTheme.palette.ink2,
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp.dense), verticalAlignment = Alignment.CenterVertically) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s), verticalAlignment = Alignment.CenterVertically) {
                         val granted = current.permissions.accessibility
                         JTag(
                             stringResource(if (granted) R.string.phonetools_status_granted else R.string.phonetools_status_denied),
@@ -160,7 +159,7 @@ internal fun PhoneControlSection(
                 )
                 Text(
                     stringResource(R.string.phonetools_control_safety_footnote),
-                    Modifier.padding(horizontal = 16.dp.dense).padding(bottom = 16.dp.dense),
+                    Modifier.padding(horizontal = Tokens.Space.l).padding(bottom = Tokens.Space.l),
                     style = PersonaTheme.type.caption,
                     color = PersonaTheme.palette.ink3,
                 )
