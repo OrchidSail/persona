@@ -296010,19 +296010,19 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "agent follow-up supervise supervisor idle stop archive closed sessions names rename workspace start tasks orchestration model-led bundle"
+            "value": "agent follow-up supervise supervisor idle stop archive closed sessions names rename workspace start tasks orchestration autonomy prompt shorter instructions"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "エージェント フォロー 監督 アイドル 停止 アーカイブ セッション 名前 ワークスペース タスク 開始 編成 原則ベース おすすめ設定パック"
+            "value": "エージェント フォロー 監督 アイドル 停止 アーカイブ セッション 名前 ワークスペース タスク 開始 編成 全自動 プロンプト 簡潔な指示"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Agent 跟进 督办 闲置 停止 归档 会话 名字 改名 工作区 派任务 开始 编排 原则优先 推荐配套赋能包"
+            "value": "Agent 跟进 督办 闲置 停止 归档 会话 名字 改名 工作区 派任务 开始 编排 全托管 提示词 精简指令"
           }
         }
       }
