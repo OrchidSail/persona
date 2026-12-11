@@ -303,8 +303,7 @@ func (s *Service) allOwnSettings() []ownSetting {
 			get: func(ctx context.Context) (string, error) { return fmt.Sprint(s.idleReleaseMinutes(ctx)), nil },
 			set: s.setIdleReleaseMinutes},
 		s.readonlyModeSetting(getSet),
-		s.modeSetting(orchestrationPolicyKey, getSet, orchestrationPolicyOf, func(v *Settings) *string { return &v.OrchestrationPolicy },
-			settings.ValidateOrchestrationPolicyToolWrite, settings.OrchestrationPolicyCardText, settings.OrchestrationPolicyAppliedSummary),
+		s.orchestrationPolicySetting(getSet),
 		{Setting: settings.ManagerEntry(settings.CapabilityPinningKey, getSet), set: s.setCapabilityPinning,
 			cardTitle: func(l i18n.Lang) string { return i18n.T(l, "assistant-capabilities.pinning_title") },
 			get: func(ctx context.Context) (string, error) {
@@ -319,14 +318,6 @@ func (s *Service) allOwnSettings() []ownSetting {
 		}, set: func(ctx context.Context, raw json.RawMessage) (*ownChange, error) {
 			return adaptSettingsChange(settings.SetToolSurface(ctx, raw, s))
 		}, cardTitle: func(l i18n.Lang) string { return i18n.T(l, "assistant-capabilities.tool_surface_title") }},
-		{Setting: settings.ManagerEntry(settings.ModelLedBundleKey, []string{"get"}),
-			get: func(ctx context.Context) (string, error) {
-				snap, err := s.readModelLedBundleSnapshot(ctx)
-				if err != nil {
-					return "", err
-				}
-				return settings.FormatModelLedBundleToolPreview(settings.BuildModelLedBundlePreview(snap))
-			}},
 		s.supervisionPromptSetting(leaderAcceptancePromptKey, "Lead acceptance guidance",
 			"how direction leads divide verification work; acceptance and delivery requirements still apply",
 			"assistant-settings_tool.effect_leader_acceptance_prompt", getSet,
@@ -694,6 +685,9 @@ func (s *Service) missingManagedSettingErr(key string) error {
 	if key == settings.RetiredPromptProfileKey {
 		return settings.ErrPromptProfileMerged
 	}
+	if key == settings.RetiredModelLedBundleKey {
+		return settings.ErrModelLedBundleRetired
+	}
 	if _, ok := directionPromptSettingID(key); ok {
 		return errNoDirection
 	}
@@ -771,6 +765,9 @@ func (s *Service) runBatchPersonaSettings(ctx context.Context, call ToolCall, re
 func (s *Service) managedSettingTool(ctx context.Context, call ToolCall, a personaSettingsInput) (proto.ToolResult, bool) {
 	if a.Key == settings.RetiredPromptProfileKey { // merged into assistant.orchestration_policy: say so, store nothing
 		return proto.TextResult(settings.ErrPromptProfileMerged.Error(), true), true
+	}
+	if a.Key == settings.RetiredModelLedBundleKey { // retired with model_led: say so, store nothing
+		return proto.TextResult(settings.ErrModelLedBundleRetired.Error(), true), true
 	}
 	var execution *ownerActionExecution
 	if a.Action == "set" || a.Action == "add" || a.Action == "remove" {
@@ -1418,8 +1415,8 @@ func (s *Service) promptWorkerSlimOn(ctx context.Context) bool {
 
 // promptSlimSetting is one of the three prompt-slimming switches. Its effective value is the saved one, or on under
 // autonomous (autonomy.PromptSlimSetting), and get says which. set works on the saved value alone: under autonomous
-// a change is stored even though the effective value stays on, and it takes effect once the tier is guided or
-// model_led again. A tier change never rewrites what is saved.
+// a change is stored even though the effective value stays on, and it takes effect once the tier is guided
+// again. A tier change never rewrites what is saved.
 func (s *Service) promptSlimSetting(key, changeKey string, actions []string, field func(*Settings) **bool) ownSetting {
 	return ownSetting{
 		Setting: settings.ManagerEntry(key, actions),
@@ -1434,7 +1431,7 @@ func (s *Service) promptSlimSetting(key, changeKey string, actions []string, fie
 			stored := func(ctx context.Context) bool { v := s.settings(ctx); return settings.BoolOn(*field(&v)) }
 			applied, autonomous := key+" is stored as %v.", s.autonomousOrchestration(ctx)
 			if autonomous {
-				applied += " It stays in effect (true) while " + orchestrationPolicyKey + " is autonomous, and the stored value applies once it is guided or model_led again."
+				applied += " It stays in effect (true) while " + orchestrationPolicyKey + " is autonomous, and the stored value applies once it is guided again."
 			}
 			unchanged := key + " is unchanged"
 			if key == settings.PromptWorkerSlimKey {

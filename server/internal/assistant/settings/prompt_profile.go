@@ -27,5 +27,5 @@ func DirectPromptFor(orchestrationPolicy string) bool {
 // ErrPromptProfileMerged is persona_settings' answer to any action on the retired assistant.prompt_profile.
 var ErrPromptProfileMerged = errors.New(RetiredPromptProfileKey + " no longer exists: it is part of assistant.orchestration_policy. " +
 	"The main conversation uses the direct (slim) prompt exactly when assistant.orchestration_policy is autonomous, which only " +
-	"the owner can turn on in App or Web Settings, and the standard prompt under guided and model_led. Read or change " +
+	"the owner can turn on in App or Web Settings, and the standard prompt under guided. Read or change " +
 	"assistant.orchestration_policy instead")

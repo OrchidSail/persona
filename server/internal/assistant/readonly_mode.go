@@ -65,3 +65,29 @@ func (s *Service) modeSetting(key string, actions []string, of func(Settings) st
 	return ownSetting{Setting: settings.ManagerEntry(key, actions), set: set,
 		get: func(ctx context.Context) (string, error) { return of(s.settings(ctx)), nil }}
 }
+
+// orchestrationPolicySetting is assistant.orchestration_policy's persona_settings entry. A write of the retired
+// model_led is not an error: it is stored as guided, and its card and result say so.
+func (s *Service) orchestrationPolicySetting(actions []string) ownSetting {
+	o := s.modeSetting(orchestrationPolicyKey, actions, orchestrationPolicyOf, func(v *Settings) *string { return &v.OrchestrationPolicy },
+		settings.ValidateOrchestrationPolicyToolWrite, settings.OrchestrationPolicyCardText, settings.OrchestrationPolicyAppliedSummary)
+	set := o.set
+	o.set = func(ctx context.Context, raw json.RawMessage) (*ownChange, error) {
+		ch, err := set(ctx, raw)
+		if err != nil || ch == nil || settings.OrchestrationPolicyNotice(raw) == "" {
+			return ch, err
+		}
+		ch.summary += settings.ModelLedRetiredToolNote
+		if card := ch.cardText; card != nil {
+			ch.cardText = func(l i18n.Lang) string { return card(l) + i18n.T(l, "assistant-settings_tool.model_led_retired_note") }
+		}
+		if apply := ch.apply; apply != nil {
+			ch.apply = func(ctx context.Context) (string, error) {
+				out, err := apply(ctx)
+				return out + settings.ModelLedRetiredToolNote, err
+			}
+		}
+		return ch, nil
+	}
+	return o
+}

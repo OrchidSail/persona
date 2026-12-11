@@ -27,7 +27,7 @@ func TestWebPublishConfirmCardNeverAutonomous(t *testing.T) {
 	}
 	noPrivacy := func() bool { return false }
 	callers := map[string]TrustDecision{}
-	for _, policy := range []string{settings.OrchestrationGuided, settings.OrchestrationModelLed, settings.OrchestrationAutonomous} {
+	for _, policy := range []string{settings.OrchestrationGuided, settings.LegacyOrchestrationModelLed, settings.OrchestrationAutonomous} {
 		callers[policy] = EvaluateCaller(NewCallerContext(policy, "srv", "main-1").WithRoles(true, false, false, false))
 	}
 	callers["autonomous_external_data_turn"] = EvaluateCaller(NewCallerContext(settings.OrchestrationAutonomous, "srv", "main-1").

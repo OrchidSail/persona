@@ -95,7 +95,7 @@ func storeSlim(policy string, runtime, dedup, worker *bool) func(*Settings) {
 	}
 }
 
-// Under guided (and the model_led tier the backend keeps) with the three switches unset or stored false, every output
+// Under guided (and a stored model_led, the retired tier that reads as guided) with the three switches unset or stored false, every output
 // is byte for byte the pristine upstream default; a switch stored true under guided takes effect alone; autonomous turns
 // all three on whatever is stored.
 func TestPromptSlimTierByteParityAndOr(t *testing.T) {
@@ -124,11 +124,14 @@ func TestPromptSlimTierByteParityAndOr(t *testing.T) {
 	if worker.main != pristine.main || worker.digest != pristine.digest || worker.worker == pristine.worker || worker.recovery != pristine.recovery {
 		t.Error("prompt_worker_slim stored true under guided did not change only the worker's first instruction")
 	}
-	// The model_led tier keeps its own instructions, but the switches stay as stored there too.
-	modelLedOff := renderSlimOutputs(t, storeSlim(orchestrationModelLed, off, off, off))
-	modelLedUnset := renderSlimOutputs(t, storeSlim(orchestrationModelLed, nil, nil, nil))
-	if modelLedOff != modelLedUnset || modelLedOff.digest != pristine.digest || modelLedOff.recovery != pristine.recovery {
-		t.Error("model_led with the switches stored false is not the same as unset")
+	// A stored model_led is the retired tier: guided, byte for byte, and its switches apply as stored.
+	for _, legacy := range []string{settings.LegacyOrchestrationModelLed, " MODEL_LED "} {
+		if renderSlimOutputs(t, storeSlim(legacy, off, off, off)) != pristine || renderSlimOutputs(t, storeSlim(legacy, nil, nil, nil)) != pristine {
+			t.Errorf("stored %q is not the pristine guided default", legacy)
+		}
+		if renderSlimOutputs(t, storeSlim(legacy, nil, on, nil)) != dedup {
+			t.Errorf("stored %q does not apply a stored switch as guided does", legacy)
+		}
 	}
 	for name, set := range map[string]func(*Settings){
 		"autonomous unset": storeSlim(orchestrationAutonomous, nil, nil, nil),
@@ -196,7 +199,7 @@ func TestPromptSlimTierSwitchKeepsStoredValues(t *testing.T) {
 }
 
 // persona_settings: get reports the effective value, its source and the stored value; set compares and writes the
-// stored value even under autonomous; model_led and its bundle stay available; the model cannot raise the tier.
+// stored value even under autonomous; model_led is accepted as guided and its bundle is retired; the model cannot raise the tier.
 func TestPromptSlimPersonaSettings(t *testing.T) {
 	store := &memStore{}
 	s := newServiceOn(t, newFakeHub().withMachine(), store)
@@ -272,13 +275,13 @@ func TestPromptSlimPersonaSettings(t *testing.T) {
 		}
 		setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy = orchestrationGuided; *field(v) = nil })
 	}
-	// model_led and its bundle are still available to persona_settings; autonomous is not.
-	if got := call(`{"action":"get","key":"assistant.model_led_bundle"}`); got.IsError || !strings.Contains(got.Content[0].Text, "model_led") {
+	// The model_led bundle is retired and model_led is guided (a no-op here that says so); autonomous is refused.
+	if got := call(`{"action":"get","key":"assistant.model_led_bundle"}`); !got.IsError || !strings.Contains(got.Content[0].Text, "retired") {
 		t.Fatalf("model_led_bundle get = %+v", got)
 	}
-	approve(`{"action":"set","key":"assistant.orchestration_policy","value":"model_led"}`)
-	if got := s.settings(ctx).OrchestrationPolicy; got != orchestrationModelLed {
-		t.Fatalf("model_led was not stored: %q", got)
+	if got := call(`{"action":"set","key":"assistant.orchestration_policy","value":"model_led"}`); got.IsError ||
+		!strings.Contains(got.Content[0].Text, "model_led was retired") || orchestrationPolicyOf(s.settings(ctx)) != orchestrationGuided {
+		t.Fatalf("model_led set under guided = %+v, policy %q", got, s.settings(ctx).OrchestrationPolicy)
 	}
 	for _, args := range []string{`{"action":"set","key":"assistant.orchestration_policy","value":"autonomous"}`,
 		`{"changes":[{"action":"set","key":"assistant.orchestration_policy","value":"autonomous"}]}`} {

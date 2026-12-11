@@ -14,7 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-var allPolicies = []string{"", settings.OrchestrationGuided, settings.OrchestrationModelLed, settings.OrchestrationAutonomous, "unknown_future_value"}
+var allPolicies = []string{"", settings.OrchestrationGuided, settings.LegacyOrchestrationModelLed, settings.OrchestrationAutonomous, "unknown_future_value"}
 
 func isAutonomous(policy string) bool { return policy == settings.OrchestrationAutonomous }
 
@@ -61,7 +61,7 @@ func TestPromptSlimSettingIsSavedOrAutonomous(t *testing.T) {
 		{settings.OrchestrationAutonomous, &off, "true (effective: true, source: orchestration_policy=autonomous, stored: false)"},
 		{settings.OrchestrationAutonomous, &on, "true (effective: true, source: setting+orchestration_policy=autonomous, stored: true)"},
 		{settings.OrchestrationGuided, &on, "true (effective: true, source: setting, stored: true)"},
-		{settings.OrchestrationModelLed, &off, "false (effective: false, source: setting, stored: false)"},
+		{settings.LegacyOrchestrationModelLed, &off, "false (effective: false, source: setting, stored: false)"},
 		{"", nil, "false (effective: false, source: default, stored: unset)"},
 	} {
 		if got := autonomy.PromptSlimStatus(tc.policy, tc.saved); got != tc.want {
@@ -196,10 +196,9 @@ func TestEffectiveDefaultsInAssistantView(t *testing.T) {
 	if got := read(map[string]any{}); !viewEqual(got, old) {
 		t.Fatalf("default = %+v, want %+v", got, old)
 	}
-	modelLed := old
-	modelLed.OrchestrationPolicy = settings.OrchestrationModelLed
-	if got := read(map[string]any{"orchestration_policy": "model_led"}); !viewEqual(got, modelLed) {
-		t.Fatalf("model_led = %+v, want %+v", got, modelLed)
+	// A stored retired model_led reads as guided, with guided's defaults.
+	if got := read(map[string]any{"orchestration_policy": "model_led"}); !viewEqual(got, old) {
+		t.Fatalf("model_led = %+v, want %+v", got, old)
 	}
 	auto := effectiveDefaultsView{OrchestrationPolicy: settings.OrchestrationAutonomous, MaxReworkRounds: 5,
 		PREventsRouteToAgent: true, PromptRuntimeSlim: true, PromptWorkerSlim: true}

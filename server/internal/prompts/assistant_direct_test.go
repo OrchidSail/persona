@@ -199,7 +199,6 @@ func TestSupervisionPointerReplacesOnlyTheDirectMainPolicy(t *testing.T) {
 		p    SupervisionParts
 	}{
 		{"guided", SupervisionParts{Main: true, StartRemedies: true}},
-		{"model_led", SupervisionParts{Main: true, StartRemedies: true, ModelLed: true}},
 		{"autonomous", SupervisionParts{Main: true, StartRemedies: true, ModelLed: true, Autonomous: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

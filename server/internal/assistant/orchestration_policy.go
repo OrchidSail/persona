@@ -27,7 +27,6 @@ const (
 	orchestrationPolicyKey  = settings.OrchestrationPolicyKey
 	maxReworkRoundsKey      = "assistant.max_rework_rounds"
 	orchestrationGuided     = settings.OrchestrationGuided
-	orchestrationModelLed   = settings.OrchestrationModelLed
 	orchestrationAutonomous = settings.OrchestrationAutonomous
 
 	supervisorBacklogLimit = 5
@@ -66,6 +65,42 @@ func (v Settings) autonomousOn() bool {
 
 // directPromptOn is whether the main conversation has the direct prompt profile: exactly under autonomous.
 func (v Settings) directPromptOn() bool { return settings.DirectPromptFor(v.OrchestrationPolicy) }
+
+// retireModelLedPolicy is the one-time, idempotent move of a stored model_led (any case or spacing) to guided. It
+// rewrites only orchestration_policy in the stored assistant settings, every other field keeping its stored bytes, and
+// it runs under the settings write lock so no change is lost. Reads never depend on it: a model_led it could not
+// rewrite (no database yet, a failed read) already reads as guided.
+func (s *Service) retireModelLedPolicy(ctx context.Context) {
+	st := s.store()
+	if st == nil {
+		return
+	}
+	b := &s.prefs
+	b.change.Lock()
+	defer b.change.Unlock()
+	var stored map[string]json.RawMessage
+	if found, err := st.Setting(ctx, settingsKey, &stored); err != nil || !found || !settings.RetireModelLedPolicy(stored) {
+		return
+	}
+	if err := st.PutSetting(ctx, settingsKey, stored); err != nil {
+		s.logf("assistant: settings: retiring model_led: %v", err)
+		return
+	}
+	b.mu.Lock()
+	b.at = time.Time{} // read them again
+	b.gen++
+	b.mu.Unlock()
+	b.modelLedRetired.Store(true)
+	s.logf("assistant: settings: orchestration_policy model_led was retired; it is guided now")
+}
+
+// modelLedRetiredNotice is settings.NoticeModelLedRetired once this manager has moved a stored model_led to guided.
+func (s *Service) modelLedRetiredNotice() string {
+	if s.prefs.modelLedRetired.Load() {
+		return settings.NoticeModelLedRetired
+	}
+	return ""
+}
 
 func (s *Service) modelLedOrchestration(ctx context.Context) bool {
 	return s.settings(ctx).modelLedOn()

@@ -12,14 +12,14 @@ package prompts
 const SupervisionReferenceFile = ".persona-supervision.md"
 
 type supervisionPointer struct {
-	File                 string
-	ModelLed, Autonomous bool
+	File       string
+	Autonomous bool
 }
 
 // RenderSupervisionPointer is what the direct profile's main conversation gets in its system prompt instead of the
 // supervision policy p would render: where the complete policy is and the two calls every supervision turn ends with.
 func RenderSupervisionPointer(p SupervisionParts) string {
-	return render("assistant/supervision_pointer", supervisionPointer{File: SupervisionReferenceFile, ModelLed: p.ModelLed, Autonomous: p.Autonomous})
+	return render("assistant/supervision_pointer", supervisionPointer{File: SupervisionReferenceFile, Autonomous: p.Autonomous})
 }
 
 type snapshotDirect struct {

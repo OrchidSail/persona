@@ -67,11 +67,8 @@ func RenderSupervisionInstructionsFor(p SupervisionParts) string {
 // RenderSupervisionReference is the complete policy p selects, also for the direct profile's reference file.
 func RenderSupervisionReference(p SupervisionParts) string {
 	tmpl := "assistant/supervision_instructions"
-	switch {
-	case p.Autonomous:
+	if p.Autonomous {
 		tmpl = "assistant/supervision_instructions_autonomous"
-	case p.ModelLed:
-		tmpl = "assistant/supervision_instructions_model_led"
 	}
 	return render(tmpl, supervisionInstructionData{
 		Main:             p.Main,
