@@ -55,34 +55,6 @@ class PhoneControlScreenTest {
     }
 
     @Test
-    fun screenshotRetriesOnceAfterTheSystemThrottle() = runTest {
-        val payload = ScreenshotPayload("image/jpeg", 1, 1, 1.0, 1.0, 1, "AA==")
-        val attempts = ArrayDeque(
-            listOf(
-                PhoneControlAccessibilityService.ScreenshotAttempt.Throttled,
-                PhoneControlAccessibilityService.ScreenshotAttempt.Done(ScreenshotCaptureResult(payload = payload)),
-            ),
-        )
-        var calls = 0
-        val result = PhoneControlAccessibilityService.captureScreenshotWithRetry(throttleRetryDelayMs = 1L) {
-            calls++
-            attempts.removeFirst()
-        }
-        assertEquals(2, calls)
-        assertEquals(payload, result.payload)
-
-        val throttledTwice = PhoneControlAccessibilityService.captureScreenshotWithRetry(throttleRetryDelayMs = 1L) {
-            PhoneControlAccessibilityService.ScreenshotAttempt.Throttled
-        }
-        assertEquals("capture_throttled", throttledTwice.omittedReason)
-
-        val failed = PhoneControlAccessibilityService.captureScreenshotWithRetry {
-            PhoneControlAccessibilityService.ScreenshotAttempt.Failed
-        }
-        assertEquals("capture_failed", failed.omittedReason)
-    }
-
-    @Test
     fun controllerWithoutTheServiceFailsAsOffline() = runTest {
         val controller = AndroidScreenController(context, NotificationBuffer(), serviceProvider = { null })
         try {

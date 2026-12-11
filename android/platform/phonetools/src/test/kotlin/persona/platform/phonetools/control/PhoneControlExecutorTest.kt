@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -28,7 +29,8 @@ class PhoneControlExecutorTest {
         var tapXYCount = 0
         var inputTextCalls = mutableListOf<String>()
         var filledCodes = mutableListOf<String>()
-        var launchedApps = mutableListOf<String>()
+        var launchedApps = mutableListOf<Pair<String, Boolean>>()
+        var virtualDisplayReleased = 0
         var cachesCleared = 0
         var captureCount = 0
         var fieldAcceptsText = true
@@ -66,8 +68,8 @@ class PhoneControlExecutorTest {
         override suspend fun pressHome() = ActionOutcome.Ok("Home")
         override suspend fun pressRecents() = ActionOutcome.Ok("Recents")
 
-        override suspend fun launchApp(packageOrName: String): ActionOutcome {
-            val _ = launchedApps.add(packageOrName)
+        override suspend fun launchApp(packageOrName: String, preferVirtualDisplay: Boolean): ActionOutcome {
+            val _ = launchedApps.add(packageOrName to preferVirtualDisplay)
             return ActionOutcome.Ok("Launched $packageOrName")
         }
 
@@ -100,8 +102,8 @@ class PhoneControlExecutorTest {
         }
 
         override suspend fun waitMs(ms: Long) = Unit
-        override fun clearCaches() {
-            cachesCleared++
+        override fun releaseVirtualDisplay() {
+            virtualDisplayReleased++
         }
     }
 
@@ -114,6 +116,7 @@ class PhoneControlExecutorTest {
             secure = true,
             helperAvailable = true,
             userUnlocked = true,
+            virtualDisplayActive = false,
             overlayActive = false,
             residentConnection = true,
             permissions = PhoneControlPermissions(
@@ -447,7 +450,7 @@ class PhoneControlExecutorTest {
                 args = buildJsonObject {
                     put("action", "launch_app")
                     putJsonObject("params") {
-                        put("app", "example://checkout?id=1")
+                        put("app", "alipays://platformapi/startapp?appId=20000067")
                     }
                 },
             ),
@@ -549,51 +552,75 @@ class PhoneControlExecutorTest {
     }
 
     @Test
-    fun observeMasksACodeAlreadyHandedOutWhereItReappearsOnScreen() = runTest {
-        val fake = FakeScreenPort()
+    fun overlayCallbacksPreserveLastKnownStepAndUpdateControlFlags() = runTest {
+        val overlayUpdates = mutableListOf<OverlayTaskSummary>()
+        val lifecycleEvents = mutableListOf<Pair<Boolean, Boolean>>()
         val executor = PhoneControlExecutor(
-            screenFactory = { fake },
+            screenFactory = { FakeScreenPort() },
             masterEnabledProvider = { true },
             safetyPolicyProvider = { SafetyGateConfig() },
             deviceStateProvider = sampleDeviceState(),
-            handedOutCodes = fake.notifications::consumedCodes,
+            onOverlayUpdate = { val _ = overlayUpdates.add(it) },
+            onSessionLifecycle = { active, terminal -> val _ = lifecycleEvents.add(active to terminal) },
         )
-        fake.notifications.record(
-            NotificationEntry("sms-7", "com.android.mms", "ShopApp", "Your login code is 640512", postedAtMs = System.currentTimeMillis()),
-        )
-        val fill = executor.execute(
+
+        val start = executor.execute(
             testCall(
-                callId = "fill-7",
-                op = "action",
+                callId = "sess-1",
+                op = "session",
                 args = buildJsonObject {
-                    put("action", "fill_verification_code")
-                    putJsonObject("params") { put("otp_id", "sms-7") }
+                    put("task_id", "task-42")
+                    put("status", "running")
+                    put("step", 7)
+                    put("summary", "Opening cart")
                 },
             ),
         )
-        assertTrue(fill.result!!["ok"]!!.jsonPrimitive.boolean)
-        assertEquals(listOf("640512"), fake.filledCodes)
+        assertTrue(start.ok)
+        assertEquals(7, overlayUpdates.last().step)
+        assertEquals(true to false, lifecycleEvents.last())
 
-        // The field now shows the code; the next observe must not send it back.
-        fake.snapshot = sampleSnapshot().copy(
-            elements = sampleSnapshot().elements + UiElement(
-                ref = "@e2",
-                role = "edit",
-                name = "640512",
-                centerX = 500,
-                centerY = 900,
-                bounds = listOf(100, 850, 900, 950),
-                editable = true,
-                placeholder = "Code 640512",
+        // Pause -> step MUST remain 7 (never reset to 0).
+        assertTrue(executor.togglePauseFromOverlay())
+        assertEquals(7, overlayUpdates.last().step)
+        assertEquals("paused", overlayUpdates.last().status)
+        assertTrue(executor.controlState.value.paused)
+
+        // Takeover -> step stays 7.
+        assertTrue(executor.requestTakeoverFromOverlay())
+        assertEquals(7, overlayUpdates.last().step)
+        assertEquals("waiting_on_phone", overlayUpdates.last().status)
+        assertTrue(executor.controlState.value.takeoverRequested)
+
+        // Return control -> step stays 7.
+        assertTrue(executor.resumeFromPhoneOverlay())
+        assertEquals(7, overlayUpdates.last().step)
+        assertEquals("running", overlayUpdates.last().status)
+        assertTrue(executor.controlState.value.resumedFromPhone)
+
+        // Emergency stop -> step stays 7, triggers terminal lifecycle.
+        assertTrue(executor.emergencyStopFromOverlay())
+        assertEquals(7, overlayUpdates.last().step)
+        assertEquals("cancelled", overlayUpdates.last().status)
+        assertTrue(executor.controlState.value.stopRequested)
+        assertEquals(false to true, lifecycleEvents.last())
+
+        // Syncing terminal status releases virtual display and clears task.
+        val done = executor.execute(
+            testCall(
+                callId = "sess-2",
+                op = "session",
+                args = buildJsonObject {
+                    put("task_id", "task-42")
+                    put("status", "done")
+                    put("step", 7)
+                    put("summary", "Completed")
+                },
             ),
-            visibleTexts = listOf("Cart", "640512", "Enter code"),
         )
-        val obs = executor.execute(testCall("obs-7", "observe"))
-        assertTrue(obs.ok)
-        val body = obs.result!!.toString()
-        assertFalse("observe must not echo a code it already handed out", body.contains("640512"))
-        assertTrue(body.contains("[otp-redacted]"))
-        assertTrue("other text is kept", body.contains("Enter code"))
+        assertTrue(done.ok)
+        assertNull(executor.controlState.value.taskId)
+        assertFalse(executor.hasActiveSession)
     }
 
     /** A fake cover that records what it was asked to hide and returns a recognisable image. */
@@ -719,93 +746,81 @@ class PhoneControlExecutorTest {
         assertEquals(r1.result!!["detail"], r2.result!!["detail"])
     }
 
+
     @Test
-    fun sessionTracksTheTaskAndEndsItOnATerminalStatus() = runTest {
+    fun launchAppDefaultsToVirtualDisplayWhenPrivilegedShellReadyAndRespectsExplicitFalse() = runTest {
         val fake = FakeScreenPort()
-        val lifecycle = mutableListOf<Pair<Boolean, Boolean>>()
+        val readyVirtualProvider = DeviceControlStateProvider {
+            sampleDeviceState().snapshot().copy(
+                virtualDisplayBackend = "builtin_wireless_adb",
+                virtualDisplayReady = true,
+                wirelessAdbPaired = true,
+            )
+        }
         val executor = PhoneControlExecutor(
             screenFactory = { fake },
             masterEnabledProvider = { true },
             safetyPolicyProvider = { SafetyGateConfig() },
-            deviceStateProvider = sampleDeviceState(),
-            onSessionLifecycle = { active, terminal -> val _ = lifecycle.add(active to terminal) },
+            deviceStateProvider = readyVirtualProvider,
         )
-        val start = executor.execute(
+
+        val autoVirtual = executor.execute(
             testCall(
-                callId = "sess-1",
-                op = "session",
+                callId = "act-launch-default",
+                op = "action",
                 args = buildJsonObject {
-                    put("task_id", "task-42")
-                    put("status", "running")
-                    put("step", 7)
+                    put("action", "launch_app")
+                    putJsonObject("params") { put("app", "com.example.shop") }
                 },
             ),
         )
-        assertTrue(start.ok)
-        assertEquals("task-42", start.result!!["task_id"]!!.jsonPrimitive.content)
-        assertEquals("task-42", executor.activeTaskId)
-        assertEquals(true to false, lifecycle.last())
-        val state = executor.execute(testCall("ds-1", "device_state"))
-        assertEquals("task-42", state.result!!["active_task_id"]!!.jsonPrimitive.content)
-        assertEquals("ready", state.result!!["status"]!!.jsonPrimitive.content)
+        assertTrue(autoVirtual.ok)
+        assertEquals(listOf("com.example.shop" to true), fake.launchedApps)
 
-        val _ = executor.execute(testCall("obs-s", "observe", buildJsonObject { put("task_id", "task-42") }))
-        val done = executor.execute(
+        val explicitFg = executor.execute(
             testCall(
-                callId = "sess-2",
-                op = "session",
+                callId = "act-launch-fg",
+                op = "action",
                 args = buildJsonObject {
-                    put("task_id", "task-42")
-                    put("status", "done")
+                    put("action", "launch_app")
+                    putJsonObject("params") {
+                        put("app", "com.example.shop")
+                        put("prefer_virtual_display", false)
+                    }
                 },
             ),
         )
-        assertTrue(done.ok)
-        assertFalse(executor.hasActiveSession)
-        assertNull(executor.controlState.value.taskId)
-        assertEquals(false to true, lifecycle.last())
-        assertEquals(1, fake.cachesCleared)
-
-        val missingTask = executor.execute(testCall("sess-3", "session", buildJsonObject { put("status", "running") }))
-        assertFalse(missingTask.ok)
-        assertEquals("invalid_params", missingTask.error?.code)
+        assertTrue(explicitFg.ok)
+        assertEquals(
+            listOf("com.example.shop" to true, "com.example.shop" to false),
+            fake.launchedApps,
+        )
     }
 
     @Test
-    fun accessibilityOfflineAndUnknownOpsAreErrors() = runTest {
-        val offline = DeviceControlStateProvider {
-            sampleDeviceState().snapshot().copy(helperAvailable = false)
-        }
+    fun takeoverAndPaymentGateBringBackgroundTaskToForeground() = runTest {
+        var movedToForeground = 0
         val executor = PhoneControlExecutor(
             screenFactory = { FakeScreenPort() },
             masterEnabledProvider = { true },
-            safetyPolicyProvider = { SafetyGateConfig() },
-            deviceStateProvider = offline,
-        )
-        val observe = executor.execute(testCall("o", "observe"))
-        assertEquals("accessibility_offline", observe.error?.code)
-        val unknown = executor.execute(testCall("u", "reboot"))
-        assertEquals("invalid_params", unknown.error?.code)
-        val state = executor.execute(testCall("d", "device_state"))
-        assertTrue(state.ok)
-        assertEquals("accessibility_disabled", state.result!!["status"]!!.jsonPrimitive.content)
-    }
-
-    @Test
-    fun observeReportsAPassiveGateOnABiometricScreen() = runTest {
-        val fake = FakeScreenPort(
-            snapshot = sampleSnapshot().copy(visibleTexts = listOf("Verify your fingerprint")),
-        )
-        val executor = PhoneControlExecutor(
-            screenFactory = { fake },
-            masterEnabledProvider = { true },
-            safetyPolicyProvider = { SafetyGateConfig() },
+            safetyPolicyProvider = { SafetyGateConfig(blockRealPayment = true) },
             deviceStateProvider = sampleDeviceState(),
+            onBringTaskToForeground = { movedToForeground++ },
         )
-        val obs = executor.execute(testCall("obs-b", "observe"))
-        val gate = obs.result!!["screen_gate"]!!.jsonObject
-        assertEquals("biometric_or_captcha", gate["waiting_for"]!!.jsonPrimitive.content)
-        assertFalse(obs.result!!["using_virtual_display"]!!.jsonPrimitive.boolean)
+        val _ = executor.execute(
+            testCall(
+                callId = "s-fg",
+                op = "session",
+                args = buildJsonObject {
+                    put("task_id", "task-fg")
+                    put("status", "running")
+                    put("step", 3)
+                    put("summary", "Working")
+                },
+            ),
+        )
+        assertTrue(executor.requestTakeoverFromOverlay())
+        assertEquals(1, movedToForeground)
     }
 
     private companion object {

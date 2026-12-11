@@ -4,10 +4,16 @@ import android.accessibilityservice.AccessibilityService
 import android.content.Context
 import android.content.Intent
 import android.view.Display
+import android.view.KeyEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import persona.platform.phonetools.control.shell.IPhoneControlShell
+import persona.platform.phonetools.control.shell.PhoneControlShellService
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.roundToInt
@@ -16,17 +22,65 @@ import kotlin.math.roundToInt
  * [ScreenPort] on the phone's default display, driven through [PhoneControlAccessibilityService]: it reads the
  * windows the person sees and acts on them in the foreground. Verification codes come from the in-memory
  * [NotificationBuffer]. A call while the service is not connected fails with `accessibility_offline`.
+ *
+ * Personal build: with the privileged uid-2000 [IPhoneControlShell] and a [PhoneControlVirtualDisplay], a task can run
+ * on an off-screen virtual display instead (touch and keys injected by the shell, frames read from the display), and
+ * Home / Recents leave the person's own screen alone while that mode is available.
  */
 internal class AndroidScreenController(
     private val context: Context,
     private val notifications: NotificationBuffer,
     private val serviceProvider: () -> PhoneControlAccessibilityService? = { PhoneControlAccessibilityService.instance.value },
+    private val virtualDisplay: PhoneControlVirtualDisplay? = null,
+    private val shellProvider: () -> IPhoneControlShell? = { null },
+    private val virtualDisplayReadyProvider: () -> Boolean = { shellProvider() != null },
+    private val foregroundModeProvider: () -> Boolean = { false },
+    private val virtualDisplayIdProvider: () -> Int? = { virtualDisplay?.displayId?.value },
+    private val globalActionPerformer: ((Int) -> Boolean)? = null,
+    private val globalActionDelayMs: Long = ACTION_SETTLE_MS,
 ) : ScreenPort {
 
     private val nodeCache = ConcurrentHashMap<String, List<CollectedNode>>()
 
+    @Volatile
+    private var activeDisplayId: Int = Display.DEFAULT_DISPLAY
+
+    @Volatile
+    private var explicitMainDisplayMode: Boolean = false
+
+    private val _activeOnVirtualDisplay = MutableStateFlow(false)
+    val activeOnVirtualDisplay: StateFlow<Boolean> = _activeOnVirtualDisplay.asStateFlow()
+
     private fun requireA11y(): PhoneControlAccessibilityService =
         serviceProvider() ?: throw PhoneControlException("accessibility_offline", "Accessibility service is not connected")
+
+    private fun updateActiveDisplay(displayId: Int) {
+        activeDisplayId = displayId
+        val vdId = virtualDisplayIdProvider()
+        _activeOnVirtualDisplay.value = vdId != null && displayId == vdId && vdId > Display.DEFAULT_DISPLAY
+    }
+
+    override fun syncActiveDisplay(displayId: Int) {
+        explicitMainDisplayMode = displayId == Display.DEFAULT_DISPLAY
+        updateActiveDisplay(displayId)
+    }
+
+    override fun isActuallyUsingVirtualDisplay(): Boolean = isOnVirtualDisplay()
+
+    private fun isOnVirtualDisplay(): Boolean {
+        val vdId = virtualDisplayIdProvider() ?: return false
+        return activeDisplayId == vdId && vdId > Display.DEFAULT_DISPLAY
+    }
+
+    private fun performGlobalAction(action: Int): Boolean =
+        globalActionPerformer?.invoke(action) ?: requireA11y().performControlGlobalAction(action)
+
+    /** Home and Recents would act on the person's own screen while a task runs, or can run, off screen. */
+    internal fun shouldGuardMainDisplayGlobalAction(): Boolean {
+        if (isOnVirtualDisplay()) return true
+        if (explicitMainDisplayMode || foregroundModeProvider()) return false
+        return virtualDisplayReadyProvider()
+    }
 
     override suspend fun captureSnapshot(
         includeScreenshot: Boolean,
@@ -34,20 +88,39 @@ internal class AndroidScreenController(
         screenshotQuality: Int,
     ): ScreenSnapshot = withContext(Dispatchers.IO) {
         val a11y = requireA11y()
-        val width = context.resources.displayMetrics.widthPixels
-        val height = context.resources.displayMetrics.heightPixels
+        var targetDisplay: Int
+        var usingVirtual: Boolean
+        var width: Int
+        var height: Int
         var collected: CollectedScreen
         var topPkg: String?
+        var vdTopPkg: String?
         var attempt = 0
         while (true) {
+            val vd = virtualDisplay
+            val virtualId = vd?.displayId?.value
+            vdTopPkg = if (virtualId != null) vd.topTaskPackage() else null
+            val hasVirtualTask = virtualId != null && (vdTopPkg != null || activeDisplayId == virtualId)
+            targetDisplay = if (hasVirtualTask && virtualId != null) virtualId else Display.DEFAULT_DISPLAY
+            var windows = a11y.windowsOnDisplay(targetDisplay)
+            usingVirtual = virtualId != null && targetDisplay == virtualId
+            // Stale IME / overlay windows must not trap the read on an empty virtual display.
+            if (usingVirtual && vdTopPkg == null && !ScreenTreeCollector.hasRenderableContentWindows(windows, context.packageName)) {
+                targetDisplay = Display.DEFAULT_DISPLAY
+                windows = a11y.windowsOnDisplay(targetDisplay)
+                usingVirtual = false
+            }
+            updateActiveDisplay(targetDisplay)
+            width = if (usingVirtual && vd != null) vd.currentWidth else context.resources.displayMetrics.widthPixels
+            height = if (usingVirtual && vd != null) vd.currentHeight else context.resources.displayMetrics.heightPixels
             collected = ScreenTreeCollector.collect(
-                windows = a11y.windowsOnDisplay(Display.DEFAULT_DISPLAY),
+                windows = windows,
                 width = width,
                 height = height,
                 ownPackage = context.packageName,
             )
             // Some launchers and system screens expose no interactive window list; fall back to the active root.
-            if (collected.nodes.isEmpty()) {
+            if (!usingVirtual && collected.nodes.isEmpty()) {
                 val activeRoot = runCatching { a11y.rootInActiveWindow }.getOrNull()
                 if (activeRoot != null) {
                     val fromRoot = ScreenTreeCollector.collectFromRootNode(activeRoot, width, height, collected.imeVisible)
@@ -57,7 +130,12 @@ internal class AndroidScreenController(
                 }
             }
             topPkg = collected.topPackage
-                ?: runCatching { a11y.rootInActiveWindow?.packageName?.toString() }.getOrNull()
+                ?: if (usingVirtual) {
+                    vdTopPkg ?: virtualDisplay?.topTaskPackage()
+                } else {
+                    runCatching { a11y.rootInActiveWindow?.packageName?.toString() }.getOrNull()
+                        ?: runCatching { shellProvider()?.topTaskPackage(Display.DEFAULT_DISPLAY) }.getOrNull()
+                }
             // A screen in transition can briefly report nothing: retry a couple of times before answering empty.
             if (collected.nodes.isNotEmpty() || !topPkg.isNullOrBlank() || attempt >= EMPTY_TREE_RETRY_COUNT) break
             attempt++
@@ -69,14 +147,14 @@ internal class AndroidScreenController(
         val _ = nodeCache.put(snapshotId, collected.nodes)
 
         val capture = if (includeScreenshot) {
-            a11y.captureScreenshotJpeg(Display.DEFAULT_DISPLAY, screenshotMaxEdge, screenshotQuality)
+            captureVisual(a11y, targetDisplay, usingVirtual, screenshotMaxEdge, screenshotQuality)
         } else {
             ScreenshotCaptureResult()
         }
 
         ScreenSnapshot(
             snapshotId = snapshotId,
-            displayId = Display.DEFAULT_DISPLAY,
+            displayId = targetDisplay,
             width = width,
             height = height,
             topPackage = topPkg,
@@ -88,7 +166,26 @@ internal class AndroidScreenController(
             windowDiagnostics = collected.diagnostics,
             screenshot = capture.payload,
             screenshotOmittedReason = capture.omittedReason,
+            usingVirtualDisplay = usingVirtual,
         )
+    }
+
+    private suspend fun captureVisual(
+        a11y: PhoneControlAccessibilityService,
+        displayId: Int,
+        usingVirtual: Boolean,
+        maxEdge: Int,
+        quality: Int,
+    ): ScreenshotCaptureResult {
+        val vd = virtualDisplay
+        if (usingVirtual && vd != null) {
+            vd.latestFrameJpeg(maxEdge = maxEdge, quality = quality)?.let { return it }
+            // The first frame of a fresh virtual display can lag a little; never fall back to the person's screen.
+            delay(150L)
+            vd.latestFrameJpeg(maxEdge = maxEdge, quality = quality)?.let { return it }
+            return ScreenshotCaptureResult(omittedReason = "virtual_frame_pending")
+        }
+        return a11y.captureScreenshotJpeg(displayId, maxEdge, quality)
     }
 
     override suspend fun tapRef(ref: String, snapshotId: String): ActionOutcome = withContext(Dispatchers.IO) {
@@ -101,13 +198,13 @@ internal class AndroidScreenController(
         }
         val x = entry.element.centerX
         val y = entry.element.centerY
-        val ok = a11y.tap(Display.DEFAULT_DISPLAY, x.toFloat(), y.toFloat())
+        val ok = dispatchTap(a11y, x, y)
         delay(ACTION_SETTLE_MS)
         if (ok) ActionOutcome.Ok("Tapped $ref at ($x,$y)") else ActionOutcome.Failed("Failed to tap $ref")
     }
 
     override suspend fun tapXY(x: Int, y: Int): ActionOutcome = withContext(Dispatchers.IO) {
-        val ok = requireA11y().tap(Display.DEFAULT_DISPLAY, x.toFloat(), y.toFloat())
+        val ok = dispatchTap(requireA11y(), x, y)
         delay(ACTION_SETTLE_MS)
         if (ok) ActionOutcome.Ok("Tapped ($x,$y)") else ActionOutcome.Failed("Gesture cancelled")
     }
@@ -115,7 +212,20 @@ internal class AndroidScreenController(
     override suspend fun doubleTapRef(ref: String, snapshotId: String): ActionOutcome = withContext(Dispatchers.IO) {
         val a11y = requireA11y()
         val entry = resolveNode(ref, snapshotId) ?: return@withContext ActionOutcome.Failed("ref_expired:$ref")
-        val ok = a11y.doubleTap(Display.DEFAULT_DISPLAY, entry.element.centerX.toFloat(), entry.element.centerY.toFloat())
+        val x = entry.element.centerX
+        val y = entry.element.centerY
+        val sh = if (isOnVirtualDisplay()) shellProvider() else null
+        val ok = if (sh != null) {
+            val vdId = activeDisplayId
+            runCatching { sh.injectTap(vdId, x, y) }.getOrDefault(false) && run {
+                delay(80)
+                runCatching { sh.injectTap(vdId, x, y) }.getOrDefault(false)
+            }
+        } else if (isOnVirtualDisplay()) {
+            false
+        } else {
+            a11y.doubleTap(activeDisplayId, x.toFloat(), y.toFloat())
+        }
         delay(ACTION_SETTLE_MS)
         if (ok) ActionOutcome.Ok("Double tapped $ref") else ActionOutcome.Failed("Double tap cancelled")
     }
@@ -123,13 +233,22 @@ internal class AndroidScreenController(
     override suspend fun longPressRef(ref: String, snapshotId: String): ActionOutcome = withContext(Dispatchers.IO) {
         val a11y = requireA11y()
         val entry = resolveNode(ref, snapshotId) ?: return@withContext ActionOutcome.Failed("ref_expired:$ref")
-        val ok = a11y.longPress(Display.DEFAULT_DISPLAY, entry.element.centerX.toFloat(), entry.element.centerY.toFloat())
+        val x = entry.element.centerX
+        val y = entry.element.centerY
+        val ok = if (isOnVirtualDisplay()) {
+            val sh = shellProvider()
+            sh != null && runCatching {
+                sh.injectStroke(activeDisplayId, intArrayOf(x, x), intArrayOf(y, y), longArrayOf(0L, 650L))
+            }.getOrDefault(false)
+        } else {
+            a11y.longPress(activeDisplayId, x.toFloat(), y.toFloat())
+        }
         delay(LONG_PRESS_SETTLE_MS)
         if (ok) ActionOutcome.Ok("Long pressed $ref") else ActionOutcome.Failed("Long press cancelled")
     }
 
     override suspend fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Long): ActionOutcome = withContext(Dispatchers.IO) {
-        val ok = requireA11y().swipe(Display.DEFAULT_DISPLAY, x1.toFloat(), y1.toFloat(), x2.toFloat(), y2.toFloat(), durationMs)
+        val ok = dispatchSwipe(requireA11y(), x1, y1, x2, y2, durationMs)
         delay(SCROLL_SETTLE_MS)
         if (ok) ActionOutcome.Ok("Swiped ($x1,$y1)->($x2,$y2)") else ActionOutcome.Failed("Swipe cancelled")
     }
@@ -145,12 +264,14 @@ internal class AndroidScreenController(
                 return@withContext ActionOutcome.Ok("Scrolled ${if (down) "down" else "up"}")
             }
         }
-        val w = context.resources.displayMetrics.widthPixels
-        val h = context.resources.displayMetrics.heightPixels
+        val vd = virtualDisplay
+        val onVirtual = isOnVirtualDisplay() && vd != null
+        val w = if (onVirtual && vd != null) vd.currentWidth else context.resources.displayMetrics.widthPixels
+        val h = if (onVirtual && vd != null) vd.currentHeight else context.resources.displayMetrics.heightPixels
         val upper = (h * 0.28f).roundToInt()
         val lower = (h * 0.72f).roundToInt()
         val (y1, y2) = if (down) lower to upper else upper to lower
-        val ok = a11y.swipe(Display.DEFAULT_DISPLAY, w / 2f, y1.toFloat(), w / 2f, y2.toFloat(), 360L)
+        val ok = dispatchSwipe(a11y, w / 2, y1, w / 2, y2, 360L)
         delay(SCROLL_SETTLE_MS)
         if (ok) ActionOutcome.Ok("Swiped to scroll ${if (down) "down" else "up"}") else ActionOutcome.Failed("Scroll failed")
     }
@@ -187,20 +308,38 @@ internal class AndroidScreenController(
         }
     }
 
-    override suspend fun pressBack(): ActionOutcome = globalAction(AccessibilityService.GLOBAL_ACTION_BACK, "Pressed Back", "Back action failed")
-
-    override suspend fun pressHome(): ActionOutcome = globalAction(AccessibilityService.GLOBAL_ACTION_HOME, "Pressed Home", "Home action failed")
-
-    override suspend fun pressRecents(): ActionOutcome =
-        globalAction(AccessibilityService.GLOBAL_ACTION_RECENTS, "Opened Recents", "Recents action failed")
-
-    private suspend fun globalAction(action: Int, done: String, failed: String): ActionOutcome = withContext(Dispatchers.IO) {
-        val ok = requireA11y().performControlGlobalAction(action)
+    override suspend fun pressBack(): ActionOutcome = withContext(Dispatchers.IO) {
+        val ok = if (isOnVirtualDisplay()) {
+            val sh = shellProvider()
+            sh != null && runCatching { sh.injectKey(activeDisplayId, KeyEvent.KEYCODE_BACK) }.getOrDefault(false)
+        } else {
+            performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+        }
         delay(ACTION_SETTLE_MS)
-        if (ok) ActionOutcome.Ok(done) else ActionOutcome.Failed(failed)
+        if (ok) ActionOutcome.Ok("Pressed Back") else ActionOutcome.Failed("Back action failed")
     }
 
-    override suspend fun launchApp(packageOrName: String): ActionOutcome = withContext(Dispatchers.IO) {
+    override suspend fun pressHome(): ActionOutcome =
+        guardedGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME, "Home", "Pressed Home", "Home action failed")
+
+    override suspend fun pressRecents(): ActionOutcome =
+        guardedGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS, "Recents", "Opened Recents", "Recents action failed")
+
+    private suspend fun guardedGlobalAction(action: Int, what: String, done: String, failed: String): ActionOutcome =
+        withContext(Dispatchers.IO) {
+            if (shouldGuardMainDisplayGlobalAction()) {
+                val screen = if (what == "Home") "main Home screen" else "main Recents"
+                return@withContext ActionOutcome.Ok(
+                    "Background virtual display mode keeps $screen untouched; call launch_app directly to open an app.",
+                    uiChanged = false,
+                )
+            }
+            val ok = performGlobalAction(action)
+            if (globalActionDelayMs > 0L) delay(globalActionDelayMs)
+            if (ok) ActionOutcome.Ok(done) else ActionOutcome.Failed(failed)
+        }
+
+    override suspend fun launchApp(packageOrName: String, preferVirtualDisplay: Boolean): ActionOutcome = withContext(Dispatchers.IO) {
         val query = packageOrName.trim()
         if (query.isEmpty()) {
             return@withContext ActionOutcome.Failed("launch_app requires params.app")
@@ -218,14 +357,42 @@ internal class AndroidScreenController(
                     it.packageName.equals(query, ignoreCase = true)
             }?.packageName
         } ?: return@withContext ActionOutcome.Failed("App not found: $query")
-        val intent = pm.getLaunchIntentForPackage(resolvedPkg)
-            ?: return@withContext ActionOutcome.Failed("App has no launcher activity: $resolvedPkg")
-        val _ = intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        runCatching { context.startActivity(intent) }.exceptionOrNull()?.let {
-            return@withContext ActionOutcome.Failed("Launch failed: ${it.message}")
+        var launchedVirtual = false
+        var fallbackNote = ""
+        val shell = shellProvider()
+        val vd = virtualDisplay
+        if (preferVirtualDisplay && shell != null && vd != null) {
+            val vdId = vd.ensureCreated()
+            if (vdId != null) {
+                when (val code = runCatching { shell.startApp(vdId, resolvedPkg) }.getOrDefault(PhoneControlShellService.START_ERROR)) {
+                    PhoneControlShellService.START_OK -> {
+                        explicitMainDisplayMode = false
+                        updateActiveDisplay(vdId)
+                        launchedVirtual = true
+                        // Give the virtual display a moment to show its first window or frame.
+                        val a11y = serviceProvider()
+                        for (i in 0 until 6) {
+                            delay(200)
+                            if (vd.previewFrames.value != null || (a11y != null && a11y.windowsOnDisplay(vdId).isNotEmpty())) break
+                        }
+                    }
+                    PhoneControlShellService.START_IN_USE_ON_MAIN -> fallbackNote = ", fallback=in_use_on_main"
+                    else -> fallbackNote = ", fallback=shell_start_code_$code"
+                }
+            }
         }
-        delay(LAUNCH_SETTLE_MS)
-        ActionOutcome.Ok("Launched $resolvedPkg")
+        if (!launchedVirtual) {
+            val intent = pm.getLaunchIntentForPackage(resolvedPkg)
+                ?: return@withContext ActionOutcome.Failed("App has no launcher activity: $resolvedPkg")
+            val _ = intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            runCatching { context.startActivity(intent) }.exceptionOrNull()?.let {
+                return@withContext ActionOutcome.Failed("Launch failed: ${it.message}")
+            }
+            explicitMainDisplayMode = true
+            updateActiveDisplay(Display.DEFAULT_DISPLAY)
+            delay(LAUNCH_SETTLE_MS)
+        }
+        ActionOutcome.Ok("Launched $resolvedPkg (virtual=$launchedVirtual$fallbackNote)")
     }
 
     override suspend fun listLaunchableApps(): List<LaunchableApp> = withContext(Dispatchers.IO) {
@@ -269,6 +436,45 @@ internal class AndroidScreenController(
 
     override fun clearCaches() {
         nodeCache.clear()
+        explicitMainDisplayMode = false
+        updateActiveDisplay(Display.DEFAULT_DISPLAY)
+    }
+
+    override fun releaseVirtualDisplay() {
+        virtualDisplay?.release()
+        explicitMainDisplayMode = false
+        updateActiveDisplay(Display.DEFAULT_DISPLAY)
+    }
+
+    /** A tap on the display the task runs on: injected by the shell on the virtual display, a gesture otherwise. */
+    private suspend fun dispatchTap(a11y: PhoneControlAccessibilityService, x: Int, y: Int): Boolean {
+        if (isOnVirtualDisplay()) {
+            val sh = shellProvider()
+            if (sh != null) return runCatching { sh.injectTap(activeDisplayId, x, y) }.getOrDefault(false)
+        }
+        return a11y.tap(activeDisplayId, x.toFloat(), y.toFloat())
+    }
+
+    private suspend fun dispatchSwipe(
+        a11y: PhoneControlAccessibilityService,
+        x1: Int,
+        y1: Int,
+        x2: Int,
+        y2: Int,
+        durationMs: Long,
+    ): Boolean {
+        if (isOnVirtualDisplay()) {
+            val sh = shellProvider()
+            if (sh != null) {
+                val dur = durationMs.coerceIn(80L, 2_000L)
+                val steps = 10
+                val xs = IntArray(steps + 1) { i -> x1 + ((x2 - x1) * i) / steps }
+                val ys = IntArray(steps + 1) { i -> y1 + ((y2 - y1) * i) / steps }
+                val times = LongArray(steps + 1) { i -> (dur * i) / steps }
+                return runCatching { sh.injectStroke(activeDisplayId, xs, ys, times) }.getOrDefault(false)
+            }
+        }
+        return a11y.swipe(activeDisplayId, x1.toFloat(), y1.toFloat(), x2.toFloat(), y2.toFloat(), durationMs)
     }
 
     private fun nodesFor(snapshotId: String?): List<CollectedNode>? =
