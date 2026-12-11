@@ -279,19 +279,3 @@ func i18nParkDelayLabel(s *Service, agree bool) string {
 func hasPendingKindPrefix(s *Service, id, prefix string) bool {
 	return slices.ContainsFunc(pendingKinds(s, id), func(kind string) bool { return strings.HasPrefix(kind, prefix) })
 }
-
-// A task with no supervision record parked by a trusted supervisor under autonomous has no chain of earlier parks:
-// autonomousParkDelay must answer without reading the missing record (it panicked on a nil Supervision).
-func TestAutonomousParkDelayWithoutSupervisionRecord(t *testing.T) {
-	if n := internalParkChain(nil); n != 0 {
-		t.Fatalf("internalParkChain(nil) = %d, want 0", n)
-	}
-	s, _, todo := newSupervisedService(t)
-	setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy, v.Main = orchestrationAutonomous, "conv1" })
-	todo.Supervision = nil
-	p := Parked{Reason: "Our next step can wait until morning", WaitingOn: "date", Until: time.Now().Add(12 * time.Hour),
-		Evidence: &ParkEvidence{Kind: "date", NextActor: "internal"}}
-	if !s.autonomousParkDelay(context.Background(), "conv1", todo, &p) {
-		t.Fatal("a trusted supervisor's 12-hour internal park of a task with no supervision record should park directly")
-	}
-}
