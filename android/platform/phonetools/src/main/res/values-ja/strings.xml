@@ -133,7 +133,7 @@
     <string name="phonetools_overlay_action_resume">再開</string>
     <string name="phonetools_overlay_action_take_over">引き継ぐ</string>
     <string name="phonetools_overlay_action_hand_back">戻す</string>
-    <string name="phonetools_overlay_action_full_screen">全画面で操作</string>
+    <string name="phonetools_overlay_action_full_screen">全画面</string>
     <string name="phonetools_overlay_status_full_screen">全画面で操作中</string>
     <string name="phonetools_overlay_msg_full_screen">「戻す」をタップするまで Persona アシスタントを隠しています。</string>
     <string name="phonetools_overlay_action_stop">停止</string>

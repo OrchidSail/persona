@@ -133,7 +133,7 @@
     <string name="phonetools_overlay_action_resume">继续</string>
     <string name="phonetools_overlay_action_take_over">接管</string>
     <string name="phonetools_overlay_action_hand_back">交回</string>
-    <string name="phonetools_overlay_action_full_screen">全屏处理</string>
+    <string name="phonetools_overlay_action_full_screen">全屏</string>
     <string name="phonetools_overlay_status_full_screen">全屏处理中</string>
     <string name="phonetools_overlay_msg_full_screen">交回之前，Persona 助理浮层会先隐藏。</string>
     <string name="phonetools_overlay_action_stop">停止</string>
