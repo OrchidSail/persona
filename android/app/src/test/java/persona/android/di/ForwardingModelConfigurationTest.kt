@@ -41,7 +41,7 @@ class ForwardingModelConfigurationTest {
         "deleteProfile" to { deleteProfile("p", 1) },
         "clearProfiles" to { clearProfiles(1) },
         "switchSources" to { switchSources() },
-        "switchAll" to { switchAll(ModelSwitchAllRequest(provider = "claude")) },
+        "switchAll" to { switchAll(ModelSwitchAllRequest(provider = "claude", dryRun = true, expectedRevision = "r1")) },
         "restoreOverrides" to { restoreOverrides(ModelOverrideUndoReceipt("receipt")) },
     )
 
