@@ -18,9 +18,28 @@ class HttpModelConfiguration internal constructor(
     })
 
     override suspend fun catalog(): ModelCatalog = try {
-        JsonCodec.decodeFromString(call(path(), "GET"))
+        JsonCodec.decodeFromString<ModelCatalog>(call(path(), "GET")).withSwitchAllGate()
     } catch (failure: HubFailure) {
         throw if (failure.status == 404) ModelConfigurationUnsupported() else failure
+    }
+
+    /**
+     * Only the inheritance catalog carries `switch_all` and `overrides_revision` (docs/assistant/model-config.md "Switch
+     * all models"); the plain one this screen reads never does. Take just those two from it, and leave Switch all models
+     * hidden when that read fails or an older hub leaves them out.
+     */
+    private suspend fun ModelCatalog.withSwitchAllGate(): ModelCatalog {
+        if (switchAll && !overridesRevision.isNullOrBlank()) return this
+        val gate = try {
+            JsonCodec.parseToJsonElement(call(path() + "?view=inheritance", "GET")) as? JsonObject
+        } catch (_: HubFailure) {
+            null
+        } catch (_: kotlinx.serialization.SerializationException) {
+            null
+        } ?: return this
+        val revision = (gate["overrides_revision"] as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { it.isString }?.content
+        val offered = (gate["switch_all"] as? kotlinx.serialization.json.JsonPrimitive)?.content == "true"
+        return copy(overridesRevision = revision ?: overridesRevision, switchAll = offered && !revision.isNullOrBlank())
     }
 
     override suspend fun purpose(id: String): ModelPurposeDetail = try {
