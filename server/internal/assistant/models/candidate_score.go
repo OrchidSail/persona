@@ -6,7 +6,6 @@ import (
 	"sort"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/modelbulk"
 	"github.com/nwverse/persona/server/internal/db"
 )
 
@@ -132,9 +131,9 @@ type ScoreOptions struct {
 	// available replacement priority (agy > Claude family > other non-Codex > Codex)
 	// before applying the score and tie-breaker within that priority tier.
 	PreferReplacementOrder bool
-	// BalancedFairPool disables family replacement ordering and Codex-fallback-only
-	// so all families compete fairly by headroom, applying a neutral penalty to
-	// windowless pay-as-you-go candidates.
+	// BalancedFairPool (a balanced tier, ModelTier.Balanced) turns both of the above off, so every family competes by
+	// headroom, and gives a candidate with no quota window the headroom curve's top penalty: it takes the overflow
+	// once the windowed candidates run low.
 	BalancedFairPool bool
 }
 
@@ -190,8 +189,7 @@ func ScoreCandidatesWithOptions(in []ScoreInput, prior CandidateStats, policy st
 		tPrior, fpPrior = prior.MinutesP50, prior.FirstPass
 	}
 	if opts.BalancedFairPool {
-		opts.CodexFallbackOnly = false
-		opts.PreferReplacementOrder = false
+		opts.CodexFallbackOnly, opts.PreferReplacementOrder = false, false
 	}
 	out := CandidateChoice{Index: -1, Scores: make([]candidateScore, len(in))}
 	firstUsable := -1
@@ -220,7 +218,7 @@ func ScoreCandidatesWithOptions(in []ScoreInput, prior CandidateStats, policy st
 			if c.Headroom.Known {
 				score += scoreMu / (1 + 10*c.Headroom.H)
 			} else if opts.BalancedFairPool {
-				score += modelbulk.BalancedUnknownHeadroomPenalty
+				score += scoreMu // the curve's value at no headroom
 			}
 			score = math.Round(score*100) / 100
 			line.Score, line.Minutes, line.FirstPass = &score, roundScore(t), roundScore(fp)

@@ -5,14 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
-	"github.com/nwverse/persona/server/internal/assistant/followdefaults"
 	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistant/models"
-	"github.com/nwverse/persona/server/internal/assistant/sharedelegation"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/conversationlog"
 	"github.com/nwverse/persona/server/internal/db"
@@ -615,6 +614,7 @@ func marshalLogicalInput(ctx context.Context, method string, p map[string]any) (
 	params := maps.Clone(p)
 	delete(params, "supervision_instructions")
 	delete(params, "supervision_role")
+	delete(params, "direct_leader")
 	delete(params, "style_instructions")
 	queued := logicalInput{Method: method, Params: params}
 	if wake, ok := ctx.Value(routedWakeKey{}).(routedWake); ok {
@@ -677,20 +677,22 @@ func (s *Service) logicalCaller(ctx context.Context, machine, session string) (s
 }
 
 func logicalNotTaken(err error) bool {
-	if err == nil {
+	if err == nil || relayInDoubt(err) {
 		return false
 	}
-	// This boundary has already called the physical node. An untyped error
-	// cannot be classified as a local validation refusal: the reply may be lost.
-	_, coded := relayErrCode(err)
-	if (coded || errors.Is(err, apierr.ErrOffline) || errors.Is(err, rpc.ErrNotSent) || errors.Is(err, rpc.ErrNotWritten)) && sendNotTaken(err) {
+	switch nodeDelivered(err) {
+	case "none":
+		return true
+	case "unknown", "yes":
+		return false
+	}
+	if errors.Is(err, apierr.ErrOffline) || errors.Is(err, rpc.ErrNotSent) || errors.Is(err, rpc.ErrNotWritten) {
 		return true
 	}
-	var re *rpc.Error
-	if errors.As(err, &re) {
-		return strings.Contains(string(re.Data), `"delivered":"none"`)
-	}
-	return false
+	// Older peers also signal some pre-dispatch refusals by code alone.
+	code, _ := relayErrCode(err)
+	return code == proto.CodeNotFound || code == CodeMachineOffline || code == devicewire.CodeNodeReconnecting ||
+		slices.Contains(relaySetupCodes, code)
 }
 
 // A switched conversation has an explicit execution choice. Global new-chat
@@ -720,37 +722,6 @@ func (s *Service) logicalSendModel(ctx context.Context, machine, session string,
 	askedModel, _ := p["model"].(string)
 	askedModel = strings.TrimSpace(askedModel)
 	launcher := askedLauncher
-	if pin, pinned := s.directionLeadPin(ctx, session); launcher == "" && pinned {
-		if pinL, ok := strings.CutPrefix(string(pin.Provider), "launcher."); ok && pinL != "" {
-			ownKind := proto.AssistantEngineKind(a.Engine)
-			pinKind := models.AssistantKind(s.models().LauncherAgent(models.WithUnhidden(ctx, pinL), a.MachineID, pinL))
-			if ownKind != "" && pinKind != "" && ownKind != pinKind {
-				text, _ := p["text"].(string)
-				if sharedelegation.HasOwnerMessageContent(text, p["images"]) && s.segmentsEnabled(ctx) {
-					_, _, _ = s.beginDirectionPinSwitch(ctx, machine, session, pinL, pin.Model, pin.Effort)
-				}
-			} else {
-				launcher = pinL
-				p["launcher"] = launcher
-				if model, _ := p["model"].(string); strings.TrimSpace(model) == "" && pin.Model != "" {
-					p["model"] = pin.Model
-				}
-				if effort, _ := p["effort"].(string); strings.TrimSpace(effort) == "" && pin.Effort != "" {
-					p["effort"] = pin.Effort
-				}
-			}
-		}
-	} else if launcher == "" && a.Model == "" && a.Effort == "" && !strings.Contains(a.Engine, "|") && s.followsDefaultsOn(ctx, machine, session, a.ID) {
-		// A segment that follows the defaults runs their launcher of its own kind, or is handed off to their other
-		// kind with this message, which then waits in the switch's queue.
-		text, _ := p["text"].(string)
-		turn := followdefaults.NewTurn(machine, session, a.Launcher, proto.AssistantEngineKind(a.Engine), a.MachineID, sharedelegation.HasOwnerMessageContent(text, p["images"]))
-		if launcher, _ = s.logical.follow.Next(ctx, followHost{s}, turn, time.Now()); launcher != "" {
-			p["launcher"] = launcher
-		}
-	}
-	model, _ := p["model"].(string)
-	model = strings.TrimSpace(model) // the asked model, or the direction pin's
 	if launcher != "" {
 		target, err := s.logicalTarget(ctx, a.MachineID, launcher)
 		if err != nil {
@@ -767,7 +738,7 @@ func (s *Service) logicalSendModel(ctx context.Context, machine, session string,
 	if launcher == "" {
 		return true, logicalRefusal(ctx, "unknown_engine")
 	}
-	if model == "" {
+	if askedModel == "" {
 		if a.Model != "" {
 			p["model"] = a.Model
 		} else if !inherited && !proto.IsExternalLauncher(launcher) {
@@ -789,12 +760,12 @@ func (s *Service) logicalSendModel(ctx context.Context, machine, session string,
 		} else {
 			p["model"] = a.Model
 		}
-	} else if err := models.CheckModelID(model); err != nil {
+	} else if err := models.CheckModelID(askedModel); err != nil {
 		return true, err
 	} else {
-		p["model"] = model
+		p["model"] = askedModel
 	}
-	if effort, _ := p["effort"].(string); effort == "" && (askedLauncher == "" && askedModel == "" || launcher == a.Launcher && model == a.Model) {
+	if effort, _ := p["effort"].(string); effort == "" && (askedLauncher == "" && askedModel == "" || launcher == a.Launcher && askedModel == a.Model) {
 		p["effort"] = a.Effort
 	}
 	if mode, _ := p["permission_mode"].(string); mode == "" {

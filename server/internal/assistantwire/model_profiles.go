@@ -76,8 +76,10 @@ type ModelTier struct {
 	// CandidatePolicy is "ordered" to prefer this tier's candidates strictly in declared order while every
 	// applicable window remains above its reserve. The default pace policy is stored as "".
 	CandidatePolicy string `json:"candidate_policy,omitempty"`
-	// Balanced enables cross-family fair headroom routing under the pace policy (disabling replacement-order and
-	// Codex-fallback suppression and penalizing windowless pay-as-you-go candidates so they act as fallback).
+	// Balanced makes a paced tier with two or more candidates a balanced pool: every launcher family competes by quota
+	// headroom alone (no replacement order, no Codex-as-fallback rule), and a candidate without a quota window acts as
+	// overflow. When the profile in use has one, an Agent start that names no preset, launcher or model joins it
+	// (models.DefaultBalancedTier). false, the default, changes nothing.
 	Balanced    bool            `json:"balanced,omitempty"`
 	Host        *string         `json:"host,omitempty"` // tier-wide start host. A profile edit can omit it to keep it or send "" to clear it.
 	Description string          `json:"description,omitempty"`

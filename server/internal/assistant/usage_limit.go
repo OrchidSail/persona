@@ -115,10 +115,10 @@ func providerRecoveryEligible(sess proto.Session, text string) bool {
 	}
 	if code := sessionTurnErrorCode(sess); safetyrefusal.BlocksAutoRetry(sess, code) || safetyrefusal.Text(text) ||
 		code == proto.TurnErrorImagesTooLarge || code == proto.TurnErrorContextTooLong ||
-		(userTurnError(code) && !turnrecovery.TransientWords(text)) {
+		(userTurnError(code) && !models.TransientError(text)) {
 		return false
 	}
-	return sess.TurnErrorKind != "" || !turnrecovery.UserErrorWords(text)
+	return sess.TurnErrorKind != "" || !models.PermanentUserError(text)
 }
 
 // providerRecoveryAt extracts a trustworthy future recovery time for a terminal scheduled-run provider failure from

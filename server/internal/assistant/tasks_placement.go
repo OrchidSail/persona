@@ -177,7 +177,7 @@ func (s *Service) fitTaskLauncher(ctx context.Context, t *PlanTask, m Device, ow
 	}
 	resolved, pick, err := s.models().FitTaskLaunch(ctx, models.LaunchResolveReq{
 		Draft:  assistantwire.LaunchDraftInput{Machine: m.ID, Pool: t.Pool, Workdir: t.Cwd, Host: t.Host, Preset: cmp.Or(own.Tier, t.Tier), Runtime: t.Runtime, Channel: t.Channel, Launcher: own.Launcher, Model: own.Model, Effort: own.Effort, Speed: own.Speed, Capability: t.Capability, LegacyPermissionMode: own.Permission, ReadonlyWork: t.Readonly, Todo: t.TodoID},
-		Target: &m, OutAgent: &agent, Space: space, SkipModelDefaults: t.LauncherDefaultModel, DirectionID: s.planTaskDirectionID(ctx, t, ""),
+		Target: &m, OutAgent: &agent, Space: space, SkipModelDefaults: t.LauncherDefaultModel,
 	}, preset, own.ExplicitLauncher(), params)
 	if err != nil {
 		return models.StartAgent{}, err
@@ -1409,7 +1409,7 @@ func (s *Service) resolvePlanTask(ctx context.Context, t *PlanTask, draftFn func
 	var agent models.StartAgent
 	req := models.LaunchResolveReq{
 		Draft:   assistantwire.LaunchDraftInput{Machine: t.Machine, Pool: t.Pool, Workdir: t.Cwd, Host: t.Host, Preset: t.Tier, Runtime: t.Runtime, Channel: t.Channel, Launcher: launcher, Model: model, Effort: t.Effort, Speed: t.Speed, Capability: t.Capability, LegacyPermissionMode: perm, ReadonlyWork: t.Readonly, Todo: t.TodoID},
-		DraftFn: draftFn, Space: s.taskDispatchSpace(ctx, t.Supervisor), Keep: keep, TaskDispatch: true, DescribePreset: true, Target: tgt, SkipModelDefaults: t.LauncherDefaultModel,
+		DraftFn: draftFn, Space: s.taskDispatchSpace(ctx, t.Supervisor), DirectionID: s.taskPinDirection(ctx, t), Keep: keep, TaskDispatch: true, DescribePreset: true, Target: tgt, SkipModelDefaults: t.LauncherDefaultModel,
 		RequireLauncher: t.Pool != "", OutAgent: &agent,
 		FailClosedReadonly: true, Caller: assistantwire.LaunchCallerInput{Ceiling: "full", Outbound: "allowed"},
 	}

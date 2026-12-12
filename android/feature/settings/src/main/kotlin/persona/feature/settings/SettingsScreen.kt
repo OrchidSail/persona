@@ -623,7 +623,7 @@ private fun SettingsPageContent(
                 onUpgrade = onNavigate?.let { navigate -> { market, ext -> navigate(persona.core.navigation.ExtensionCatalogRoute(market, ext, manager = extensionManager)) } },
                 trust = services.extensionTrust.takeUnless { services.demo },
                 models = services.models.takeUnless { services.demo },
-                onModel = { purposeId, owner -> onNavigate?.invoke(persona.core.navigation.ModelPurposeRoute(purposeId, owner)) ?: run { purposeManager = owner; purpose = purposeId; page = "models" } }) }
+                onModel = onNavigate?.let { navigate -> { id, owner -> navigate(persona.core.navigation.ModelPurposeRoute(id, owner)) } }) }
             ?: ExtensionsPage(mine.extensions.takeUnless { services.demo }, back,
                 onExtension = { id, manager -> onNavigate?.invoke(persona.core.navigation.ExtensionRoute(id, manager = manager)) ?: run { extension = id; extensionManager = manager } },
                 onMarket = onNavigate?.let { navigate -> { navigate(persona.core.navigation.ExtensionMarketRoute) } },

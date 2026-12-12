@@ -12,7 +12,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/prompts"
-	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // assistant.prepare with the direct profile marks the directory and writes the main conversation's complete
@@ -100,87 +99,44 @@ func TestDirectPromptKeepsBundledSkills(t *testing.T) {
 	}
 }
 
-// Under the direct profile the main conversation's command whose program name only an expansion supplies takes the
-// usual permission flow instead of a card. A command that names lark-cli or a gate, a conversation that is not the
-// main one, and a standard directory keep the card.
-func TestDirectPromptDynamicCommandName(t *testing.T) {
-	needsLarkGate(t)
-	check := func(t *testing.T, main, direct bool, cmd string) (larkCheckOutcome, int) {
-		t.Helper()
-		n, fh, _, work := newBypassScriptPolicyTestNode(t, autoApprovePolicy, proto.ModeDefault, false)
-		st, _ := n.state.get(testThread)
-		st.IsMain, st.Cwd = main, work
-		n.state.put(testThread, st)
-		n.mu.Lock()
-		n.assistantPrepared = map[string]assistantPrepareState{assistantPrepareDir(work): {direct: direct}}
-		n.mu.Unlock()
-		res := autoApproveCheck(t, n, work, cmd)
-		return res, len(fh.interactions())
-	}
-	const dynamic = `$REPORT_BIN --summary | head -20`
-	if res, cards := check(t, true, false, dynamic); cards != 1 {
-		t.Fatalf("standard main: decision=%q cards=%d, want a card", res.decision, cards)
-	}
-	if res, cards := check(t, true, true, dynamic); cards != 0 || res.decision != "" {
-		t.Fatalf("direct main: decision=%q reason=%q cards=%d, want the usual flow", res.decision, res.reason, cards)
-	}
-	if res, cards := check(t, false, true, dynamic); cards != 1 {
-		t.Fatalf("direct side chat: decision=%q cards=%d, want a card", res.decision, cards)
-	}
-	for _, cmd := range []string{
-		`$TOOL im +messages-send --text lark-cli`,
-		`$ADMIN POST /conversations/c1/messages '{"text":"hi"}'; ol status`,
-	} {
-		if res, cards := check(t, true, true, cmd); cards != 1 && res.decision != "deny" {
-			t.Fatalf("%s: decision=%q cards=%d, want a card", cmd, res.decision, cards)
-		}
-	}
-}
-
 // claudeAssistantMCPAndToolsWith is claudeAssistantMCPAndToolsFor with the direct prompt profile's built-ins when direct.
 func (n *Node) claudeAssistantMCPAndToolsWith(id, cwd string, legacyMCP bool, toolSet string, direct bool) []string {
 	flags, _ := n.claudeAssistantMCPFlags(id, cwd, legacyMCP, toolSet, n.assistantOrigin(id) == originInbox, n.preparedMCPMounts(cwd), direct)
 	return flags
 }
 
-// A direction leader in a direct directory takes the main conversation's direct launch and command-gate treatment; a
-// side chat, the background supervisor and a standard directory do not.
-func TestDirectPromptLeaderRole(t *testing.T) {
+// The main conversation and a leader the manager names (direct_leader) take the direct launch. A leader the manager
+// leaves out (a scheduled task's own conversation, an older manager) and an Inbox-origin leader keep the standard
+// launch, as do a side chat and the background supervisor.
+func TestDirectPromptRole(t *testing.T) {
 	for _, tc := range []struct {
-		main bool
-		role assistantwire.SupervisionRole
-		want bool
+		main         bool
+		role         assistantwire.SupervisionRole
+		directLeader bool
+		inbox        bool
+		want         bool
 	}{
-		{true, assistantwire.SupervisionRoleMain, true},
-		{false, assistantwire.SupervisionRoleLeader, true},
-		{false, assistantwire.SupervisionRoleSide, false},
-		{false, assistantwire.SupervisionRoleBackground, false},
-		{false, assistantwire.SupervisionRoleNone, false},
+		{true, assistantwire.SupervisionRoleMain, false, false, true},
+		{false, assistantwire.SupervisionRoleLeader, true, false, true},
+		{false, assistantwire.SupervisionRoleLeader, false, false, false},
+		{false, assistantwire.SupervisionRoleLeader, true, true, false},
+		{false, assistantwire.SupervisionRoleSide, true, false, false},
+		{false, assistantwire.SupervisionRoleBackground, true, false, false},
+		{false, assistantwire.SupervisionRoleNone, true, false, false},
 	} {
-		if got := directRole(tc.main, tc.role); got != tc.want {
-			t.Errorf("directRole(%v, %q) = %v", tc.main, tc.role, got)
+		if got := directRole(tc.main, tc.role, tc.directLeader, tc.inbox); got != tc.want {
+			t.Errorf("directRole(%v, %q, %v, %v) = %v", tc.main, tc.role, tc.directLeader, tc.inbox, got)
 		}
 	}
-	needsLarkGate(t)
-	check := func(t *testing.T, role assistantwire.SupervisionRole, direct bool) int {
-		t.Helper()
-		n, fh, _, work := newBypassScriptPolicyTestNode(t, autoApprovePolicy, proto.ModeDefault, false)
-		st, _ := n.state.get(testThread)
-		st.IsMain, st.SupervisionRole, st.Cwd = false, role, work
-		n.state.put(testThread, st)
-		n.mu.Lock()
-		n.assistantPrepared = map[string]assistantPrepareState{assistantPrepareDir(work): {direct: direct}}
-		n.mu.Unlock()
-		autoApproveCheck(t, n, work, `$REPORT_BIN --summary | head -20`)
-		return len(fh.interactions())
+}
+
+// direct_leader reaches the execution with the role, and its absence (an older manager) is no direct leader.
+func TestDirectPromptLeaderMark(t *testing.T) {
+	role := assistantwire.SupervisionRoleLeader
+	if m := (modelExecution{}).withSupervisionRole(&role).withDirectLeader(true); !m.DirectLeader || m.SupervisionRole != role {
+		t.Fatalf("named leader: %+v", m)
 	}
-	if cards := check(t, assistantwire.SupervisionRoleLeader, true); cards != 0 {
-		t.Fatalf("direct leader: %d cards, want the usual flow", cards)
-	}
-	if cards := check(t, assistantwire.SupervisionRoleLeader, false); cards != 1 {
-		t.Fatalf("standard leader: %d cards, want a card", cards)
-	}
-	if cards := check(t, assistantwire.SupervisionRoleSide, true); cards != 1 {
-		t.Fatalf("direct side supervisor: %d cards, want a card", cards)
+	if m := (modelExecution{}).withSupervisionRole(&role); m.DirectLeader {
+		t.Fatal("a leader without direct_leader counted as direct")
 	}
 }

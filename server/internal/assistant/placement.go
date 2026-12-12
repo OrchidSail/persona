@@ -539,7 +539,7 @@ func (s *Service) admissionRerouteCompatible(ctx context.Context, task PlanTask,
 			return false
 		}
 	}
-	if task.Launcher == "" && (task.Tier != "" || s.models().DefaultBalancedTier(ctx) != "") {
+	if task.Launcher == "" && task.Tier != "" {
 		resolved, err := s.fallbackTaskLauncher(ctx, task, alt.ID)
 		if err != nil {
 			p.hit(alt.ID, "tier_unavailable", i18n.Args{"tier": task.Tier})

@@ -19,7 +19,6 @@ import (
 	"github.com/nwverse/persona/server/internal/agentprompt"
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/answerlang"
-	"github.com/nwverse/persona/server/internal/assistant/followdefaults"
 	"github.com/nwverse/persona/server/internal/assistant/instprep"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	assistantsettings "github.com/nwverse/persona/server/internal/assistant/settings"
@@ -165,7 +164,7 @@ func (s *Service) prepareSpaceIf(ctx context.Context, machine, space string, onl
 	settings := s.settings(ctx)
 	if tmpl == trackTemplateAssistant {
 		d := s.assistantPrompt(ctx, machine, conns.LarkCLI, settings)
-		workGuide := settings.workGuideOn() || d.Direct // the direct profile points at persona-work for the rest
+		workGuide := settings.workGuideOn() || d.Direct // the direct instructions leave the rest to the persona-work skill
 		variants := instprep.RenderInstructionVariants(d, workGuide)
 		own, onDemand, viewsGuide = variants.Full, variants.WorkGuide, variants.Views
 		d.NonClaude = true
@@ -187,7 +186,7 @@ func (s *Service) prepareSpaceIf(ctx context.Context, machine, space string, onl
 	case trackTemplateAssistant:
 		prepExt = instprep.PrepareExtensionInstructions(settings.ExtensionInstructionsMode, plugins.Instructions, plugins.InstructionBlocks)
 	case trackTemplateHealth:
-		own = s.healthClaudeMD(ctx, machine)
+		own, viewsGuide = prompts.RenderAssistantHealthClaudeMDVariants(s.healthPrompt(ctx, machine))
 	case trackTemplateSpace:
 		own = s.spaceClaudeMD(ctx, machine, track, false)
 		if settings.workGuideOn() {
@@ -247,7 +246,7 @@ func (s *Service) prepareSpaceIf(ctx context.Context, machine, space string, onl
 	if len(skillPins.Names) > 0 {
 		params["pinned_skills"] = skillPins
 	}
-	if supervisionRef != "" {
+	if supervisionRef != "" { // the direct prompt profile (docs/assistant/assistant.md "Prompt profiles")
 		params["prompt_profile"], params["supervision_reference"] = assistantsettings.PromptProfileDirect, supervisionRef
 	}
 	// Older nodes read only claude_md, so they retain every complete instruction. New nodes select each compact
@@ -1884,9 +1883,9 @@ func (s *Service) resolveSendModel(ctx context.Context, machine, sid string, p m
 	if handled, err := s.logicalSendModel(ctx, machine, sid, p); handled {
 		return err
 	}
-	// An ordinary conversation Switch all models unlocked follows the defaults too (followdefaults).
+	// A conversation Switch all models made follow the defaults does too, until a model is picked for it again.
 	followsSetting := p["is_main"] == true || s.isTaskConversation(ctx, machine, sid) || s.startedByTask(sid) || supervisor ||
-		s.followsDefaultsOn(ctx, machine, sid, "")
+		s.models().FollowsDefaults(ctx, machine, sid)
 	inheritedLarkModel, _ := p[larkAgentInheritedModelKey].(bool)
 	delete(p, larkAgentInheritedModelKey)
 	askedEffort, _ := p["effort"].(string)
@@ -1909,23 +1908,9 @@ func (s *Service) resolveSendModel(ctx context.Context, machine, sid string, p m
 			return err
 		}
 	}
-	if !asked && !picked && s.isLeader(ctx, sid) {
-		if pin, ok := s.directionModelPin(ctx, sid); ok {
-			if pinL, ok := strings.CutPrefix(string(pin.Provider), "launcher."); ok && pinL != "" {
-				if row, known := s.session(ctx, machine, sid); known && row.SourceKind != proto.SourceRuntime && !proto.IsExternalLauncher(row.Launcher) {
-					ownKind := models.AssistantKind(sessionEngineAgent(row))
-					pinKind := models.AssistantKind(s.models().LauncherAgent(models.WithUnhidden(ctx, pinL), s.logicalExecutionMachine(ctx, machine, sid), pinL))
-					text, _ := p["text"].(string)
-					if ownKind != "" && pinKind != "" && ownKind != pinKind && sharedelegation.HasOwnerMessageContent(text, p["images"]) && s.segmentsEnabled(ctx) {
-						_, _, _ = s.beginDirectionPinSwitch(ctx, machine, sid, pinL, pin.Model, pin.Effort)
-					} else if ownKind == "" || pinKind == "" || ownKind == pinKind {
-						return s.sendOnPick(ctx, machine, sid, p, models.ModelPick{MachineID: machine, Launcher: pinL, Model: pin.Model, Effort: pin.Effort}, lang)
-					}
-				} else {
-					return s.sendOnPick(ctx, machine, sid, p, models.ModelPick{MachineID: machine, Launcher: pinL, Model: pin.Model, Effort: pin.Effort}, lang)
-				}
-				followsSetting = false
-			}
+	if !asked && !picked && supervisor {
+		if pin, ok := s.leadPinPick(ctx, machine, sid); ok { // a direction lead's pinned model (direction_pins_host.go)
+			return s.sendOnPick(ctx, machine, sid, p, pin, lang)
 		}
 	}
 	l, pick, hasPick, usePick, err := s.models().ResolveSendPick(ctx, machine, sid, p, l, askedEffort, asked, picked, followsSetting)
@@ -1935,14 +1920,11 @@ func (s *Service) resolveSendModel(ctx context.Context, machine, sid string, p m
 	if usePick {
 		return s.sendOnPick(ctx, machine, sid, p, pick, lang)
 	}
-	if row, known := s.followingSession(ctx, machine, sid, l == "" && !picked && followsSetting); known {
-		// Handed off to the defaults' other kind of agent (followdefaults): the message waits in the switch's queue.
+	if l == "" && !picked && followsSetting && s.followHandoff(ctx, machine, sid, p) {
+		// Handed off to the defaults' other kind of agent (follow_handoff.go): the message waits in the switch's queue.
 		// It keeps what the conversation runs, as one that does not follow the setting, should the switch end without
 		// taking over and the message go to its own agent after all.
-		text, _ := p["text"].(string)
-		turn := followdefaults.NewTurn(machine, sid, row.Launcher, models.AssistantKind(sessionEngineAgent(row)), s.logicalExecutionMachine(ctx, machine, sid), sharedelegation.HasOwnerMessageContent(text, p["images"]))
-		_, handedOff := s.logical.follow.Next(ctx, followHost{s}, turn, time.Now())
-		followsSetting = !handedOff
+		followsSetting = false
 	}
 	if l == "" {
 		c, known := s.session(ctx, machine, sid)

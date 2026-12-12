@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/fleetinventory"
-	"github.com/nwverse/persona/server/internal/assistant/followdefaults"
 	"github.com/nwverse/persona/server/internal/assistant/logicalrow"
 	"github.com/nwverse/persona/server/internal/assistant/ports"
 	"github.com/nwverse/persona/server/internal/conversationlog"
@@ -35,8 +34,8 @@ type logicalDeviceState struct {
 	running    map[[2]string]bool
 	sweepAfter [2]string
 	watches    map[[2]string]json.RawMessage
-	// follow is which conversations follow the defaults onto another kind of agent (followdefaults).
-	follow followdefaults.Book
+	// handoffs holds back, for a while, a handoff for the defaults that failed (follow_handoff.go).
+	handoffs followHandoffs
 }
 
 // logicalIndex is for display projections. Callers that act on the index or make a

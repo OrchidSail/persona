@@ -190,26 +190,44 @@ const (
 	CapabilityModelOverrideWrites = "model_override_writes_v1"
 )
 
+// Switch all models (model-switch-all.schema.json, docs/assistant/model-config.md "Switch all models").
+const (
+	ModelSwitchAllPath          = "/api/v1/model-config/switch-all"
+	ModelSwitchSourcesPath      = "/api/v1/model-config/switch-sources"
+	ModelConversationPicksPath  = "/api/v1/model-config/conversation-picks"
+	RouteModelSwitchAll         = "POST " + ModelSwitchAllPath
+	RouteModelSwitchSources     = "GET " + ModelSwitchSourcesPath
+	RouteModelConversationPicks = "GET " + ModelConversationPicksPath
+	ModelSwitchAllBodyMax       = 4096
+	CapabilityModelSwitchAll    = "model_switch_all_v1"
+)
+
+// Direction pins (models/direction_pins.go): a direction lead's own model, kept out of Switch all models.
+const (
+	ModelDirectionPinsPath       = "/api/v1/model-config/direction-pins"
+	RouteModelDirectionPins      = "GET " + ModelDirectionPinsPath
+	RouteModelDirectionPinPut    = "PUT " + ModelDirectionPinsPath + "/{direction}"
+	RouteModelDirectionPinDelete = "DELETE " + ModelDirectionPinsPath + "/{direction}"
+)
+
 // modelRoutes are the model configuration's routes the assistant answers (models_routes.go,
 // models_launchers_routes.go there).
 var modelRoutes = []string{
 	"GET /api/v1/model-config",
 	RouteModelOverrideReset,
 	RouteModelOverrideRestore,
+	RouteModelSwitchAll,
+	RouteModelSwitchSources,
+	RouteModelConversationPicks,
+	RouteModelDirectionPins,
+	RouteModelDirectionPinPut,
+	RouteModelDirectionPinDelete,
 	"GET /api/v1/model-config/health",
 	"PUT /api/v1/model-config/purpose-fallbacks",
 	"GET /api/v1/model-config/purposes/{id}",
 	"GET /api/v1/model-config/providers/{id}/models",
 	"PATCH /api/v1/model-config/purposes/{id}",
 	"PUT /api/v1/model-config/purposes/{id}",
-	"GET /api/v1/model-config/overrides",
-	"GET /api/v1/model-config/switch-sources",
-	"GET /api/v1/model-config/switch-batches/{id}",
-	"GET /api/v1/model-config/direction-pins",
-	"PUT /api/v1/model-config/direction-pins/{id}",
-	"DELETE /api/v1/model-config/direction-pins/{id}",
-	"POST /api/v1/model-config/switch-all",
-	"POST /api/v1/model-config/reset-overrides",
 	"GET /api/v1/execution/channels", // the four dimensions' channels and matrix (execution_routes.go)
 	"GET /api/v1/execution/extension-channels",
 	"PUT /api/v1/execution/channels/{name}",

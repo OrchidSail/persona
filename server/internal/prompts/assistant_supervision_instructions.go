@@ -64,7 +64,8 @@ func RenderSupervisionInstructionsFor(p SupervisionParts) string {
 	return RenderSupervisionReference(p)
 }
 
-// RenderSupervisionReference is the complete policy p selects, also for the direct profile's reference file.
+// RenderSupervisionReference is the complete policy p selects, whatever p.Direct says: the standard profile's system
+// prompt and the direct profile's reference file carry the same bytes.
 func RenderSupervisionReference(p SupervisionParts) string {
 	tmpl := "assistant/supervision_instructions"
 	if p.Autonomous {

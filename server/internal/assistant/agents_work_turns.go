@@ -6,13 +6,10 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/models"
-	"github.com/nwverse/persona/server/internal/assistant/safetyrefusal"
 	"github.com/nwverse/persona/server/internal/assistant/turnread"
-	"github.com/nwverse/persona/server/internal/assistant/turnrecovery"
 	"github.com/nwverse/persona/server/internal/closeout"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/modelretry"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -335,6 +332,9 @@ func (s *Service) triageTurn(ctx context.Context, v *workView, machine string, c
 	}()
 
 	start := time.Now()
+	if s.supervisedWorkerLauncherFailure(ctx, c) && !turnErrorTransient(c) {
+		return // supervision owns launcher recovery; no model-error question is opened for the user
+	}
 	var same bool // the model says it still waits on the step the user approved
 	w, by, skip := triageRules(c, s.location(ctx), s.lang(ctx))
 	if invalidArgumentGoesOn && w != nil && w.On == proto.WaitUser {
@@ -684,46 +684,6 @@ func runningInBackground(c proto.Session) int {
 		}
 	}
 	return n
-}
-
-// turnErrorTransient: c's turn error is worth a "Continue". The agent's record says so when it gives a kind (Codex's error
-// kinds, #2185); otherwise the text does. A usage limit never is: a "Continue" before its reset is refused at once.
-func turnErrorTransient(c proto.Session) bool {
-	if proto.UnrecoverableTurnErrorCode(c.TurnError) != "" || c.TurnErrorKind == proto.TurnErrorUnrecoverable {
-		return false
-	}
-	if code := sessionTurnErrorCode(c); safetyrefusal.BlocksAutoRetry(c, code) || code == proto.TurnErrorImagesTooLarge ||
-		code == proto.TurnErrorContextTooLong ||
-		code == proto.TurnErrorModelRoute && !modelretry.GatewayOrUpstreamFailure(c.TurnError) {
-		return false
-	}
-	if runtimeStepDesync(c) {
-		return true // the runtime says it cancelled its own steps: CANCELED in the text is no one's cancel (#18239)
-	} else if upstreamInvalidArgument(c) {
-		return false // transient to its runtime, but the manager never continues it by itself (turn_error_desync.go)
-	}
-	switch c.TurnErrorKind {
-	case proto.TurnErrorTransient:
-		// Structured classification cannot override explicit permanent evidence.
-		return !modelretry.Permanent(c.TurnError)
-	case proto.TurnErrorUser, proto.TurnErrorUsageLimit, proto.TurnErrorNoOutput, proto.TurnErrorStopped:
-		return false
-	}
-	return transientRateLimited(c) || turnrecovery.TransientWords(c.TurnError)
-}
-
-// transientRateLimited is a request throttle eligible for backoff, outside the
-// subscription reset and account pool recovery policies.
-func transientRateLimited(c proto.Session) bool {
-	switch c.TurnErrorKind {
-	case proto.TurnErrorUser, proto.TurnErrorUsageLimit, proto.TurnErrorNoOutput, proto.TurnErrorStopped, proto.TurnErrorUnrecoverable:
-		return false
-	}
-	if c.TurnErrorResetsAt != nil || c.TurnErrorResumes || modelretry.AccountExhausted(c.TurnError) ||
-		modelretry.Permanent(c.TurnError) || runtimeStepDesync(c) {
-		return false
-	}
-	return c.TurnErrorCode == proto.TurnErrorRateLimited || modelretry.RateLimited(c.TurnError)
 }
 
 // capacityUnavailableTurn reports whether c ended on a transient upstream model-capacity shortage

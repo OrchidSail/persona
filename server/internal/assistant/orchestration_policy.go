@@ -63,9 +63,6 @@ func (v Settings) autonomousOn() bool {
 	return settings.IsAutonomousOrchestration(v.OrchestrationPolicy)
 }
 
-// directPromptOn is whether the main conversation has the direct prompt profile: exactly under autonomous.
-func (v Settings) directPromptOn() bool { return settings.DirectPromptFor(v.OrchestrationPolicy) }
-
 // retireModelLedPolicy moves a stored model_led to guided once on start (settings.RetireStoredModelLed, audited when
 // the store keeps the decision history), under the settings write lock so no change is lost. Reads never depend on it:
 // a model_led it could not rewrite already reads as guided.
@@ -268,7 +265,7 @@ func (s *Service) tryAutonomousAgentCard(ctx context.Context, ix proto.Interacti
 }
 
 func (s *Service) tryAutonomousPhoneWrite(ctx context.Context, machine, session, name string, args json.RawMessage) (*autonomyPlanAudit, bool) {
-	if !autonomy.IsPhoneWriteTool(name) {
+	if !autonomy.IsPhoneWriteTool(name) || s.isRoom(session) {
 		return nil, false
 	}
 	caller := s.autonomousCaller(ctx, machine, session)

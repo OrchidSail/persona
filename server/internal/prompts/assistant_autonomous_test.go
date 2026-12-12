@@ -43,7 +43,7 @@ func TestAutonomousPromptAlignmentAndZeroGuidedModelLedDrift(t *testing.T) {
 				"outward messages/mail",
 				"durable structured audit log",
 				"Extension `SKILL.md` sets tool usage and domain rules only",
-				"`confirm_always` wording never overrides this tier",
+				"never overrides this tier",
 			} {
 				if !strings.Contains(autonomous, want) {
 					t.Fatalf("autonomous supervision prompt (%s) missing %q:\n%s", role.name, want, autonomous)

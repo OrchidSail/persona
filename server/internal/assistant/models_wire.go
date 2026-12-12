@@ -20,9 +20,7 @@ func (s *Service) models() *models.Component {
 	if c := s.modelsComponent.Load(); c != nil {
 		return c
 	}
-	c := models.New(modelsHost{s, s, s, s, s})
-	c.SetFollowsDefaultsOn(s.followsDefaultsOn)
-	s.modelsComponent.CompareAndSwap(nil, c)
+	s.modelsComponent.CompareAndSwap(nil, models.New(modelsHost{s, s, s, s, s}))
 	return s.modelsComponent.Load()
 }
 

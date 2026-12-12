@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/modelbulk"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -135,8 +134,15 @@ type ModelProfileState struct {
 }
 
 // ModelProfileImage is what a switch replaced: the categories' and launcher fields' values before it, and the profile
-// that was in use (plus v4 balanced/pin rollback metadata in modelbulk.ProfileImage).
-type ModelProfileImage = modelbulk.ProfileImage
+// that was in use.
+type ModelProfileImage struct {
+	ID        string                                `json:"id,omitempty"`
+	Profile   string                                `json:"profile,omitempty"`
+	At        time.Time                             `json:"at"`
+	Purposes  map[string]assistantwire.ModelBinding `json:"purposes,omitempty"`
+	Launchers map[string]LauncherModels             `json:"launchers,omitempty"`
+	Redo      bool                                  `json:"redo,omitempty"` // true when this single entry redoes a rollback
+}
 
 func CloneLauncherModels(m LauncherModels) LauncherModels {
 	var out LauncherModels
@@ -183,7 +189,17 @@ func CloneModelProfile(p ModelProfile) ModelProfile {
 }
 
 func cloneProfileImage(img ModelProfileImage) ModelProfileImage {
-	return modelbulk.CloneProfileImage(img)
+	out := img
+	if img.Purposes != nil {
+		out.Purposes = maps.Clone(img.Purposes)
+	}
+	if img.Launchers != nil {
+		out.Launchers = make(map[string]LauncherModels, len(img.Launchers))
+		for name, m := range img.Launchers {
+			out.Launchers[name] = CloneLauncherModels(m)
+		}
+	}
+	return out
 }
 
 // RollbackStack returns the ordered rollback points (oldest first, newest last), reading legacy single-slot Previous
@@ -220,7 +236,7 @@ func (st *ModelProfileState) SetRollbacks(stack []ModelProfileImage) {
 	for i, img := range stack {
 		img = cloneProfileImage(img)
 		if img.ID == "" {
-			img.ID = assistantwire.ModelRollbackID(st.nextRollbackID())
+			img.ID = st.nextRollbackID()
 		}
 		out[i] = img
 	}
@@ -236,7 +252,7 @@ func (st *ModelProfileState) pushRollback(img ModelProfileImage) {
 	stack = slices.DeleteFunc(stack, func(entry ModelProfileImage) bool { return entry.Redo })
 	img = cloneProfileImage(img)
 	img.Redo = false
-	img.ID = assistantwire.ModelRollbackID(st.nextRollbackID())
+	img.ID = st.nextRollbackID()
 	stack = append(stack, img)
 	st.SetRollbacks(stack)
 }
@@ -244,18 +260,53 @@ func (st *ModelProfileState) pushRollback(img ModelProfileImage) {
 // composeRollbackImage folds the delta images from the top of stack down to targetIdx into one atomic restore image
 // matching the exact configuration before stack[targetIdx]'s switch.
 func composeRollbackImage(stack []ModelProfileImage, targetIdx int) ModelProfileImage {
-	return modelbulk.ComposeRollbackImage(stack, targetIdx)
+	target := stack[targetIdx]
+	out := ModelProfileImage{
+		ID:        target.ID,
+		Profile:   target.Profile,
+		At:        target.At,
+		Purposes:  map[string]assistantwire.ModelBinding{},
+		Launchers: map[string]LauncherModels{},
+		Redo:      target.Redo,
+	}
+	for i := len(stack) - 1; i >= targetIdx; i-- {
+		for cat, b := range stack[i].Purposes {
+			out.Purposes[cat] = b
+		}
+		for name, m := range stack[i].Launchers {
+			cur := out.Launchers[name]
+			dst := LauncherModelFields(&cur, nil)
+			for k, f := range LauncherModelFields(&m, nil) {
+				if *f.Set != nil {
+					*dst[k].Set = ProfileValue(**f.Set)
+				}
+			}
+			out.Launchers[name] = cur
+		}
+	}
+	return out
 }
 
 func rollbackEntryID(img ModelProfileImage) string {
 	if img.ID != "" {
-		return string(img.ID)
+		return img.ID
 	}
 	return LegacyRollbackID
 }
 
 func findRollbackIndex(stack []ModelProfileImage, id string) int {
-	return modelbulk.FindRollbackIndex(stack, id, LegacyRollbackID)
+	if len(stack) == 0 {
+		return -1
+	}
+	if id == "" {
+		return len(stack) - 1
+	}
+	for i := len(stack) - 1; i >= 0; i-- {
+		if rollbackEntryID(stack[i]) == id {
+			return i
+		}
+	}
+	return -1
 }
 
 // migratableProvider returns provider when it names a configured provider suitable for pinning a legacy model-only

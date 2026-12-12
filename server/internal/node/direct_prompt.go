@@ -6,17 +6,16 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/prompts"
-	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// The manager's direct prompt profile (orchestration_policy autonomous, assistant/settings/prompt_profile.go) as this
-// node applies it to the main conversation and the direction leaders (directRole): its Claude process gets Claude Code's whole built-in tool set and bundled
-// skills (claudeAssistantMCPAndToolsFor, assistantCompactionSettings), and the command gate does not ask about a
-// program name only an expansion supplies when nothing in the command names a gate or lark-cli (larkCheckOutcome).
-// Hooks, the health directory's read denials, credential and privacy refusals, and every other conversation stay as
-// they are. Only the manager says which profile a directory has: a directory it has not prepared since this node
-// started is standard.
+// The manager's direct prompt profile (assistant.orchestration_policy autonomous, docs/assistant/assistant.md "Prompt
+// profiles") as this node applies it to the roles directRole names: the complete supervision
+// policy is kept beside the instructions (writeSupervisionReference), and their Claude process gets Claude Code's whole
+// built-in tool set and bundled skills (claudeAssistantMCPFlags, assistantCompactionSettings). Hooks, MCP servers,
+// allow rules, the health directory's denials, the command gate and every other conversation stay as they are. Only the
+// manager says which profile a directory has: a directory it has not prepared since this node started is standard.
 
+// promptProfileDirect is assistant.prepare's prompt_profile for the direct profile.
 const promptProfileDirect = "direct"
 
 // directBuiltinTools is --tools under the direct profile: every Claude Code built-in tool.
@@ -46,30 +45,10 @@ func (n *Node) directPrompt(cwd string) bool {
 	return n.assistantPrepared[key].direct
 }
 
-// directRole reports whether a conversation with these marks takes the direct profile in a direct directory: the
-// main conversation, or a direction leader (the role the manager's supervision policy names). Side chats, the
-// background supervisor and task Agents keep the standard launch.
-func directRole(isMain bool, role assistantwire.SupervisionRole) bool {
-	return isMain || role == assistantwire.SupervisionRoleLeader
-}
-
-// directSession reports whether session is the main conversation or a direction leader of a directory under the
-// direct profile.
-func (n *Node) directSession(session string) bool {
-	if n.state == nil || session == "" {
-		return false
-	}
-	st, ok := n.state.get(session)
-	return ok && directRole(st.IsMain, st.SupervisionRole) && n.directPrompt(st.Cwd)
-}
-
-// directDynamicName reports a command whose only reason for a card is a program name an expansion supplies ($TOOL,
-// "$DIR/run"): nothing in it names a gate or lark-cli, it holds no gated or CLI call, and it sets no executable-loading
-// environment. Such a command is no different from a script whose code it does not show, which the gate leaves to the
-// usual permission flow; under the direct profile's main conversation or a leader the dynamic name is treated the same way.
-// held covers what always asks: a gate write, a call past its boundary, the gateway's owner approval, a space, remote
-// or guest conversation, and the Inbox.
-func directDynamicName(cfg proto.AssistantLark, v larkVerdict, command string, held bool) bool {
-	return !held && v.dynamic && v.deny == "" && !v.unparsed && !v.unsure && !v.cliWrite && len(v.calls) == 0 && len(v.unread) == 0 &&
-		!v.nonCallMentionsGateOrCLI && !v.executableEnv && !larkCLIRe.MatchString(command) && !textMentionsGateOrCLI(cfg.Gates, command)
+// directRole reports whether a conversation with these marks takes the direct launch in a direct directory: the main
+// conversation, or a direction leader the manager names for it (directLeader: its leaderDirectOn, which leaves out a
+// scheduled task's own conversation and an Inbox conversation). An Inbox-origin leader keeps the standard launch here
+// too, whatever the manager sent. Side chats, the background supervisor and task Agents keep the standard launch.
+func directRole(isMain bool, role assistantwire.SupervisionRole, directLeader, inbox bool) bool {
+	return isMain || (role == assistantwire.SupervisionRoleLeader && directLeader && !inbox)
 }

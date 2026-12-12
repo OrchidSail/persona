@@ -180,21 +180,6 @@ internal object ExtensionViewText {
         return parts[0] to parts[2]
     }
 
-    /** Parses `persona://open/settings?tab=models&item=extension.<id>` so an extension UI page can jump straight to its own Hub model purpose. */
-    fun modelPurpose(url: String?): String? {
-        if (url.isNullOrBlank()) return null
-        val uri = runCatching { java.net.URI(url) }.getOrNull() ?: return null
-        if (!uri.scheme.equals("persona", ignoreCase = true)) return null
-        if (!uri.host.equals("open", ignoreCase = true) || uri.rawPath != "/settings") return null
-        val params = uri.rawQuery.orEmpty().split('&').mapNotNull { part ->
-            val idx = part.indexOf('=')
-            if (idx <= 0) null else (decodeQuery(part.substring(0, idx)) ?: "") to (decodeQuery(part.substring(idx + 1)) ?: "")
-        }.toMap()
-        if (params["tab"] != "models") return null
-        val item = params["item"]?.trim().orEmpty()
-        return item.takeIf { it.startsWith("extension.") && it.length > "extension.".length }
-    }
-
     /**
      * A validated internal target an extension page's `action.open` may navigate to (#14617):
      * `persona://session/<machine>/<session>` or `persona://task/<id>` (and the legacy scheme alias),
@@ -222,11 +207,10 @@ internal object ExtensionViewText {
 
     fun isPhoneSettings(url: String?): Boolean = url == PHONE_SETTINGS_URL
 
-    /** Which `open_url` a button may bring back: https, this page's own settings, the phone's settings, its own model purpose link, and the reserved pages' links. */
+    /** Which `open_url` a button may bring back: https, this page's own settings, the phone's settings and the reserved pages' links. */
     fun opens(extension: String, url: String?): Boolean =
-        isHttps(url) || settings(extension, url) != null || isPhoneSettings(url) || modelPurpose(url) != null ||
-            askFrom(extension, url) != null || composeFrom(extension, url) != null ||
-            extension == "space-conversations" && spaceConversation(url) != null
+        isHttps(url) || settings(extension, url) != null || isPhoneSettings(url) || askFrom(extension, url) != null ||
+            composeFrom(extension, url) != null || extension == "space-conversations" && spaceConversation(url) != null
 
     /** A query component, with `+` kept (the pages percent-encode; they do not use form encoding). */
     private fun decodeQuery(raw: String): String? =
@@ -1296,6 +1280,14 @@ internal class ExtensionViewModel(
      * submits. A new view replaces the page; nothing back draws it again.
      */
     suspend fun press(action: ExtensionViewAction, values: Map<String, String>? = null): ExtensionActionOutcome {
+        action.set?.let { mutations ->
+            mutable.update { state ->
+                val view = state.view
+                val model = view?.model ?: return@update state
+                state.copy(view = view.copy(model = JsonObject(ViewExpr.applySet(model, mutations))))
+            }
+            return ExtensionActionOutcome()
+        }
         // A full extension page may open a validated Persona session or to-do locally without calling ui.action (#14617).
         val open = action.open?.takeIf { it.isNotEmpty() }
         if (open != null) {

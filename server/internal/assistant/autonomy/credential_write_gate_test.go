@@ -31,6 +31,7 @@ func TestCredentialOrLockWriteKeepsOwnerCard(t *testing.T) {
 		{"token rotation", card("examplevault_rotate_token", ""), false},
 		{"door unlock", card("examplehome_unlock_door", ""), false},
 		{"alarm disarm", card("examplehome_alarm_disarm", ""), false},
+		{"mixed-case unlock", card("ExampleHome_Unlock_Door", ""), false},
 		{"mcp login tool", card("mcp__exampleidp__start_login", proto.DecisionOutward), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

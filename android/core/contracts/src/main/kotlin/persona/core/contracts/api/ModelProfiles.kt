@@ -67,18 +67,6 @@ data class ModelProfileTier(
 ) {
     fun firstCandidate() = ModelProfileTierCandidate(launcher, model, effort, runtime, channel, speed, permissionMode, orchestrator)
 
-    /** Effective ordered candidate chain: explicit [candidates] when present, else the flat single candidate. */
-    fun effectiveCandidates(): List<ModelProfileTierCandidate> =
-        candidates.takeIf { it.isNotEmpty() } ?: listOf(
-            ModelProfileTierCandidate(
-                launcher = launcher,
-                model = model,
-                effort = effort,
-                speed = speed,
-                permissionMode = permissionMode,
-            )
-        )
-
     fun toJson(): JsonObject = buildJsonObject {
         firstCandidate().toJson().forEach { (name, value) -> put(name, value) }
         description?.let { put("description", it) }
@@ -115,50 +103,6 @@ data class ModelProfileTierCandidate(
     }
 }
 
-/** 7-day dry-run comparison shown on inactive profiles (`ModelProfile.trial`). */
-@KeepGeneratedSerializer
-@Serializable(with = ModelProfileTrialSerializer::class)
-data class ModelProfileTrial(
-    @SerialName("days") val days: Int = 7,
-    @SerialName("dispatches") val dispatches: Int = 0,
-    @SerialName("would_switch") val wouldSwitch: Int = 0,
-)
-
-@KeepGeneratedSerializer
-@Serializable(with = ModelProfileCandidateHeadroomSerializer::class)
-data class ModelProfileCandidateHeadroom(
-    @SerialName("known") val known: Boolean = false,
-    @SerialName("percent") val percent: Double = 0.0,
-    @SerialName("stale") val stale: Boolean = false,
-    @SerialName("recovers_at") val recoversAt: String? = null,
-)
-
-@KeepGeneratedSerializer
-@Serializable(with = ModelProfileCandidateStatsSerializer::class)
-data class ModelProfileCandidateStats(
-    @SerialName("n") val n: Int = 0,
-    @SerialName("minutes_p50") val minutesP50: Double? = null,
-    @SerialName("first_pass") val firstPass: Double? = null,
-)
-
-@KeepGeneratedSerializer
-@Serializable(with = ModelProfileCandidateStatusSerializer::class)
-data class ModelProfileCandidateStatus(
-    @SerialName("index") val index: Int = 0,
-    @SerialName("launcher") val launcher: String = "",
-    @SerialName("model") val model: String? = null,
-    @SerialName("headroom") val headroom: ModelProfileCandidateHeadroom = ModelProfileCandidateHeadroom(),
-    @SerialName("stats") val stats: ModelProfileCandidateStats = ModelProfileCandidateStats(),
-)
-
-/** Live headroom and 14-day trial stats for a profile's candidates (`GET /api/v1/model-profiles/{id}/candidates`). */
-@KeepGeneratedSerializer
-@Serializable(with = ModelProfileCandidatesViewSerializer::class)
-data class ModelProfileCandidatesView(
-    @SerialName("days") val days: Int = 14,
-    @SerialName("tiers") val tiers: Map<String, List<ModelProfileCandidateStatus>> = emptyMap(),
-)
-
 @KeepGeneratedSerializer
 @Serializable(with = ProfileActorSerializer::class)
 data class ProfileActor(
@@ -189,7 +133,6 @@ data class ModelProfile(
     @SerialName("updated_at") val updatedAt: String? = null,
     @SerialName("active") val active: Boolean = false,
     @SerialName("changes") val changes: List<String> = emptyList(),
-    @SerialName("trial") val trial: ModelProfileTrial? = null,
     @SerialName("purposes_resolved") val purposesResolved: Map<String, ResolvedBinding> = emptyMap(),
     @SerialName("tiers_resolved") val tiersResolved: Map<String, ResolvedBinding> = emptyMap(),
 ) {
@@ -199,11 +142,9 @@ data class ModelProfile(
 @KeepGeneratedSerializer
 @Serializable(with = ModelProfileUndoSerializer::class)
 data class ModelProfileUndo(
-    @SerialName("id") val id: String? = null,
     @SerialName("to") val to: String? = null,
     @SerialName("at") val at: String? = null,
     @SerialName("changes") val changes: List<String> = emptyList(),
-    @SerialName("redo") val redo: Boolean = false,
 )
 
 @KeepGeneratedSerializer
@@ -214,15 +155,13 @@ data class ModelProfilesView(
     @SerialName("at") val at: String? = null,
     @SerialName("by") val by: ProfileActor? = null,
     @SerialName("rollback") val rollback: ModelProfileUndo? = null,
-    @SerialName("rollbacks") val rollbacks: List<ModelProfileUndo> = emptyList(),
     @SerialName("profiles") val profiles: List<ModelProfile> = emptyList(),
     @SerialName("events") val events: List<ModelProfileEvent> = emptyList(),
 )
 
 /**
- * Payload for `PUT /api/v1/model-profiles/{id}`. Matches the server's `modelProfileInput`
- * (including `capture: true` to snapshot live purpose and launcher bindings while preserving tiers)
- * and never emits credentials or `config_dir`.
+ * Payload for `PUT /api/v1/model-profiles/{id}`. Strictly matches the server's `modelProfileInput`
+ * (`DisallowUnknownFields`) and never emits credentials or `config_dir`.
  */
 data class ModelProfileSaveInput(
     val revision: Long,
@@ -237,9 +176,7 @@ data class ModelProfileSaveInput(
     fun toJson(): JsonObject = buildJsonObject {
         put("revision", revision)
         put("name", name)
-        if (!capture || description.isNotEmpty()) {
-            put("description", description)
-        }
+        description.takeIf(String::isNotEmpty)?.let { put("description", it) }
         purposes?.takeIf { it.isNotEmpty() }?.let { map ->
             put("purposes", buildJsonObject {
                 map.forEach { (id, binding) ->
@@ -281,14 +218,6 @@ data class ModelProfileSaveInput(
                 capture = true,
                 pinResolved = true,
             )
-
-        /** Snapshot live purpose and launcher bindings into [profile] without altering its tiers. */
-        fun capture(profile: ModelProfile, revision: Long): ModelProfileSaveInput = ModelProfileSaveInput(
-            revision = revision,
-            name = profile.name,
-            description = profile.description.orEmpty(),
-            capture = true,
-        )
     }
 }
 
@@ -301,11 +230,6 @@ sealed interface ModelProfileSave {
 object ModelProfileLauncherModelsSerializer : WireSerializer<ModelProfileLauncherModels>(ModelProfileLauncherModels.generatedSerializer())
 object ModelProfileTierSerializer : WireSerializer<ModelProfileTier>(ModelProfileTier.generatedSerializer())
 object ModelProfileTierCandidateSerializer : WireSerializer<ModelProfileTierCandidate>(ModelProfileTierCandidate.generatedSerializer())
-object ModelProfileTrialSerializer : WireSerializer<ModelProfileTrial>(ModelProfileTrial.generatedSerializer())
-object ModelProfileCandidateHeadroomSerializer : WireSerializer<ModelProfileCandidateHeadroom>(ModelProfileCandidateHeadroom.generatedSerializer())
-object ModelProfileCandidateStatsSerializer : WireSerializer<ModelProfileCandidateStats>(ModelProfileCandidateStats.generatedSerializer())
-object ModelProfileCandidateStatusSerializer : WireSerializer<ModelProfileCandidateStatus>(ModelProfileCandidateStatus.generatedSerializer())
-object ModelProfileCandidatesViewSerializer : WireSerializer<ModelProfileCandidatesView>(ModelProfileCandidatesView.generatedSerializer())
 object ProfileActorSerializer : WireSerializer<ProfileActor>(ProfileActor.generatedSerializer())
 object ModelProfileEventSerializer : WireSerializer<ModelProfileEvent>(ModelProfileEvent.generatedSerializer())
 object ModelProfileSerializer : WireSerializer<ModelProfile>(ModelProfile.generatedSerializer())

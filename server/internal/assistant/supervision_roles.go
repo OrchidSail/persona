@@ -68,7 +68,8 @@ func (v Settings) supervisionPolicyFor(role supervisionrole.Role) string {
 	return prompts.RenderSupervisionInstructionsFor(v.supervisionParts(role))
 }
 
-// supervisionParts is role's policy as v selects it; the autonomous tier's main conversation gets the direct pointer.
+// supervisionParts is role's policy as v selects it; the direct prompt profile's main conversation gets the pointer to
+// its complete policy (prompts.RenderSupervisionPointer), every other role its complete policy.
 func (v Settings) supervisionParts(role supervisionrole.Role) prompts.SupervisionParts {
 	return prompts.SupervisionParts{
 		Direct:           role.IsMain() && v.directPromptOn(),

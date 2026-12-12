@@ -20,10 +20,12 @@ import { Button, IconButton, Loading, toast } from "../../ui/atoms";
 import { DisclosureBody, DisclosureHeader } from "../../ui/DisclosureSection";
 import { Icon } from "../../ui/icons";
 import { SEARCH_FOCUS } from "../../ui/SearchField";
+import { scrollBehavior } from "../../ui/stream/motion";
 import { CollaborationRoles, type DefaultRoleSummary } from "./CollaborationRoles";
 import { ModelAdvancedOverrides, PurposeRow, type ResetFeedbackBanner } from "./ModelAdvancedOverrides";
-import { ModelProfiles } from "./ModelProfiles";
 import { ModelSwitchAllCard } from "./ModelSwitchAllCard";
+import { canSwitchAll } from "../../lib/model-switch-all";
+import { ModelProfiles } from "./ModelProfiles";
 import { PurposeEditor } from "./ModelPurposeEditor";
 import { SafetyApprovalsSettings } from "./SafetyApprovalsSettings";
 import { ConfigurationManager } from "./ConfigurationManager";
@@ -92,7 +94,6 @@ function ModelConfigurationForManager({
   const [resetConflict, setResetConflict] = useState(false);
   const [activeProfileName, setActiveProfileName] = useState<string | undefined>(undefined);
   const [rolesRefresh, setRolesRefresh] = useState(0);
-  const [profilesRefresh, setProfilesRefresh] = useState(0);
   const [supportsRoleDispatch, setSupportsRoleDispatch] = useState(true);
   const [defaultRole, setDefaultRole] = useState<DefaultRoleSummary | null>(null);
 
@@ -344,7 +345,7 @@ function ModelConfigurationForManager({
       ? document.querySelector<HTMLElement>(`[data-testid="collaboration-role-${defaultRole.id}"]`)
       : null) ?? document.querySelector<HTMLElement>('[data-testid="collaboration-roles-card"]');
     if (!target) return;
-    target.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
+    target.scrollIntoView?.({ behavior: scrollBehavior(), block: "nearest" });
     if (typeof target.focus === "function") target.focus({ preventScroll: true });
   };
 
@@ -481,6 +482,9 @@ function ModelConfigurationForManager({
               );
             })}
           </div>
+          {canSwitchAll(data) && data.overrides_revision && (
+            <ModelSwitchAllCard manager={manager} revision={data.overrides_revision} onChanged={() => reload()} />
+          )}
         </div>
       )}
 
@@ -543,18 +547,6 @@ function ModelConfigurationForManager({
         </div>
       )}
 
-      {data && (
-        <ModelSwitchAllCard
-          manager={manager}
-          providers={data.providers}
-          activeProfileName={activeProfileName}
-          onChanged={() => {
-            void reload();
-            setProfilesRefresh((n) => n + 1);
-          }}
-        />
-      )}
-
       {data && rolesEnabled && (
         <CollaborationRoles
           manager={manager}
@@ -567,7 +559,6 @@ function ModelConfigurationForManager({
       )}
 
       <ModelProfiles
-        key={profilesRefresh}
         manager={manager}
         providers={data?.providers}
         purposes={data?.purposes}

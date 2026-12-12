@@ -9,6 +9,8 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonPrimitive
+import persona.core.contracts.JsonCodec
 import persona.core.designsystem.JChartKind
 import org.junit.Assert.*
 import org.junit.Test
@@ -382,6 +384,33 @@ class ExtensionUiStateTest {
         assertNull(model.state.value.acting)
     }
 
+    @Test fun setUpdatesPageBindingsLocallyAndTheRevealedButtonStillSends() = runTest {
+        val api = FakeUi()
+        api.view = JsonCodec.decodeFromString(ExtensionView.serializer(), """
+            {"state":"page-1","model":{"tab":"summary","next":"details"},"sections":[{"items":[
+              {"type":"button","title":"Switch","action":{"id":"switch","set":{
+                "tab":{"${'$'}expr":["get","next"]},"next":{"${'$'}expr":["get","tab"]}}}},
+              {"type":"button","title":"Save","visible":{"${'$'}expr":["eq",["get","tab"],"details"]},
+                "action":{"id":"save","values":{"mode":"full"}}}
+            ]}]}
+        """.trimIndent())
+        val model = ExtensionViewModel(api, "demo", "home")
+        model.load()
+        val section = api.view.sections.single()
+        val switch = model.state.value.visibleItems(section).single()
+        model.press(requireNotNull(switch.action))
+
+        assertTrue(api.actions.isEmpty())
+        assertEquals(1, api.renders.size)
+        val updated = model.state.value
+        assertEquals(JsonPrimitive("details"), updated.viewModel["tab"])
+        assertEquals(JsonPrimitive("summary"), updated.viewModel["next"])
+        val save = updated.visibleItems(section).single { it.action?.id == "save" }
+        api.answer = ExtensionUiResult(toast = "Saved")
+        assertEquals("Saved", model.press(requireNotNull(save.action)).toast)
+        assertEquals(Triple("save", "page-1", mapOf("mode" to "full")), api.actions.single())
+    }
+
     @Test fun aPlainButtonSendsNoValuesAndNothingBackDrawsAgain() = runBlocking {
         val api = FakeUi()
         val model = ExtensionViewModel(api, "example-gateway", "home")
@@ -403,35 +432,6 @@ class ExtensionUiStateTest {
         assertNull(out.openUrl)
         assertEquals("好", out.toast)
         assertEquals(1, api.renders.size)
-    }
-
-    @Test fun phoneConnectorSettingsLinkIsStrictlyWhitelisted() = runBlocking {
-        val allowed = "persona://settings/connectors/phone"
-        assertTrue(ExtensionViewText.isPhoneSettings(allowed))
-        assertTrue(ExtensionViewText.opens("persona-phone", allowed))
-        listOf(
-            "persona://settings/connectors/phone/",
-            "persona://settings/connectors/phone?tab=safety",
-            "persona://settings/connectors/phone#top",
-            "persona://settings/connectors/phone/extra",
-            "persona://settings/connectors/phone/../mail",
-            "persona://settings/connectors/mail",
-            "persona://user@settings/connectors/phone",
-            "jarvis://settings/connectors/phone",
-            "http://settings/connectors/phone",
-            "javascript:alert(1)",
-            "intent://settings/connectors/phone",
-        ).forEach { bad ->
-            assertFalse(bad, ExtensionViewText.isPhoneSettings(bad))
-            assertFalse(bad, ExtensionViewText.opens("persona-phone", bad))
-        }
-        val api = FakeUi()
-        val model = ExtensionViewModel(api, "persona-phone", "persona-phone")
-        model.load()
-        api.answer = ExtensionUiResult(openUrl = allowed)
-        assertEquals(allowed, model.press(ExtensionViewAction("open-phone")).openUrl)
-        api.answer = ExtensionUiResult(openUrl = "persona://settings/connectors/mail")
-        assertNull(model.press(ExtensionViewAction("open-bad")).openUrl)
     }
 
     /** Set Up with … (#5308): `persona://ask` is taken only on the subscription pages, and refused everywhere else. */

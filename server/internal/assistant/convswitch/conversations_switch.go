@@ -198,8 +198,8 @@ type LogicalSwitchRequest struct {
 	ConfigDir          string `json:"config_dir,omitempty"`
 	AllowOfflineSource bool   `json:"allow_offline_source,omitempty"`
 	AutoFreshSegment   bool   `json:"auto_fresh_segment,omitempty"` // manager-owned receipt metadata
-	// FollowsDefault: the manager's own handoff for the defaults a conversation follows (followdefaults).
-	// Model and Effort only prepare the target: its segment keeps none of its own, and is marked as following them.
+	// FollowsDefault: a handoff of a conversation that follows the defaults onto their other kind of agent
+	// (follow_handoff.go). Manager-owned: the target segment then gets no model of its own.
 	FollowsDefault bool `json:"follows_default,omitempty"`
 }
 
@@ -780,10 +780,10 @@ func (s *Component) runConversationSwitchItem(ctx context.Context, st ports.Logi
 // on the conversation as its pick does, so the next turn runs on it in the same session and epoch, and the computer
 // switches the running process or restarts it on the same session. No summary is made, so it is switched at once.
 func (c *Component) runConversationSwitchInPlace(ctx context.Context, item *ConversationSwitchItem, level proto.SwitchLevel) bool {
-	_, err := c.host.Models().PickModelWithSource(ctx, item.ConversationID, item.Machine, proto.ModelPick{
+	_, err := c.host.Models().PickModel(ctx, item.ConversationID, item.Machine, proto.ModelPick{
 		Runtime: item.Target.Runtime, Channel: item.Target.Channel, Launcher: item.Target.Launcher,
 		Model: item.Target.Model, Effort: item.Target.Effort,
-	}, c.host.Lang(ctx), assistantwire.ModelPickBySwitch)
+	}, c.host.Lang(ctx))
 	if conversationSwitchBusyError(err) {
 		item.Outcome, item.Phase = Queued, ""
 		return false

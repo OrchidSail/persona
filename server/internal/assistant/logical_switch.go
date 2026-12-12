@@ -14,9 +14,9 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/convswitch"
-	"github.com/nwverse/persona/server/internal/assistant/followdefaults"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/segmentrotate"
+	"github.com/nwverse/persona/server/internal/assistant/undeliveredbg"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/conversationlog"
 	"github.com/nwverse/persona/server/internal/db"
@@ -107,61 +107,6 @@ func (s *Service) segmentsEnabled(ctx context.Context) bool {
 	}
 	_, err := s.store().Setting(ctx, conversationSegmentsKey, &v)
 	return err == nil && (v.Enabled == nil || *v.Enabled)
-}
-
-// followHost is the manager to followdefaults: conversations that follow the defaults onto another kind of agent.
-type followHost struct{ *Service }
-
-func (h followHost) Store() followdefaults.Store {
-	if st := h.store(); st != nil {
-		return st
-	}
-	return nil
-}
-func (h followHost) Logf(format string, args ...any) { h.logf(format, args...) }
-func (h followHost) Kind(ctx context.Context, machine, launcher string) string {
-	return models.AssistantKind(h.models().LauncherAgent(models.WithUnhidden(ctx, launcher), machine, launcher))
-}
-func (h followHost) Defaults(ctx context.Context, machine, sid string) (string, string, string, bool) {
-	b, err := h.models().ResolveModel(ctx, h.conversationModelPurpose(ctx, machine, sid))
-	name, ok := strings.CutPrefix(b.Provider, "launcher.")
-	return name, b.Model, b.Effort, err == nil && ok && name != "" && !proto.IsExternalLauncher(name) && h.segmentsEnabled(ctx)
-}
-func (h followHost) Switch(ctx context.Context, machine, sid, launcher, model, effort string) (bool, error) {
-	epoch := int64(1)
-	if st, ok := h.store().(logicalConversationStore); ok {
-		if c, err := st.LogicalConversation(ctx, machine, sid); err != nil || c != nil && c.Switch != nil {
-			return err == nil, err
-		} else if c != nil {
-			epoch = c.Epoch
-		}
-	}
-	_, err := h.beginLogicalSwitch(ctx, machine, sid, logicalSwitchRequest{OperationID: "follow-defaults-" + randomHex(12),
-		ExpectedEpoch: epoch, MachineID: h.logicalExecutionMachine(ctx, machine, sid), Launcher: launcher, Model: model,
-		Effort: effort, FollowsDefault: true})
-	return isLogicalRefusal(err, "busy") || errors.Is(err, db.ErrConversationSwitchBusy), err
-}
-
-// followingSession is conversation sid's row when follow, and it runs on one of the manager's own launchers.
-func (s *Service) followingSession(ctx context.Context, machine, sid string, follow bool) (proto.Session, bool) {
-	if !follow {
-		return proto.Session{}, false
-	}
-	row, known := s.session(ctx, machine, sid)
-	return row, known && row.SourceKind != proto.SourceRuntime && !proto.IsExternalLauncher(row.Launcher)
-}
-
-// followsDefaultsOn: conversation sid is marked to follow the defaults on segment ("" its first one).
-func (s *Service) followsDefaultsOn(ctx context.Context, machine, sid, segment string) bool {
-	return s.logical.follow.On(ctx, followHost{s}.Store(), machine, sid, segment)
-}
-
-// followDefaultsEnded holds back a handoff for the defaults that ended without taking over: the conversation stays on
-// its agent, where its queued messages go.
-func (s *Service) followDefaultsEnded(c *db.LogicalConversation, op *db.ConversationSwitch, reason string) {
-	if l, ok := followdefaults.Request(op.Request); ok && c != nil {
-		s.logical.follow.Failed(followHost{s}, c.SessionID, l, time.Now(), reason)
-	}
 }
 func (s *Service) logicalSwitchRoutes() {
 	s.logicalDeliveryRoutes()
@@ -670,7 +615,7 @@ func (s *Service) expireLogicalSwitch(ctx context.Context, st logicalSwitchStore
 		return true
 	}
 	s.logf("assistant: switch %s of %s/%s ended: %s", op.OperationID, c.MachineID, short(c.SessionID), reason)
-	s.followDefaultsEnded(c, op, reason)
+	s.followHandoffEnded(c, op, reason)
 	s.afterLogicalSwitchCancel(ctx, st, c.MachineID, c.SessionID)
 	if clearIntent(op) != nil {
 		s.resumeDirectionClearDeliveries(c.MachineID, c.SessionID)
@@ -776,7 +721,7 @@ func (s *Service) rejectLogicalSwitchPreparation(ctx context.Context, st logical
 			}
 		}
 		s.logicalSwitchRejectedNotice(ctx, c, op, detail)
-		s.followDefaultsEnded(c, op, detail)
+		s.followHandoffEnded(c, op, detail)
 	}
 	s.logicalChanged()
 	s.publishSoon()
@@ -993,6 +938,7 @@ func (s *Service) advanceLogicalSwitch(ctx context.Context, st logicalSwitchStor
 			if wireRole != assistantwire.SupervisionRoleNone {
 				params["supervision_role"] = string(wireRole)
 			}
+			putDirectLeader(params, wireRole == assistantwire.SupervisionRoleLeader && s.leaderDirectOn(ctx, c.SessionID))
 		}
 		// The durable claim allows one start. A saved positive receipt survives
 		// manager and node restarts. The node prepares an empty, private session
@@ -1054,7 +1000,7 @@ func (s *Service) advanceLogicalSwitch(ctx context.Context, st logicalSwitchStor
 		prepared.Model = p.Model
 		prepared.Effort = p.Effort
 		if p.FollowsDefault {
-			prepared.Model, prepared.Effort = "", "" // it follows the defaults, with no model of its own
+			prepared.Model, prepared.Effort = "", "" // it follows the defaults, with no model of its own (follow_handoff.go)
 		}
 		prepared.PermissionMode = p.PermissionMode
 		if err = st.PrepareConversationSegment(ctx, c.MachineID, c.SessionID, op.OperationID, prepared, db.SegmentRoute{Runtime: p.Runtime, Channel: p.Channel}, tailSeq); err != nil {
@@ -1112,13 +1058,6 @@ func (s *Service) advanceLogicalSwitch(ctx context.Context, st logicalSwitchStor
 		}
 		if hadSource && c != nil {
 			s.sealLogicalSource(ctx, source, retiredEpoch+1)
-		}
-		if _, ok := followdefaults.Request(op.Request); ok && c != nil {
-			if a, ok := c.Active(); ok {
-				if err := s.logical.follow.Set(context.WithoutCancel(ctx), followHost{s}.Store(), c.SessionID, c.MachineID, a.ID, time.Now()); err != nil {
-					s.logf("[%s] %s: mark its new segment as following the defaults: %v", c.MachineID, short(c.SessionID), err)
-				}
-			}
 		}
 		s.logicalRebind(ctx, c)
 		if clear != nil && c != nil {
@@ -1350,13 +1289,9 @@ func (s *Service) drainLogicalInput(ctx context.Context, st logicalSwitchStore, 
 		for _, key := range []string{"launcher", "model", "effort", "permission_mode", "config_dir", "model_fingerprint", "proc_fingerprint", "runtime", "external", "exec"} {
 			delete(queued.Params, key)
 		}
-		model, effort := a.Model, a.Effort
-		if model == "" && effort == "" && s.followsDefaultsOn(ctx, c.MachineID, c.SessionID, a.ID) {
-			model, effort = followdefaults.Model(ctx, followHost{s}, c.MachineID, c.SessionID, a.Launcher, model, effort)
-		}
-		queued.Params["launcher"], queued.Params["model"], queued.Params["effort"], queued.Params["permission_mode"] = a.Launcher, model, effort, a.PermissionMode
+		queued.Params["launcher"], queued.Params["model"], queued.Params["effort"], queued.Params["permission_mode"] = a.Launcher, a.Model, a.Effort, a.PermissionMode
 		route := c.Route(a.ID)
-		s.withSwitchExec(ctx, queued.Params, logicalSwitchRequest{Runtime: route.Runtime, Channel: route.Channel, Model: model, Effort: effort})
+		s.withSwitchExec(ctx, queued.Params, logicalSwitchRequest{Runtime: route.Runtime, Channel: route.Channel, Model: a.Model, Effort: a.Effort})
 		// Fingerprinted like the preparation and a direct send: a choice that no longer checks goes on as before
 		// rather than holding the queue.
 		if err := s.fingerprintSegmentTurn(ctx, queued.Params); err != nil {
@@ -1448,6 +1383,10 @@ func (s *Service) drainLogicalInput(ctx context.Context, st logicalSwitchStore, 
 	if c.Switch != nil && !errors.Is(sendErr, errStandalonePermissionStale) {
 		operation = c.Switch.OperationID
 	}
+	startupRefused := outcome == "rejected" && logicalStartupRefused(sendErr)
+	if startupRefused {
+		outcome = db.ConversationDeliveryStartupRefused
+	}
 	if err = delivery.ResolveClaimedConversationDelivery(ctx, c.MachineID, c.SessionID, c.Epoch, *input, operation, outcome); err != nil {
 		return err
 	}
@@ -1457,7 +1396,7 @@ func (s *Service) drainLogicalInput(ctx context.Context, st logicalSwitchStore, 
 			return err
 		}
 		s.logicalRebind(ctx, next)
-		if operation != "" && outcome == "rejected" && clearIntent(c.Switch) == nil {
+		if operation != "" && (outcome == "rejected" || startupRefused) && clearIntent(c.Switch) == nil {
 			detail := "first turn refused"
 			if sendErr != nil {
 				if text := strings.TrimSpace(logicalSwitchErrorText(sendErr)); text != "" {
@@ -1469,7 +1408,28 @@ func (s *Service) drainLogicalInput(ctx context.Context, st logicalSwitchStore, 
 		}
 	}
 	s.historyWake()
+	if startupRefused {
+		s.logf("assistant: queued input %s of %s/%s refused before startup completed", short(input.ClientMsgID), c.MachineID, short(c.SessionID))
+		return nil
+	}
 	return sendErr
+}
+
+// logicalStartupRefused requires both a startup refusal code and explicit non-delivery.
+func logicalStartupRefused(err error) bool {
+	if nodeDelivered(err) != "none" {
+		return false
+	}
+	code, _ := relayErrCode(err)
+	switch code {
+	case assistantwire.CodeAssistantStartFailed, assistantwire.CodeCodexWriterBusy, proto.CodeClaudeMissing, proto.CodeLauncherMissing:
+		return true
+	case assistantwire.CodeConversationBusy:
+		reason := undeliveredbg.ErrReason(err)
+		return reason == "runner_still_running" || reason == "runner_retire_timeout"
+	default:
+		return false
+	}
 }
 
 // Keep the prepared lead's policy for the first input. The current manager role still controls eligibility.

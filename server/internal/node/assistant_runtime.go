@@ -656,20 +656,12 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 			turn["mode"] = m
 		}
 	}
-	modelChanged := pickedModel != "" && st.Model != pickedModel
-	effortChanged := pickedEffort != "" && st.ModelEffort != pickedEffort
 	originStateChanged := !deferOriginPersist && (st.Origin != origin || st.OriginKnown != originKnown)
-	if startedNew || !known || !st.RuntimeAssistant || st.IsMain != main || st.Launcher != launcher || st.Cwd != cwd || modelChanged || effortChanged || hasInput && st.TaskExecution != strict || (remote && !wasRemote) || originStateChanged || (isGuest && (st.Guest == nil || st.GuestKind == "")) {
+	if startedNew || !known || !st.RuntimeAssistant || st.IsMain != main || st.Launcher != launcher || st.Cwd != cwd || hasInput && st.TaskExecution != strict || (remote && !wasRemote) || originStateChanged || (isGuest && (st.Guest == nil || st.GuestKind == "")) {
 		if st.StartedAt.IsZero() {
 			st.StartedAt = time.Now().UTC()
 		}
 		st.Launcher, st.Cwd = launcher, cwd
-		if pickedModel != "" {
-			st.Model = pickedModel
-		}
-		if pickedEffort != "" {
-			st.ModelEffort = pickedEffort
-		}
 		if !deferOriginPersist {
 			st.Origin, st.OriginKnown = origin, originKnown
 		}

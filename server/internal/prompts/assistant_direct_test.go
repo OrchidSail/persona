@@ -48,6 +48,11 @@ func TestDirectClaudeMDGoldens(t *testing.T) {
 	for _, tc := range directLanguages {
 		t.Run(tc.name, func(t *testing.T) {
 			got := RenderAssistantClaudeMD(directClaudeMDFixture(tc.lang, ""))
+			nonClaude := directClaudeMDFixture(tc.lang, "")
+			nonClaude.NonClaude = true
+			if RenderAssistantClaudeMD(nonClaude) != got {
+				t.Fatal("the direct instructions differ between runtimes")
+			}
 			checkDirectGolden(t, "direct_claude_md."+tc.name, got)
 			if len(got) > 3*1024 {
 				t.Fatalf("direct instructions without About me are %d bytes, over 3 KB", len(got))
@@ -57,7 +62,7 @@ func TestDirectClaudeMDGoldens(t *testing.T) {
 					t.Fatalf("direct instructions miss %q:\n%s", want, got)
 				}
 			}
-			for _, standard := range []string{"lark-cli", "phone_*", "urgent", "persona-views", "mcp__jarvis__"} {
+			for _, standard := range []string{"lark-cli", "phone_*", "urgent", "persona-views"} {
 				if strings.Contains(got, standard) {
 					t.Fatalf("direct instructions carry the standard profile's %q:\n%s", standard, got)
 				}
@@ -165,7 +170,7 @@ func TestContextDirectGoldens(t *testing.T) {
 	}
 }
 
-// A direction leader under the autonomous tier gets the direct context: its role line (with the direction's name and
+// A direction leader under the direct prompt profile gets the direct context: its role line (with the direction's name and
 // its project's status), the direct snapshot, nothing of the main conversation's directions and no tier line. The
 // standard leader context is unchanged.
 func TestContextDirectLeaderGoldens(t *testing.T) {

@@ -117,9 +117,6 @@ fun EntryProviderScope<NavKey>.settingsDetailEntries(navigator: Navigator, servi
             onPhoneSettings = {
                 openPhoneSettings?.invoke(navigator) ?: navigator.navigate(persona.core.navigation.SettingsPageRoute(persona.core.navigation.SettingsPage.PhoneData))
             },
-            onModelPurpose = { purposeId ->
-                navigator.navigate(ModelPurposeRoute(purposeId, route.manager))
-            },
             onOpenTask = { id -> navigator.navigate(persona.core.navigation.TodoDetailRoute(id)) })
     }
     // The market of the current assistant's Extensions (docs/assistant/managers.md "Clients"): what it installs is that one's.

@@ -13,7 +13,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/modelbulk"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -183,22 +182,16 @@ type Component struct {
 	health             healthBook
 	lastGood           lastGoodBook
 	modelPicks         ModelPickBook
+	follow             followBook // conversations Switch all models made follow the defaults (models_switch_follow_book.go)
 	models             modelsState
-	directionPins      modelbulk.DirectionPinBook
 	gatewayModels      gatewayModelRefreshes
 	purposeHealth      PurposeHealthBook
 	poolPort           PurposePoolPort
 	refPrices          referencePrices
 	tierRank           tierRanker
-	followsDefaultsOn  func(context.Context, string, string, string) bool
 	// cursorPushMu sends one Cursor CLI history switch to the computers at a time (discovered_cursor_history.go).
 	cursorPushMu sync.Mutex
 }
 
 // New is the models component on h, its books empty as the Service's were.
 func New(h Host) *Component { return &Component{host: h} }
-
-// SetFollowsDefaultsOn sets the callback checking whether a conversation segment follows the assistant's defaults.
-func (c *Component) SetFollowsDefaultsOn(fn func(context.Context, string, string, string) bool) {
-	c.followsDefaultsOn = fn
-}

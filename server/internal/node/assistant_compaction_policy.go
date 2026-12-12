@@ -46,8 +46,8 @@ type assistantCompaction struct {
 	endpoint                     string
 	endpointKnown, ownToolSearch bool
 	toolSearchOff                bool
-	// direct: the main conversation under the direct prompt profile (direct_prompt.go) keeps Claude Code's bundled
-	// skills and its own skills on.
+	// direct: a conversation under the direct prompt profile (direct_prompt.go) keeps Claude Code's bundled skills and
+	// its own skills on.
 	direct bool
 	// probe holds the kept probe already read for an unmanaged Claude launcher so
 	// cache-proxy setup can resolve its effective proxy environment without re-probing.
@@ -516,8 +516,8 @@ func (n *Node) assistantCompactionSettings(id, cwd, settings string, c assistant
 	if overrides == nil {
 		overrides = map[string]any{}
 	}
-	for _, name := range []string{"design", "doctor", "plugin-authoring", "ui-ux-pro-max"} {
-		if !c.direct {
+	if !c.direct {
+		for _, name := range []string{"design", "doctor", "plugin-authoring", "ui-ux-pro-max"} {
 			overrides[name] = "off"
 		}
 	}

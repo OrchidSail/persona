@@ -3,8 +3,6 @@ package persona.core.hub
 import persona.core.contracts.JsonCodec
 import persona.core.contracts.api.*
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
 import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody
@@ -55,28 +53,11 @@ class HttpModelConfiguration internal constructor(
         if (failure.status == 404) null else throw failure
     }
 
-    override suspend fun profileCandidates(id: String): ModelProfileCandidatesView? = try {
-        JsonCodec.decodeFromString(call(profilePath(id, "candidates"), "GET"))
-    } catch (failure: HubFailure) {
-        if (failure.status == 404) null else throw failure
-    }
-
     override suspend fun applyProfile(id: String): ModelProfilesView =
         JsonCodec.decodeFromString(call(profilePath(id, "apply"), "POST", emptyBody = true))
 
     override suspend fun rollbackProfile(): ModelProfilesView =
         JsonCodec.decodeFromString(call(profilePath("rollback"), "POST", emptyBody = true))
-
-    override suspend fun rollbackProfileTo(rollbackId: String?): ModelProfilesView {
-        val target = rollbackId?.trim()?.takeIf(String::isNotEmpty)
-        return if (target == null) {
-            rollbackProfile()
-        } else {
-            JsonCodec.decodeFromString(
-                call(profilePath("rollback"), "POST", body = buildJsonObject { put("id", target) }),
-            )
-        }
-    }
 
     override suspend fun saveProfile(id: String, input: ModelProfileSaveInput): ModelProfileSave = try {
         ModelProfileSave.Saved(JsonCodec.decodeFromString(call(profilePath(id), "PUT", input.toJson())))
@@ -99,57 +80,6 @@ class HttpModelConfiguration internal constructor(
         if (failure.status == 409) ModelProfileSave.Conflict else throw failure
     }
 
-    override suspend fun switchSources(): ModelSwitchSourcesResponse? = try {
-        JsonCodec.decodeFromString(call("/api/v1/model-config/switch-sources", "GET"))
-    } catch (failure: HubFailure) {
-        if (failure.status == 404) null else throw failure
-    }
-
-    override suspend fun switchBatch(batchId: String): ModelSwitchBatchStatus = try {
-        JsonCodec.decodeFromString(call(modelConfigPath("switch-batches", batchId), "GET"))
-    } catch (failure: HubFailure) {
-        throw if (failure.status == 404) ModelConfigurationUnsupported() else failure
-    }
-
-    override suspend fun directionModelPins(): DirectionModelPinsResponse? = try {
-        JsonCodec.decodeFromString(call("/api/v1/model-config/direction-pins", "GET"))
-    } catch (failure: HubFailure) {
-        if (failure.status == 404) null else throw failure
-    }
-
-    override suspend fun putDirectionModelPin(
-        directionId: String,
-        request: DirectionModelPinPutRequest,
-    ): DirectionModelPinPutResponse = try {
-        JsonCodec.decodeFromString(call(modelConfigPath("direction-pins", directionId), "PUT", request.toJson()))
-    } catch (failure: HubFailure) {
-        throw if (failure.status == 404) ModelConfigurationUnsupported() else failure
-    }
-
-    override suspend fun deleteDirectionModelPin(directionId: String): DirectionModelPinPutResponse = try {
-        JsonCodec.decodeFromString(call(modelConfigPath("direction-pins", directionId), "DELETE"))
-    } catch (failure: HubFailure) {
-        throw if (failure.status == 404) ModelConfigurationUnsupported() else failure
-    }
-
-    override suspend fun modelOverrides(): ModelOverridesSummary? = try {
-        JsonCodec.decodeFromString(call("/api/v1/model-config/overrides", "GET"))
-    } catch (failure: HubFailure) {
-        if (failure.status == 404) null else throw failure
-    }
-
-    override suspend fun switchAllModels(request: ModelSwitchAllRequest): ModelSwitchAllResponse = try {
-        JsonCodec.decodeFromString(call("/api/v1/model-config/switch-all", "POST", request.toJson()))
-    } catch (failure: HubFailure) {
-        throw if (failure.status == 404) ModelConfigurationUnsupported() else failure
-    }
-
-    override suspend fun resetModelOverrides(request: ModelResetOverridesRequest): ModelResetOverridesResponse = try {
-        JsonCodec.decodeFromString(call("/api/v1/model-config/reset-overrides", "POST", request.toJson()))
-    } catch (failure: HubFailure) {
-        throw if (failure.status == 404) ModelConfigurationUnsupported() else failure
-    }
-
     /** A hub without model configuration answers 404 from its router, without the JSON error of a missing purpose. */
     private fun missing(failure: HubFailure): Exception = when {
         failure.status != 404 -> failure
@@ -162,11 +92,6 @@ class HttpModelConfiguration internal constructor(
             if (!it.isSuccessful) throw HubFailure.from(it)
             it.body?.string().orEmpty()
         }
-
-    private fun modelConfigPath(vararg segments: String) = HttpUrl.Builder().scheme("https").host("example.com")
-        .addPathSegments("api/v1/model-config").apply {
-            segments.forEach { addPathSegment(it) }
-        }.build().encodedPath
 
     private fun path(vararg purpose: String) = HttpUrl.Builder().scheme("https").host("example.com")
         .addPathSegments("api/v1/model-config").apply {

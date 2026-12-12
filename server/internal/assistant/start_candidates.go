@@ -105,10 +105,6 @@ func (p profileCandidateSource) candidates(ctx context.Context, machine string, 
 			out[name] = first
 			continue
 		}
-		if tier.Balanced {
-			out[name] = availableList[0]
-			continue
-		}
 		ordered := models.SelectReplacementCandidates(availableList, func(c startCandidate) (string, string) {
 			return c.Launcher, c.Agent
 		}, models.IsRunbookOpsTier(own, tier.Description))

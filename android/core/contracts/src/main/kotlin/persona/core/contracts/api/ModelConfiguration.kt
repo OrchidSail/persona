@@ -34,11 +34,8 @@ interface ModelConfiguration {
             override suspend fun providerModels(provider: String, refresh: Boolean, machine: String?) =
                 kotlinx.coroutines.withContext(owner) { source.providerModels(provider, refresh, machine) }
             override suspend fun profiles() = kotlinx.coroutines.withContext(owner) { source.profiles() }
-            override suspend fun profileCandidates(id: String) = kotlinx.coroutines.withContext(owner) { source.profileCandidates(id) }
             override suspend fun applyProfile(id: String) = kotlinx.coroutines.withContext(owner) { source.applyProfile(id) }
             override suspend fun rollbackProfile() = kotlinx.coroutines.withContext(owner) { source.rollbackProfile() }
-            override suspend fun rollbackProfileTo(rollbackId: String?) =
-                kotlinx.coroutines.withContext(owner) { source.rollbackProfileTo(rollbackId) }
             override suspend fun saveProfile(id: String, input: ModelProfileSaveInput) =
                 kotlinx.coroutines.withContext(owner) { source.saveProfile(id, input) }
             override suspend fun deactivateProfile() =
@@ -47,22 +44,6 @@ interface ModelConfiguration {
                 kotlinx.coroutines.withContext(owner) { source.deleteProfile(id, revision) }
             override suspend fun clearProfiles(revision: Long?) =
                 kotlinx.coroutines.withContext(owner) { source.clearProfiles(revision) }
-            override suspend fun switchSources() =
-                kotlinx.coroutines.withContext(owner) { source.switchSources() }
-            override suspend fun switchBatch(batchId: String) =
-                kotlinx.coroutines.withContext(owner) { source.switchBatch(batchId) }
-            override suspend fun directionModelPins() =
-                kotlinx.coroutines.withContext(owner) { source.directionModelPins() }
-            override suspend fun putDirectionModelPin(directionId: String, request: DirectionModelPinPutRequest) =
-                kotlinx.coroutines.withContext(owner) { source.putDirectionModelPin(directionId, request) }
-            override suspend fun deleteDirectionModelPin(directionId: String) =
-                kotlinx.coroutines.withContext(owner) { source.deleteDirectionModelPin(directionId) }
-            override suspend fun modelOverrides() =
-                kotlinx.coroutines.withContext(owner) { source.modelOverrides() }
-            override suspend fun switchAllModels(request: ModelSwitchAllRequest) =
-                kotlinx.coroutines.withContext(owner) { source.switchAllModels(request) }
-            override suspend fun resetModelOverrides(request: ModelResetOverridesRequest) =
-                kotlinx.coroutines.withContext(owner) { source.resetModelOverrides(request) }
         }
     }
 
@@ -86,17 +67,11 @@ interface ModelConfiguration {
     /** `GET /api/v1/model-profiles`; null when an older hub does not expose model profiles (404). */
     suspend fun profiles(): ModelProfilesView? = null
 
-    /** `GET /api/v1/model-profiles/{id}/candidates`; null when an older hub does not expose candidate stats (404). */
-    suspend fun profileCandidates(id: String): ModelProfileCandidatesView? = null
-
     /** `POST /api/v1/model-profiles/{id}/apply`: switches to profile [id] atomically. */
     suspend fun applyProfile(id: String): ModelProfilesView = throw ModelConfigurationUnsupported()
 
     /** `POST /api/v1/model-profiles/rollback`: rolls back the most recent profile switch. */
     suspend fun rollbackProfile(): ModelProfilesView = throw ModelConfigurationUnsupported()
-
-    /** `POST /api/v1/model-profiles/rollback` targeting an optional rollback entry [rollbackId]. */
-    suspend fun rollbackProfileTo(rollbackId: String?): ModelProfilesView = rollbackProfile()
 
     /** `PUT /api/v1/model-profiles/{id}` with revision; 409 returns [ModelProfileSave.Conflict]. */
     suspend fun saveProfile(id: String, input: ModelProfileSaveInput): ModelProfileSave = throw ModelConfigurationUnsupported()
@@ -109,32 +84,6 @@ interface ModelConfiguration {
 
     /** `DELETE /api/v1/model-profiles?revision=`: clears all saved profiles and rollback history; 409 returns Conflict. */
     suspend fun clearProfiles(revision: Long? = null): ModelProfileSave = throw ModelConfigurationUnsupported()
-
-    /** `GET /api/v1/model-config/switch-sources`; null when an older hub does not expose v4 grouped sources (404). */
-    suspend fun switchSources(): ModelSwitchSourcesResponse? = null
-
-    /** `GET /api/v1/model-config/switch-batches/{id}`: fetches live progress of an immediate switch batch. */
-    suspend fun switchBatch(batchId: String): ModelSwitchBatchStatus = throw ModelConfigurationUnsupported()
-
-    /** `GET /api/v1/model-config/direction-pins`; null when an older hub does not support direction pins (404). */
-    suspend fun directionModelPins(): DirectionModelPinsResponse? = null
-
-    /** `PUT /api/v1/model-config/direction-pins/{id}`: pins a resident direction lead and its coding agents. */
-    suspend fun putDirectionModelPin(directionId: String, request: DirectionModelPinPutRequest): DirectionModelPinPutResponse =
-        throw ModelConfigurationUnsupported()
-
-    /** `DELETE /api/v1/model-config/direction-pins/{id}`: clears a direction pin so it follows global defaults again. */
-    suspend fun deleteDirectionModelPin(directionId: String): DirectionModelPinPutResponse =
-        throw ModelConfigurationUnsupported()
-
-    /** `GET /api/v1/model-config/overrides`; null when an older hub does not support bulk switching (404). */
-    suspend fun modelOverrides(): ModelOverridesSummary? = null
-
-    /** `POST /api/v1/model-config/switch-all`: preview (`dryRun=true`) or apply smooth/immediate/balanced switching. */
-    suspend fun switchAllModels(request: ModelSwitchAllRequest): ModelSwitchAllResponse = throw ModelConfigurationUnsupported()
-
-    /** `POST /api/v1/model-config/reset-overrides`: preview or clear locked conversations & scheduled task overrides. */
-    suspend fun resetModelOverrides(request: ModelResetOverridesRequest): ModelResetOverridesResponse = throw ModelConfigurationUnsupported()
 }
 
 /** [LauncherModels] for model configuration, and the machine whose CLI answered. */
