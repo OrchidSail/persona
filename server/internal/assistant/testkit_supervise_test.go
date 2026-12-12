@@ -47,6 +47,9 @@ const deployedReply = "已合入 https://github.com/o/r/pull/9 并已部署到 n
 // These acceptance fixtures start with a recorded task PR. The deploy checker tests exercise the node proof separately.
 func turnWithRecordedDeployment(t *testing.T, s *Service, f *fakeHub) {
 	t.Helper()
+	if s.deploy.forge == nil {
+		s.deploy.forge = &fakeForge{merged: true, sha: mergeSHA}
+	}
 	if todo, ok := s.openTodoOfAgent("box", "s1"); ok && todo.PRURL == "" {
 		s.setTaskStage(t.Context(), todo.ID, "", "https://github.com/o/r/pull/9")
 	}
@@ -2103,6 +2106,7 @@ func newSupervisedServiceOnHub(t *testing.T, f *fakeHub, st Store, opts Options)
 	}
 	waitFor(t, "the link", func() bool { return len(onlyTodo(s).Agents) == 1 && s.taskStarting.Load() == 0 })
 	waitAgentTabNaming(t, s) // the start's detached tab naming asks agent.title: callers count model and node calls
+	f.setSessions("box", reviewWorker(proto.StatusOffline))
 	todo := onlyTodo(s)
 	if v := todo.Supervision; v == nil || len(v.DoneWhen) != 2 || v.ExpectMinutes != 30 || v.Supervisor != "conv1" {
 		t.Fatalf("supervision = %+v", todo.Supervision)

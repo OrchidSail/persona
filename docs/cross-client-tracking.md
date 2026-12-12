@@ -30,6 +30,7 @@
 | [automatic-memory-organization](#automatic-memory-organization) | `P2` | `feature` | `gap` | `gap` | `gap` | `gap` | `gap` |
 | [agent-communication-grants](#agent-communication-grants) | `P1` | `api-migration` | `experiment` | `experiment` | `gap` | `gap` | `experiment` |
 | [assistant-view-v15](#assistant-view-v15) | `P2` | `feature` | `shipped` | `shipped` | `shipped` | `shipped` | `shipped` |
+| [assistant-view-v17-charts](#assistant-view-v17-charts) | `P2` | `feature` | `shipped` | `shipped` | `gap` | `gap` | `gap` |
 | [labeled-task-deliverables](#labeled-task-deliverables) | `P1` | `sync-fix` | `gap` | `gap` | `gap` | `gap` | `gap` |
 | [settings-v2](#settings-v2) | `P2` | `feature` | `shipped` | `shipped` | `shipped` | `shipped` | `shipped` |
 | [tasks-kernel](#tasks-kernel) | `P1` | `api-migration` | `shipped` | `shipped` | `experiment` | `shipped` | `experiment` |
@@ -62,12 +63,14 @@
 | [model-inheritance-catalog](#model-inheritance-catalog) | `P2` | `api-migration` | `shipped` | `shipped` | `shipped` | `shipped` | `n/a` |
 | [model-override-reset-restore](#model-override-reset-restore) | `P2` | `api-migration` | `shipped` | `gap` | `shipped` | `shipped` | `n/a` |
 | [model-switch-all](#model-switch-all) | `P2` | `feature` | `shipped` | `shipped` | `gap` | `shipped` | `n/a` |
+| [model-pick-pin](#model-pick-pin) | `P2` | `feature` | `shipped` | `shipped` | `gap` | `shipped` | `n/a` |
 | [share-first-use-and-one-dialog](#share-first-use-and-one-dialog) | `P1` | `feature` | `shipped` | `shipped` | `shipped` | `gap` | `gap` |
 | [share-default-hub-address](#share-default-hub-address) | `P1` | `feature` | `shipped` | `shipped` | `shipped` | `gap` | `gap` |
 | [question-option-previews](#question-option-previews) | `P2` | `feature` | `shipped` | `shipped` | `gap` | `gap` | `gap` |
 | [published-pages-owner-device-enrollment](#published-pages-owner-device-enrollment) | `P2` | `sync-fix` | `shipped` | `shipped` | `gap` | `n/a` | `gap` |
 | [meeting-bot-attendance-switch](#meeting-bot-attendance-switch) | `P2` | `feature` | `shipped` | `shipped` | `shipped` | `gap` | `gap` |
 | [cursor-agent-acp-runtime](#cursor-agent-acp-runtime) | `P1` | `feature` | `experiment` | `experiment` | `experiment` | `experiment` | `gap` |
+| [collaboration-role-contract](#collaboration-role-contract) | `P2` | `feature` | `experiment` | `experiment` | `experiment` | `experiment` | `experiment` |
 
 ## Item profiles
 
@@ -293,6 +296,26 @@
 6. **Evidence**:
    - Issues: [#24593](https://github.com/nwverse/persona/issues/24593)
    - Paths: `schema/extension/view.schema.json`, `sdk/go/wire/contextview.go`, `server/internal/extension/ui_v15.go`, `docs/assistant/assistant-views.md`
+
+### assistant-view-v17-charts
+
+**Title:** UI v17 chart reference lines, mixed kinds, dual axes and missing points · **Priority:** `P2` · **Kind:** `feature`
+
+1. **Client changes** (`feature`):
+   - Draw reference lines and bands, per-series bar, line or area kinds, a right value axis with its own unit, and gaps at missing points.
+   - Advertise UI v17 when the renderer supports those fields.
+2. **Impact**: Health answers show a goal or a normal range, compare two measures on one chart, and leave days without a reading as gaps instead of zeros.
+3. **Rollout**: Optional View fields. The hub fits charts for clients below v17 by dropping missing labels and splitting mixed or dual-axis charts.
+4. **Client status**:
+   - **Server** (`shipped`): Validates the v17 chart fields, fills the value of a missing point, and fits extension views for older clients.
+   - **Web** (`shipped`): Advertises UI v17 and renders reference lines and bands, mixed series kinds, independent left and right axes and units, and missing-point gaps with dash readouts. Legacy single-axis charts keep their existing renderer and right-side tick layout.
+   - **iOS** (`gap`): Receives fitted charts until the renderer advertises UI v17.
+   - **Android** (`gap`): Receives fitted charts until the renderer advertises UI v17.
+   - **Harmony** (`gap`): Receives fitted charts until the renderer advertises UI v17.
+5. **Exit bar**: Each renderer draws the optional chart fields and verifies the fallback with older hubs before advertising UI v17.
+6. **Evidence**:
+   - Issues: [#30085](https://github.com/nwverse/persona/issues/30085)
+   - Paths: `schema/extension/view.schema.json`, `sdk/go/wire/viewcheck17.go`, `server/internal/extension/ui_v17.go`, `docs/protocol/rolling-upgrade-compatibility.md`
 
 ### labeled-task-deliverables
 
@@ -940,18 +963,43 @@
    - Keep "Make all current conversations follow the defaults" a separate, off-by-default choice.
    - Return the opaque receipt to the override restore route for Undo.
    - List a pinned direction lead (`pinned_direction`) as skipped; pins are set through `/api/v1/model-config/direction-pins`.
+   - Say each source's health (`health_note`) and remaining quota (`quota_left_percent`) where it is chosen.
+   - List the preview's conversations that will follow, folded, with their role, model, `picked_at` and whether the next turn changes launcher (`launcher_change`) or hands off to another kind of agent (`other_engine`).
+   - Offer `assistant.follow_defaults_across_agents` beside follow_defaults as a setting saved at once (`PUT /api/v1/assistant`), with a note when conversation segments are off (`GET /api/v1/assistant/segments`).
 2. **Impact**: People can move every default to another model source in one reviewed step and undo it, without a conversation silently changing its model.
 3. **Rollout**: The selected Manager advertises the route only with a supporting Hub. An older Hub or Manager hides the entry (404).
 4. **Client status**:
    - **Server** (`shipped`): Plans the defaults, overrides, scheduled tasks and presets with the override evaluator and writes them in one transaction.
-   - **Web** (`shipped`): The Everyday models card previews, applies and undoes; a 409 reloads the catalog for the new revision, and a failed Undo is said on its banner (#30107, #30154).
+   - **Web** (`shipped`): The Everyday models card previews, applies and undoes; a 409 reloads the catalog for the new revision, and a failed Undo is said on its banner (#30107, #30154). It says each source's health and quota, folds out the conversations that will follow, and has the cross-agent switch.
    - **iOS** (`gap`): Generated PersonaWire contract only; no Settings entry yet.
-   - **Android** (`shipped`): Settings › Model configuration has a Switch all models page (source, model, thinking level, options off by default, preview, apply) and Undo on its result; a 409 reloads the catalog, and an expired or outdated receipt is said and takes Undo away.
+   - **Android** (`shipped`): Settings › Model configuration has a Switch all models page (source, model, thinking level, options off by default, preview, apply) and Undo on its result; a 409 reloads the catalog, and an expired or outdated receipt is said and takes Undo away. Sources say their health and quota, the preview folds out the conversations that will follow, and the cross-agent switch sits under the options.
    - **Harmony** (`n/a`): No Harmony reader uses the model catalog yet.
 5. **Exit bar**: A real Postgres run covers a preview, an apply with overrides, scheduled tasks and presets, an Undo, a stale revision and follow_defaults staying off by default.
 6. **Evidence**:
    - Issues: [#30020](https://github.com/nwverse/persona/issues/30020), [#29747](https://github.com/nwverse/persona/issues/29747), [#29754](https://github.com/nwverse/persona/issues/29754)
    - Paths: `schema/wire/model-switch-all.schema.json`, `spec/fixtures/model-switch-all/commands.json`, `docs/assistant/model-config.md`
+
+### model-pick-pin
+
+**Title:** Pin a conversation's model so Switch all models leaves it alone · **Priority:** `P2` · **Kind:** `feature`
+
+1. **Client changes** (`feature`):
+   - With `assistant_model_pick_pin`, show a pin switch in a conversation's model panel while it keeps a pick of its own; send `PUT …/conversations/{id}/model` with `{"pinned"}` alone, and keep the pin when another model is picked.
+   - Say on the Switch all models entry how many directions and conversations are pinned, and before a preview how many a switch will skip (conversations only with follow_defaults on).
+   - List direction leads from `GET /api/v1/model-config/direction-pins` (`leads`) with Pin, Edit and Follow the defaults; say "Pinned X to Y" and "X now follows the global defaults".
+   - Show `pinned_direction` and `pinned_conversation` skips apart from the rest in the preview and the result.
+2. **Impact**: A conversation or direction lead someone keeps on a chosen model is not moved by Switch all models with follow_defaults on, and the settings entry for direction pins left out when the upstream PRs were split is back.
+3. **Rollout**: Additive; nothing is pinned by default, and an older Hub has no `assistant_model_pick_pin` feature, no `leads` and no `pinned`, so clients show nothing about pins.
+4. **Client status**:
+   - **Server** (`shipped`): `server/internal/assistant/models/model_pick_pins.go`: a lead's pin is its direction pin; other conversations keep a mark in `assistant.model_pick_pins`; `planFollow` skips them as `pinned_conversation`.
+   - **Web** (`shipped`): `web/src/views/chat/AssistantModelPanel.tsx` (pin switch) and `web/src/views/settings/ModelSwitchAllCard.tsx` (direction pins, pinned counts, will-skip line, pinned skips in the preview).
+   - **iOS** (`gap`): Generated PersonaWire contract only.
+   - **Android** (`shipped`): `android/feature/chat/.../ChatModelPill.kt` (pin switch) and `android/feature/settings/.../ModelSwitchAllPage.kt` (direction pins, pinned counts, will-skip line, pinned skips in the preview).
+   - **Harmony** (`n/a`): No Harmony reader uses the model catalog yet.
+5. **Exit bar**: A real Postgres run pins a conversation and a lead, previews and applies follow_defaults with both skipped, keeps their picks, undoes, and unpins.
+6. **Evidence**:
+   - Issues: [#30020](https://github.com/nwverse/persona/issues/30020)
+   - Paths: `schema/wire/model-switch-all.schema.json`, `server/internal/assistant/models/model_pick_pins.go`, `docs/assistant/model-config.md`
 
 ### share-first-use-and-one-dialog
 
@@ -1076,3 +1124,25 @@
 6. **Evidence**:
    - Issues: [#199](https://github.com/nwverse/persona/issues/199), [#20082](https://github.com/nwverse/persona/issues/20082)
    - Paths: `server/internal/node/cursoracp_bridge.go`, `server/internal/node/cursoracp_protocol.go`, `server/internal/node/cursoracp_route.go`, `android/core/contracts/src/main/kotlin/persona/core/contracts/Models.kt`, `apple/Shared/Models.swift`
+
+### collaboration-role-contract
+
+**Title:** Configurable collaboration-role policy and runtime read-only contract · **Priority:** `P2` · **Kind:** `feature`
+
+1. **Client changes** (`feature`):
+   - Persist and validate `delegation_mode` (prefer/always) and `readonly` on a role or Agent preset, keeping omitted fields for older clients.
+   - Resolve a read-only role to the read-only capability and Plan mode, refusing an explicit write dispatch before start.
+   - Expose fallback strategy, delegation mode, read-only and role permission in the Web and HarmonyOS role editors, and mark non-default policies on the role list.
+   - Add the same role-editor controls and list tags on iOS, macOS and Android, with the unified chat role card and dispatch attempts kept in the work fold.
+2. **Impact**: People can say how a role should fall back, when work should be handed to it, and be sure a read-only role cannot be widened by a dispatch.
+3. **Rollout**: Optional role fields with existing defaults; untouched roles and saved profiles keep their current behavior, and the existing Collaboration roles Labs switch still gates the UI.
+4. **Client status**:
+   - **Server** (`experiment`): Wire, live role and profile persistence, persona_settings, approval diff and the shared launch resolver enforce the contract; Go tests cover refusal, auto-lock, compatibility and ordered/pace picks.
+   - **Web** (`experiment`): Role editor and list controls with en/zh-Hans/ja strings and a non-blocking fallback-diversity hint; TypeScript, Vitest and production builds verified.
+   - **iOS** (`experiment`): Role editor and list carry fallback strategy, delegation, read-only and permission controls with en/zh-Hans/ja strings; chat uses one role activity card, keeps dispatch attempts in the work fold and drops a spawned child's duplicate handoff row. Simulator builds and persona tests verified.
+   - **Android** (`experiment`): `ModelProfiles.kt` and `ModelRoles.kt` carry `delegation_mode`/`readonly` and a role save sends all three policy fields canonically; `CollaborationRolesState.kt`, `CollaborationRolesScreen.kt` and `CollaborationRoleBinding.kt` add fallback strategy, delegation, a read-only switch that locks Plan with the runtime hint, the role permission, the non-blocking fallback-diversity hint and restrained read-only / always / ordered tags; `CollaborationCalls.kt`, `ChatLines.kt`, `ChildSessionCards.kt` and `ChatContent.kt` keep only a successful `task_spawn` standalone, fold `task_plan`/`agent_start` attempts (including failed retries) into the work summary, and resolve role names through recorded name → catalog → handle; en / zh-Hans / ja strings are complete.
+   - **Harmony** (`experiment`): The native role editor and list expose fallback strategy, delegation, read-only and role permission with en/zh-Hans/ja strings; chat keeps dispatch attempts in the work fold and resolves role labels through the shared fallback order. Host tests and the API 26 HAP build are the evidence.
+5. **Exit bar**: Server, Web, HarmonyOS, iOS and Android ship with the same role controls and chat presentation.
+6. **Evidence**:
+   - Issues: [#30331](https://github.com/nwverse/persona/issues/30331), [#30391](https://github.com/nwverse/persona/issues/30391), [#30392](https://github.com/nwverse/persona/issues/30392), [#30395](https://github.com/nwverse/persona/issues/30395)
+   - Paths: `server/internal/assistantwire/model_profiles.go`, `server/internal/assistant/models/tier_pick.go`, `server/internal/assistant/models/launch_catalog.go`, `server/internal/assistant/tasks_plan.go`, `server/internal/assistant/task_spawn.go`, `web/src/views/settings/CollaborationRoleEditor.tsx`, `web/src/views/settings/CollaborationRoles.tsx`, `web/src/lib/collaboration-roles.ts`, `apple/Shared/ModelRoles.swift`, `apple/Shared/ModelProfiles.swift`, `apple/Persona/Views/Settings/CollaborationRoleDraft.swift`, `apple/Persona/Views/Settings/CollaborationRolesViews.swift`, `apple/Persona/Views/Chat/SubagentCard.swift`, `harmony/entry/src/main/ets/core/CollaborationRoles.ts`, `harmony/entry/src/main/ets/core/CollaborationTranscript.ts`, `harmony/entry/src/main/ets/components/CollaborationRolesSection.ets`, `android/core/contracts/src/main/kotlin/persona/core/contracts/api/ModelProfiles.kt`, `android/feature/settings/src/main/kotlin/persona/feature/settings/CollaborationRolesState.kt`, `android/core/domain/src/main/kotlin/persona/core/domain/lines/CollaborationCalls.kt`, `docs/assistant/model-profiles.md`

@@ -77,7 +77,7 @@ wait_seconds only observes one immediate task dispatch inline ≤50s: completed(
           },
           "cwd": {
             "type": "string",
-            "description": "abs or ~/ dir"
+            "description": "{{if eq .Lang "en"}}abs or ~/ dir; optional in Space{{else if eq .Lang "ja"}}絶対パスか ~/（Space は省略可）{{else}}绝对路径或 ~/；空间可省略{{end}}"
           },
           "workspace": {
             "type": ["string", "object"],
@@ -99,8 +99,7 @@ wait_seconds only observes one immediate task dispatch inline ≤50s: completed(
             "description": "legacy alias"
           },
 {{end}}          "host": {
-            "type": "string",
-            "description": "agy or engine"
+            "type": "string"
           },
           "model": {
             "type": "string",
@@ -143,7 +142,7 @@ wait_seconds only observes one immediate task dispatch inline ≤50s: completed(
           "completion_mode": {
             "type": "string",
             "enum": ["inherit", "draft", "ready", "landed", "verified"],
-            "description": "inherit: settings"
+            "description": "Omit by default"
           },
           "user_requested": {
             "type": "boolean",

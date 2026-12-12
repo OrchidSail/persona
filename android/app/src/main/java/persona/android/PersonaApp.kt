@@ -39,6 +39,7 @@ class PersonaApp : Application() {
     @Inject lateinit var safePause: persona.core.contracts.api.SafePauseController
     /** The widget, the Quick Settings tile and the launcher shortcuts (platform/shortcuts). */
     @Inject lateinit var surfaces: persona.platform.shortcuts.SurfacesRuntime
+    internal val quota by lazy { persona.android.quota.QuotaSync(this) }
     val pairingReady = MutableStateFlow(false)
     val pairingRestoreError = MutableStateFlow(false)
 
@@ -101,6 +102,7 @@ class PersonaApp : Application() {
         pairings = PairingStore(this)
         Notify.install(this, connection.events)
         runtime.start()
+        quota.start()
         platform.start()
         surfaces.start()
         capsule.start()
