@@ -140,23 +140,17 @@ object MachineManagementModule {
         override suspend fun save(purpose: ModelPurpose, draft: ModelConfigurationDraft) = api().save(purpose, draft)
         override suspend fun providerModels(provider: String, refresh: Boolean, machine: String?) = api().providerModels(provider, refresh, machine)
         override suspend fun profiles() = api().profiles()
-        override suspend fun profileCandidates(id: String) = api().profileCandidates(id)
         override suspend fun applyProfile(id: String) = api().applyProfile(id)
         override suspend fun rollbackProfile() = api().rollbackProfile()
-        override suspend fun rollbackProfileTo(rollbackId: String?) = api().rollbackProfileTo(rollbackId)
         override suspend fun saveProfile(id: String, input: ModelProfileSaveInput) = api().saveProfile(id, input)
         override suspend fun deactivateProfile() = api().deactivateProfile()
         override suspend fun deleteProfile(id: String, revision: Long?) = api().deleteProfile(id, revision)
         override suspend fun clearProfiles(revision: Long?) = api().clearProfiles(revision)
+        // The interface gives these an Unsupported default; the production binding must forward them or Switch all models
+        // can never read its sources in the shipped app (#30205).
         override suspend fun switchSources() = api().switchSources()
-        override suspend fun switchBatch(batchId: String) = api().switchBatch(batchId)
-        override suspend fun directionModelPins() = api().directionModelPins()
-        override suspend fun putDirectionModelPin(directionId: String, request: DirectionModelPinPutRequest) =
-            api().putDirectionModelPin(directionId, request)
-        override suspend fun deleteDirectionModelPin(directionId: String) = api().deleteDirectionModelPin(directionId)
-        override suspend fun modelOverrides() = api().modelOverrides()
-        override suspend fun switchAllModels(request: ModelSwitchAllRequest) = api().switchAllModels(request)
-        override suspend fun resetModelOverrides(request: ModelResetOverridesRequest) = api().resetModelOverrides(request)
+        override suspend fun switchAll(request: persona.core.contracts.generated.ModelSwitchAllRequest) = api().switchAll(request)
+        override suspend fun restoreOverrides(receipt: persona.core.contracts.generated.ModelOverrideUndoReceipt) = api().restoreOverrides(receipt)
     }
 
     @Provides @Singleton fun execution(runtime: ConnectionRuntime): ExecutionConfig = object : ExecutionConfig {
