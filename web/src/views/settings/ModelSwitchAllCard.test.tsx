@@ -213,6 +213,98 @@ describe("Switch all models on the Everyday models card (#30020)", () => {
     expect(q(`switch-all-pinned-skip-${picks.conversations[0].session_id}`)?.textContent).toContain("Pinned chat");
   });
 
+  // Audit A19: the list says each source's health and the quota it has left, and under the pickers for the chosen one.
+  it("shows each source's health and remaining quota", async () => {
+    await render(catalog(true), []);
+    await click("switch-all-open");
+    const options = [...q<HTMLSelectElement>("switch-all-source")!.querySelectorAll("option")].map((o) => o.textContent);
+    expect(options).toContain("Claude Code (62% left)");
+    expect(options).toContain("Managed channel (Quota is low.)");
+    expect(options).toContain("Fixture API (status unknown)");
+    await pick("switch-all-source", "launcher.claude");
+    expect(q("switch-all-source-status")?.textContent).toBe("Claude Code: 62% left");
+    await pick("switch-all-source", "launcher.channel");
+    expect(q("switch-all-source-status")?.textContent).toBe("Managed channel: Quota is low.");
+  });
+
+  // Audit A15: the preview lists the conversations that will follow (folded), next to the pinned ones it skips.
+  it("lists the conversations that will follow with their role, model, time and next turn", async () => {
+    const preview = structuredClone(switchAll.ModelSwitchAllResult[0]) as { conversations: Record<string, unknown>[]; skipped: unknown[] };
+    preview.conversations = [
+      ...preview.conversations,
+      { session_id: "s-lead", machine_id: "server", title: "Release lead", current: { provider: "launcher.codex", model: "codex-model" }, role: "supervisor", other_engine: true },
+      { session_id: "s-other", machine_id: "server", title: "Notes", current: { provider_name: "Claude Code", model: "claude-small" }, role: "other", launcher_change: true },
+    ];
+    preview.skipped = [...preview.skipped, { kind: "conversation", id: "s-pinned", name: "Pinned chat", code: "pinned_conversation", reason: "pinned" }];
+    await render(catalog(true), [], { other: (url) => (url.includes("/model-config/switch-all") ? json({ ...preview, dry_run: true, applied: false }) : undefined) });
+    await click("switch-all-open");
+    await pick("switch-all-source", "launcher.claude");
+    await click("switch-all-followDefaults");
+    await click("switch-all-preview");
+    expect(q("switch-all-conversations")?.textContent).toContain("Conversations that will follow the defaults (3)");
+    expect(q("switch-all-conversation-session-1")).toBeNull();
+    await click("switch-all-conversations-toggle");
+    const main = q("switch-all-conversation-session-1")!.textContent;
+    expect(main).toContain("Main conversation");
+    expect(main).toContain("launcher.claude · claude-small · Model set");
+    expect(q("switch-all-conversation-session-1")!.querySelector("time")?.getAttribute("datetime")).toBe("2026-12-01T08:00:00Z");
+    expect(q("switch-all-conversation-s-lead")?.textContent).toContain("Supervisor");
+    expect(q("switch-all-conversation-s-lead")?.textContent).toContain("Hands off next message");
+    expect(q("switch-all-conversation-s-other")?.textContent).toContain("New launcher next turn");
+    expect(q("switch-all-conversation-s-other")?.textContent).not.toContain("Supervisor");
+    // A pinned conversation is listed once, under "Pinned, skipped", never among those that follow.
+    expect(q("switch-all-conversation-s-pinned")).toBeNull();
+    expect(q("switch-all-pinned-skip-s-pinned")).not.toBeNull();
+  });
+
+  // Audit A11: assistant.follow_defaults_across_agents is saved at once, refreshes the preview and says when conversation
+  // segments are off (it cannot take effect then).
+  it("saves following the defaults to another kind of agent and says when segments are off", async () => {
+    const calls: { url: string; body?: unknown; method?: string }[] = [];
+    let saved = false;
+    await render(catalog(true), calls, {
+      other: (url, method, sent) => {
+        if (url.endsWith("/assistant/segments")) return json({ enabled: false });
+        if (url.endsWith("/assistant") && method === "PUT") {
+          saved = (sent as { follow_defaults_across_agents: boolean }).follow_defaults_across_agents;
+          return json({ manager: "assistant", follow_defaults_across_agents: saved });
+        }
+        if (url.endsWith("/assistant")) return json({ manager: "assistant", follow_defaults_across_agents: saved });
+        return undefined;
+      },
+    });
+    await click("switch-all-open");
+    const toggle = q("switch-all-across")!.querySelector<HTMLButtonElement>("[role=switch]")!;
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect(q("switch-all-across-needs-segments")).toBeNull();
+    await pick("switch-all-source", "launcher.claude");
+    await click("switch-all-preview");
+    expect(q("switch-all-preview-list")).not.toBeNull();
+    await act(async () => toggle.click());
+    await flush();
+    expect(calls.find((c) => c.method === "PUT" && c.url.endsWith("/assistant"))?.body).toEqual({ follow_defaults_across_agents: true });
+    expect(q("switch-all-across")!.querySelector("[role=switch]")?.getAttribute("aria-checked")).toBe("true");
+    expect(q("switch-all-across-needs-segments")?.textContent).toContain("conversation segments");
+    expect(q("switch-all-preview-list")).toBeNull();
+  });
+
+  it("shows no cross-agent switch on a server without the setting, and puts it back when saving fails", async () => {
+    await render(catalog(true), [], { other: (url) => (url.endsWith("/assistant") ? json({ manager: "assistant" }) : undefined) });
+    await click("switch-all-open");
+    expect(q("switch-all-across")).toBeNull();
+    act(() => root.unmount());
+    root = createRoot(host);
+    await render(catalog(true), [], {
+      other: (url, method) => (url.endsWith("/assistant") ? (method === "PUT" ? json({ error: "nope" }, 500) : json({ follow_defaults_across_agents: false })) : undefined),
+    });
+    await click("switch-all-open");
+    const toggle = q("switch-all-across")!.querySelector<HTMLButtonElement>("[role=switch]")!;
+    await act(async () => toggle.click());
+    await flush();
+    expect(q("switch-all-across")!.querySelector("[role=switch]")?.getAttribute("aria-checked")).toBe("false");
+    expect(toasts.at(-1)).toContain("Couldn't save");
+  });
+
   it("says nothing about pins on a server without them", async () => {
     await render(catalog(true), [], { other: (url) => (url.includes("direction-pins") || url.includes("conversation-picks") ? json({ error: "not found" }, 404) : undefined) });
     expect(q("switch-all-pinned-count")).toBeNull();
