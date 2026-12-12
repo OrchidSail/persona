@@ -237,6 +237,8 @@
     <string name="assistant_settings_prompt_context_dedup_hint">合并同一任务的后续消息，压缩后恢复时不再重复「关于我」。</string>
     <string name="assistant_settings_prompt_worker_slim">精简任务执行指引</string>
     <string name="assistant_settings_prompt_worker_slim_hint">新启动的任务收到更短的执行指引。</string>
+    <string name="assistant_settings_schedule_conclusion_relay">定时任务结论转达主对话</string>
+    <string name="assistant_settings_schedule_conclusion_relay_hint">每次定时任务跑完（或失败）后，把结论作为一条不唤醒的消息放进主对话。没有可报告内容的运行不转达。</string>
     <string name="assistant_settings_prompt_slim_with_autonomous">已随全托管开启</string>
     <string name="assistant_settings_prompt_slim_unconfirmed">助手未确认提示词选项的更改。请重新加载后再试。</string>
     <string name="assistant_settings_autonomous_confirm_title">开启全托管模式？</string>

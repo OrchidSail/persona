@@ -343,6 +343,8 @@
   "prompt_runtime_slim_hint": "実行中のランタイムに合わせた短い指示を使います。会話が次に指示を読み込んだときに適用されます。",
   "prompt_context_dedup": "コンテキストの重複を減らす",
   "prompt_context_dedup_hint": "同じタスクのフォローアップをまとめ、圧縮後の復元で「自分について」を繰り返しません。",
+  "schedule_conclusion_relay": "定期タスクの結果をメインチャットに伝える",
+  "schedule_conclusion_relay_hint": "定期タスクの結果（失敗も含む）を、返信を始めない静かなメモとしてメインチャットに残します。報告することがない実行は伝えません。",
   "prompt_worker_slim": "簡潔なタスク実行指示",
   "prompt_worker_slim_hint": "新しく開始したタスクには担当に合わせた短い指示が届きます。",
   "prompt_slim_with_autonomous": "「まとめて任せる」で有効",

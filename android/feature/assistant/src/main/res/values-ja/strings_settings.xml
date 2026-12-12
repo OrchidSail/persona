@@ -237,6 +237,8 @@
     <string name="assistant_settings_prompt_context_dedup_hint">同じタスクのフォローアップをまとめ、圧縮後の復元で「自分について」を繰り返しません。</string>
     <string name="assistant_settings_prompt_worker_slim">簡潔なタスク実行指示</string>
     <string name="assistant_settings_prompt_worker_slim_hint">新しく開始したタスクには短い指示が届きます。</string>
+    <string name="assistant_settings_schedule_conclusion_relay">定期タスクの結果をメインチャットに伝える</string>
+    <string name="assistant_settings_schedule_conclusion_relay_hint">定期タスクの結果（失敗も含む）を、返信を始めない静かなメモとしてメインチャットに残します。報告することがない実行は伝えません。</string>
     <string name="assistant_settings_prompt_slim_with_autonomous">全自動で有効</string>
     <string name="assistant_settings_prompt_slim_unconfirmed">プロンプト設定の変更を確認できませんでした。再読み込みしてからもう一度お試しください。</string>
     <string name="assistant_settings_autonomous_confirm_title">全自動モードを有効にしますか？</string>
