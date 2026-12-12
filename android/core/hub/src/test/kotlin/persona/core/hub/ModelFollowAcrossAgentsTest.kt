@@ -35,7 +35,9 @@ class ModelFollowAcrossAgentsTest {
                 val read = requests.remove()
                 assertEquals("GET /api/v1/assistant", "${read.method} ${read.requestUrl?.encodedPath}")
                 assertEquals("assistant", read.getHeader(ManagerHeader))
-                assertEquals("GET /api/v1/assistant/segments", requests.remove().let { "${it.method} ${it.requestUrl?.encodedPath}" })
+                val segments = requests.remove()
+                assertEquals("GET /api/v1/assistant/segments", "${segments.method} ${segments.requestUrl?.encodedPath}")
+                assertEquals("assistant", segments.getHeader(ManagerHeader))
 
                 responses.add(MockResponse().setBody("""{"manager":"assistant","follow_defaults_across_agents":true}"""))
                 responses.add(MockResponse().setBody("""{"enabled":true}"""))
@@ -43,7 +45,10 @@ class ModelFollowAcrossAgentsTest {
                 val put = requests.remove()
                 assertEquals("PUT /api/v1/assistant", "${put.method} ${put.requestUrl?.encodedPath}")
                 assertEquals("""{"follow_defaults_across_agents":true}""", put.body.readUtf8())
+                // The write names its manager in the header, not only in the query; a query, if sent, names the same one
+                // (docs/protocol/protocol.md).
                 assertEquals("assistant", put.getHeader(ManagerHeader))
+                put.requestUrl?.queryParameter("manager")?.let { assertEquals("assistant", it) }
                 requests.remove()
 
                 // An older hub leaves the field out: no switch, and a save it ignored is not taken for done.

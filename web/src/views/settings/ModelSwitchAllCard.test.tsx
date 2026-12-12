@@ -14,6 +14,7 @@ vi.mock("./SafetyApprovalsSettings", () => ({ SafetyApprovalsSettings: () => nul
 const toasts = vi.hoisted(() => [] as string[]);
 vi.mock("../../ui/atoms", async (original) => ({ ...await original<typeof import("../../ui/atoms")>(), toast: (text: string) => { toasts.push(text); } }));
 import { initI18n } from "../../i18n";
+import { MANAGER_HEADER } from "../../lib/manager-choice";
 import type { ModelConfigurationBody } from "../../lib/model-config";
 import { getState, reset as resetStore } from "../../lib/store";
 import { ModelConfiguration } from "./ModelConfiguration";
@@ -53,12 +54,12 @@ describe("Switch all models on the Everyday models card (#30020)", () => {
     other?: (url: string, method: string, sent: unknown) => Response | undefined;
   }
 
-  async function render(body: ModelConfigurationBody, calls: { url: string; body?: unknown; method?: string }[], answers: Answers = {}) {
+  async function render(body: ModelConfigurationBody, calls: { url: string; body?: unknown; method?: string; headers?: Headers }[], answers: Answers = {}) {
     const preview = structuredClone(switchAll.ModelSwitchAllResult[0]) as { dry_run: boolean; applied: boolean; undo_receipt?: string };
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       const sent = init?.body ? JSON.parse(String(init.body)) : undefined;
-      calls.push({ url, body: sent, method: init?.method ?? "GET" });
+      calls.push({ url, body: sent, method: init?.method ?? "GET", headers: new Headers(init?.headers) });
       const other = answers.other?.(url, init?.method ?? "GET", sent);
       if (other) return other;
       if (url.includes("/model-config/switch-sources")) return json(switchAll.ModelSwitchSources[0]);
@@ -260,7 +261,7 @@ describe("Switch all models on the Everyday models card (#30020)", () => {
   // Audit A11: assistant.follow_defaults_across_agents is saved at once, refreshes the preview and says when conversation
   // segments are off (it cannot take effect then).
   it("saves following the defaults to another kind of agent and says when segments are off", async () => {
-    const calls: { url: string; body?: unknown; method?: string }[] = [];
+    const calls: { url: string; body?: unknown; method?: string; headers?: Headers }[] = [];
     let saved = false;
     await render(catalog(true), calls, {
       other: (url, method, sent) => {
@@ -282,7 +283,11 @@ describe("Switch all models on the Everyday models card (#30020)", () => {
     expect(q("switch-all-preview-list")).not.toBeNull();
     await act(async () => toggle.click());
     await flush();
-    expect(calls.find((c) => c.method === "PUT" && c.url.endsWith("/assistant"))?.body).toEqual({ follow_defaults_across_agents: true });
+    const put = calls.find((c) => c.method === "PUT" && c.url.endsWith("/assistant"));
+    expect(put?.body).toEqual({ follow_defaults_across_agents: true });
+    // The write names its manager in the header, not only in the query (docs/protocol/protocol.md).
+    expect(put?.headers?.get(MANAGER_HEADER)).toBeTruthy();
+    expect(put?.url).not.toContain("manager=");
     expect(q("switch-all-across")!.querySelector("[role=switch]")?.getAttribute("aria-checked")).toBe("true");
     expect(q("switch-all-across-needs-segments")?.textContent).toContain("conversation segments");
     expect(q("switch-all-preview-list")).toBeNull();
