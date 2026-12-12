@@ -1,9 +1,9 @@
 package schedule
 
 import (
-	"fmt"
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -232,8 +232,10 @@ func TestLauncherFallbackLeavesAFailureItDoesNotHandleToTheRelay(t *testing.T) {
 			t.Fatal("the run should fail")
 		}
 		started, _, kept, inboxed := h.snapshot()
+		lang := h.Lang(context.Background())
+		relayed := i18n.T(lang, "assistant-schedule.conclusion_failed", i18n.Args{"name": task.LabelIn(lang)})
 		if len(started) != 1 || len(inboxed) != 0 || len(kept) != 1 || kept[0].to != "main-chat" ||
-			kept[0].src == cardScheduleFailed || !strings.Contains(kept[0].text, "task=job") {
+			kept[0].title != relayed || !strings.Contains(kept[0].text, "task=job") {
 			t.Fatalf("started %v, kept %+v, inboxed %+v; want one start and the failure relayed once", started, kept, inboxed)
 		}
 		cancel()
