@@ -61,6 +61,7 @@ type scheduleHost struct {
 }
 
 var _ schedule.Host = scheduleHost{}
+var _ schedule.ConclusionRelayHost = scheduleHost{}
 var _ schedule.LauncherFallbackHost = scheduleHost{}
 
 func (h scheduleHost) AcceptLoaded() bool { return h.s.acceptLoaded() }
@@ -316,6 +317,15 @@ func (h scheduleHost) RoutinePage(ctx context.Context, machine string, self stri
 func (h scheduleHost) RoutinePages() (schedule.RoutinePages, bool) { return h.s.routinePages() }
 
 func (h scheduleHost) RunRetry() time.Duration { return h.s.runRetry }
+
+func (h scheduleHost) ScheduleConclusionRelay(ctx context.Context) (string, *bool) {
+	v, _ := h.s.settingsLastGood(ctx) // not settings: its hello would ask the nodes after every run
+	return v.OrchestrationPolicy, v.ScheduleConclusionRelay
+}
+
+func (h scheduleHost) ConversationLink(ctx context.Context, machine, sid string) (string, string) {
+	return h.s.openLink(ctx, machine, sid)
+}
 
 func (h scheduleHost) ScheduleLauncherFallback(ctx context.Context) (string, *bool) {
 	v, _ := h.s.settingsLastGood(ctx) // not settings: its hello would ask the nodes on every failed run

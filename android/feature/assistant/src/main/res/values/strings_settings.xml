@@ -243,6 +243,8 @@
     <string name="assistant_settings_prompt_context_dedup_hint">Groups follow-ups for the same task and skips repeating About me after compaction.</string>
     <string name="assistant_settings_prompt_worker_slim">Shorter task worker instructions</string>
     <string name="assistant_settings_prompt_worker_slim_hint">Newly started task workers get shorter instructions.</string>
+    <string name="assistant_settings_schedule_conclusion_relay">Tell the main chat what scheduled tasks found</string>
+    <string name="assistant_settings_schedule_conclusion_relay_hint">Each scheduled task\'s result, or its failure, is left in the main chat as a quiet note that doesn\'t start a reply. Runs with nothing to report are skipped.</string>
     <string name="assistant_settings_schedule_launcher_fallback">Switch launchers when a scheduled task can\'t run</string>
     <string name="assistant_settings_schedule_launcher_fallback_hint">When a scheduled task hits its usage limit or can\'t start, it runs once more on the next launcher of its role. If that fails too, or it fails twice in a row, the main chat and the Inbox are told.</string>
     <string name="assistant_settings_prompt_slim_with_autonomous">On with Autonomous</string>

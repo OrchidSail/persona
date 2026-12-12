@@ -83,24 +83,26 @@ func (c *Component) launcherFallbackHost(ctx context.Context) (LauncherFallbackH
 
 // fallBackOrEscalate handles a failed run of t on machine once its own failure path has recorded and told it.
 // limited: the turn hit a usage limit its conversation does not resume from; a run that failed before it started
-// passes true as well (failTaskRun). It reruns t on the next launcher when that applies (true: the caller skips its
-// own retry), else escalates a failed rerun or a second failure in a row.
-func (c *Component) fallBackOrEscalate(ctx context.Context, t Task, run ScheduleRun, machine, text string, limited bool) bool {
+// passes true as well (failTaskRun). It reruns t on the next launcher when that applies (reran: the caller skips its
+// own retry), else escalates a failed rerun or a second failure in a row (escalated). Either way the main conversation
+// hears about this run from here, so the caller does not relay its conclusion as well (#30415).
+func (c *Component) fallBackOrEscalate(ctx context.Context, t Task, run ScheduleRun, machine, text string, limited bool) (reran, escalated bool) {
 	h, ok := c.launcherFallbackHost(ctx)
 	if !ok || run.ID == "" || run.Manual || t.PageID != "" || t.PreparedBriefing || run.DeliveryUnknown {
-		return false
+		return false, false
 	}
 	if run.fallbackFrom != "" {
 		c.escalateFailure(ctx, h, t, run, machine, text)
-		return false
+		return false, true
 	}
 	if limited && !run.Retried && c.fallbackRerun(ctx, h, t, run, machine) {
-		return true
+		return true, false
 	}
 	if !run.Retried && c.failuresInRow(ctx, t.ID, run.ID) == 2 {
 		c.escalateFailure(ctx, h, t, run, machine, text)
+		return false, true
 	}
-	return false
+	return false, false
 }
 
 // fallbackRerun runs t again now on the next launcher of its role, in a new conversation for this round.

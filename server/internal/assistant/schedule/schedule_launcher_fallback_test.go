@@ -1,6 +1,7 @@
 package schedule
 
 import (
+	"fmt"
 	"context"
 	"errors"
 	"strings"
@@ -24,6 +25,7 @@ import (
 type fallbackHost struct {
 	*transientTestHost
 	on        bool
+	relay     bool // assistant.schedule_conclusion_relay in effect as well (#30415)
 	launchers []assistantwire.ModelBinding
 
 	fmu     sync.Mutex
@@ -41,6 +43,17 @@ func (h *fallbackHost) ScheduleLauncherFallback(context.Context) (string, *bool)
 		return "", new(true)
 	}
 	return "", nil
+}
+
+func (h *fallbackHost) ScheduleConclusionRelay(context.Context) (string, *bool) {
+	if h.relay {
+		return "", new(true)
+	}
+	return "", nil
+}
+
+func (h *fallbackHost) ConversationLink(_ context.Context, machine, sid string) (string, string) {
+	return machine + "/" + sid, ""
 }
 
 func (h *fallbackHost) FallbackLaunchers(_ context.Context, tier, machine string) []assistantwire.ModelBinding {
@@ -152,11 +165,20 @@ func TestLauncherFallbackOffChangesNothing(t *testing.T) {
 	})
 }
 
+// With assistant.schedule_conclusion_relay on too, the main conversation still gets the escalation alone: neither the
+// rerun run nor the failed rerun is relayed as well (#30415).
 func TestLauncherFallbackRerunsOnceOnTheNextLauncherThenEscalates(t *testing.T) {
+	for _, relay := range []bool{false, true} {
+		t.Run(fmt.Sprintf("relay=%v", relay), func(t *testing.T) { fallbackRerunsOnceThenEscalates(t, relay) })
+	}
+}
+
+func fallbackRerunsOnceThenEscalates(t *testing.T, relay bool) {
 	synctest.Test(t, func(t *testing.T) {
 		runCtx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		c, h := newFallbackHarness(t, true, runCtx)
+		h.relay = relay
 		h.starts["claude"], h.starts["codex"] = limitErr(), errors.New("codex: not signed in")
 		h.sendUnknown = func(error) bool { return false }
 		now := time.Now().UTC()
@@ -194,6 +216,31 @@ func TestLauncherFallbackRerunsOnceOnTheNextLauncherThenEscalates(t *testing.T) 
 	})
 }
 
+// A failure the fallback neither reruns nor escalates (the role has no other launcher, first failure) is relayed once.
+func TestLauncherFallbackLeavesAFailureItDoesNotHandleToTheRelay(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		runCtx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		c, h := newFallbackHarness(t, true, runCtx)
+		h.relay, h.launchers = true, []assistantwire.ModelBinding{{Provider: "launcher.claude"}}
+		h.starts["claude"] = limitErr()
+		now := time.Now().UTC()
+		task := fallbackTask(now)
+		task.RunSessionID, task.RunLauncher = "", ""
+		c.sched.Tasks = []Task{task}
+		if _, err := c.RunTask(task, now, now, false, false); err == nil {
+			t.Fatal("the run should fail")
+		}
+		started, _, kept, inboxed := h.snapshot()
+		if len(started) != 1 || len(inboxed) != 0 || len(kept) != 1 || kept[0].to != "main-chat" ||
+			kept[0].src == cardScheduleFailed || !strings.Contains(kept[0].text, "task=job") {
+			t.Fatalf("started %v, kept %+v, inboxed %+v; want one start and the failure relayed once", started, kept, inboxed)
+		}
+		cancel()
+		synctest.Wait()
+	})
+}
+
 func TestLauncherFallbackRoundGoesIntoANewConversationAndTheTaskKeepsItsOwn(t *testing.T) {
 	c, h := newFallbackHarness(t, true, context.Background())
 	h.starts["codex"] = rpc.NotSent(errors.New("codex refused"))
@@ -205,7 +252,7 @@ func TestLauncherFallbackRoundGoesIntoANewConversationAndTheTaskKeepsItsOwn(t *t
 	run := ScheduleRun{ID: "run_a", RefID: "job", MachineID: "mac", SessionID: "chat-1", Status: RunFailed,
 		Execution: &TaskExecution{MachineID: "mac", Launcher: "claude"}}
 	c.sched.Runs = []ScheduleRun{run}
-	if !c.fallBackOrEscalate(context.Background(), task, run, "mac", "usage limit", true) {
+	if reran, _ := c.fallBackOrEscalate(context.Background(), task, run, "mac", "usage limit", true); !reran {
 		t.Fatal("a usage-limited run should fall back")
 	}
 	started, _, _, _ := h.snapshot()
@@ -252,7 +299,7 @@ func TestLauncherFallbackLeavesOutWhatItMustNot(t *testing.T) {
 				tc.task(&task)
 			}
 			c.sched.Tasks = []Task{task}
-			if c.fallBackOrEscalate(context.Background(), task, tc.run, "mac", "usage limit", tc.limited) {
+			if reran, escalated := c.fallBackOrEscalate(context.Background(), task, tc.run, "mac", "usage limit", tc.limited); reran || escalated {
 				t.Fatal("fell back")
 			}
 			started, _, kept, inboxed := h.snapshot()
@@ -296,7 +343,7 @@ func TestLauncherFallbackEscalatesTheSecondFailureInARowOnce(t *testing.T) {
 func TestLauncherFallbackNeedsItsHost(t *testing.T) {
 	c := New(serviceHostStub{})
 	run := ScheduleRun{ID: "r", Execution: &TaskExecution{Launcher: "claude"}}
-	if c.fallBackOrEscalate(context.Background(), Task{ID: "job"}, run, "mac", "usage limit", true) {
+	if reran, escalated := c.fallBackOrEscalate(context.Background(), Task{ID: "job"}, run, "mac", "usage limit", true); reran || escalated {
 		t.Fatal("a host without LauncherFallbackHost fell back")
 	}
 }

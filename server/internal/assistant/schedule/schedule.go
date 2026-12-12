@@ -3923,6 +3923,8 @@ func (c *Component) WatchScheduledRun(run ScheduleRun, t Task, m assistantwire.D
 		c.FinishScheduledTodo(ctx, t, run)
 		if verifiedQuiet {
 			c.RecordQuietRun(run, quiet, m.ID, failedSession)
+		} else {
+			c.relayConclusion(ctx, t, run, m.ID, failedSession, "")
 		}
 		if failureNoticeTracked(t, run) {
 			// NeedsYou and a session that can no longer be read are not completed successes.
@@ -4029,7 +4031,11 @@ func (c *Component) WatchScheduledRun(run ScheduleRun, t Task, m assistantwire.D
 		c.NotifyScheduleFailed(ctx, t, run, &m, text)
 	}
 	finishWatch()
-	if c.fallBackOrEscalate(ctx, t, run, m.ID, text, !hasPendingWake && rec.ok && rec.usageLimit && !rec.resumes) {
+	reran, escalated := c.fallBackOrEscalate(ctx, t, run, m.ID, text, !hasPendingWake && rec.ok && rec.usageLimit && !rec.resumes)
+	if !reran && !escalated {
+		c.relayConclusion(ctx, t, run, m.ID, failedSession, text)
+	}
+	if reran {
 		return
 	}
 	if run.Retried {
