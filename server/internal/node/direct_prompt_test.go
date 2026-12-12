@@ -12,6 +12,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/prompts"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // assistant.prepare with the direct profile marks the directory and writes the main conversation's complete
@@ -138,5 +139,105 @@ func TestDirectPromptLeaderMark(t *testing.T) {
 	}
 	if m := (modelExecution{}).withSupervisionRole(&role); m.DirectLeader {
 		t.Fatal("a leader without direct_leader counted as direct")
+	}
+}
+
+// directGateCheck runs the command gate for testThread in a default-mode conversation whose process started with the
+// direct launch or not (procDirect), in a directory the manager prepared as direct or standard (dirDirect).
+func directGateCheck(t *testing.T, procDirect, dirDirect bool, origin, cmd string) (larkCheckOutcome, int) {
+	t.Helper()
+	n, fh, _, work := newBypassScriptPolicyTestNode(t, autoApprovePolicy, proto.ModeDefault, false)
+	n.mu.Lock()
+	p := n.procs[testThread]
+	p.direct, p.cwd, p.origin = procDirect, work, origin
+	n.assistantPrepared = map[string]assistantPrepareState{assistantPrepareDir(work): {direct: dirDirect}}
+	n.mu.Unlock()
+	res := autoApproveCheck(t, n, work, cmd)
+	return res, len(fh.interactions())
+}
+
+// Under the direct launch (the main conversation, or a direction leader the manager names) a command whose only reason
+// for a card is a program name an expansion supplies takes the usual permission flow instead of a card. A process
+// without the direct launch (a side chat, the background supervisor, a task Agent, the standard tier) and a directory
+// the manager no longer prepares as direct keep the card.
+func TestDirectPromptDynamicCommandName(t *testing.T) {
+	needsLarkGate(t)
+	for _, cmd := range []string{
+		`$REPORT_BIN --summary | head -20`,
+		`"$TOOLS_DIR/run" --summary`,
+	} {
+		if res, cards := directGateCheck(t, true, true, "", cmd); cards != 0 || res.decision != "" {
+			t.Errorf("direct launch %s: decision=%q reason=%q cards=%d, want the usual flow", cmd, res.decision, res.reason, cards)
+		}
+		if res, cards := directGateCheck(t, false, true, "", cmd); cards != 1 {
+			t.Errorf("standard launch %s: decision=%q cards=%d, want a card", cmd, res.decision, cards)
+		}
+		if res, cards := directGateCheck(t, true, false, "", cmd); cards != 1 {
+			t.Errorf("standard directory %s: decision=%q cards=%d, want a card", cmd, res.decision, cards)
+		}
+	}
+}
+
+// Under the direct launch a dynamic program name still asks when the command names lark-cli or a gate, writes through
+// a gate, substitutes a command into it, sets an executable-loading variable, or comes from the Inbox: the outcome is
+// the standard launch's, a card or a refusal.
+func TestDirectPromptDynamicCommandNameStillAsks(t *testing.T) {
+	needsLarkGate(t)
+	for _, tc := range []struct{ name, origin, cmd string }{
+		{"names lark-cli", "", `$TOOL im +messages-send --text lark-cli`},
+		{"names a gate", "", `$ADMIN --summary; ol status`},
+		{"gate write", "", `$REPORT_BIN --summary; ol POST /conversations/c1/messages '{"text":"hi"}'`},
+		{"substituted program name", "", `$(printf report) --summary`},
+		{"backquoted program name", "", "`printf report` --summary"},
+		{"substituted argument", "", `$REPORT_BIN --since "$(date +%F)" --summary`},
+		{"process substitution", "", `$REPORT_BIN --input <(printf x) --summary`},
+		{"LD_PRELOAD", "", `LD_PRELOAD=./hook.so $REPORT_BIN --summary`},
+		{"PATH", "", `PATH=./bin:$PATH $REPORT_BIN --summary`},
+		{"inbox", originInbox, `$REPORT_BIN --summary | head -20`},
+	} {
+		std, stdCards := directGateCheck(t, false, true, tc.origin, tc.cmd)
+		res, cards := directGateCheck(t, true, true, tc.origin, tc.cmd)
+		if cards != stdCards || res.decision != std.decision {
+			t.Errorf("%s (%s): direct decision=%q cards=%d, standard decision=%q cards=%d", tc.name, tc.cmd, res.decision, cards, std.decision, stdCards)
+		}
+		if cards != 1 && res.decision != "deny" {
+			t.Errorf("%s (%s): decision=%q reason=%q cards=%d, want a card or a refusal", tc.name, tc.cmd, res.decision, res.reason, cards)
+		}
+	}
+}
+
+// directDynamicName itself: each condition that keeps the card holds on its own.
+func TestDirectDynamicNameConditions(t *testing.T) {
+	cfg := proto.AssistantLark{Gates: []proto.CommandGate{{Command: "ol"}}}
+	base := larkVerdict{other: true, dynamic: true}
+	if !directDynamicName(cfg, base, `$TOOL --summary`, false) {
+		t.Fatal("a bare dynamic program name was not let through")
+	}
+	for name, tc := range map[string]struct {
+		v    larkVerdict
+		cmd  string
+		held bool
+	}{
+		"held":            {base, `$TOOL --summary`, true},
+		"not dynamic":     {larkVerdict{other: true}, `$TOOL --summary`, false},
+		"executable env":  {larkVerdict{other: true, dynamic: true, executableEnv: true}, `$TOOL --summary`, false},
+		"unsure":          {larkVerdict{other: true, dynamic: true, unsure: true}, `$TOOL --summary`, false},
+		"unparsed":        {larkVerdict{other: true, dynamic: true, unparsed: true}, `$TOOL --summary`, false},
+		"cli write":       {larkVerdict{other: true, dynamic: true, cliWrite: true}, `$TOOL --summary`, false},
+		"suspect send":    {larkVerdict{other: true, dynamic: true, suspectOutbound: true}, `$TOOL --summary`, false},
+		"gated call":      {larkVerdict{other: true, dynamic: true, calls: []larkCall{{}}}, `$TOOL --summary`, false},
+		"unread gate":     {larkVerdict{other: true, dynamic: true, unread: []int{0}}, `$TOOL --summary`, false},
+		"mentions gate":   {larkVerdict{other: true, dynamic: true, nonCallMentionsGateOrCLI: true}, `$TOOL --summary`, false},
+		"names lark-cli":  {base, `$TOOL lark-cli`, false},
+		"names the gate":  {base, `$TOOL --summary; ol status`, false},
+		"refused command": {larkVerdict{other: true, dynamic: true, deny: "no"}, `$TOOL --summary`, false},
+		"substitution":    {base, `$(printf report) --summary`, false},
+		"backquotes":      {base, "`printf report` --summary", false},
+		"process subst":   {base, `$TOOL <(printf x)`, false},
+		"unparsable":      {base, `$TOOL "--summary`, false},
+	} {
+		if directDynamicName(cfg, tc.v, tc.cmd, tc.held) {
+			t.Errorf("%s: let through", name)
+		}
 	}
 }
