@@ -11,7 +11,7 @@ import persona.core.designsystem.GroupPosition
 import persona.core.designsystem.JGroupItem
 import persona.core.designsystem.JRow
 import persona.core.designsystem.Tokens
-import persona.core.designsystem.icons.PhIcons
+import persona.core.designsystem.icons.PersonaIcons
 
 /** The id of an extension's own model purpose: the hub names it after the extension (`extension.<id>`). */
 internal fun extensionModelPurposeId(extensionId: String): String = "extension.$extensionId"
@@ -28,7 +28,7 @@ internal fun LazyListScope.extensionModelEntry(purpose: ModelPurpose, catalog: M
     item("extension-model") {
         JGroupItem(GroupPosition.Single, Modifier.padding(top = Tokens.Space.m)) {
             JRow(stringResource(R.string.settings_ext_model_title), subtitle = purposeSubtitle(res, purpose, catalog),
-                subtitleLines = purposeSubtitleLines(purpose), leadingIcon = PhIcons.Brain, onClick = onOpen)
+                subtitleLines = purposeSubtitleLines(purpose), leadingIcon = PersonaIcons.model, onClick = onOpen)
         }
     }
 }
