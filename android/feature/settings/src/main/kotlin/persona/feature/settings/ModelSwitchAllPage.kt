@@ -177,7 +177,7 @@ internal fun ModelSwitchAllPage(model: ModelSwitchAllModel, onBack: () -> Unit) 
                     val title = pluralStringResource(R.plurals.settings_switch_all_conversations, preview.conversations.size, preview.conversations.size)
                     val open = state.conversationsOpen
                     JGroupItem(GroupPosition.of(0, if (open) preview.conversations.size + 1 else 1), Modifier.padding(top = Tokens.Space.s)) {
-                        JRow(title, Modifier.testTag("switch-all-conversations"), chevron = false, onClick = model::toggleConversations,
+                        JRow(title, Modifier.testTag("switch-all-conversations"), chevron = false, onClick = model::toggleConversations, titleLines = 2,
                             trailing = { JDisclosureButton(open, model::toggleConversations, title) })
                     }
                 }
@@ -265,8 +265,10 @@ private fun conversationRow(pick: ModelConversationPick) {
         pick.launcherChange == true -> stringResource(R.string.settings_switch_all_launcher_change)
         else -> null
     }
-    JRow(pick.title, Modifier.testTag("switch-all-conversation-${pick.sessionId.raw}"), value = role, subtitleLines = 3,
-        subtitle = listOfNotNull(listOfNotNull(bindingText(pick.current), set).joinToString(" · "), next).joinToString("\n"))
+    // The role leads the subtitle, not the value column: at phone width a value squeezes the model and time into a
+    // narrow column.
+    JRow(pick.title, Modifier.testTag("switch-all-conversation-${pick.sessionId.raw}"), subtitleLines = 4,
+        subtitle = listOfNotNull(listOfNotNull(role, bindingText(pick.current), set).joinToString(" · "), next).joinToString("\n"))
 }
 
 private fun groupTitle(group: ModelSwitchSourceGroup): Int = when (group) {
