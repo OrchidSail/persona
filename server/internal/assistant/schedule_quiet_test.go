@@ -295,8 +295,7 @@ func TestScheduleRunQuietWatcherRecordsTheRun(t *testing.T) {
 		{"normal", "", false, "", "ok", false, 0},
 		{"normal, relayed", "", false, "", "ok", true, 1},
 		{"normal, autonomous", settings.OrchestrationAutonomous, false, "", "ok", false, 1},
-		// Not transient: no in-conversation recovery. Its failure notice already goes to the main conversation: no second.
-		{"failed after the call", "", true, "authentication failed", schedule.RunFailed, true, 1},
+		{"failed after the call", "", true, "authentication failed", schedule.RunFailed, true, 1}, // not transient; only its failure notice
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
