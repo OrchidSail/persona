@@ -160,6 +160,7 @@ func (c *Component) failTaskRun(ctx context.Context, t Task, run ScheduleRun, er
 			c.SettleFailureNoticeFailure(ctx, t, run, run.Error, streak)
 		}
 		c.oneOffNotStarted(ctx, t, run, err)
+		c.fallBackOrEscalate(ctx, t, run, run.MachineID, run.Error, true)
 	}
 	return proto.Session{}, err
 }

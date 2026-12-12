@@ -343,6 +343,8 @@
   "prompt_runtime_slim_hint": "按当前运行时使用更短的助手指令，对话下次加载指令时生效。",
   "prompt_context_dedup": "减少助手上下文重复",
   "prompt_context_dedup_hint": "合并同一任务的后续消息，压缩后恢复时不再重复「关于我」。",
+  "schedule_launcher_fallback": "定时任务失败时换启动器重跑",
+  "schedule_launcher_fallback_hint": "定时任务撞到用量上限或启动不了时，按角色的备选顺序换下一个启动器重跑一次。重跑也失败或连续失败两次时，告诉主对话并放进收件箱。",
   "prompt_worker_slim": "精简任务执行指引",
   "prompt_worker_slim_hint": "新启动的任务按其分工收到更短的执行指引。",
   "prompt_slim_with_autonomous": "已随全权代办开启",

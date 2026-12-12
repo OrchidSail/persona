@@ -237,6 +237,8 @@
     <string name="assistant_settings_prompt_context_dedup_hint">同じタスクのフォローアップをまとめ、圧縮後の復元で「自分について」を繰り返しません。</string>
     <string name="assistant_settings_prompt_worker_slim">簡潔なタスク実行指示</string>
     <string name="assistant_settings_prompt_worker_slim_hint">新しく開始したタスクには短い指示が届きます。</string>
+    <string name="assistant_settings_schedule_launcher_fallback">定期タスクが動かないときは起動方法を切り替える</string>
+    <string name="assistant_settings_schedule_launcher_fallback_hint">定期タスクが使用上限に達したり起動できなかったりしたら、ロールの次の起動方法でもう一度だけ実行します。それも失敗したとき、または 2 回続けて失敗したときは、メインチャットと受信トレイでお知らせします。</string>
     <string name="assistant_settings_prompt_slim_with_autonomous">全自動で有効</string>
     <string name="assistant_settings_prompt_slim_unconfirmed">プロンプト設定の変更を確認できませんでした。再読み込みしてからもう一度お試しください。</string>
     <string name="assistant_settings_autonomous_confirm_title">全自動モードを有効にしますか？</string>
