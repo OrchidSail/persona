@@ -325,7 +325,7 @@ private fun LazyListScope.directionPins(
                             if (pin != null) JTextButton(stringResource(R.string.settings_switch_all_direction_unpin),
                                 { scope.launch { model.clearPin(lead)?.let(say) } }, Modifier.testTag("direction-unpin-$id"))
                             JTextButton(stringResource(if (pin != null) R.string.settings_switch_all_direction_edit else R.string.settings_switch_all_direction_pin),
-                                { model.editPin(ModelPinDraft(id, lead.title, pin?.provider ?: state.pinSources.firstOrNull()?.provider.orEmpty(), pin?.model.orEmpty())) },
+                                { model.editPin(ModelPinDraft(id, lead.title, pin?.provider ?: state.pinSources.firstOrNull()?.provider.orEmpty(), pin?.model.orEmpty(), pin?.effort.orEmpty())) },
                                 Modifier.testTag("direction-pin-$id"))
                         }
                     })
