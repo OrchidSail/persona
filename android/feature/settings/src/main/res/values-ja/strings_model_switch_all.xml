@@ -71,4 +71,14 @@
     <plurals name="settings_switch_all_pinned_skipped">
         <item quantity="other">固定のためスキップ（%1$d）</item>
     </plurals>
+    <string name="settings_switch_all_quota_left">残り %1$d%%</string>
+    <string name="settings_switch_all_role_main">メインの会話</string>
+    <string name="settings_switch_all_role_supervisor">監督</string>
+    <string name="settings_switch_all_picked_at">%1$sにモデルを設定</string>
+    <string name="settings_switch_all_launcher_change">次のターンでランチャーを変更</string>
+    <string name="settings_switch_all_other_engine">次のメッセージで引き継ぎ</string>
+    <string name="settings_switch_all_across_title">既定が別の種類の Agent に変わっても従う</string>
+    <string name="settings_switch_all_across_hint">既定が別の種類の Agent（Claude Code から Codex など）に変わったとき、メインの会話と既定に従う監督は次のメッセージで引き継がれます。オフのときは元の Agent のままです。</string>
+    <string name="settings_switch_all_across_needs_segments">会話のセグメントが必要ですが、このサーバーではオフになっています。オンにするまで会話は元の Agent のままです。</string>
+    <string name="settings_switch_all_across_save_failed">保存できませんでした：%1$s</string>
 </resources>

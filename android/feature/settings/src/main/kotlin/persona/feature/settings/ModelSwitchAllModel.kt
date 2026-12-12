@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import persona.core.contracts.api.ModelConfiguration
+import persona.core.contracts.api.ModelFollowAcrossAgents
 import persona.core.contracts.api.ModelRestoreOutcome
 import persona.core.contracts.api.ModelSwitchAllOutcome
 import persona.core.contracts.generated.ModelConversationPicks
@@ -53,6 +54,35 @@ internal class ModelSwitchAllModel(
     }
 
     fun editPin(draft: ModelPinDraft?) = mutable.update { it.copy(pinDraft = draft) }
+
+    /** assistant.follow_defaults_across_agents and conversation segments; a hub without the setting shows no switch. */
+    suspend fun loadAcross() {
+        val across = try { api.followAcrossAgents() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null }
+        mutable.update { it.copy(across = across) }
+    }
+
+    /**
+     * Saves assistant.follow_defaults_across_agents at once: a setting of its own, not part of the switch. The preview
+     * no longer answers (conversations on another kind of agent now follow, or keep their agent). Answers what to say
+     * when it failed, the switch back where it was.
+     */
+    suspend fun setAcross(on: Boolean): ResText? {
+        val before = state.value.across ?: return null
+        if (state.value.acrossBusy || before.on == on) return null
+        mutable.update { it.copy(across = before.copy(on = on), acrossBusy = true) }
+        return try {
+            val saved = api.setFollowAcrossAgents(on)
+            mutable.update { it.copy(across = saved, preview = null) }
+            null
+        } catch (cancelled: CancellationException) { mutable.update { it.copy(across = before) }; throw cancelled }
+        catch (error: Exception) {
+            mutable.update { it.copy(across = before) }
+            ResText.of(R.string.settings_switch_all_across_save_failed, failureReasonText(error))
+        }
+        finally { mutable.update { it.copy(acrossBusy = false) } }
+    }
+
+    fun toggleConversations() = mutable.update { it.copy(conversationsOpen = !it.conversationsOpen) }
 
     /** Saves the open pin draft; answers what to say ("Pinned “X” to Y"), or null when it failed (said on the page). */
     suspend fun savePin(sourceName: (String) -> String): ResText? {
@@ -192,6 +222,11 @@ internal data class ModelSwitchAllState(
     val pinDraft: ModelPinDraft? = null,
     /** The direction whose pin is being written. */
     val pinBusy: String? = null,
+    /** assistant.follow_defaults_across_agents with conversation segments; null on a hub without it. */
+    val across: ModelFollowAcrossAgents? = null,
+    val acrossBusy: Boolean = false,
+    /** The preview's list of conversations that will follow is open (folded by default). */
+    val conversationsOpen: Boolean = false,
 ) {
     /** Directions with a pin: Switch all models skips each one. */
     val pinnedDirections: Int get() = pins?.pins.orEmpty().map { it.directionId }.toSet().size

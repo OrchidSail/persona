@@ -48,6 +48,8 @@ class ForwardingModelConfigurationTest {
         "putDirectionPin" to { putDirectionPin("lead", ModelDirectionPinRequest(provider = "launcher.claude")) },
         "deleteDirectionPin" to { deleteDirectionPin("lead") },
         "conversationPicks" to { conversationPicks() },
+        "followAcrossAgents" to { followAcrossAgents() },
+        "setFollowAcrossAgents" to { setFollowAcrossAgents(true) },
     )
 
     @Test fun everyCallReachesTheConnectionsClient() = runBlocking {

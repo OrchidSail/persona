@@ -80,4 +80,14 @@
         <item quantity="one">Pinned, skipped (%1$d)</item>
         <item quantity="other">Pinned, skipped (%1$d)</item>
     </plurals>
+    <string name="settings_switch_all_quota_left">%1$d%% left</string>
+    <string name="settings_switch_all_role_main">Main conversation</string>
+    <string name="settings_switch_all_role_supervisor">Supervisor</string>
+    <string name="settings_switch_all_picked_at">Model set %1$s</string>
+    <string name="settings_switch_all_launcher_change">New launcher next turn</string>
+    <string name="settings_switch_all_other_engine">Hands off next message</string>
+    <string name="settings_switch_all_across_title">Follow the defaults to another kind of agent</string>
+    <string name="settings_switch_all_across_hint">When the defaults move to another kind of agent (Claude Code to Codex, say), the main conversation and the supervisors that follow them are handed off on their next message. Off: they stay on their agent.</string>
+    <string name="settings_switch_all_across_needs_segments">Needs conversation segments, which are off on this server. Until they are on, conversations stay on their agent.</string>
+    <string name="settings_switch_all_across_save_failed">Couldn\'t save: %1$s</string>
 </resources>

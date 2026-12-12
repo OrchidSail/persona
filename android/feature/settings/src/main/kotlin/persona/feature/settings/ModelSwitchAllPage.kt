@@ -19,6 +19,8 @@ import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.Column
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.unit.dp
+import persona.core.contracts.generated.ModelConversationPick
+import persona.core.contracts.generated.ModelConversationRole
 import persona.core.contracts.generated.ModelDirectionLead
 import persona.core.contracts.generated.ModelSwitchBinding
 import persona.core.contracts.generated.ModelSwitchSkipCode
@@ -70,6 +72,7 @@ internal fun ModelSwitchAllPage(model: ModelSwitchAllModel, onBack: () -> Unit) 
     LaunchedEffect(model) {
         model.loadSources()
         model.loadPins()
+        model.loadAcross()
     }
     val sourceName = { provider: String -> state.sources?.firstOrNull { it.provider == provider }?.name ?: provider.removePrefix("launcher.") }
     val choice = state.choice
@@ -87,7 +90,7 @@ internal fun ModelSwitchAllPage(model: ModelSwitchAllModel, onBack: () -> Unit) 
                 list.forEachIndexed { index, source ->
                     item("source-${source.provider}") {
                         val down = source.health == ModelSwitchSourceHealth.Down
-                        val note = source.healthNote ?: healthText(source.health)?.let { stringResource(it) }
+                        val note = sourceStatus(source)
                         JGroupItem(GroupPosition.of(index, list.size)) {
                             JRow(source.name, Modifier.testTag("switch-all-source-${source.provider}"), subtitle = note,
                                 enabled = !down, chevron = false,
@@ -136,6 +139,20 @@ internal fun ModelSwitchAllPage(model: ModelSwitchAllModel, onBack: () -> Unit) 
                 }
             }
         }
+        state.across?.let { across ->
+            item("across") {
+                JGroupItem(GroupPosition.Single, Modifier.padding(top = Tokens.Space.s)) {
+                    JSwitchRow(stringResource(R.string.settings_switch_all_across_title), across.on,
+                        { on -> scope.launch { model.setAcross(on)?.let { feedback?.notice(it.resolve(res)) } } },
+                        Modifier.testTag("switch-all-across"), enabled = !state.acrossBusy, titleLines = 2,
+                        subtitle = stringResource(R.string.settings_switch_all_across_hint), subtitleLines = Int.MAX_VALUE)
+                }
+            }
+            if (across.on && !across.segments) item("across-needs-segments") {
+                JNotice(stringResource(R.string.settings_switch_all_across_needs_segments),
+                    Modifier.padding(top = Tokens.Space.xs).testTag("switch-all-across-needs-segments"), status = Status.NeedsYou)
+            }
+        }
         state.pins?.leads?.let { leads -> directionPins(leads, state, model, sourceName, sourceDefault, scope) { text -> feedback?.notice(text.resolve(res)) } }
         state.error?.let { error ->
             item("error") {
@@ -154,9 +171,21 @@ internal fun ModelSwitchAllPage(model: ModelSwitchAllModel, onBack: () -> Unit) 
                     }
                 }
             }
-            if (preview.conversations.isNotEmpty()) item("conversations") {
-                JNotice(pluralStringResource(R.plurals.settings_switch_all_conversations, preview.conversations.size, preview.conversations.size),
-                    Modifier.padding(top = Tokens.Space.s))
+            if (preview.conversations.isNotEmpty()) {
+                // Folded: the count first, each conversation on a tap (its role, model, when it was set, its next turn).
+                item("conversations") {
+                    val title = pluralStringResource(R.plurals.settings_switch_all_conversations, preview.conversations.size, preview.conversations.size)
+                    val open = state.conversationsOpen
+                    JGroupItem(GroupPosition.of(0, if (open) preview.conversations.size + 1 else 1), Modifier.padding(top = Tokens.Space.s)) {
+                        JRow(title, Modifier.testTag("switch-all-conversations"), chevron = false, onClick = model::toggleConversations,
+                            trailing = { JDisclosureButton(open, model::toggleConversations, title) })
+                    }
+                }
+                if (state.conversationsOpen) preview.conversations.forEachIndexed { index, pick ->
+                    item("conversation-${pick.machineId.raw}-${pick.sessionId.raw}") {
+                        JGroupItem(GroupPosition.of(index + 1, preview.conversations.size + 1)) { conversationRow(pick) }
+                    }
+                }
             }
             val pinnedSkips = preview.skipped.filter(::isPinnedSkip)
             val otherSkips = preview.skipped.filterNot(::isPinnedSkip)
@@ -211,6 +240,34 @@ internal fun ModelSwitchAllPage(model: ModelSwitchAllModel, onBack: () -> Unit) 
 private fun bindingText(binding: ModelSwitchBinding): String =
     listOfNotNull(binding.providerName ?: binding.provider, binding.model ?: stringResource(R.string.settings_switch_all_source_default),
         binding.effort).filter(String::isNotBlank).joinToString(" · ")
+
+/** A source's health when not ok, and the quota it has left: "Quota is low. · 8% left". */
+@Composable
+private fun sourceStatus(source: persona.core.contracts.generated.ModelSwitchSource): String? =
+    listOfNotNull(
+        if (source.health != ModelSwitchSourceHealth.Ok) source.healthNote ?: healthText(source.health)?.let { stringResource(it) } else null,
+        source.quotaLeftPercent?.let { stringResource(R.string.settings_switch_all_quota_left, it) },
+    ).takeIf { it.isNotEmpty() }?.joinToString(" · ")
+
+/** One conversation that will follow the defaults: its role, the model it has and when it was set, and its next turn. */
+@Composable
+private fun conversationRow(pick: ModelConversationPick) {
+    val res = androidx.compose.ui.platform.LocalContext.current.resources
+    val role = when (pick.role) {
+        ModelConversationRole.Main -> stringResource(R.string.settings_switch_all_role_main)
+        ModelConversationRole.Supervisor -> stringResource(R.string.settings_switch_all_role_supervisor)
+        else -> null
+    }
+    val set = pick.pickedAt?.let { runCatching { java.time.OffsetDateTime.parse(it).toInstant() }.getOrNull() }
+        ?.let { stringResource(R.string.settings_switch_all_picked_at, agoText(res, it)) }
+    val next = when {
+        pick.otherEngine == true -> stringResource(R.string.settings_switch_all_other_engine)
+        pick.launcherChange == true -> stringResource(R.string.settings_switch_all_launcher_change)
+        else -> null
+    }
+    JRow(pick.title, Modifier.testTag("switch-all-conversation-${pick.sessionId.raw}"), value = role, subtitleLines = 3,
+        subtitle = listOfNotNull(listOfNotNull(bindingText(pick.current), set).joinToString(" · "), next).joinToString("\n"))
+}
 
 private fun groupTitle(group: ModelSwitchSourceGroup): Int = when (group) {
     ModelSwitchSourceGroup.Managed -> R.string.settings_switch_all_group_managed

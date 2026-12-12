@@ -23,6 +23,17 @@ internal class SwitchAllFakeHub(var revision: String = "rev-1") : ModelConfigura
      * Only for calls made from a composition's scope, which has the frame clock.
      */
     var framesOnPinRead = false
+    /** assistant.follow_defaults_across_agents; null: a hub without it. */
+    var across: ModelFollowAcrossAgents? = null
+    var acrossFails = false
+    val acrossSaves = mutableListOf<Boolean>()
+
+    override suspend fun followAcrossAgents() = across
+    override suspend fun setFollowAcrossAgents(on: Boolean): ModelFollowAcrossAgents {
+        acrossSaves += on
+        if (acrossFails) throw java.io.IOException("offline")
+        return (across ?: throw ModelConfigurationUnsupported()).copy(on = on).also { across = it }
+    }
 
     override suspend fun directionPins(): ModelDirectionPins {
         if (framesOnPinRead) repeat(2) { androidx.compose.runtime.withFrameNanos { } }
@@ -64,7 +75,7 @@ internal class SwitchAllFakeHub(var revision: String = "rev-1") : ModelConfigura
 
 internal val switchSourcesFixture = ModelSwitchSources(listOf(
     ModelSwitchSource("launcher.claude", "Claude Code", ModelSwitchSourceGroup.Launcher, agent = "claude",
-        health = ModelSwitchSourceHealth.Ok, defaultModel = "claude-default",
+        health = ModelSwitchSourceHealth.Ok, quotaLeftPercent = 62, defaultModel = "claude-default",
         models = listOf(ModelSwitchSourceModel("claude-default", "Claude default", efforts = listOf("low", "medium", "high")))),
     ModelSwitchSource("launcher.codex", "Codex", ModelSwitchSourceGroup.Launcher, agent = "codex",
         health = ModelSwitchSourceHealth.Limited, healthNote = "Quota 12% left", models = listOf(ModelSwitchSourceModel("codex-model"))),
@@ -87,6 +98,16 @@ internal fun switchResult(dryRun: Boolean) = ModelSwitchAllResult(
     undoReceipt = if (dryRun) null else ModelOverrideUndoReceipt("receipt-1"),
 )
 
+
+/** The conversations a preview with follow_defaults lists: the main one, a supervisor handed off, one on a new launcher. */
+internal val followingPicks = listOf(
+    ModelConversationPick(SessionID("main-1"), MachineID("pro"), "Persona", ModelSwitchBinding("launcher.claude", "Claude Code", "claude-small"),
+        ModelConversationRole.Main, pickedAt = "2026-12-01T08:00:00Z"),
+    ModelConversationPick(SessionID("lead-1"), MachineID("pro"), "Release lead", ModelSwitchBinding("launcher.codex", "Codex", "codex-model"),
+        ModelConversationRole.Supervisor, otherEngine = true),
+    ModelConversationPick(SessionID("chat-1"), MachineID("pro"), "Notes", ModelSwitchBinding("launcher.claude-work", "Claude Code (work)", "claude-small"),
+        ModelConversationRole.Other, launcherChange = true),
+)
 
 internal fun conversationPick(id: String, title: String, pinned: Boolean, role: ModelConversationRole = ModelConversationRole.Other) =
     ModelConversationPick(SessionID(id), MachineID("pro"), title, ModelSwitchBinding("launcher.codex", "Codex", "codex-model"), role, pinned = pinned)

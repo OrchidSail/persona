@@ -71,4 +71,14 @@
     <plurals name="settings_switch_all_pinned_skipped">
         <item quantity="other">已固定，跳过（%1$d）</item>
     </plurals>
+    <string name="settings_switch_all_quota_left">剩余 %1$d%%</string>
+    <string name="settings_switch_all_role_main">主对话</string>
+    <string name="settings_switch_all_role_supervisor">主管</string>
+    <string name="settings_switch_all_picked_at">%1$s设置的模型</string>
+    <string name="settings_switch_all_launcher_change">下一轮换启动器</string>
+    <string name="settings_switch_all_other_engine">下一条消息交接</string>
+    <string name="settings_switch_all_across_title">默认换成另一种 Agent 时也跟过去</string>
+    <string name="settings_switch_all_across_hint">默认换成另一种 Agent（比如 Claude Code 换成 Codex）时，主对话和跟随默认的主管会在下一条消息交接过去。关闭时它们留在原来的 Agent 上。</string>
+    <string name="settings_switch_all_across_needs_segments">需要打开对话分段，这台服务器上现在是关的。打开之前，对话会留在原来的 Agent 上。</string>
+    <string name="settings_switch_all_across_save_failed">没有保存：%1$s</string>
 </resources>

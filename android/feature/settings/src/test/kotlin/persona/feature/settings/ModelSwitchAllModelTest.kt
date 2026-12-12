@@ -128,4 +128,42 @@ class ModelSwitchAllModelTest {
         m.loadSources()
         assertEquals(listOf("launcher.claude", "launcher.codex"), m.state.value.pinSources.map { it.provider })
     }
+
+    // Audit A11: the cross-agent setting is saved at once and drops the preview; a failure puts it back.
+    @Test fun followingToAnotherKindOfAgentIsSavedAtOnceAndDropsThePreview() = runTest {
+        val hub = SwitchAllFakeHub().apply { across = persona.core.contracts.api.ModelFollowAcrossAgents(on = false, segments = false) }
+        val m = model(hub)
+        m.loadAcross()
+        assertEquals(false, m.state.value.across?.on)
+        m.pickSource("launcher.claude")
+        m.preview()
+        assertNotNull(m.state.value.preview)
+        assertNull(m.setAcross(true))
+        assertEquals(listOf(true), hub.acrossSaves)
+        assertEquals(persona.core.contracts.api.ModelFollowAcrossAgents(on = true, segments = false), m.state.value.across)
+        assertNull(m.state.value.preview)
+        assertFalse(m.state.value.acrossBusy)
+        // The switch request itself never carries it.
+        m.preview()
+        assertEquals(hub.requests.first(), hub.requests.last())
+
+        hub.acrossFails = true
+        assertEquals(R.string.settings_switch_all_across_save_failed, m.setAcross(false)?.id)
+        assertEquals(true, m.state.value.across?.on)
+    }
+
+    @Test fun aHubWithoutTheCrossAgentSettingShowsNoSwitch() = runTest {
+        val m = model(SwitchAllFakeHub())
+        m.loadAcross()
+        assertNull(m.state.value.across)
+        assertNull(m.setAcross(true))
+    }
+
+    // Audit A15: the list of conversations that will follow is folded until asked for.
+    @Test fun theConversationsThatWillFollowAreFoldedUntilOpened() = runTest {
+        val m = model(SwitchAllFakeHub())
+        assertFalse(m.state.value.conversationsOpen)
+        m.toggleConversations()
+        assertTrue(m.state.value.conversationsOpen)
+    }
 }

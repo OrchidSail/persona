@@ -34,4 +34,6 @@ internal class ForwardingModelConfiguration(private val api: () -> ModelConfigur
     override suspend fun putDirectionPin(direction: String, pin: ModelDirectionPinRequest) = api().putDirectionPin(direction, pin)
     override suspend fun deleteDirectionPin(direction: String) = api().deleteDirectionPin(direction)
     override suspend fun conversationPicks() = api().conversationPicks()
+    override suspend fun followAcrossAgents() = api().followAcrossAgents()
+    override suspend fun setFollowAcrossAgents(on: Boolean) = api().setFollowAcrossAgents(on)
 }
