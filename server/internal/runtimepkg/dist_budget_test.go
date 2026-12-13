@@ -524,7 +524,10 @@ func TestDistBudget(t *testing.T) {
 	// Follow-ups to the #30765 and #30808 reviews and a self-review of the Kiro assistant
 	// (`integrations/kiro/lib/items.js`, `assistant.js`, `runtime.js`) adds 122 B packed (469,130 B -> 469,252 B,
 	// measured on ba8357e9a).
-	const budget = 469_252
+	// Preserving prior lastText across standalone /compact post-checkpoint PLANNER_RESPONSE steps in
+	// `integrations/antigravity/lib/map.js` (#30951) adds 75 B packed (469,252 B -> 469,327 B, measured on
+	// c7ffd6e714 with Go 1.27.1).
+	const budget = 469_327
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {
