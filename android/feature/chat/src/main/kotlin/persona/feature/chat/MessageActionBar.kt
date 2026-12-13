@@ -88,7 +88,10 @@ private fun ChatActionPlacement.footerButtons(
     usage: ReplyUsageView? = null,
 ): List<FooterButton> {
     val buttons = native.mapNotNull { action ->
-        action.placement?.takeIf { choice(it) == UIPlacementVisibility.Pinned }?.let { FooterButton(it, quick = action) }
+        action.placement?.takeIf {
+            choice(it) == UIPlacementVisibility.Pinned ||
+                (action == QuickAction.Translate && choice(it) == UIPlacementVisibility.More)
+        }?.let { FooterButton(it, quick = action) }
     }
     val hasPromotions = MessageFooterAction.entries.any {
         it.defaultVisibility == UIPlacementVisibility.More && choice(it) == UIPlacementVisibility.Pinned
@@ -224,10 +227,14 @@ internal fun ReplyActionFooter(
     val isFinishedAnswer = item.id in LocalReplyAnswers.current
     val translationState = if (isFinishedAnswer) translationHost?.stateOf(item.id) else null
     val layout = messageFooterPlacement()
+    val translateChoice = layout.choice(MessageFooterAction.Translate)
     val showTranslateButton = translationHost != null &&
         isFinishedAnswer &&
-        layout.choice(MessageFooterAction.Translate) == UIPlacementVisibility.Pinned &&
-        translationHost.offersInlineButton(item)
+        when (translateChoice) {
+            UIPlacementVisibility.Pinned -> translationHost.offersInlineButton(item)
+            UIPlacementVisibility.More -> translationState?.activeForFooter == true
+            else -> false
+        }
     val native = remember(target, activeMenu.quote != null, activeMenu.fork != null, showTranslateButton) {
         replyQuickActions(
             target,

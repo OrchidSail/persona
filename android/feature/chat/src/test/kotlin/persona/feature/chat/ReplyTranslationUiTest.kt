@@ -455,17 +455,28 @@ class ReplyTranslationUiTest {
         rule.waitForIdle()
         rule.onNodeWithText("Translate").assertDoesNotExist()
 
-        // Opting into More keeps the footer unchanged and exposes Translate in the overflow menu.
+        // Opting into More keeps the footer unchanged while idle and exposes Translate in the overflow menu.
         rule.runOnIdle {
             menu.close()
             visibility.value = UIPlacementVisibility.More
         }
         rule.waitForIdle()
         rule.onNodeWithTag("reply-action-${foreignItem.id}-translate").assertDoesNotExist()
+        rule.onNodeWithTag("reply-action-${foreignItem.id}-translate-mode").assertDoesNotExist()
         rule.onNodeWithTag("reply-action-${foreignItem.id}-more").performClick()
         rule.waitForIdle()
         rule.onNodeWithText("Translate").assertIsDisplayed().performClick()
         rule.waitForIdle()
+
+        // While translation is active/shown in More mode, footer temporarily surfaces toggle and mode controls.
         rule.onNodeWithText("Reorganized settings.").assertIsDisplayed()
+        rule.onNodeWithTag("reply-action-${foreignItem.id}-translate").assertIsDisplayed()
+        rule.onNodeWithTag("reply-action-${foreignItem.id}-translate-mode").assertIsDisplayed()
+
+        // Switching back to original hides the temporary inline controls again in More mode.
+        rule.onNodeWithTag("reply-action-${foreignItem.id}-translate").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("reply-action-${foreignItem.id}-translate").assertDoesNotExist()
+        rule.onNodeWithTag("reply-action-${foreignItem.id}-translate-mode").assertDoesNotExist()
     }
 }
