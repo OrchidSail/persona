@@ -158,6 +158,13 @@ fun TasksKernelCoreDetailHost(
     }
     val address = remember(routeState.managerId, taskId) { TaskAddress(routeState.managerId, TaskID(taskId)) }
     val controller = rememberCoreController(routeState.managerId, coreApi)
+    val sessionsRepo = dependencies.sessions()
+    val machines by sessionsRepo.machines.collectAsStateWithLifecycle()
+    val sessions by sessionsRepo.sessions.collectAsStateWithLifecycle()
+    val machineManagement = dependencies.machines()
+    val loadLaunchers = remember(machineManagement) {
+        machineManagement?.let { mgmt -> suspend { machineId: String -> mgmt.launchers(machineId) } }
+    }
     CoreTaskDetailScreen(
         address = address,
         controller = controller,
@@ -165,6 +172,9 @@ fun TasksKernelCoreDetailHost(
         onBack = { navigator.back() },
         onOpenTask = { next -> navigator.navigate(CoreTaskDetailRoute(next.manager.raw, next.id.raw)) },
         onOpenSession = { key -> navigator.navigate(ChatRoute(key.machineId, key.sessionId)) },
+        machines = machines,
+        sessions = sessions,
+        loadLaunchers = loadLaunchers,
     )
 }
 
@@ -251,6 +261,13 @@ fun TasksKernelPersonalDetailHost(
     if (!routeState.personalTodosAvailable || personalApi == null) {
         val address = remember(routeState.managerId, todoId) { TaskAddress(routeState.managerId, TaskID(todoId)) }
         val coreController = rememberCoreController(routeState.managerId, coreApi)
+        val sessionsRepo = dependencies.sessions()
+        val machines by sessionsRepo.machines.collectAsStateWithLifecycle()
+        val sessions by sessionsRepo.sessions.collectAsStateWithLifecycle()
+        val machineManagement = dependencies.machines()
+        val loadLaunchers = remember(machineManagement) {
+            machineManagement?.let { mgmt -> suspend { machineId: String -> mgmt.launchers(machineId) } }
+        }
         CoreTaskDetailScreen(
             address = address,
             controller = coreController,
@@ -258,6 +275,9 @@ fun TasksKernelPersonalDetailHost(
             onBack = { navigator.back() },
             onOpenTask = { next -> navigator.navigate(CoreTaskDetailRoute(next.manager.raw, next.id.raw)) },
             onOpenSession = { key -> navigator.navigate(ChatRoute(key.machineId, key.sessionId)) },
+            machines = machines,
+            sessions = sessions,
+            loadLaunchers = loadLaunchers,
         )
         return
     }
