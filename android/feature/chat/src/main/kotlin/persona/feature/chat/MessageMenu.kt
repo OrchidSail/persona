@@ -412,7 +412,8 @@ internal fun ChatActionPlacement.inMessageMenu(action: MessageAction, fromFooter
     when (choice(action.placement)) {
         UIPlacementVisibility.Hidden -> false
         // The long-press menu remains available even when a message has no visible toolbar.
-        UIPlacementVisibility.Pinned -> !fromFooter || action.placement.defaultVisibility == UIPlacementVisibility.Pinned
+        // Translate is only emitted into actionRows when its inline button is hidden by text_lang (#21713).
+        UIPlacementVisibility.Pinned -> !fromFooter || action == MessageAction.Translate || action.placement.defaultVisibility == UIPlacementVisibility.Pinned
         else -> true
     }
 

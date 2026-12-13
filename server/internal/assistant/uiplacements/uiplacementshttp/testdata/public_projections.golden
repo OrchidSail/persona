@@ -1,4 +1,4 @@
-recommendation f7722b9505f41e48a684201c002163dc98f53538136118343d0cf45258da9957
+recommendation 130763a65d5dc0fb40e699623419b2c0a1cd868265f85c51ae36becdf6c77427
 global 7f6b7b24bdab80ff888e897c4f711d2131f9f2122d041d25cc2a0f890f128bdb
 compact 8d63220da4acb8c7eb8329fe636756d8c097ef9b26a5592dbbab74f264137e7a
 regular f053584c5c58b4a28896bc3dd78d5dc597b2f9cab8a2b2b4ea9d9ce18bd3337f
@@ -116,9 +116,9 @@ macos:regular core/conversation.header core/conversation.terminal=pinned
 macos:regular core/message.process-blocks core/message.answer-body=pinned
 macos:regular core/inbox.list-toolbar core/inbox.history=pinned
 macos:regular core/agents.directory-actions core/agents.directory-search=pinned core/agents.directory-filters=pinned
-android:compact cd0ab3d32cc05dc65e2a46e06ca66dfcf06c98dbc798cb9cd143ac85ae389cfd
+android:compact 9cc83e2c2c4c508342033aefbbd0260a356a276b42b5bf0f3e20b62bf2ecd3b3
 android:compact core/conversation.header core/conversation.session-overview=more core/conversation.files=more core/conversation.new-chat=pinned core/conversation.share=more core/conversation.find=more core/conversation.knowledge=more core/conversation.rename=more core/conversation.topics=pinned core/conversation.terminal=more
-android:compact core/message.footer core/message.copy=pinned core/message.fork=pinned core/message.quote=pinned core/message.translate=pinned core/message.turn-usage=pinned core/message.forward=more core/message.share-image=more core/message.star=more core/message.edit=pinned core/message.select-text=more core/message.use-as-context=more core/message.rewind-conversation=more core/message.rewind-code=more core/message.delete=more
+android:compact core/message.footer core/message.copy=pinned core/message.fork=pinned core/message.quote=pinned core/message.translate=hidden core/message.turn-usage=pinned core/message.forward=more core/message.share-image=more core/message.star=more core/message.edit=pinned core/message.select-text=more core/message.use-as-context=more core/message.rewind-conversation=more core/message.rewind-code=more core/message.delete=more
 android:compact core/composer.actions core/composer.open-attachments=pinned core/composer.model=pinned module/voice/dictation=pinned core/composer.expand=pinned core/composer.attach-local=more core/composer.reference-file=more core/composer.reference-session=more
 android:compact core/files.preview-toolbar core/files.view-mode=more core/files.preview-reload=more
 android:compact core/inbox.list-toolbar core/inbox.filters=pinned core/inbox.search=pinned core/inbox.source-scopes=pinned core/inbox.selection-actions=pinned
@@ -134,9 +134,9 @@ android:compact core/inbox.detail-toolbar core/inbox.hand-off=pinned core/inbox.
 android:compact core/tasks.board-toolbar core/tasks.board-find=pinned core/tasks.open-detail=pinned
 android:compact core/tasks.detail-toolbar core/tasks.done-check=pinned core/tasks.quiet=more core/tasks.delete=more
 android:compact core/web-and-document-preview.toolbar core/web-and-document-preview.copy-link=more core/web-and-document-preview.open-tab=more
-android:regular f15e85aa45a22eab531b876269dde3d6f01cd3555f099679733f6027f8e88b29
+android:regular 2de3bd6806c4204026e5cfbe1c02e723bbdac6bcc3a7cccdc31157f7fafb7d64
 android:regular core/conversation.header core/conversation.session-overview=more core/conversation.files=more core/conversation.new-chat=pinned core/conversation.share=more core/conversation.find=more core/conversation.knowledge=more core/conversation.rename=more core/conversation.topics=pinned core/conversation.terminal=more
-android:regular core/message.footer core/message.copy=pinned core/message.fork=pinned core/message.quote=pinned core/message.translate=pinned core/message.turn-usage=pinned core/message.forward=more core/message.share-image=more core/message.star=more core/message.edit=pinned core/message.select-text=more core/message.use-as-context=more core/message.rewind-conversation=more core/message.rewind-code=more core/message.delete=more
+android:regular core/message.footer core/message.copy=pinned core/message.fork=pinned core/message.quote=pinned core/message.translate=hidden core/message.turn-usage=pinned core/message.forward=more core/message.share-image=more core/message.star=more core/message.edit=pinned core/message.select-text=more core/message.use-as-context=more core/message.rewind-conversation=more core/message.rewind-code=more core/message.delete=more
 android:regular core/composer.actions core/composer.open-attachments=pinned core/composer.model=pinned module/voice/dictation=pinned core/composer.expand=pinned core/composer.attach-local=more core/composer.reference-file=more core/composer.reference-session=more
 android:regular core/files.preview-toolbar core/files.view-mode=more core/files.preview-reload=more
 android:regular core/inbox.list-toolbar core/inbox.filters=pinned core/inbox.search=pinned core/inbox.source-scopes=pinned core/inbox.selection-actions=pinned

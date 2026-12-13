@@ -29,15 +29,25 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import persona.core.contracts.Item
 import persona.core.contracts.SessionKey
+import persona.core.contracts.UIPlacementSnapshot
 import persona.core.contracts.api.MailTranslation
 import persona.core.contracts.api.ReplyTranslationAnswer
 import persona.core.contracts.api.ReplyTranslationBlock
 import persona.core.contracts.api.ReplyTranslationEvent
 import persona.core.contracts.api.ReplyTranslationMode
 import persona.core.contracts.api.TranslationTransport
+import persona.core.contracts.generated.UIPlacementBinding
+import persona.core.contracts.generated.UIPlacementBucket
+import persona.core.contracts.generated.UIPlacementEntry
+import persona.core.contracts.generated.UIPlacementLayout
+import persona.core.contracts.generated.UIPlacementRecommendation
+import persona.core.contracts.generated.UIPlacementRevision
+import persona.core.contracts.generated.UIPlacementScope
+import persona.core.contracts.generated.UIPlacementVisibility
 import persona.core.designsystem.AppStyle
 import persona.core.designsystem.PersonaTheme
 import persona.core.designsystem.Tokens
+import persona.core.moduleapi.UIPlacementFormFactor
 import java.io.File
 
 /**
@@ -143,6 +153,32 @@ class ReplyTranslationUiTest {
         override suspend fun cancelReplyTranslation(id: String) = Unit
     }
 
+    private fun footerPlacementFor(translateVisibility: UIPlacementVisibility?): ChatActionPlacement {
+        if (translateVisibility == null) {
+            return ChatActionPlacement(null, UIPlacementFormFactor.Compact, MessageFooterAction.region)
+        }
+        val host = UIPlacementBinding(hosts = listOf("android"))
+        val baseline = listOf(
+            UIPlacementBucket(
+                UIPlacementScope("global"),
+                MessageFooterAction.region.id,
+                entries = MessageFooterAction.entries.map { UIPlacementEntry(it.id, host, it.defaultVisibility) },
+            ),
+        )
+        val overrides = listOf(
+            UIPlacementBucket(
+                UIPlacementScope("android:compact"),
+                MessageFooterAction.region.id,
+                entries = listOf(UIPlacementEntry(MessageFooterAction.Translate.id, visibility = translateVisibility)),
+            ),
+        )
+        val snapshot = UIPlacementSnapshot(
+            UIPlacementLayout(revision = UIPlacementRevision("opted-in"), baseline = baseline, overrides = overrides),
+            UIPlacementRecommendation("rec", baseline),
+        )
+        return ChatActionPlacement(snapshot, UIPlacementFormFactor.Compact, MessageFooterAction.region)
+    }
+
     @Composable
     private fun Harness(
         items: List<Item>,
@@ -151,6 +187,7 @@ class ReplyTranslationUiTest {
         uiLocaleTag: String,
         target: String,
         dark: Boolean = false,
+        translateVisibility: UIPlacementVisibility? = UIPlacementVisibility.Pinned,
         menu: MessageMenuState = MessageMenuState().apply { quote = {}; fork = {} },
         seed: ((ReplyTranslationManager) -> Unit)? = null,
     ) {
@@ -160,6 +197,9 @@ class ReplyTranslationUiTest {
         }
         val host = androidx.compose.runtime.remember(manager, uiLocaleTag, target) {
             ReplyTranslationHost(manager, uiLocaleTag, target)
+        }
+        val footerPlacement = androidx.compose.runtime.remember(translateVisibility) {
+            footerPlacementFor(translateVisibility)
         }
         val rowActions = androidx.compose.runtime.remember(menu) {
             ChatRowActions(
@@ -182,6 +222,7 @@ class ReplyTranslationUiTest {
         PersonaTheme(darkTheme = dark, reduceMotion = true, style = AppStyle.Glass) {
             CompositionLocalProvider(
                 LocalChatRowActions provides rowActions,
+                LocalMessageFooterPlacement provides footerPlacement,
                 LocalReplyUsage provides usageMap,
                 LocalReplyAnswers provides finishedAnswers,
                 LocalReplyTranslation provides host,
@@ -384,5 +425,47 @@ class ReplyTranslationUiTest {
         rule.waitForIdle()
         rule.onNodeWithText("翻译").assertIsDisplayed()
         saveShot("08-glass-light-zh-samelang-menu.png")
+    }
+
+    @Test
+    fun translateIsHiddenByDefaultAndAvailableInMenuWhenSetToMore() {
+        val blocks = listOf(ReplyTranslationBlock("b1", "paragraph", "", foreignItem.text!!))
+        val transport = staticTransport(
+            blocks = blocks,
+            translatedById = mapOf("b1" to "Reorganized settings."),
+        )
+        val visibility = androidx.compose.runtime.mutableStateOf<UIPlacementVisibility?>(null)
+        val menu = MessageMenuState().apply { quote = {}; fork = {} }
+        rule.setContent {
+            Harness(
+                items = listOf(foreignItem),
+                finishedAnswers = setOf(foreignItem.id),
+                transport = transport,
+                uiLocaleTag = "en",
+                target = "en",
+                translateVisibility = visibility.value,
+                menu = menu,
+            )
+        }
+        rule.waitForIdle()
+
+        // Default / older-hub fallback keeps newly supported Translate hidden (#28869).
+        rule.onNodeWithTag("reply-action-${foreignItem.id}-translate").assertDoesNotExist()
+        rule.onNodeWithTag("reply-action-${foreignItem.id}-more").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("Translate").assertDoesNotExist()
+
+        // Opting into More keeps the footer unchanged and exposes Translate in the overflow menu.
+        rule.runOnIdle {
+            menu.close()
+            visibility.value = UIPlacementVisibility.More
+        }
+        rule.waitForIdle()
+        rule.onNodeWithTag("reply-action-${foreignItem.id}-translate").assertDoesNotExist()
+        rule.onNodeWithTag("reply-action-${foreignItem.id}-more").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("Translate").assertIsDisplayed().performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("Reorganized settings.").assertIsDisplayed()
     }
 }
