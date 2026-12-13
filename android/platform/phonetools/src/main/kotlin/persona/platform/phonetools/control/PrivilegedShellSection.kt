@@ -2,6 +2,7 @@ package persona.platform.phonetools.control
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -93,9 +94,11 @@ private fun PrivilegedShellExpandedBody(
     val scope = rememberCoroutineScope()
     val toggleFailed = stringResource(R.string.phonetools_error_toggle)
 
-    DisposableEffect(privilegedEnabled, controller) {
+    DisposableEffect(privilegedEnabled, shellState.isReady, controller) {
         if (privilegedEnabled && !shellState.isReady) {
             controller.startPairingDiscovery()
+        } else {
+            controller.stopDiscovery()
         }
         onDispose {
             controller.stopDiscovery()
@@ -187,7 +190,22 @@ private fun PrivilegedShellControls(
         )
     }
 
-    Row(horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s), verticalAlignment = Alignment.CenterVertically) {
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s),
+        verticalArrangement = Arrangement.spacedBy(Tokens.Space.s),
+    ) {
+        val showReconnect = shellState.isReady || shellState.hasConfiguredBackend
+        if (showReconnect && !shellState.isReady) {
+            JButton(
+                stringResource(R.string.phonetools_bg_display_action_connect),
+                onClick = { scope.launch { controller.connectNow() } },
+                kind = JButtonKind.Primary,
+                size = JButtonSize.Small,
+                enabled = shellState.status != PrivilegedShellStatus.Connecting &&
+                    shellState.status != PrivilegedShellStatus.Pairing,
+            )
+        }
         if (!shellState.isReady) {
             JButton(
                 stringResource(R.string.phonetools_bg_display_action_pair),
@@ -205,7 +223,7 @@ private fun PrivilegedShellControls(
                         }
                     }
                 },
-                kind = JButtonKind.Primary,
+                kind = if (showReconnect) JButtonKind.Secondary else JButtonKind.Primary,
                 size = JButtonSize.Small,
                 enabled = pairingCode.length == 6 && shellState.status != PrivilegedShellStatus.Pairing,
             )
@@ -237,21 +255,20 @@ private fun PrivilegedShellControls(
                 size = JButtonSize.Small,
             )
         }
-    }
-
-    if (!shellState.isReady && (shellState.shizukuInstalled || shellState.shizukuRunning)) {
-        JButton(
-            stringResource(R.string.phonetools_bg_display_action_shizuku),
-            onClick = {
-                if (!controller.requestShizukuOrOpen(context)) {
-                    onError(settingsFailed)
-                } else {
-                    onError(null)
-                }
-            },
-            kind = JButtonKind.Secondary,
-            size = JButtonSize.Small,
-        )
+        if (!shellState.isReady && (shellState.shizukuInstalled || shellState.shizukuRunning)) {
+            JButton(
+                stringResource(R.string.phonetools_bg_display_action_shizuku),
+                onClick = {
+                    if (!controller.requestShizukuOrOpen(context)) {
+                        onError(settingsFailed)
+                    } else {
+                        onError(null)
+                    }
+                },
+                kind = JButtonKind.Secondary,
+                size = JButtonSize.Small,
+            )
+        }
     }
 }
 

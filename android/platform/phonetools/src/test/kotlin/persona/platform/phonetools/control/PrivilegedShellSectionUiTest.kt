@@ -64,25 +64,33 @@ class PrivilegedShellSectionUiTest {
     @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-    private class FakeController : PrivilegedShellController {
-        private val _state = MutableStateFlow(
-            PrivilegedShellUiState(
-                active = true,
-                status = PrivilegedShellStatus.NotConfigured,
-                discoveredPairingPort = 37123,
-            ),
-        )
+    private class FakeController(
+        initialState: PrivilegedShellUiState = PrivilegedShellUiState(
+            active = true,
+            status = PrivilegedShellStatus.NotConfigured,
+            discoveredPairingPort = 37123,
+        ),
+    ) : PrivilegedShellController {
+        private val _state = MutableStateFlow(initialState)
         override val state: StateFlow<PrivilegedShellUiState> = _state.asStateFlow()
         override val isActive: Boolean get() = _state.value.active
         override val isReady: Boolean get() = _state.value.isReady
         override val isWirelessPaired: Boolean get() = _state.value.wirelessPaired
         override val isLoopbackTcpAuthorized: Boolean = false
         val pairedAttempts = mutableListOf<Pair<String, Int?>>()
+        var startDiscoveryCalls = 0
+        var stopDiscoveryCalls = 0
+        var connectNowCalls = 0
+        var unpairCalls = 0
 
         override fun setActive(active: Boolean) = Unit
         override fun refreshStatus() = Unit
-        override fun startPairingDiscovery() = Unit
-        override fun stopDiscovery() = Unit
+        override fun startPairingDiscovery() {
+            startDiscoveryCalls++
+        }
+        override fun stopDiscovery() {
+            stopDiscoveryCalls++
+        }
         override suspend fun pairWithCode(rawCode: String, manualPort: Int?): Boolean {
             pairedAttempts += rawCode to manualPort
             _state.value = PrivilegedShellUiState(
@@ -93,9 +101,22 @@ class PrivilegedShellSectionUiTest {
             )
             return true
         }
-        override suspend fun connectNow(portOverride: Int?) = Unit
+        override suspend fun connectNow(portOverride: Int?) {
+            connectNowCalls++
+            _state.value = _state.value.copy(
+                active = true,
+                status = PrivilegedShellStatus.Running,
+                backend = PrivilegedShellBackend.BuiltinWirelessAdb.wireName,
+                wirelessPaired = true,
+            )
+        }
         override suspend fun unpair() {
-            _state.value = PrivilegedShellUiState(active = true, status = PrivilegedShellStatus.NotConfigured)
+            unpairCalls++
+            _state.value = PrivilegedShellUiState(
+                active = true,
+                status = PrivilegedShellStatus.NotConfigured,
+                discoveredPairingPort = 37123,
+            )
         }
         override suspend fun probeIdentity(): PrivilegedShellIdentity? = null
         override fun requestShizukuOrOpen(context: Context): Boolean = true
@@ -105,41 +126,112 @@ class PrivilegedShellSectionUiTest {
     @After
     fun tearDown() = scope.cancel()
 
-    @Config(sdk = [35], qualifiers = "en-w400dp-h1400dp-xhdpi")
+    @Config(sdk = [35], qualifiers = "en-w360dp-h1400dp-xhdpi")
     @Test
     fun englishCollapsedByDefaultExpandsAndPairs() = verifyLocale(
         locale = "en",
         sectionTitle = "Background display",
         switchTitle = "Run tasks on a background display",
         pairAction = "Pair",
+        reconnectAction = "Reconnect",
+        unpairAction = "Unpair",
         readyStatus = "Ready",
     )
 
-    @Config(sdk = [35], qualifiers = "zh-w400dp-h1400dp-xhdpi")
+    @Config(sdk = [35], qualifiers = "zh-w360dp-h1400dp-xhdpi")
     @Test
     fun chineseCollapsedByDefaultExpandsAndPairs() = verifyLocale(
         locale = "zh",
         sectionTitle = "后台画面运行",
         switchTitle = "在后台独立画面中执行任务",
         pairAction = "配对",
+        reconnectAction = "重新连接",
+        unpairAction = "取消配对",
         readyStatus = "已就绪",
     )
 
-    @Config(sdk = [35], qualifiers = "ja-w400dp-h1400dp-xhdpi")
+    @Config(sdk = [35], qualifiers = "ja-w360dp-h1400dp-xhdpi")
     @Test
     fun japaneseCollapsedByDefaultExpandsAndPairs() = verifyLocale(
         locale = "ja",
         sectionTitle = "バックグラウンド画面",
         switchTitle = "バックグラウンド画面でタスクを実行",
         pairAction = "ペア設定",
+        reconnectAction = "再接続",
+        unpairAction = "ペア解除",
         readyStatus = "準備完了",
     )
+
+    @Config(sdk = [35], qualifiers = "ja-w360dp-h1400dp-xhdpi")
+    @Test
+    fun pairedDisconnectedShowsReconnectRestartsDiscoveryAfterUnpairAndWrapsOn360dp() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val settings = PhoneToolSettings(context, HubScope("bg-section-reconnect-ja", "one"), scope)
+        val controller = FakeController(
+            initialState = PrivilegedShellUiState(
+                active = true,
+                status = PrivilegedShellStatus.WirelessDebuggingOff,
+                wirelessPaired = true,
+                shizukuInstalled = true,
+                discoveredPairingPort = 37123,
+            ),
+        )
+        var dark by mutableStateOf(false)
+        rule.setContent {
+            PersonaTheme(darkTheme = dark, reduceMotion = true, style = AppStyle.Glass) {
+                Box(Modifier.testTag("shot").width(360.dp).wrapContentHeight().background(PersonaTheme.palette.background)) {
+                    PrivilegedShellSection(settings = settings, controller = controller, onError = {})
+                }
+            }
+        }
+        rule.waitForIdle()
+        rule.onNodeWithTag("phonetools-bg-display-toggle").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("バックグラウンド画面でタスクを実行").performClick()
+        rule.waitUntil(5_000) { settings.privilegedShellEnabled.value }
+        rule.waitForIdle()
+
+        // Paired but disconnected: Reconnect, Pair, Wireless debugging, Unpair, and Shizuku all render cleanly without overflow.
+        assertTrue("discovery starts when enabled and not ready", controller.startDiscoveryCalls >= 1)
+        rule.onNodeWithText("再接続").assertExists()
+        rule.onNodeWithText("ペア設定").assertExists()
+        rule.onNodeWithText("ワイヤレスデバッグ").assertExists()
+        rule.onNodeWithText("ペア解除").assertExists()
+        rule.onNodeWithText("Shizuku を使う").assertExists()
+        capture("bg-display-ja-360dp-disconnected-light")
+        dark = true
+        rule.waitForIdle()
+        capture("bg-display-ja-360dp-disconnected-dark")
+        dark = false
+        rule.waitForIdle()
+
+        val stopsBeforeReconnect = controller.stopDiscoveryCalls
+        rule.onNodeWithText("再接続").performClick()
+        rule.waitUntil(5_000) { controller.connectNowCalls == 1 }
+        rule.waitForIdle()
+        rule.onNodeWithText("準備完了").assertExists()
+        assertTrue(
+            "DisposableEffect must stop NSD discovery once ready",
+            controller.stopDiscoveryCalls > stopsBeforeReconnect,
+        )
+
+        val startsBeforeUnpair = controller.startDiscoveryCalls
+        rule.onNodeWithText("ペア解除").performClick()
+        rule.waitUntil(5_000) { controller.unpairCalls == 1 }
+        rule.waitForIdle()
+        assertTrue(
+            "DisposableEffect must restart NSD discovery after Unpair returns to not-ready",
+            controller.startDiscoveryCalls > startsBeforeUnpair,
+        )
+    }
 
     private fun verifyLocale(
         locale: String,
         sectionTitle: String,
         switchTitle: String,
         pairAction: String,
+        reconnectAction: String,
+        unpairAction: String,
         readyStatus: String,
     ) {
         val context = ApplicationProvider.getApplicationContext<Context>()
@@ -148,7 +240,7 @@ class PrivilegedShellSectionUiTest {
         var dark by mutableStateOf(false)
         rule.setContent {
             PersonaTheme(darkTheme = dark, reduceMotion = true, style = AppStyle.Glass) {
-                Box(Modifier.testTag("shot").width(400.dp).wrapContentHeight().background(PersonaTheme.palette.background)) {
+                Box(Modifier.testTag("shot").width(360.dp).wrapContentHeight().background(PersonaTheme.palette.background)) {
                     PrivilegedShellSection(settings = settings, controller = controller, onError = {})
                 }
             }
@@ -176,6 +268,7 @@ class PrivilegedShellSectionUiTest {
         rule.waitForIdle()
 
         // Enter 6-digit pairing code and submit.
+        val stopsBeforePair = controller.stopDiscoveryCalls
         rule.onNode(hasSetTextAction() and hasAnyAncestor(hasTestTag("phonetools-bg-display-code")))
             .performTextInput("123456")
         rule.onNodeWithText(pairAction).performClick()
@@ -183,6 +276,9 @@ class PrivilegedShellSectionUiTest {
         rule.waitForIdle()
         assertEquals(listOf("123456" to null), controller.pairedAttempts)
         rule.onNodeWithText(readyStatus).assertExists()
+        rule.onNodeWithText(reconnectAction).assertExists()
+        rule.onNodeWithText(unpairAction).assertExists()
+        assertTrue("discovery stops once paired and ready", controller.stopDiscoveryCalls > stopsBeforePair)
         capture("bg-display-$locale-ready-light")
     }
 

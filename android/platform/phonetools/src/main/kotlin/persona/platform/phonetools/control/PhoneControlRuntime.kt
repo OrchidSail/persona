@@ -180,7 +180,11 @@ class PhoneControlRuntime(
                     privilegedShell.releaseAllDisplays()
                 }
                 privilegedShell.setActive(master && privileged)
-                if (!master) tearDown(sendUnregister = registered)
+                if (!master) {
+                    tearDown(sendUnregister = registered)
+                } else if (!privileged) {
+                    syncOverlays(lastOverlaySummary)
+                }
             }
         }
         scope.launch {
@@ -190,9 +194,9 @@ class PhoneControlRuntime(
             ) { shellState, a11y ->
                 shellState.isReady && a11y != null
             }.distinctUntilChanged().collect { ready ->
-                if (!ready && virtualDisplay.isActive) {
-                    stopVirtualPreview()
+                if (!ready && (virtualDisplay.isActive || previewOwnsOverlay)) {
                     virtualDisplay.release()
+                    syncOverlays(lastOverlaySummary)
                 }
             }
         }
@@ -422,7 +426,7 @@ class PhoneControlRuntime(
         val wasPreviewOwned = previewOwnsOverlay
         previewOwnsOverlay = false
         stopVirtualPreview()
-        if (wasPreviewOwned && (!summary.active || !gateAllowed)) {
+        if (wasPreviewOwned && (!summary.active || !isEffectiveEnabled())) {
             overlay?.hide()
         } else {
             overlay?.update(summary)

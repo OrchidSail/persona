@@ -680,4 +680,107 @@ class VirtualDisplayPreviewAndHandoffTest {
         assertFalse(bgPreview.isShowing)
         assertFalse(fgOverlay.isShowing)
     }
+
+    @Test
+    fun disablingBackgroundDisplayMidTaskHandsBackToForegroundOverlayWithoutGap() = runBlocking {
+        val shell = FakeShell()
+        val controller = FakePrivilegedController(shell)
+        val settings = PhoneToolSettings(context, HubScope("vpreview-mid-fallback", "one"), scope)
+        settings.setRemoteControlEnabled(true)
+        settings.setPrivilegedShellEnabled(true)
+        withTimeout(5_000L) {
+            settings.remoteControlEnabled.first { it }
+            settings.privilegedShellEnabled.first { it }
+        }
+
+        val fakeScreen = FakeScreenPort()
+        lateinit var fgOverlay: TaskStatusOverlay
+        lateinit var bgPreview: VirtualDisplayPreviewOverlay
+
+        val runtime = PhoneControlRuntime(
+            context = context,
+            deviceId = "dev-2",
+            settings = settings,
+            connection = FakeHubConnection(),
+            transport = FakeRelayTransport(),
+            parentScope = scope,
+            screenFactoryOverride = { fakeScreen },
+            deviceStateProviderOverride = DeviceControlStateProvider {
+                DeviceControlSnapshot(
+                    masterEnabled = settings.remoteControlEnabled.value && !PrivacySafePauseStore.paused.value,
+                    interactive = true,
+                    keyguardShowing = false,
+                    deviceLocked = false,
+                    secure = true,
+                    helperAvailable = true,
+                    userUnlocked = true,
+                    permissions = PhoneControlPermissions(accessibility = true, batteryOptimizationIgnored = true),
+                    safetyPolicy = SafetyGateConfig(),
+                )
+            },
+            overlayFactory = { actions ->
+                TaskStatusOverlay(context, actions, accessibilityHost = { context }, canDrawOverlays = { false })
+                    .also { fgOverlay = it }
+            },
+            privilegedShell = controller,
+            previewOverlayFactory = { actions ->
+                VirtualDisplayPreviewOverlay(context, actions, accessibilityHost = { context }, canDrawOverlays = { false })
+                    .also { bgPreview = it }
+            },
+        )
+        idle()
+
+        // Start active task on background virtual display.
+        fakeScreen.virtualActive = true
+        val _ = runtime.executor.execute(
+            PhoneControlCall(
+                callId = "obs-1",
+                idempotencyKey = "obs-1",
+                op = "observe",
+                deadlineMs = 10_000L,
+                args = buildJsonObject {
+                    put("task_id", "t-fallback")
+                    put("step", 1)
+                },
+            ),
+        )
+        val _ = runtime.executor.execute(
+            PhoneControlCall(
+                callId = "sess-1",
+                idempotencyKey = "sess-1",
+                op = "session",
+                deadlineMs = 10_000L,
+                args = buildJsonObject {
+                    put("task_id", "t-fallback")
+                    put("status", "running")
+                    put("step", 2)
+                    put("summary", "Continuing on foreground")
+                },
+            ),
+        )
+        idle()
+        assertTrue("preview overlay active on virtual display", bgPreview.isShowing)
+        assertFalse("foreground overlay hidden while preview owns status", fgOverlay.isShowing)
+
+        // Turning off ONLY background display (while remote control stays on and Safe Pause is off)
+        // releases virtual display, hides preview overlay, and smoothly restores foreground TaskStatusOverlay.
+        settings.setPrivilegedShellEnabled(false)
+        withTimeout(5_000L) {
+            settings.privilegedShellEnabled.first { !it }
+        }
+        idle()
+        assertFalse("preview overlay closes when background display is turned off", bgPreview.isShowing)
+        assertFalse("preview frame listening stops", runtime.virtualDisplay.isPreviewEnabled)
+        assertFalse("virtual display is released", runtime.virtualDisplay.isActive)
+        assertTrue("foreground TaskStatusOverlay seamlessly takes over active task", fgOverlay.isShowing)
+
+        // Activating Safe Pause still deterministically closes both overlays.
+        PrivacySafePauseStore.setPaused(context, true)
+        idle()
+        assertFalse(bgPreview.isShowing)
+        assertFalse(fgOverlay.isShowing)
+
+        runtime.close()
+        idle()
+    }
 }
