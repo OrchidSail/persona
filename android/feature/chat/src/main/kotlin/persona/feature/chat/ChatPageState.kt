@@ -209,8 +209,43 @@ internal fun rememberChatPageLinks(key: SessionKey, chrome: ChatChromeBindings, 
     val mentionRoles = remember(roleApi) {
         roleApi?.let { api -> MentionRoles { api.modelRoles().roles } }
     }
+    val skillApi = chrome.skillCatalog?.takeIf { key.machineId.isNotBlank() }
+    val skillAssistant = renderStyle == ChatRenderStyle.Assistant || session?.assistant == true
+    val skillManager = session?.manager?.takeIf(String::isNotBlank) ?: chrome.handoffManager.takeIf(String::isNotBlank)
+    val skillLauncher = session?.launcher?.takeIf(String::isNotBlank)
+    val skillAgent = session?.agent?.takeIf(String::isNotBlank)
+    val skillCwd = session?.cwd.orEmpty()
+    val skillEnvKey = skillCatalogEnvironmentKey(
+        hubScope = chrome.hubScope,
+        machineId = key.machineId,
+        cwd = skillCwd,
+        manager = skillManager,
+        sessionId = key.sessionId,
+        launcher = skillLauncher,
+        agent = skillAgent,
+        assistant = skillAssistant,
+    )
+    val mentionSkills = remember(skillApi, skillEnvKey) {
+        skillApi?.let { api ->
+            MentionSkills(environmentKey = skillEnvKey) {
+                if (skillAssistant) {
+                    api.assistantSkills(
+                        machineId = key.machineId,
+                        sessionId = key.sessionId,
+                        launcher = skillLauncher,
+                        manager = skillManager,
+                    )
+                } else {
+                    api.sessionSkills(
+                        machineId = key.machineId,
+                        sessionId = key.sessionId,
+                    )
+                }
+            }
+        }
+    }
     val mentions = if (readOnly || !canSend) null
-        else ComposerMentions(mentionFiles, session?.cwd.orEmpty(), sessionList, key, taskMentions, mentionFolders, mentionRoles)
+        else ComposerMentions(mentionFiles, skillCwd, sessionList, key, taskMentions, mentionFolders, mentionRoles, mentionSkills)
     // An assistant conversation's cards answer through its hub's store (docs/assistant/assistant-views.md); elsewhere they only draw.
     val cardsHost = remember(tasks, key.sessionId, readOnly, canSend, chrome.onOpenMachineFile) {
         tasks?.let {
