@@ -325,10 +325,10 @@ type ModelSwitchAllResult struct {
 	ActiveProfileName string               `json:"active_profile_name,omitempty"`
 	// True when no model profile is active and a balanced switch creates and activates one.
 	WillCreateProfile bool `json:"will_create_profile,omitempty"`
-	// The id of the profile a balanced switch created and activated.
-	CreatedProfileID string               `json:"created_profile_id,omitempty"`
-	Changes          []ModelSwitchChange  `json:"changes"`
-	Skipped          []ModelSwitchSkipped `json:"skipped"`
+	// True when applying a balanced switch created and activated the profile named by active_profile_id.
+	CreatedProfile bool                 `json:"created_profile,omitempty"`
+	Changes        []ModelSwitchChange  `json:"changes"`
+	Skipped        []ModelSwitchSkipped `json:"skipped"`
 	// With follow_defaults: the conversations that follow (will follow, in a dry run) the defaults. Conversations that
 	// keep their agent are listed in skipped.
 	Conversations []ModelConversationPick  `json:"conversations"`

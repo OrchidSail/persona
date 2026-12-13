@@ -422,7 +422,7 @@ samples live in `schema/wire/model-switch-all.schema.json` and `spec/fixtures/mo
   included) become cross-family, remaining-quota-paced balanced pools (`ModelTier.Balanced`, `candidate_policy: pace`,
   `after_candidates` and `balanced: true` on each preset change) using the compatible launcher sources and the lossless
   thinking-level ladder. When no model profile is active, a dry run reports `will_create_profile: true` (seeding
-  `core`, `dev` and `economy`), and applying atomically creates and activates a unique `balanced` profile (`created_profile_id`)
+  `core`, `dev` and `economy`), and applying atomically creates and activates a unique `balanced` profile (`created_profile: true`, `active_profile_id`)
   in the same revision-checked write. Undo checks both the profile catalog and active-state revisions, deletes the
   auto-created profile, and restores the previous active state alongside the defaults.
 - **Thinking levels are kept.** With no `effort`, each target keeps its own level when the new model takes it, else

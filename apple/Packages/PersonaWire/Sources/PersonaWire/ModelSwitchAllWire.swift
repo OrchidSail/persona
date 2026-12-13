@@ -763,8 +763,8 @@ public nonisolated struct ModelSwitchAllResult: Codable, Hashable, Sendable {
     public var activeProfileName: String?
     /// True when no model profile is active and a balanced switch creates and activates one.
     public var willCreateProfile: Bool?
-    /// The id of the profile a balanced switch created and activated.
-    public var createdProfileId: String?
+    /// True when applying a balanced switch created and activated the profile named by active_profile_id.
+    public var createdProfile: Bool?
     public var changes: [ModelSwitchChange]
     public var skipped: [ModelSwitchSkipped]
     /// With follow_defaults: the conversations that follow (will follow, in a dry run) the defaults. Conversations
@@ -772,7 +772,7 @@ public nonisolated struct ModelSwitchAllResult: Codable, Hashable, Sendable {
     public var conversations: [ModelConversationPick]
     public var undoReceipt: ModelOverrideUndoReceipt?
 
-    public init(dryRun: Bool = false, applied: Bool = false, revision: String = "", target: ModelSwitchBinding = ModelSwitchBinding(), sources: [ModelSwitchBinding]? = nil, activeProfileId: String? = nil, activeProfileName: String? = nil, willCreateProfile: Bool? = nil, createdProfileId: String? = nil, changes: [ModelSwitchChange] = [], skipped: [ModelSwitchSkipped] = [], conversations: [ModelConversationPick] = [], undoReceipt: ModelOverrideUndoReceipt? = nil) {
+    public init(dryRun: Bool = false, applied: Bool = false, revision: String = "", target: ModelSwitchBinding = ModelSwitchBinding(), sources: [ModelSwitchBinding]? = nil, activeProfileId: String? = nil, activeProfileName: String? = nil, willCreateProfile: Bool? = nil, createdProfile: Bool? = nil, changes: [ModelSwitchChange] = [], skipped: [ModelSwitchSkipped] = [], conversations: [ModelConversationPick] = [], undoReceipt: ModelOverrideUndoReceipt? = nil) {
         self.dryRun = dryRun
         self.applied = applied
         self.revision = revision
@@ -781,7 +781,7 @@ public nonisolated struct ModelSwitchAllResult: Codable, Hashable, Sendable {
         self.activeProfileId = activeProfileId
         self.activeProfileName = activeProfileName
         self.willCreateProfile = willCreateProfile
-        self.createdProfileId = createdProfileId
+        self.createdProfile = createdProfile
         self.changes = changes
         self.skipped = skipped
         self.conversations = conversations
@@ -797,7 +797,7 @@ public nonisolated struct ModelSwitchAllResult: Codable, Hashable, Sendable {
         case activeProfileId = "active_profile_id"
         case activeProfileName = "active_profile_name"
         case willCreateProfile = "will_create_profile"
-        case createdProfileId = "created_profile_id"
+        case createdProfile = "created_profile"
         case changes
         case skipped
         case conversations
@@ -814,7 +814,7 @@ public nonisolated struct ModelSwitchAllResult: Codable, Hashable, Sendable {
         self.activeProfileId = try c.decodeIfPresent(String.self, forKey: .activeProfileId)
         self.activeProfileName = try c.decodeIfPresent(String.self, forKey: .activeProfileName)
         self.willCreateProfile = try c.decodeIfPresent(Bool.self, forKey: .willCreateProfile)
-        self.createdProfileId = try c.decodeIfPresent(String.self, forKey: .createdProfileId)
+        self.createdProfile = try c.decodeIfPresent(Bool.self, forKey: .createdProfile)
         self.changes = try c.decode([ModelSwitchChange].self, forKey: .changes)
         self.skipped = try c.decode([ModelSwitchSkipped].self, forKey: .skipped)
         self.conversations = try c.decode([ModelConversationPick].self, forKey: .conversations)

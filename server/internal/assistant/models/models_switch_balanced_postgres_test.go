@@ -62,7 +62,7 @@ func TestSwitchAllBalancedCreatesProfileAndUndoesCleanly(t *testing.T) {
 		ExpectedRevision: catalog.OverridesRevision,
 	}
 	preview := r.switchResult(r.switchAll(req))
-	if preview.Applied || preview.UndoReceipt != "" || !preview.WillCreateProfile || preview.ActiveProfileID != "balanced" || preview.CreatedProfileID != "" {
+	if preview.Applied || preview.UndoReceipt != "" || !preview.WillCreateProfile || preview.ActiveProfileID != "balanced" || preview.CreatedProfile {
 		t.Fatalf("preview = %+v", preview)
 	}
 	if len(preview.Sources) != 2 || preview.Sources[0].Provider != "launcher.claude" || preview.Sources[1].Provider != "launcher.codex" {
@@ -87,7 +87,7 @@ func TestSwitchAllBalancedCreatesProfileAndUndoesCleanly(t *testing.T) {
 	// Apply creates and activates "balanced" atomically with the defaults.
 	req.DryRun = false
 	applied := r.switchResult(r.switchAll(req))
-	if !applied.Applied || applied.UndoReceipt == "" || !applied.WillCreateProfile || applied.CreatedProfileID != "balanced" || applied.ActiveProfileID != "balanced" {
+	if !applied.Applied || applied.UndoReceipt == "" || !applied.WillCreateProfile || !applied.CreatedProfile || applied.ActiveProfileID != "balanced" {
 		t.Fatalf("applied = %+v", applied)
 	}
 	ps, _, err := r.c.ReadModelProfiles(t.Context())
@@ -180,7 +180,7 @@ func TestSwitchAllBalancedUpdatesActiveProfileAndUndoes(t *testing.T) {
 		ExpectedRevision: catalog.OverridesRevision,
 	}
 	applied := r.switchResult(r.switchAll(req))
-	if !applied.Applied || applied.WillCreateProfile || applied.CreatedProfileID != "" || applied.ActiveProfileID != "daily" {
+	if !applied.Applied || applied.WillCreateProfile || applied.CreatedProfile || applied.ActiveProfileID != "daily" {
 		t.Fatalf("applied = %+v", applied)
 	}
 	ps, _, err := r.c.ReadModelProfiles(t.Context())
@@ -237,7 +237,7 @@ func TestSwitchAllBalancedUniqueIDAndUndoConflict(t *testing.T) {
 		ExpectedRevision: r.catalog().OverridesRevision,
 	}
 	applied := r.switchResult(r.switchAll(req))
-	if applied.CreatedProfileID != "balanced-2" || applied.ActiveProfileID != "balanced-2" {
+	if !applied.CreatedProfile || applied.ActiveProfileID != "balanced-2" {
 		t.Fatalf("applied = %+v, want balanced-2", applied)
 	}
 	// Changing active profile state before undo makes undo conflict (409).

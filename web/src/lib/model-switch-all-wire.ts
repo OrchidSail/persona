@@ -314,8 +314,8 @@ export interface ModelSwitchAllResult {
   active_profile_name?: string;
   /** True when no model profile is active and a balanced switch creates and activates one. */
   will_create_profile?: boolean;
-  /** The id of the profile a balanced switch created and activated. */
-  created_profile_id?: string;
+  /** True when applying a balanced switch created and activated the profile named by active_profile_id. */
+  created_profile?: boolean;
   changes: ModelSwitchChange[];
   skipped: ModelSwitchSkipped[];
   /**

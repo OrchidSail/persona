@@ -492,7 +492,7 @@ func (s *switchAllPlan) planBalancedTiers() error {
 			Profile: createID, AfterRevision: profilesRev + 1,
 			CreatedProfile: true, StateAfterRevision: stateRev + 1, PreviousActive: prevActive,
 		}
-		s.out.CreatedProfileID = createID
+		s.out.CreatedProfile = true
 		return nil
 	}
 	profile.Tiers, profile.UpdatedAt = tiers, now

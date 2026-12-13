@@ -552,9 +552,9 @@ data class ModelSwitchAllResult(
      */
     @SerialName("will_create_profile") val willCreateProfile: Boolean? = null,
     /**
-     * The id of the profile a balanced switch created and activated.
+     * True when applying a balanced switch created and activated the profile named by active_profile_id.
      */
-    @SerialName("created_profile_id") val createdProfileId: String? = null,
+    @SerialName("created_profile") val createdProfile: Boolean? = null,
     val changes: List<ModelSwitchChange>,
     val skipped: List<ModelSwitchSkipped>,
     /**

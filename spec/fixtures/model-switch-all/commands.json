@@ -74,7 +74,7 @@
       "active_profile_id": "daily",
       "active_profile_name": "Daily",
       "will_create_profile": false,
-      "created_profile_id": "balanced",
+      "created_profile": true,
       "changes": [
         {
           "kind": "default",

@@ -484,9 +484,9 @@
           "type": "boolean",
           "description": "True when no model profile is active and a balanced switch creates and activates one."
         },
-        "created_profile_id": {
-          "type": "string",
-          "description": "The id of the profile a balanced switch created and activated."
+        "created_profile": {
+          "type": "boolean",
+          "description": "True when applying a balanced switch created and activated the profile named by active_profile_id."
         },
         "changes": {
           "type": "array",
