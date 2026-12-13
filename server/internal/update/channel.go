@@ -47,7 +47,7 @@ func CheckChannel(ctx context.Context, client *http.Client, base, channel string
 		return nil, err
 	}
 	if channel == ChannelBeta {
-		if !isBetaFeed(base) {
+		if !strings.HasSuffix(strings.TrimSuffix(base, "/"), BetaFeedPath) {
 			return nil, errors.New("beta updates do not use the stable release feed")
 		}
 	} else if channel != ChannelStable {
@@ -57,11 +57,6 @@ func CheckChannel(ctx context.Context, client *http.Client, base, channel string
 		return nil, err
 	}
 	return r, nil
-}
-
-// isBetaFeed reports whether base is a beta pointer feed.
-func isBetaFeed(base string) bool {
-	return strings.HasSuffix(strings.TrimSuffix(base, "/"), BetaFeedPath)
 }
 
 // isBetaVersion reports whether version names a beta prerelease (for example
@@ -83,9 +78,9 @@ func BetaReleaseBase(feed string, m *Manifest) string {
 }
 
 // BetaAndroidReleaseBase resolves the immutable prerelease tag for an Android
-// manifest read from the beta pointer feed.
+// manifest read from the GitHub beta pointer feed.
 func BetaAndroidReleaseBase(feed string, r *AndroidRelease) string {
-	if r == nil || !isBetaFeed(feed) || !isBetaVersion(r.Version) {
+	if r == nil || githubBetaRepo(strings.TrimSuffix(feed, "/")) == "" || !isBetaVersion(r.Version) {
 		return ""
 	}
 	return releaseBase(feed, r.Version)

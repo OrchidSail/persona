@@ -110,9 +110,9 @@ func SyncAndroid(ctx context.Context, client *http.Client, base, dir string) (An
 		return AndroidNone, nil, err
 	}
 	apkBase := base
-	if isBetaFeed(base) {
-		// The beta-channel release holds only pointer indexes; APKs live on
-		// the immutable versioned prerelease tag named by android.json.
+	if githubBetaRepo(base) != "" {
+		// The GitHub beta-channel release holds only pointer indexes; APKs live
+		// on the immutable versioned prerelease tag named by android.json.
 		apkBase = BetaAndroidReleaseBase(base, &r)
 		if apkBase == "" {
 			return AndroidNone, nil, errors.New("android.json: beta release has no valid beta version")

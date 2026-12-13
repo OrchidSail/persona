@@ -523,3 +523,46 @@ func TestSyncAndroidBetaFeedRejectsInvalidVersion(t *testing.T) {
 		})
 	}
 }
+
+// A custom non-GitHub mirror whose path happens to end with /releases/download/beta-channel still serves android.json
+// and its APK from the same directory without being treated as a GitHub beta-channel pointer.
+func TestSyncAndroidCustomMirrorEndingWithBetaFeedPath(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		version string
+		code    int64
+	}{
+		{"beta version", "0.18.0-beta.4", 180004},
+		{"non-beta version", "0.18.0", 180000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newAndroidRelease(tc.version, tc.code)
+			apkName := r.manifest["name"].(string)
+			served := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				switch req.URL.Path {
+				case BetaFeedPath + "/android.json":
+					json.NewEncoder(w).Encode(r.manifest)
+				case BetaFeedPath + "/" + apkName:
+					served++
+					w.Write(r.apk)
+				default:
+					http.NotFound(w, req)
+				}
+			}))
+			defer srv.Close()
+
+			dir := filepath.Join(t.TempDir(), "apps", "android")
+			got, rel, err := SyncAndroid(context.Background(), srv.Client(), srv.URL+BetaFeedPath, dir)
+			if err != nil || got != AndroidUpdated || rel == nil || rel.VersionCode != tc.code || served != 1 {
+				t.Fatalf("custom mirror sync (%s): got=%v rel=%+v err=%v served=%d", tc.version, got, rel, err, served)
+			}
+			if b, _ := os.ReadFile(filepath.Join(dir, r.sha()+".apk")); !bytes.Equal(b, r.apk) {
+				t.Fatal("the APK is not the custom mirror's")
+			}
+			if m := readManifest(t, dir); m["sha256"] != r.sha() || m["version"] != tc.version {
+				t.Fatalf("latest.json: %v", m)
+			}
+		})
+	}
+}
