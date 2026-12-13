@@ -9,25 +9,20 @@ import android.view.accessibility.AccessibilityManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import persona.core.contracts.api.SafePauseSwitch
-import persona.core.contracts.api.TcpAdbRestoreOutcome
-import persona.core.contracts.api.WirelessAdbPauseOutcome
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * Process-wide persistent store for Banking Safe Pause.
  *
- * Persists `paused`, `paused_at_ms`, which switches a pause turns off (`pause_switches`, with the older
- * `disable_wireless_adb` still read), the pre-pause [SafePauseSnapshot], the last restore's ADB-over-TCP outcome and
- * the last `wireless_adb_outcome` in app-private SharedPreferences so cold starts, package-update broadcasts, widgets,
- * Quick Settings tiles, and background services stay consistent while strictly suppressing
- * accessibility auto-recovery and overlays during banking safe pause.
+ * Persists `paused`, `paused_at_ms`, the selected switches (`pause_switches`), the pre-pause [SafePauseSnapshot],
+ * switches left on, the last restore's ADB-over-TCP outcome and the last `wireless_adb_outcome` in app-private
+ * SharedPreferences so cold starts, package-update broadcasts, home-screen widgets, and background services stay
+ * consistent while strictly suppressing accessibility auto-recovery and overlays during safe pause.
  */
 object PrivacySafePauseStore {
     private const val PREFS_NAME = "privacy-safe-pause"
     private const val KEY_PAUSED = "paused"
     private const val KEY_PAUSED_AT_MS = "paused_at_ms"
-    private const val KEY_DISABLE_WIRELESS_ADB = "disable_wireless_adb"
     private const val KEY_WIRELESS_ADB_OUTCOME = "wireless_adb_outcome"
     private const val KEY_PAUSE_SWITCHES = "pause_switches"
     private const val KEY_SNAPSHOT = "snapshot_taken"
@@ -48,9 +43,6 @@ object PrivacySafePauseStore {
     private val _pausedAtMillis = MutableStateFlow(0L)
     val pausedAtMillis: StateFlow<Long> = _pausedAtMillis.asStateFlow()
 
-    private val _disableWirelessAdb = MutableStateFlow(true)
-    val disableWirelessAdb: StateFlow<Boolean> = _disableWirelessAdb.asStateFlow()
-
     private val _wirelessAdbOutcome = MutableStateFlow(WirelessAdbPauseOutcome.NotAttempted)
     val wirelessAdbOutcome: StateFlow<WirelessAdbPauseOutcome> = _wirelessAdbOutcome.asStateFlow()
 
@@ -63,7 +55,6 @@ object PrivacySafePauseStore {
         val p = prefs(context)
         _paused.value = p.getBoolean(KEY_PAUSED, false)
         _pausedAtMillis.value = p.getLong(KEY_PAUSED_AT_MS, 0L)
-        _disableWirelessAdb.value = SafePauseSwitch.WirelessDebugging in pauseSwitches(context)
         _wirelessAdbOutcome.value = parseOutcome(p.getString(KEY_WIRELESS_ADB_OUTCOME, null))
     }
 
@@ -83,25 +74,10 @@ object PrivacySafePauseStore {
         return value
     }
 
-    fun isDisableWirelessAdbEnabled(context: Context): Boolean {
-        val value = SafePauseSwitch.WirelessDebugging in pauseSwitches(context)
-        if (_disableWirelessAdb.value != value) {
-            _disableWirelessAdb.value = value
-        }
-        return value
-    }
-
-    fun setDisableWirelessAdbEnabled(context: Context, enabled: Boolean) {
-        setPauseSwitch(context, SafePauseSwitch.WirelessDebugging, enabled)
-    }
-
-    /** The switches a pause turns off: all four unless the user turned some off on the settings page. */
+    /** The switches a pause turns off; all four by default. */
     fun pauseSwitches(context: Context): Set<SafePauseSwitch> {
-        val p = prefs(context)
-        val stored = p.getStringSet(KEY_PAUSE_SWITCHES, null)
-            ?: return SafePauseSwitch.entries.toSet().let { all ->
-                if (p.getBoolean(KEY_DISABLE_WIRELESS_ADB, true)) all else all - SafePauseSwitch.WirelessDebugging
-            }
+        val stored = prefs(context).getStringSet(KEY_PAUSE_SWITCHES, null)
+            ?: return SafePauseSwitch.entries.toSet()
         return stored.mapNotNull { name -> SafePauseSwitch.entries.firstOrNull { it.name == name } }.toSet()
     }
 
@@ -109,9 +85,7 @@ object PrivacySafePauseStore {
         val next = pauseSwitches(context).let { if (enabled) it + switch else it - switch }
         prefs(context).edit()
             .putStringSet(KEY_PAUSE_SWITCHES, next.map { it.name }.toSet())
-            .putBoolean(KEY_DISABLE_WIRELESS_ADB, SafePauseSwitch.WirelessDebugging in next)
             .apply()
-        _disableWirelessAdb.value = SafePauseSwitch.WirelessDebugging in next
         notifyListeners()
     }
 
@@ -233,8 +207,8 @@ object PrivacySafePauseStore {
     }
 
     /**
-     * Called from AccessibilityService.onUnbind()/onDestroy() so Quick Settings tiles and home
-     * screen widgets immediately reflect manual accessibility toggles in system settings.
+     * Called from AccessibilityService.onUnbind()/onDestroy() so placed Safe Pause widgets
+     * immediately reflect manual accessibility toggles in system settings.
      */
     fun onAccessibilityServiceDisconnected() {
         notifyListeners()
@@ -309,7 +283,6 @@ object PrivacySafePauseStore {
         }
         _paused.value = false
         _pausedAtMillis.value = 0L
-        _disableWirelessAdb.value = true
         _wirelessAdbOutcome.value = WirelessAdbPauseOutcome.NotAttempted
         listeners.clear()
     }

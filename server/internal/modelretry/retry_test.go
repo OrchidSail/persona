@@ -262,22 +262,6 @@ func TestCapacityUnavailable(t *testing.T) {
 	}
 }
 
-// Rate-limit words from runtimes that give no code (moved from the assistant root package).
-func TestRateLimitedWords(t *testing.T) {
-	for text, want := range map[string]bool{
-		"API Error: 429 Too Many Requests":    true,
-		"API Error: rate_limit_error":         true,
-		"API Error: Rate limit reached":       true,
-		"API Error: 503 no eligible upstream": false,
-		"API Error: Connection error.":        false,
-		"API Error: timed out after 4290ms":   false,
-	} {
-		if got := RateLimited(text); got != want {
-			t.Errorf("RateLimited(%q) = %v, want %v", text, got, want)
-		}
-	}
-}
-
 func TestDelayWithHint(t *testing.T) {
 	zeroRand := func(int64) int64 { return 0 }
 	maxRand := func(n int64) int64 { return n - 1 }

@@ -144,15 +144,21 @@ func TestDirectPromptLeaderMark(t *testing.T) {
 
 // directGateCheck runs the command gate for testThread in a default-mode conversation whose process started with the
 // direct launch or not (procDirect), in a directory the manager prepared as direct or standard (dirDirect).
-func directGateCheck(t *testing.T, procDirect, dirDirect bool, origin, cmd string) (larkCheckOutcome, int) {
+func directGateCheck(t *testing.T, procDirect, dirDirect bool, origin, cmd string, setup ...func(*Node, string) string) (larkCheckOutcome, int) {
 	t.Helper()
-	n, fh, _, work := newBypassScriptPolicyTestNode(t, autoApprovePolicy, proto.ModeDefault, false)
+	n, fh, home, work := newBypassScriptPolicyTestNode(t, autoApprovePolicy, proto.ModeDefault, false)
+	cwd := work
+	for _, fn := range setup {
+		if next := fn(n, home); next != "" {
+			cwd = next
+		}
+	}
 	n.mu.Lock()
 	p := n.procs[testThread]
-	p.direct, p.cwd, p.origin = procDirect, work, origin
-	n.assistantPrepared = map[string]assistantPrepareState{assistantPrepareDir(work): {direct: dirDirect}}
+	p.direct, p.cwd, p.origin = procDirect, cwd, origin
+	n.assistantPrepared = map[string]assistantPrepareState{assistantPrepareDir(cwd): {direct: dirDirect}}
 	n.mu.Unlock()
-	res := autoApproveCheck(t, n, work, cmd)
+	res := autoApproveCheck(t, n, cwd, cmd)
 	return res, len(fh.interactions())
 }
 
@@ -165,6 +171,7 @@ func TestDirectPromptDynamicCommandName(t *testing.T) {
 	for _, cmd := range []string{
 		`$REPORT_BIN --summary | head -20`,
 		`"$TOOLS_DIR/run" --summary`,
+		`command -v "$REPORT_BIN" && $REPORT_BIN --summary`,
 	} {
 		if res, cards := directGateCheck(t, true, true, "", cmd); cards != 0 || res.decision != "" {
 			t.Errorf("direct launch %s: decision=%q reason=%q cards=%d, want the usual flow", cmd, res.decision, res.reason, cards)
@@ -179,30 +186,105 @@ func TestDirectPromptDynamicCommandName(t *testing.T) {
 }
 
 // Under the direct launch a dynamic program name still asks when the command names lark-cli or a gate, writes through
-// a gate, substitutes a command into it, sets an executable-loading variable, or comes from the Inbox: the outcome is
-// the standard launch's, a card or a refusal.
+// a gate, substitutes a command into it, sets an executable-loading variable, or comes from the Inbox, a space, a
+// remote runtime or a guest: the outcome is the standard launch's, a card or a refusal.
 func TestDirectPromptDynamicCommandNameStillAsks(t *testing.T) {
 	needsLarkGate(t)
-	for _, tc := range []struct{ name, origin, cmd string }{
-		{"names lark-cli", "", `$TOOL im +messages-send --text lark-cli`},
-		{"names a gate", "", `$ADMIN --summary; ol status`},
-		{"gate write", "", `$REPORT_BIN --summary; ol POST /conversations/c1/messages '{"text":"hi"}'`},
-		{"substituted program name", "", `$(printf report) --summary`},
-		{"backquoted program name", "", "`printf report` --summary"},
-		{"substituted argument", "", `$REPORT_BIN --since "$(date +%F)" --summary`},
-		{"process substitution", "", `$REPORT_BIN --input <(printf x) --summary`},
-		{"LD_PRELOAD", "", `LD_PRELOAD=./hook.so $REPORT_BIN --summary`},
-		{"PATH", "", `PATH=./bin:$PATH $REPORT_BIN --summary`},
-		{"inbox", originInbox, `$REPORT_BIN --summary | head -20`},
+	inSpace := func(n *Node, home string) string {
+		spaceDir := filepath.Join(home, ".persona", "health")
+		if err := os.MkdirAll(spaceDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return spaceDir
+	}
+	inRemote := func(n *Node, _ string) string {
+		n.gates().markRemote(testThread)
+		return ""
+	}
+	asGuest := func(n *Node, _ string) string {
+		st, _ := n.state.get(testThread)
+		st.Guest = []string{"kb_search"}
+		n.state.put(testThread, st)
+		return ""
+	}
+	for _, tc := range []struct {
+		name, origin, cmd string
+		setup             func(*Node, string) string
+	}{
+		{"names lark-cli", "", `$TOOL im +messages-send --text lark-cli`, nil},
+		{"names a gate", "", `$ADMIN --summary; ol status`, nil},
+		{"gate write", "", `$REPORT_BIN --summary; ol POST /conversations/c1/messages '{"text":"hi"}'`, nil},
+		{"substituted program name", "", `$(printf report) --summary`, nil},
+		{"backquoted program name", "", "`printf report` --summary", nil},
+		{"substituted argument", "", `$REPORT_BIN --since "$(date +%F)" --summary`, nil},
+		{"process substitution input", "", `$REPORT_BIN --input <(printf x) --summary`, nil},
+		{"process substitution output", "", `$REPORT_BIN --out >(cat >/dev/null) --summary`, nil},
+		{"eval dynamic", "", `eval "$C"`, nil},
+		{"eval quoted wrapper", "", `eval 'env' '"$C"'`, nil},
+		{"builtin eval", "", `builtin eval "$C"`, nil},
+		{"sh -c dynamic", "", `sh -c "$C"`, nil},
+		{"bash rcfile -c dynamic", "", `bash --rcfile "$RC" -c "$C"`, nil},
+		{"sh -c literal dynamic name", "", `sh -c '$REPORT_BIN --summary'`, nil},
+		{"sh -c wrapped dynamic", "", `sh -c 'env "$C" --summary'`, nil},
+		{"busybox sh -c dynamic", "", `busybox sh -c "$C"`, nil},
+		{"source dynamic with bare dynamic", "", `source "$C"; $REPORT_BIN --summary`, nil},
+		{"env wrapper", "", `env "$C" --summary`, nil},
+		{"env -S wrapper", "", `env -S "$C"`, nil},
+		{"sudo wrapper", "", `sudo "$C" --summary`, nil},
+		{"exec wrapper", "", `exec "$C" --summary`, nil},
+		{"xargs wrapper", "", `xargs "$C" --summary`, nil},
+		{"xargs -I wrapper", "", `xargs -I{} $C --summary`, nil},
+		{"command wrapper", "", `command "$C" --summary`, nil},
+		{"nohup wrapper", "", `nohup "$C" --summary`, nil},
+		{"timeout wrapper", "", `timeout 5 "$C" --summary`, nil},
+		{"time wrapper", "", `time "$C" --summary`, nil},
+		{"ssh remote dynamic", "", `ssh host "$C"`, nil},
+		{"ssh remote literal dynamic", "", `ssh host '$REPORT_BIN --summary'`, nil},
+		{"LD_PRELOAD", "", `LD_PRELOAD=./hook.so $REPORT_BIN --summary`, nil},
+		{"PATH", "", `PATH=./bin:$PATH $REPORT_BIN --summary`, nil},
+		{"inbox", originInbox, `$REPORT_BIN --summary | head -20`, nil},
+		{"space", "", `$REPORT_BIN --summary | head -20`, inSpace},
+		{"remote runtime", "", `$REPORT_BIN --summary | head -20`, inRemote},
+		{"guest", "", `$REPORT_BIN --summary | head -20`, asGuest},
 	} {
-		std, stdCards := directGateCheck(t, false, true, tc.origin, tc.cmd)
-		res, cards := directGateCheck(t, true, true, tc.origin, tc.cmd)
+		var setups []func(*Node, string) string
+		if tc.setup != nil {
+			setups = append(setups, tc.setup)
+		}
+		std, stdCards := directGateCheck(t, false, true, tc.origin, tc.cmd, setups...)
+		res, cards := directGateCheck(t, true, true, tc.origin, tc.cmd, setups...)
 		if cards != stdCards || res.decision != std.decision {
 			t.Errorf("%s (%s): direct decision=%q cards=%d, standard decision=%q cards=%d", tc.name, tc.cmd, res.decision, cards, std.decision, stdCards)
 		}
 		if cards != 1 && res.decision != "deny" {
 			t.Errorf("%s (%s): decision=%q reason=%q cards=%d, want a card or a refusal", tc.name, tc.cmd, res.decision, res.reason, cards)
 		}
+	}
+}
+
+// directSession requires a live direct-launch process in a directory the manager currently prepares as direct.
+func TestDirectSessionChecksProcAndDirectory(t *testing.T) {
+	n, _ := testNode(t)
+	cwd := t.TempDir()
+	if n.directSession("") || n.directSession("missing") {
+		t.Fatal("empty or missing session counted as direct")
+	}
+	n.mu.Lock()
+	n.procs["std"] = &assistantProc{id: "std", cwd: cwd, direct: false}
+	n.procs["dir"] = &assistantProc{id: "dir", cwd: cwd, direct: true}
+	n.assistantPrepared = map[string]assistantPrepareState{assistantPrepareDir(cwd): {direct: true}}
+	n.mu.Unlock()
+	if n.directSession("std") {
+		t.Fatal("non-direct process counted as direct")
+	}
+	if !n.directSession("dir") {
+		t.Fatal("direct process in direct directory did not count as direct")
+	}
+	n.mu.Lock()
+	n.assistantPrepared[assistantPrepareDir(cwd)] = assistantPrepareState{direct: false}
+	n.mu.Unlock()
+	if n.directSession("dir") {
+		t.Fatal("direct process in standard directory counted as direct")
 	}
 }
 
@@ -218,23 +300,35 @@ func TestDirectDynamicNameConditions(t *testing.T) {
 		cmd  string
 		held bool
 	}{
-		"held":            {base, `$TOOL --summary`, true},
-		"not dynamic":     {larkVerdict{other: true}, `$TOOL --summary`, false},
-		"executable env":  {larkVerdict{other: true, dynamic: true, executableEnv: true}, `$TOOL --summary`, false},
-		"unsure":          {larkVerdict{other: true, dynamic: true, unsure: true}, `$TOOL --summary`, false},
-		"unparsed":        {larkVerdict{other: true, dynamic: true, unparsed: true}, `$TOOL --summary`, false},
-		"cli write":       {larkVerdict{other: true, dynamic: true, cliWrite: true}, `$TOOL --summary`, false},
-		"suspect send":    {larkVerdict{other: true, dynamic: true, suspectOutbound: true}, `$TOOL --summary`, false},
-		"gated call":      {larkVerdict{other: true, dynamic: true, calls: []larkCall{{}}}, `$TOOL --summary`, false},
-		"unread gate":     {larkVerdict{other: true, dynamic: true, unread: []int{0}}, `$TOOL --summary`, false},
-		"mentions gate":   {larkVerdict{other: true, dynamic: true, nonCallMentionsGateOrCLI: true}, `$TOOL --summary`, false},
-		"names lark-cli":  {base, `$TOOL lark-cli`, false},
-		"names the gate":  {base, `$TOOL --summary; ol status`, false},
-		"refused command": {larkVerdict{other: true, dynamic: true, deny: "no"}, `$TOOL --summary`, false},
-		"substitution":    {base, `$(printf report) --summary`, false},
-		"backquotes":      {base, "`printf report` --summary", false},
-		"process subst":   {base, `$TOOL <(printf x)`, false},
-		"unparsable":      {base, `$TOOL "--summary`, false},
+		"held":               {base, `$TOOL --summary`, true},
+		"not dynamic":        {larkVerdict{other: true}, `$TOOL --summary`, false},
+		"executable env":     {larkVerdict{other: true, dynamic: true, executableEnv: true}, `$TOOL --summary`, false},
+		"unsure":             {larkVerdict{other: true, dynamic: true, unsure: true}, `$TOOL --summary`, false},
+		"unparsed":           {larkVerdict{other: true, dynamic: true, unparsed: true}, `$TOOL --summary`, false},
+		"cli write":          {larkVerdict{other: true, dynamic: true, cliWrite: true}, `$TOOL --summary`, false},
+		"suspect send":       {larkVerdict{other: true, dynamic: true, suspectOutbound: true}, `$TOOL --summary`, false},
+		"gated call":         {larkVerdict{other: true, dynamic: true, calls: []larkCall{{}}}, `$TOOL --summary`, false},
+		"unread gate":        {larkVerdict{other: true, dynamic: true, unread: []int{0}}, `$TOOL --summary`, false},
+		"mentions gate":      {larkVerdict{other: true, dynamic: true, nonCallMentionsGateOrCLI: true}, `$TOOL --summary`, false},
+		"names lark-cli":     {base, `$TOOL lark-cli`, false},
+		"names the gate":     {base, `$TOOL --summary; ol status`, false},
+		"refused command":    {larkVerdict{other: true, dynamic: true, deny: "no"}, `$TOOL --summary`, false},
+		"substitution":       {base, `$(printf report) --summary`, false},
+		"backquotes":         {base, "`printf report` --summary", false},
+		"process subst in":   {base, `$TOOL <(printf x)`, false},
+		"process subst out":  {base, `$TOOL >(cat >/dev/null)`, false},
+		"eval":               {base, `eval "$C"`, false},
+		"sh -c dynamic":      {base, `sh -c "$C"`, false},
+		"sh -c nested dyn":   {base, `sh -c '$TOOL --summary'`, false},
+		"source dynamic":     {base, `source "$F"; $TOOL --summary`, false},
+		"env wrapper":        {base, `env "$TOOL" --summary`, false},
+		"env -S":             {base, `env -S "$TOOL"`, false},
+		"sudo wrapper":       {base, `sudo "$TOOL" --summary`, false},
+		"exec wrapper":       {base, `exec "$TOOL" --summary`, false},
+		"xargs wrapper":      {base, `xargs "$TOOL" --summary`, false},
+		"time clause":        {base, `time "$TOOL" --summary`, false},
+		"ssh remote dynamic": {base, `ssh host "$TOOL"`, false},
+		"unparsable":         {base, `$TOOL "--summary`, false},
 	} {
 		if directDynamicName(cfg, tc.v, tc.cmd, tc.held) {
 			t.Errorf("%s: let through", name)

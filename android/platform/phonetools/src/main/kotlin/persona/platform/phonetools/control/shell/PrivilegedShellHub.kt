@@ -16,23 +16,20 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.security.MessageDigest
 
-internal enum class PrivilegedBackendKind(val wireName: String) {
-    None("none"),
-    BuiltinWirelessAdb("builtin_wireless_adb"),
-    BuiltinLoopbackTcpAdb("builtin_loopback_tcp_adb"),
-    Shizuku("shizuku"),
-    ;
-
-    companion object {
-        fun fromWireNameOrDefault(raw: String?, fallback: PrivilegedBackendKind = BuiltinWirelessAdb): PrivilegedBackendKind =
-            entries.firstOrNull { it.wireName == raw } ?: fallback
-    }
-}
-
 internal data class ActivePrivilegedShell(
-    val backend: PrivilegedBackendKind,
+    val backend: PrivilegedShellBackend,
     val shell: IPhoneControlShell,
-)
+    val uid: Int,
+    val pid: Int,
+    val capabilities: Set<String> = emptySet(),
+) {
+    fun toIdentity(): PrivilegedShellIdentity = PrivilegedShellIdentity(
+        uid = uid,
+        pid = pid,
+        backend = backend.wireName,
+        capabilities = capabilities,
+    )
+}
 
 /**
  * Process-wide landing point for the privileged uid-2000 [IPhoneControlShell] Binder,
@@ -48,7 +45,7 @@ internal class PrivilegedShellHub(context: Context) {
     }
 
     @Volatile
-    private var pendingLaunchBackend: PrivilegedBackendKind = PrivilegedBackendKind.BuiltinWirelessAdb
+    private var pendingLaunchBackend: PrivilegedShellBackend = PrivilegedShellBackend.BuiltinWirelessAdb
 
     private val _active = MutableStateFlow<ActivePrivilegedShell?>(null)
     val active: StateFlow<ActivePrivilegedShell?> = _active.asStateFlow()
@@ -57,7 +54,7 @@ internal class PrivilegedShellHub(context: Context) {
     var lastHandoffRejection: String? = null
         private set
 
-    fun issueLaunchNonce(backend: PrivilegedBackendKind = PrivilegedBackendKind.BuiltinWirelessAdb): String {
+    fun issueLaunchNonce(backend: PrivilegedShellBackend = PrivilegedShellBackend.BuiltinWirelessAdb): String {
         lastHandoffRejection = null
         pendingLaunchBackend = backend
         return nonces.issueLaunch()
@@ -66,7 +63,7 @@ internal class PrivilegedShellHub(context: Context) {
     fun forget() {
         nonces.clear()
         nonceStore.clearResumeBackend()
-        pendingLaunchBackend = PrivilegedBackendKind.BuiltinWirelessAdb
+        pendingLaunchBackend = PrivilegedShellBackend.BuiltinWirelessAdb
         lastHandoffRejection = null
         val prev = synchronized(this) { _active.value.also { _active.value = null } }
         if (prev != null) {
@@ -99,13 +96,20 @@ internal class PrivilegedShellHub(context: Context) {
         if (ids == null || ids.size < 2 || ids[0] != callingUid || ids[1] != callingPid) {
             return reject(ShellHandoff.Reject.BinderElsewhere)
         }
+        val caps = PhoneControlShellService.parseCapabilities(runCatching { shell.capabilities() }.getOrNull())
         val next = nonces.accept(nonce) ?: return reject(ShellHandoff.Reject.BadNonce)
         val resolvedBackend = if (isLaunchNonce) {
             pendingLaunchBackend.also { nonceStore.saveResumeBackend(it) }
         } else {
             nonceStore.loadResumeBackend()
         }
-        val entry = ActivePrivilegedShell(resolvedBackend, shell)
+        val entry = ActivePrivilegedShell(
+            backend = resolvedBackend,
+            shell = shell,
+            uid = ids[0],
+            pid = ids[1],
+            capabilities = caps,
+        )
         try {
             binder.linkToDeath({
                 synchronized(this@PrivilegedShellHub) {
@@ -133,7 +137,14 @@ internal class PrivilegedShellHub(context: Context) {
             Log.w(TAG, "shizuku shell identity rejected")
             return null
         }
-        val entry = ActivePrivilegedShell(PrivilegedBackendKind.Shizuku, shell)
+        val caps = PhoneControlShellService.parseCapabilities(runCatching { shell.capabilities() }.getOrNull())
+        val entry = ActivePrivilegedShell(
+            backend = PrivilegedShellBackend.Shizuku,
+            shell = shell,
+            uid = ids[0],
+            pid = ids[1],
+            capabilities = caps,
+        )
         try {
             binder.linkToDeath({
                 synchronized(this@PrivilegedShellHub) {
@@ -152,7 +163,7 @@ internal class PrivilegedShellHub(context: Context) {
     fun detachShizuku(shell: IPhoneControlShell? = null) {
         val target = synchronized(this) {
             val current = _active.value
-            if (current != null && current.backend == PrivilegedBackendKind.Shizuku &&
+            if (current != null && current.backend == PrivilegedShellBackend.Shizuku &&
                 (shell == null || current.shell === shell)
             ) {
                 _active.value = null
@@ -184,17 +195,17 @@ internal class PrivilegedShellHub(context: Context) {
         )
 
         override fun save(slots: NonceSlots) {
-            val _ = prefs.edit()
-                .putString("resume", slots.resume)
-                .putString("launch", slots.launch)
-                .putLong("launchAt", slots.launchAt)
-                .commit()
+            prefs.edit(commit = true) {
+                putString("resume", slots.resume)
+                putString("launch", slots.launch)
+                putLong("launchAt", slots.launchAt)
+            }
         }
 
-        fun loadResumeBackend(): PrivilegedBackendKind =
-            PrivilegedBackendKind.fromWireNameOrDefault(prefs.getString(KEY_RESUME_BACKEND, null))
+        fun loadResumeBackend(): PrivilegedShellBackend =
+            PrivilegedShellBackend.fromWireNameOrDefault(prefs.getString(KEY_RESUME_BACKEND, null))
 
-        fun saveResumeBackend(backend: PrivilegedBackendKind) {
+        fun saveResumeBackend(backend: PrivilegedShellBackend) {
             prefs.edit(commit = true) { putString(KEY_RESUME_BACKEND, backend.wireName) }
         }
 

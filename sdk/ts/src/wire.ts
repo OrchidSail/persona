@@ -1992,8 +1992,8 @@ export interface SettingsCheckResult {
 export type HubRole = "center" | "member" | (string & {});
 export const HUB_ROLES = ["center", "member"] as const;
 
-export type HubCapability = "inbox_group" | "inbox_group_state" | "tool_images" | "tool_views" | "release_entities" | "memory_applicability" | "memory_applicability_reincluded" | "assistant_session_places" | "style_cards" | "appointments" | "model_candidate_effort" | (string & {});
-export const HUB_CAPABILITIES = ["inbox_group", "inbox_group_state", "tool_images", "tool_views", "release_entities", "memory_applicability", "memory_applicability_reincluded", "assistant_session_places", "style_cards", "appointments", "model_candidate_effort"] as const;
+export type HubCapability = "inbox_group" | "inbox_group_state" | "tool_images" | "tool_views" | "release_entities" | "memory_applicability" | "memory_applicability_reincluded" | "assistant_session_places" | "style_cards" | "appointments" | "model_candidate_effort" | "appointment_calls" | (string & {});
+export const HUB_CAPABILITIES = ["inbox_group", "inbox_group_state", "tool_images", "tool_views", "release_entities", "memory_applicability", "memory_applicability_reincluded", "assistant_session_places", "style_cards", "appointments", "model_candidate_effort", "appointment_calls"] as const;
 
 /**
  * What the hub sends first. The extension is under extension; hubs before the rename (#1844) send it as plugin, newer
@@ -2333,6 +2333,32 @@ export interface ShortcutRunParams {
 export interface ShortcutResult {
   text?: string;
   view?: View;
+}
+
+/**
+ * One durable acceptance per installation and key. Independent of notification replacement IDs.
+ */
+export type NotifyOccurrenceKey = string & { readonly __brand: "NotifyOccurrenceKey" };
+/** A NotifyOccurrenceKey from its raw string. */
+export function notifyOccurrenceKey(raw: string): NotifyOccurrenceKey {
+  return raw as NotifyOccurrenceKey;
+}
+
+/**
+ * A review identified by its ISO week, never an application URL or path. N-1 projection retires with #30273.
+ */
+export interface NotifyDestination {
+  review: string;
+}
+
+/**
+ * Delivery selection for one notification. A duplicate was already accepted; its physical delivery is not known.
+ */
+export interface NotifyResult {
+  sent: boolean;
+  held?: boolean;
+  reason?: string;
+  duplicate?: boolean;
 }
 
 /**
@@ -8778,6 +8804,20 @@ export interface KBPutSpeakerTurnsResult {
 }
 
 /**
+ * Permanently close and delete all staged audio for a day recording. Requires the named kb.ack_recording_audio grant.
+ * Echo the complete held snapshot from the last read after consuming it. If spans changed, read again before
+ * acknowledging.
+ */
+export interface KBAckRecordingAudioParams {
+  id: KBRecordingID;
+  held: (number[])[];
+}
+
+export interface KBAckRecordingAudioResult {
+  id: KBRecordingID;
+}
+
+/**
  * kb.read_recording_audio (permission kb.read_recording_audio, granted by name only): read the audio the hub holds
  * for one recording. The id is a recording UUID; there is no path, chunk name or host file parameter. from_seconds is
  * a recording-time offset (default 0), rounded to the nearest PCM sample. max_bytes is the even PCM byte budget
@@ -10453,6 +10493,84 @@ export interface AssistantDataItem {
 
 export interface AssistantDataStatusResult {
   items: AssistantDataItem[];
+}
+
+/**
+ * The exact local computer ID selected by the owner for usage reads.
+ */
+export type UsageMachineID = string & { readonly __brand: "UsageMachineID" };
+/** A UsageMachineID from its raw string. */
+export function usageMachineID(raw: string): UsageMachineID {
+  return raw as UsageMachineID;
+}
+
+/**
+ * Requires machines.usage.read by name and the exact local computer ID the owner saved in usage_machine. No aliases,
+ * paths or remote targets. At most 256 bytes.
+ */
+export interface MachineUsageParams {
+  machine_id: UsageMachineID;
+}
+
+/**
+ * The last seven days of local model requests, oldest first, counted once across copied histories. At most 1 MiB. If
+ * truncated, only a recent suffix is present; do not report it as complete.
+ */
+export interface MachineUsageSnapshot {
+  as_of: string;
+  entries: MachineUsageEntry[];
+  truncated: boolean;
+}
+
+export type MachineUsageEngine = "claude" | "codex" | "traex" | "pi" | "omp" | "opencode" | "agy";
+export const MACHINE_USAGE_ENGINES: readonly MachineUsageEngine[] = ["claude", "codex", "traex", "pi", "omp", "opencode", "agy"];
+
+/** A MachineUsageEngine this app does not know, kept as it came. */
+export interface UnknownMachineUsageEngine {
+  unknown: string;
+}
+
+/** A raw MachineUsageEngine: one this app knows, or UnknownMachineUsageEngine with the raw value. */
+export function parseMachineUsageEngine(raw: string): MachineUsageEngine | UnknownMachineUsageEngine {
+  const known = MACHINE_USAGE_ENGINES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownMachineUsageEngine = { unknown: raw };
+  return unknown;
+}
+
+export type MachineUsageModel = "claude-opus-4-8" | "claude-opus-4-7" | "claude-opus-4-6" | "claude-opus-4-5" | "claude-sonnet-4-6" | "claude-sonnet-4-5" | "claude-haiku-4-5" | "gpt-5" | "gpt-5.1" | "gpt-5.2" | "gpt-5.3-codex" | "gpt-5.2-codex" | "gpt-5.4" | "gpt-5.4-mini" | "gemini-2.5-pro" | "gemini-2.5-flash" | "gemini-3-pro-preview" | "gemini-3-flash-preview" | "gemini-3.1-pro-preview" | "other";
+export const MACHINE_USAGE_MODELS: readonly MachineUsageModel[] = ["claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6", "claude-opus-4-5", "claude-sonnet-4-6", "claude-sonnet-4-5", "claude-haiku-4-5", "gpt-5", "gpt-5.1", "gpt-5.2", "gpt-5.3-codex", "gpt-5.2-codex", "gpt-5.4", "gpt-5.4-mini", "gemini-2.5-pro", "gemini-2.5-flash", "gemini-3-pro-preview", "gemini-3-flash-preview", "gemini-3.1-pro-preview", "other"];
+
+/** A MachineUsageModel this app does not know, kept as it came. */
+export interface UnknownMachineUsageModel {
+  unknown: string;
+}
+
+/** A raw MachineUsageModel: one this app knows, or UnknownMachineUsageModel with the raw value. */
+export function parseMachineUsageModel(raw: string): MachineUsageModel | UnknownMachineUsageModel {
+  const known = MACHINE_USAGE_MODELS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownMachineUsageModel = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * Non-overlapping token counts. Age and the preceding request gap in the same session are rounded up to milliseconds.
+ * Gap is capped at seven days and absent for a first request. Custom model IDs become other.
+ */
+export interface MachineUsageEntry {
+  engine: MachineUsageEngine;
+  model: MachineUsageModel;
+  age_ms: number;
+  gap_ms?: number;
+  input: number;
+  output: number;
+  cache_read: number;
+  cache_write: number;
 }
 
 /**
@@ -13039,6 +13157,104 @@ export interface InboxScopeChannelsResult {
 }
 
 /**
+ * Single-use authority for the source of this live read-tool invocation. Never store or forward it.
+ */
+export type ReviewTicket = string & { readonly __brand: "ReviewTicket" };
+/** A ReviewTicket from its raw string. */
+export function reviewTicket(raw: string): ReviewTicket {
+  return raw as ReviewTicket;
+}
+
+/**
+ * An ID: ReviewPlanID.
+ */
+export type ReviewPlanID = string & { readonly __brand: "ReviewPlanID" };
+/** A ReviewPlanID from its raw string. */
+export function reviewPlanID(raw: string): ReviewPlanID {
+  return raw as ReviewPlanID;
+}
+
+/**
+ * An ID: ReviewTodoID.
+ */
+export type ReviewTodoID = string & { readonly __brand: "ReviewTodoID" };
+/** A ReviewTodoID from its raw string. */
+export function reviewTodoID(raw: string): ReviewTodoID {
+  return raw as ReviewTodoID;
+}
+
+/**
+ * The host takes exactly one target and optional tracked paths from the original tool arguments, never from
+ * review.run. Other tool arguments are private to the program.
+ */
+export type ReviewSource = {
+  context_files?: string[];
+} & (
+  | { plan_id: ReviewPlanID; todo_id?: never }
+  | { plan_id?: never; todo_id: ReviewTodoID }
+);
+
+/**
+ * Requires review.run by name. One isolated, tool-free call on a host snapshot. Instructions are at most 8192 UTF-8
+ * bytes. No user messages, model choice, session, paths or quota overrides.
+ */
+export interface ReviewRunParams {
+  ticket: ReviewTicket;
+  instructions: string;
+  max_output_tokens: number;
+}
+
+export type ReviewSourceKind = "plan" | "decision";
+export const REVIEW_SOURCE_KINDS: readonly ReviewSourceKind[] = ["plan", "decision"];
+
+/** A ReviewSourceKind this app does not know, kept as it came. */
+export interface UnknownReviewSourceKind {
+  unknown: string;
+}
+
+/** A raw ReviewSourceKind: one this app knows, or UnknownReviewSourceKind with the raw value. */
+export function parseReviewSourceKind(raw: string): ReviewSourceKind | UnknownReviewSourceKind {
+  const known = REVIEW_SOURCE_KINDS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownReviewSourceKind = { unknown: raw };
+  return unknown;
+}
+
+export interface ReviewFileReceipt {
+  path: string;
+  sha256: string;
+  bytes_read: number;
+  truncated: boolean;
+}
+
+/**
+ * Receipt for the reviewed target and the exact bytes sent. The raw document and file contents stay with the host and
+ * its configured reviewer.
+ */
+export interface ReviewSnapshot {
+  kind: ReviewSourceKind;
+  content_hash: string;
+  files: ReviewFileReceipt[];
+}
+
+/**
+ * Advisory text for this invocation only. Usage is persisted before dispatch and resets at the owner's next local
+ * midnight.
+ */
+export interface ReviewRunResult {
+  snapshot: ReviewSnapshot;
+  text: string;
+  truncated: boolean;
+  provider: string;
+  model: string;
+  used: number;
+  limit: number;
+  resets_at: string;
+}
+
+/**
  * The model's arguments for one tool call: a JSON object the tool's input_schema describes. The hub forwards the
  * bytes unread; the program decodes them against the schema it declared. Opaque JSON: The model's arguments, an
  * object the tool's input_schema describes; the hub forwards them unread.
@@ -13062,6 +13278,7 @@ export function mCPToolRequestID(raw: string): MCPToolRequestID {
 export interface MCPToolCallParams {
   contribution: MCPToolName;
   args?: MCPToolArguments;
+  review_ticket?: ReviewTicket;
   /**
    * The calling conversation's information categories (health, finance, relationships, emotion, legal_id); empty is
    * general. Absent means not known (an older hub, a turn not tagged yet): take it for sensitive. Whether the phone
@@ -13592,7 +13809,7 @@ export interface StyleProposalStatus {
 }
 
 /**
- * The program's reference, private to this installation.
+ * The program's reference, private to this installation. Keep it across moves and use a fresh one after cancellation.
  */
 export type AppointmentRef = string & { readonly __brand: "AppointmentRef" };
 /** A AppointmentRef from its raw string. */
@@ -13610,7 +13827,7 @@ export function appointmentBinding(raw: string): AppointmentBinding {
 }
 
 /**
- * The owner's confirmation card for this exact request.
+ * The owner's confirmation card or a single-use host authorization for this exact request.
  */
 export type AppointmentApprovalID = string & { readonly __brand: "AppointmentApprovalID" };
 /** A AppointmentApprovalID from its raw string. */
@@ -13673,13 +13890,109 @@ export interface AppointmentBookParams {
 }
 
 /**
- * Cancel or finish only this occurrence. Refresh availability after a conflict; moving the real to-do invalidates a
- * stale request.
+ * Act only on this occurrence. Refresh availability after a conflict; moving the real to-do invalidates a stale
+ * request.
  */
 export interface AppointmentOccurrence {
   external_ref: AppointmentRef;
+  /** Optional navigation target within the program. Never grants access to an appointment. */
+  navigation_ref?: AppointmentRef;
   binding: AppointmentBinding;
   expected_due_at: string;
+}
+
+/**
+ * Opaque receipt for an admitted call, not an urgent call ID.
+ */
+export type AppointmentCallReceipt = string & { readonly __brand: "AppointmentCallReceipt" };
+/** A AppointmentCallReceipt from its raw string. */
+export function appointmentCallReceipt(raw: string): AppointmentCallReceipt {
+  return raw as AppointmentCallReceipt;
+}
+
+export type AppointmentRingMode = "automatic" | "manual";
+export const APPOINTMENT_RING_MODES: readonly AppointmentRingMode[] = ["automatic", "manual"];
+
+/** A AppointmentRingMode this app does not know, kept as it came. */
+export interface UnknownAppointmentRingMode {
+  unknown: string;
+}
+
+/** A raw AppointmentRingMode: one this app knows, or UnknownAppointmentRingMode with the raw value. */
+export function parseAppointmentRingMode(raw: string): AppointmentRingMode | UnknownAppointmentRingMode {
+  const known = APPOINTMENT_RING_MODES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownAppointmentRingMode = { unknown: raw };
+  return unknown;
+}
+
+export type AppointmentRingOutcome = "pending" | "accepted" | "quiet" | "busy" | "no_device";
+export const APPOINTMENT_RING_OUTCOMES: readonly AppointmentRingOutcome[] = ["pending", "accepted", "quiet", "busy", "no_device"];
+
+/** A AppointmentRingOutcome this app does not know, kept as it came. */
+export interface UnknownAppointmentRingOutcome {
+  unknown: string;
+}
+
+/** A raw AppointmentRingOutcome: one this app knows, or UnknownAppointmentRingOutcome with the raw value. */
+export function parseAppointmentRingOutcome(raw: string): AppointmentRingOutcome | UnknownAppointmentRingOutcome {
+  const known = APPOINTMENT_RING_OUTCOMES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownAppointmentRingOutcome = { unknown: raw };
+  return unknown;
+}
+
+export type AppointmentCallState = "ringing" | "answered" | "missed" | "ended";
+export const APPOINTMENT_CALL_STATES: readonly AppointmentCallState[] = ["ringing", "answered", "missed", "ended"];
+
+/** A AppointmentCallState this app does not know, kept as it came. */
+export interface UnknownAppointmentCallState {
+  unknown: string;
+}
+
+/** A raw AppointmentCallState: one this app knows, or UnknownAppointmentCallState with the raw value. */
+export function parseAppointmentCallState(raw: string): AppointmentCallState | UnknownAppointmentCallState {
+  const known = APPOINTMENT_CALL_STATES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownAppointmentCallState = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * Automatic admission is once in [due, due + 10 minutes). Manual requests require a fresh owner decision: repeat with
+ * the returned approval_id. The optional conversation brief is never attributed to the owner.
+ */
+export interface AppointmentRingParams {
+  occurrence: AppointmentOccurrence;
+  mode: AppointmentRingMode;
+  approval_id?: AppointmentApprovalID;
+  brief?: string;
+}
+
+/**
+ * Host acceptance is not proof of physical delivery. Pending carries an approval_id; accepted and no_device carry a
+ * receipt.
+ */
+export interface AppointmentRingResult {
+  outcome: AppointmentRingOutcome;
+  approval_id?: AppointmentApprovalID;
+  receipt?: AppointmentCallReceipt;
+}
+
+export interface AppointmentStatusParams {
+  occurrence: AppointmentOccurrence;
+  receipt: AppointmentCallReceipt;
+}
+
+export interface AppointmentCallStatus {
+  found: boolean;
+  state?: AppointmentCallState;
 }
 
 /**
@@ -13688,6 +14001,7 @@ export interface AppointmentOccurrence {
  */
 export interface AppointmentBooking {
   state: AppointmentState;
+  external_ref?: AppointmentRef;
   approval_id?: AppointmentApprovalID;
   binding?: AppointmentBinding;
   due_at?: string;
@@ -13770,6 +14084,7 @@ export const CALLS: Record<string, Call> = {
   "kb.put_recording": { from: "program", params: "KBPutRecordingParams", result: "KBPutRecordingResult" },
   "kb.put_doc": { from: "program", params: "KBPutDocParams", result: "KBPutDocResult" },
   "kb.put_speaker_turns": { from: "program", params: "KBPutSpeakerTurnsParams", result: "KBPutSpeakerTurnsResult" },
+  "kb.ack_recording_audio": { from: "program", params: "KBAckRecordingAudioParams", result: "KBAckRecordingAudioResult" },
   "kb.read_recording_audio": { from: "program", params: "KBReadRecordingAudioParams", result: "KBReadRecordingAudioResult" },
   "kb.regenerate_recap": { from: "program", params: "KBRegenerateRecapParams", result: "KBRegenerateRecapResult" },
   "event.kb.changed": { from: "hub", params: "KBChangedEvent", event: true },
@@ -13796,6 +14111,7 @@ export const CALLS: Record<string, Call> = {
   "assistant.data_status": { from: "program", params: "AssistantDataStatusParams", result: "AssistantDataStatusResult" },
   "machines.pair_link": { from: "program", params: "MachinesPairLinkParams", result: "MachinesPairLinkResult" },
   "machines.status": { from: "program", params: "MachinesStatusParams", result: "MachinesStatusResult" },
+  "machines.usage_snapshot": { from: "program", params: "MachineUsageParams", result: "MachineUsageSnapshot" },
   "browser.machines": { from: "program", params: "BrowserMachinesParams", result: "BrowserMachinesResult" },
   "browser.run": { from: "program", params: "BrowserRunParams", result: "BrowserRunResult" },
   "device.relay.devices": { from: "program", params: "DeviceRelayDevicesParams", result: "DeviceRelayDevicesResult" },
@@ -13845,6 +14161,7 @@ export const CALLS: Record<string, Call> = {
   "schedule.run": { from: "hub", params: "ScheduleRunParams", result: "ScheduleRunResult" },
   "inbox_scope.list": { from: "hub", params: "InboxScopeListParams", result: "InboxScopeListResult" },
   "inbox_scope.channels": { from: "hub", params: "InboxScopeChannelsParams", result: "InboxScopeChannelsResult" },
+  "review.run": { from: "program", params: "ReviewRunParams", result: "ReviewRunResult" },
   "mcp_tools.call": { from: "hub", params: "MCPToolCallParams", result: "MCPToolCallResult" },
   "mcp_tools.describe": { from: "hub", params: "MCPToolCallParams", result: "MCPToolDescribeResult" },
   "mcp_tools.do": { from: "hub", params: "MCPToolDoParams", result: "MCPToolCallResult" },
@@ -13856,4 +14173,6 @@ export const CALLS: Record<string, Call> = {
   "appointments.book": { from: "program", params: "AppointmentBookParams", result: "AppointmentBooking" },
   "appointments.cancel": { from: "program", params: "AppointmentOccurrence", result: "AppointmentBooking" },
   "appointments.finish": { from: "program", params: "AppointmentOccurrence", result: "AppointmentBooking" },
+  "appointments.ring": { from: "program", params: "AppointmentRingParams", result: "AppointmentRingResult" },
+  "appointments.status": { from: "program", params: "AppointmentStatusParams", result: "AppointmentCallStatus" },
 };

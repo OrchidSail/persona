@@ -257,8 +257,8 @@ Apply in order; on a match, do not call the model:
    - Use `turn_error_kind` when present; otherwise use the text:
    - A subscription's usage limit (`usage_limit`) → an `external` wait for its reset, or a card when the reset is not known ("Usage limits" below); never `transient`;
    - Transient (408, 429, 500, 502, 503, 504, 529, `overloaded`, `Connection error`, `Connection lost mid-response`, `timed out`, `socket hang up`, `ECONNRESET`, `ECONNREFUSED`, `fetch failed`, `no eligible upstream`, `upstream`) → `transient`, subject to the automatic continuation policy below;
-   - Other errors (`Failed to authenticate`, `OAuth token has expired`, `Invalid API key`, `Not logged in · Please run /login`—Claude Code's synthetic reply when not logged in—400 / 401 / 403 / 413, `invalid_request_error`, a prompt or context too long, selected model unavailable, `Request was aborted` after a user interrupt) → `blocked · user`, with a card "The model service needs your attention: <original text>" and options "Fixed, continue" / "Leave it for now". These words win when an error also has transient ones (`transientError`).
-   - The model service's bare generic 400 its runtime vouches for (`upstream_invalid_argument`) → `blocked · user` with its own card in the default tier; the autonomous tier continues it by itself within bounds first ("Upstream invalid argument" below).
+   - Other errors (`Failed to authenticate`, `OAuth token has expired`, `Invalid API key`, `Not logged in · Please run /login`—Claude Code's synthetic reply when not logged in—400 / 401 / 403 / 413, `invalid_request_error`, a prompt or context too long, selected model unavailable, `Request was aborted` after a user interrupt) → `blocked · user`, with a card "The model service needs your attention: <original text>" and options "Fixed, continue" / "Leave it for now". These words win when an error also has transient ones (`models.TransientError`).
+   - The model service's bare generic 400 its runtime vouches for (`upstream_invalid_argument`) → `blocked · user` with its own card in the default tier; the autonomous tier runs bounded 1+1 automatic recovery first and falls back to that card if it still fails ("Upstream invalid argument" below).
 
    **Codex error types** (`transcript/codex_error.go`; `server_overloaded` in rollout and `serverOverloaded` in app-server mean the same thing):
 
@@ -469,7 +469,6 @@ later without sending.
   but only the cancelled variant names tools as not run: a step marked cancelled by one executor may have run in the other. For
   the other variants the continuation says some steps may have run twice or out of order and asks the Agent to check the actual
   state before it repeats anything, especially calls with side effects.
-
 - Starting a fresh `agy acp` is what revives a running conversation (agy 1.5.19 resumes conversations it reads as interrupted by a
   server restart). Besides deferring `agy models` refreshes while a turn runs, the companion never cold-starts a worker just to
   read quota while any conversation is natively running or a turn is busy; it reads quota from a live worker or waits.
@@ -491,17 +490,20 @@ later without sending.
 - The hub (`upstreamInvalidArgument`, words in `assistant/turnrecovery`) keeps the structured code ahead of the text classes
   and `modelretry.Permanent`; the same words without the code stay as before. Readiness ignores it, and it never selects a
   backup launcher (`assistant.limit_fallbacks`): a handoff carries only a summary, so a call that already ran could run again.
-- Only the autonomous tier continues it by itself (personal build), bounded per failed turn: one continue on the same
-  model, then one on another healthy model of the same launcher (not cooling down after a capacity shortage, not out of
-  quota), named as `model` on that one send. The conversation's pick is never changed. The main conversation, a direction's
-  lead, the background supervisor and a conversation whose model the user picked never switch model: they stop after the
-  first continue. The count is the session work's `retries`, so it survives a manager restart. Continuations use
-  `agents/upstream_invalid_argument_continue`, marked `auto-continue`. When the bound is spent the turn stops with
-  `upstream_invalid_argument_stopped`.
-- The default tier never continues it by itself: `turnErrorTransient` is false for it, the triage stops on a `blocked · user`
-  card (`upstream_invalid_argument_stopped`, `upstream_invalid_argument_ask`), and a node outage does not wake it. Persona
-  chats on the web show the code as its own card with "Switch model" (the chat's own model panel) beside Retry, never
-  model_route's "Fix it". An older client does not know the code and shows its generic model-error card.
+- The default tier never continues it by itself: `turnErrorTransient` is false for it, the triage stops on a
+  `blocked · user` card (`upstream_invalid_argument_stopped`, `upstream_invalid_argument_ask`), and a node outage does
+  not wake it.
+- Only the autonomous tier runs bounded automatic recovery (with `transient_retry` enabled): at most one continue on the
+  same model, then at most one continue on another healthy model of the same launcher (not in capacity cooldown, not out
+  of quota, never a custom typed-in row), passed as `model` on that single send only (`session_work.retries` persists
+  the count across restarts). The conversation's saved pick is never changed, and fixed-model conversations (the main
+  conversation, a direction's lead, the background supervisor, or a user-picked/pinned model) never switch model—they
+  stop after the first continue. Continuations use `agents/upstream_invalid_argument_continue`, marked `auto-continue`.
+  When the 1+1 bound is spent, or no healthy alternative model exists, the turn stops immediately and falls back to the
+  existing Switch model / Retry card (`blocked · user` with `upstream_invalid_argument_ask` for ordinary Agent
+  conversations, and the chat's `upstream_invalid_argument` card). Persona chats on the web show the code as its own
+  card with "Switch model" (the chat's own model panel) beside Retry, never model_route's "Fix it". An older client
+  does not know the code and shows its generic model-error card.
 
 ### Placeholder-only turns of a supervised task (#18675)
 

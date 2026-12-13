@@ -23,6 +23,7 @@ internal data class ShizukuStatusSnapshot(
 
 /**
  * Pure official Shizuku API compatibility bridge sharing [IPhoneControlShell] with built-in wireless ADB.
+ * Registers no Shizuku listeners while dormant; call [start] only when the privileged shell gate is active.
  */
 internal class ShizukuShellBridge(
     context: Context,
@@ -37,6 +38,9 @@ internal class ShizukuShellBridge(
 
     private val _status = MutableStateFlow(ShizukuStatusSnapshot())
     val status: StateFlow<ShizukuStatusSnapshot> = _status.asStateFlow()
+
+    val isListening: Boolean
+        get() = synchronized(this) { started }
 
     private val userServiceArgs: Shizuku.UserServiceArgs by lazy {
         val versionCode = runCatching {

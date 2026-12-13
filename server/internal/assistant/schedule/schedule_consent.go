@@ -222,29 +222,6 @@ func (c *Component) verifiedOwnerTurn(ctx context.Context, machine, session stri
 	return texts, true
 }
 
-// allowsDirectRecurring reports whether req may apply without a phone
-// confirmation card: either explicitly requested by the owner in this turn, or
-// a silent (push=asked) recurring follow-up/routine managed by a resident
-// direction lead within the strict safety boundary.
-func (c *Component) allowsDirectRecurring(ctx context.Context, req recurringConsentRequest) bool {
-	return c.ownerExplicitlyRequestedRecurring(ctx, req) || c.residentLeaderSilentRecurringAllowed(ctx, req)
-}
-
-func (c *Component) residentLeaderSilentRecurringAllowed(ctx context.Context, req recurringConsentRequest) bool {
-	if c.residentLeaderSilentRecurringAllowedFn == nil {
-		return false
-	}
-	runIfChanged := req.Candidate.RunIf != nil
-	if req.Previous != nil {
-		runIfChanged = !sameRoutineCheck(req.Previous.RunIf, req.Candidate.RunIf)
-	}
-	return c.residentLeaderSilentRecurringAllowedFn(
-		ctx, req.MachineID, req.SessionID,
-		req.Candidate.Push, req.Candidate.Inbox,
-		req.Candidate.Delivery != nil, req.NewRunIf != nil, runIfChanged,
-	)
-}
-
 // ownerExplicitlyRequestedRecurring verifies on the server that the current
 // call is directly authorized by an explicit owner message in this turn.
 // The model's user_requested flag is necessary (to distinguish model-inferred

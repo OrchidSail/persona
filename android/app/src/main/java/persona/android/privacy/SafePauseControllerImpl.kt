@@ -20,41 +20,23 @@ import persona.android.capsule.CapsuleKeeper
 import persona.android.capsule.CapsuleKeeperReminder
 import persona.android.capsule.CapsuleKeeperService
 import persona.android.capsule.CapsuleRuntime
-import persona.core.contracts.api.SafePauseController
-import persona.core.contracts.api.SafePauseGrantState
-import persona.core.contracts.api.SafePauseStatus
-import persona.core.contracts.api.SafePauseSwitch
-import persona.core.contracts.api.TcpAdbRestoreOutcome
-import persona.core.contracts.api.WirelessAdbPauseOutcome
 import persona.platform.phonetools.control.PhoneControlAccessibilityService
 import persona.platform.phonetools.control.PhoneControlGateState
 import persona.platform.phonetools.control.PrivacySafePauseStore
+import persona.platform.phonetools.control.SafePauseController
 import persona.platform.phonetools.control.SafePauseSnapshot
+import persona.platform.phonetools.control.SafePauseStatus
+import persona.platform.phonetools.control.SafePauseSwitch
 import persona.platform.phonetools.control.SafePauseSwitches
 import persona.platform.phonetools.control.SafePauseSystemSettings
+import persona.platform.phonetools.control.TcpAdbRestoreOutcome
 import persona.platform.phonetools.control.TcpAdbRestorer
 import persona.platform.phonetools.control.WirelessAdbDisabler
-import persona.platform.phonetools.control.WriteSecureSettingsGrant
-import persona.platform.shortcuts.SafePauseTileService
+import persona.platform.phonetools.control.WirelessAdbPauseOutcome
 import persona.platform.shortcuts.SafePauseWidget
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/**
- * Banking Safe Pause: one tap turns off every switch banking apps check, one tap puts them back.
- *
- * With WRITE_SECURE_SETTINGS (granted once through the phone's own ADB, see [grantWriteSecureSettings]):
- * 1. [pause] marks the pause (so CapsuleKeeper auto-recovery and overlays stay suppressed across restarts), hides
- *    Persona's overlays, records every selected switch in a [SafePauseSnapshot] (committed before anything changes),
- *    then turns off every accessibility service, third-party ones included, wireless debugging, USB debugging and
- *    developer options, and reads them back.
- * 2. [restore] turns back on exactly the switches that were on in the snapshot (never one that was off), then waits
- *    for ADB over TCP to come back for the computer that used it, and says so in a notification when it cannot.
- *
- * Without the permission, a pause turns off Persona's own services with `disableSelf()` and wireless debugging through
- * [WirelessAdbDisabler], and a restore opens the system's accessibility settings. All system writes run one at a time,
- * off the main thread, in tap order.
- */
 /** What one pause did: the switches it turned off, the selected ones still on, and whether Persona could write them. */
 internal data class SafePauseReport(
     val turnedOff: Set<SafePauseSwitch>,
@@ -62,6 +44,22 @@ internal data class SafePauseReport(
     val canWriteSecureSettings: Boolean,
 )
 
+/**
+ * Banking Safe Pause: one tap on the home-screen widget turns off every switch banking apps check,
+ * and one tap puts them back.
+ *
+ * With WRITE_SECURE_SETTINGS (granted once from a computer via `adb shell pm grant`):
+ * 1. [pause] marks the pause (so CapsuleKeeper auto-recovery and overlays stay suppressed across restarts), hides
+ *    Persona's overlays, records every selected switch in a [SafePauseSnapshot] (committed before anything changes),
+ *    then turns off every accessibility service, third-party ones included, wireless debugging, USB debugging and
+ *    developer options, and reads them back.
+ * 2. [restore] turns back on exactly the switches that were on in the snapshot (never one that was off), then checks
+ *    whether ADB over TCP came back for any computer that used it, and notifies when manual `adb tcpip` is needed.
+ *
+ * Without the permission, a pause turns off Persona's own services with `disableSelf()` and checks wireless debugging
+ * through [WirelessAdbDisabler], reports remaining switches in the ongoing notification, and opens the system's
+ * accessibility settings on restore. All system writes run one at a time, off the main thread, in tap order.
+ */
 @Singleton
 class SafePauseControllerImpl internal constructor(
     private val context: Context,
@@ -70,23 +68,16 @@ class SafePauseControllerImpl internal constructor(
     private val hideCapsule: () -> Unit,
     private val hideTaskOverlay: () -> Unit,
     private val clearKeeperReminder: (Context) -> Unit,
-    private val refreshTile: (Context) -> Unit,
     private val refreshWidget: (Context) -> Unit = { SafePauseWidget.refreshAsync(it) },
     private val openAccessibilitySettings: (Context) -> Unit,
-    private val openDeveloperOptionsSettings: (Context) -> Unit = { ctx ->
-        val _ = runCatching { ctx.startActivity(PrivacySafePauseStore.developerOptionsIntent()) }
-    },
     private val checkPhoneControlEnabled: (Context) -> Boolean,
     private val checkCapsuleKeeperEnabled: (Context) -> Boolean,
     private val disableWirelessAdb: suspend () -> WirelessAdbPauseOutcome = {
         WirelessAdbDisabler.create(context).disableIfEnabled()
     },
     private val switches: SafePauseSwitches = SafePauseSwitches(SafePauseSystemSettings.of(context)) { ownServices(context) },
-    private val grantPermission: suspend (approvalTimeoutMs: Int, onAwaitingApproval: () -> Unit) -> SafePauseGrantState =
-        { timeout, onAwaiting -> WriteSecureSettingsGrant.create(context).grant(timeout, onAwaiting) },
-    private val grantSilentlyPossible: () -> Boolean = { WriteSecureSettingsGrant.approvedBefore(context) },
     private val listeningTcpPort: () -> Int = { TcpAdbRestorer.listeningPort() },
-    private val restoreTcpAdb: suspend (Int) -> TcpAdbRestoreOutcome = { TcpAdbRestorer.create(context).restore(it) },
+    private val restoreTcpAdb: suspend (Int) -> TcpAdbRestoreOutcome = { TcpAdbRestorer.create().restore(it) },
     private val notifyTcpAdb: (Context, TcpAdbRestoreOutcome, Int) -> Unit = SafePauseNotice::show,
     private val notifyPause: (Context, SafePauseReport?) -> Unit = SafePauseNotice::showPause,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
@@ -104,13 +95,9 @@ class SafePauseControllerImpl internal constructor(
         hideCapsule = { capsuleRuntime.hideForSafePause() },
         hideTaskOverlay = { PhoneControlGateState.hideActiveOverlay() },
         clearKeeperReminder = { CapsuleKeeperReminder.clear(it) },
-        refreshTile = { SafePauseTileService.refresh(it) },
         refreshWidget = { SafePauseWidget.refreshAsync(it) },
         openAccessibilitySettings = { ctx ->
             val _ = runCatching { ctx.startActivity(PrivacySafePauseStore.accessibilitySettingsIntent()) }
-        },
-        openDeveloperOptionsSettings = { ctx ->
-            val _ = runCatching { ctx.startActivity(PrivacySafePauseStore.developerOptionsIntent()) }
         },
         checkPhoneControlEnabled = { PhoneControlAccessibilityService.isEnabled(it) },
         checkCapsuleKeeperEnabled = { CapsuleKeeper.enabled(it) },
@@ -123,19 +110,16 @@ class SafePauseControllerImpl internal constructor(
     /** Pauses and restores change system settings in tap order, never two at once. */
     private val operations = Mutex()
     @Volatile
-    private var wirelessAdbJob: Job? = null
-    @Volatile
     private var tcpAdbJob: Job? = null
     @Volatile
     private var scheduledRestoreJob: Job? = null
-    private val grantState = MutableStateFlow(SafePauseGrantState.Idle)
 
     private val _status = MutableStateFlow(readStatus())
     override val status: StateFlow<SafePauseStatus> = _status.asStateFlow()
 
     private val storeListener: () -> Unit = {
         _status.value = readStatus()
-        refreshSurfaces()
+        refreshWidget(context)
     }
 
     init {
@@ -149,7 +133,7 @@ class SafePauseControllerImpl internal constructor(
         val current = readStatus()
         _status.value = current
         if (current != previous) {
-            refreshSurfaces()
+            refreshWidget(context)
         }
         return current
     }
@@ -159,7 +143,6 @@ class SafePauseControllerImpl internal constructor(
         val alreadyRecorded = PrivacySafePauseStore.isPaused(context) && PrivacySafePauseStore.snapshot(context) != null
         val now = if (alreadyRecorded) PrivacySafePauseStore.pausedAtMillis(context) else clock()
         val selected = PrivacySafePauseStore.pauseSwitches(context)
-        wirelessAdbJob?.cancel()
         if (!alreadyRecorded) {
             PrivacySafePauseStore.setWirelessAdbOutcome(context, WirelessAdbPauseOutcome.NotAttempted)
             PrivacySafePauseStore.setTcpAdbRestore(context, TcpAdbRestoreOutcome.NotNeeded, 0)
@@ -172,22 +155,18 @@ class SafePauseControllerImpl internal constructor(
         val canWriteNow = switches.canWrite()
         val onBefore = runCatching { switches.switchesOn() }.getOrDefault(emptySet())
         if (!canWriteNow) {
-            // Without the permission these are the only ways to turn Persona's own services off.
+            // Without WRITE_SECURE_SETTINGS these are the only ways to turn Persona's own services off.
             val _ = runCatching { disablePhoneControl() }
             val _ = runCatching { disableCapsuleKeeper() }
         }
         val pausedNow = readStatus().copy(paused = true, pausedAtMillis = now)
         _status.value = pausedNow
-        refreshSurfaces()
+        refreshWidget(context)
 
         backgroundScope.launch {
             operations.withLock {
                 if (!PrivacySafePauseStore.isPaused(context)) return@withLock
-                var canWrite = switches.canWrite()
-                if (!canWrite && runCatching { grantSilentlyPossible() }.getOrDefault(false)) {
-                    val _ = runCatching { grantPermission(SILENT_GRANT_TIMEOUT_MS) {} }
-                    canWrite = switches.canWrite()
-                }
+                val canWrite = switches.canWrite()
                 val turnedOffWithPermission = if (canWrite) pauseSwitches(selected, alreadyRecorded) else null
                 if (!canWrite && SafePauseSwitch.WirelessDebugging in selected) pauseWirelessAdbWithoutPermission()
                 if (!PrivacySafePauseStore.isPaused(context)) return@withLock
@@ -240,7 +219,7 @@ class SafePauseControllerImpl internal constructor(
         // Cancelling it from its own run is fine: the restore below runs in its own coroutine.
         scheduledRestoreJob?.cancel()
         if (!switches.canWrite()) {
-            // Persona cannot turn accessibility back on by itself: the user does it in the system settings.
+            // Persona cannot turn accessibility back on by itself: the user does it in system settings.
             val current = clearPauseState()
             openAccessibilitySettings(context)
             return current
@@ -250,7 +229,7 @@ class SafePauseControllerImpl internal constructor(
             operations.withLock {
                 val snapshot = PrivacySafePauseStore.snapshot(context)
                 if (snapshot == null) {
-                    // Paused before Persona had the permission: only the system settings can turn its services back on.
+                    // Paused before Persona had the permission: only system settings can turn its services back on.
                     finishPause()
                     openAccessibilitySettings(context)
                     return@withLock
@@ -279,8 +258,6 @@ class SafePauseControllerImpl internal constructor(
     }
 
     private fun finishPause() {
-        wirelessAdbJob?.cancel()
-        wirelessAdbJob = null
         restoreUnrecordedWirelessAdb()
         val _ = runCatching { notifyPause(context, null) }
         PrivacySafePauseStore.setPaused(context, paused = false, nowMillis = 0L)
@@ -288,15 +265,13 @@ class SafePauseControllerImpl internal constructor(
     }
 
     /**
-     * A pause from before Persona could write system settings recorded nothing, but it did record turning wireless
-     * debugging off: with the permission now, put that one back; the system settings take care of accessibility.
+     * A pause from before Persona could write system settings recorded nothing, but it may have turned wireless
+     * debugging off: with the permission now, put that one back; system settings take care of accessibility.
      */
     private fun restoreUnrecordedWirelessAdb() {
         if (!PrivacySafePauseStore.isPaused(context) || PrivacySafePauseStore.snapshot(context) != null) return
         val outcome = PrivacySafePauseStore.wirelessAdbOutcome(context)
-        if (outcome != WirelessAdbPauseOutcome.DisabledViaSecureSettings &&
-            outcome != WirelessAdbPauseOutcome.DisabledViaLoopbackAdb
-        ) {
+        if (outcome != WirelessAdbPauseOutcome.DisabledViaSecureSettings) {
             return
         }
         if (!switches.canWrite()) return
@@ -309,36 +284,8 @@ class SafePauseControllerImpl internal constructor(
         finishPause()
         val current = readStatus()
         _status.value = current
-        refreshSurfaces()
+        refreshWidget(context)
         return current
-    }
-
-    override fun setPauseSwitch(switch: SafePauseSwitch, enabled: Boolean): SafePauseStatus {
-        PrivacySafePauseStore.setPauseSwitch(context, switch, enabled)
-        val current = readStatus()
-        _status.value = current
-        return current
-    }
-
-    override fun grantWriteSecureSettings() {
-        if (grantState.value == SafePauseGrantState.Granting || grantState.value == SafePauseGrantState.AwaitingApproval) return
-        grantState.value = SafePauseGrantState.Granting
-        publish()
-        backgroundScope.launch {
-            val result = runCatching {
-                grantPermission(INTERACTIVE_GRANT_TIMEOUT_MS) {
-                    grantState.value = SafePauseGrantState.AwaitingApproval
-                    publish()
-                }
-            }.getOrDefault(SafePauseGrantState.FailedNotGranted)
-            grantState.value = result
-            Log.i(TAG, "grant WRITE_SECURE_SETTINGS -> $result")
-            publish()
-        }
-    }
-
-    override fun openDeveloperOptions() {
-        openDeveloperOptionsSettings(context)
     }
 
     /**
@@ -357,7 +304,6 @@ class SafePauseControllerImpl internal constructor(
     }
 
     internal fun disposeForTest() {
-        wirelessAdbJob?.cancel()
         tcpAdbJob?.cancel()
         scheduledRestoreJob?.cancel()
         PrivacySafePauseStore.unregisterListener(storeListener)
@@ -365,11 +311,6 @@ class SafePauseControllerImpl internal constructor(
 
     private fun publish() {
         _status.value = readStatus()
-        refreshSurfaces()
-    }
-
-    private fun refreshSurfaces() {
-        refreshTile(context)
         refreshWidget(context)
     }
 
@@ -388,7 +329,6 @@ class SafePauseControllerImpl internal constructor(
             switchesPaused = if (paused) PrivacySafePauseStore.snapshot(context)?.paused.orEmpty() else emptySet(),
             switchesLeftOn = if (paused) PrivacySafePauseStore.switchesLeftOn(context) else emptySet(),
             canWriteSecureSettings = canWrite,
-            grantState = if (canWrite) SafePauseGrantState.Idle else grantState.value,
             tcpAdbRestore = tcpOutcome,
             tcpAdbPort = tcpPort,
             pauseRecorded = paused && PrivacySafePauseStore.snapshot(context) != null,
@@ -401,10 +341,6 @@ class SafePauseControllerImpl internal constructor(
 
     companion object {
         private const val TAG = "SafePause"
-        /** At pause time Persona's key is already approved, so a grant needs no prompt and returns fast. */
-        private const val SILENT_GRANT_TIMEOUT_MS = 2_000
-        /** From the settings page the user may have to allow USB debugging for Persona first. */
-        private const val INTERACTIVE_GRANT_TIMEOUT_MS = 30_000
 
         private fun ownServices(context: Context): Set<String> = setOf(
             ComponentName(context, PhoneControlAccessibilityService::class.java).flattenToString(),

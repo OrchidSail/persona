@@ -60,7 +60,6 @@ class SettingsNavigationTest {
             SettingsPage.Advanced to "advanced",
             SettingsPage.Integrations to "integrations",
             SettingsPage.Labs to "labs",
-            SettingsPage.SafePause to "safe-pause",
         )
         assertEquals(SettingsPage.entries.toSet(), pages.keys)
         assertEquals(pages.size, pages.values.toSet().size)

@@ -25,52 +25,44 @@ class PhoneToolSettings(context: Context, scope: HubScope, coroutineScope: Corou
     }
     /** [stored] for synchronous reads; empty until the file has been read. */
     val enabled: StateFlow<Set<PhoneSource>> = stored.stateIn(coroutineScope, SharingStarted.Eagerly, emptySet())
-
-    /** Remote phone control master switch: OFF by default, scoped to this pairing. */
-    val remoteControlEnabled: StateFlow<Boolean> = store.data.map { values ->
-        values[KEY_REMOTE_CONTROL_ENABLED] == true
-    }.stateIn(coroutineScope, SharingStarted.Eagerly, false)
-
-    /** Local safety gate: allow reading notification/SMS OTP for auto-login (ON by default). */
-    val allowNotificationOtpAutoLogin: StateFlow<Boolean> = store.data.map { values ->
-        values[KEY_ALLOW_NOTIFICATION_OTP_AUTO_LOGIN] ?: true
-    }.stateIn(coroutineScope, SharingStarted.Eagerly, true)
-
-    /** Local safety gate: block real payment / fund transfer confirmations (ON by default, switchable anytime). */
-    val blockRealPayment: StateFlow<Boolean> = store.data.map { values ->
-        values[KEY_BLOCK_REAL_PAYMENT] ?: true
-    }.stateIn(coroutineScope, SharingStarted.Eagerly, true)
-
-    /** Persisted preference for whether the remote phone control floating overlay is expanded (false = collapsed pill on first install). */
-    val overlayExpanded: StateFlow<Boolean> = store.data.map { values ->
-        values[KEY_OVERLAY_EXPANDED] == true
-    }.stateIn(coroutineScope, SharingStarted.Eagerly, false)
-
     suspend fun setEnabled(source: PhoneSource, enabled: Boolean) {
-        val _ = store.edit { it[booleanPreferencesKey(source.name)] = enabled }
+        store.edit { it[booleanPreferencesKey(source.name)] = enabled }
     }
 
+    /** Remote screen control (`phone_control`): off by default, per pairing. */
+    val remoteControlEnabled: StateFlow<Boolean> = store.data.map { it[KEY_REMOTE_CONTROL] == true }
+        .stateIn(coroutineScope, SharingStarted.Eagerly, false)
+    /** Remote screen control may read verification codes from notifications to log in (on by default). */
+    val allowNotificationOtpAutoLogin: StateFlow<Boolean> = store.data.map { it[KEY_ALLOW_OTP] ?: true }
+        .stateIn(coroutineScope, SharingStarted.Eagerly, true)
+    /** Remote screen control hands payment and transfer confirmations to the person on the phone (on by default). */
+    val blockRealPayment: StateFlow<Boolean> = store.data.map { it[KEY_BLOCK_PAYMENT] ?: true }
+        .stateIn(coroutineScope, SharingStarted.Eagerly, true)
+    /** Optional privileged shell layer (built-in wireless ADB / Shizuku): off by default, dormant until enabled. */
+    val privilegedShellEnabled: StateFlow<Boolean> = store.data.map { it[KEY_PRIVILEGED_SHELL] == true }
+        .stateIn(coroutineScope, SharingStarted.Eagerly, false)
+
     suspend fun setRemoteControlEnabled(enabled: Boolean) {
-        val _ = store.edit { it[KEY_REMOTE_CONTROL_ENABLED] = enabled }
+        store.edit { it[KEY_REMOTE_CONTROL] = enabled }
     }
 
     suspend fun setAllowNotificationOtpAutoLogin(allowed: Boolean) {
-        val _ = store.edit { it[KEY_ALLOW_NOTIFICATION_OTP_AUTO_LOGIN] = allowed }
+        store.edit { it[KEY_ALLOW_OTP] = allowed }
     }
 
     suspend fun setBlockRealPayment(blocked: Boolean) {
-        val _ = store.edit { it[KEY_BLOCK_REAL_PAYMENT] = blocked }
+        store.edit { it[KEY_BLOCK_PAYMENT] = blocked }
     }
 
-    suspend fun setOverlayExpanded(expanded: Boolean) {
-        val _ = store.edit { it[KEY_OVERLAY_EXPANDED] = expanded }
+    suspend fun setPrivilegedShellEnabled(enabled: Boolean) {
+        store.edit { it[KEY_PRIVILEGED_SHELL] = enabled }
     }
 
     private companion object {
-        val KEY_REMOTE_CONTROL_ENABLED = booleanPreferencesKey("remote_control_enabled")
-        val KEY_ALLOW_NOTIFICATION_OTP_AUTO_LOGIN = booleanPreferencesKey("remote_control_allow_otp_auto_login")
-        val KEY_BLOCK_REAL_PAYMENT = booleanPreferencesKey("remote_control_block_real_payment")
-        val KEY_OVERLAY_EXPANDED = booleanPreferencesKey("remote_control_overlay_expanded")
+        val KEY_REMOTE_CONTROL = booleanPreferencesKey("remote_control_enabled")
+        val KEY_ALLOW_OTP = booleanPreferencesKey("remote_control_allow_otp_auto_login")
+        val KEY_BLOCK_PAYMENT = booleanPreferencesKey("remote_control_block_real_payment")
+        val KEY_PRIVILEGED_SHELL = booleanPreferencesKey("remote_control_privileged_shell_enabled")
     }
 }
 

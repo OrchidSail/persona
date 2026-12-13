@@ -9,6 +9,15 @@ import kotlinx.serialization.json.put
 import persona.core.contracts.api.DeviceRelayError
 import persona.core.contracts.api.DeviceRelayResult
 
+/**
+ * Wire models of the `phone_control` device relay channel (remote screen control).
+ *
+ * The hub forwards an extension's `device.relay.call(channel = "phone_control", payload)` to the phone unchanged;
+ * these types read that payload (`op`, `idempotency_key`, `args`) and build the result and the registration `meta`.
+ * Key names match the persona-phone extension in nwverse/persona-extensions (`extensions/persona-phone/model.go`).
+ */
+
+/** System permissions the channel reports in its registration meta and in `device_state`. */
 data class PhoneControlPermissions(
     val accessibility: Boolean = false,
     val notificationListener: Boolean = false,
@@ -27,6 +36,7 @@ data class PhoneControlPermissions(
     }
 }
 
+/** The phone-side safety policy as the extension reads it (read-only on the hub side). */
 data class PhoneControlSafetyPolicy(
     val allowNotificationOtpAutoLogin: Boolean = true,
     val blockRealPayment: Boolean = true,
@@ -41,32 +51,24 @@ data class PhoneControlSafetyPolicy(
     }
 }
 
+/** Live device state carried in the registration meta under `runtime`. */
 data class PhoneControlRuntimeInfo(
     val interactive: Boolean = false,
     val keyguardShowing: Boolean = false,
     val deviceLocked: Boolean = false,
     val overlayActive: Boolean = false,
-    val virtualDisplayActive: Boolean = false,
     val residentConnection: Boolean = false,
-    val virtualDisplayBackend: String = "none",
-    val virtualDisplayReady: Boolean = false,
-    val wirelessAdbPaired: Boolean = false,
-    val shizukuReady: Boolean = false,
 ) {
     fun toWire(): JsonObject = buildJsonObject {
         put("interactive", interactive)
         put("keyguard_showing", keyguardShowing)
         put("device_locked", deviceLocked)
         put("overlay_active", overlayActive)
-        put("virtual_display_active", virtualDisplayActive)
         put("resident_connection", residentConnection)
-        put("virtual_display_backend", virtualDisplayBackend)
-        put("virtual_display_ready", virtualDisplayReady)
-        put("wireless_adb_paired", wirelessAdbPaired)
-        put("shizuku_ready", shizukuReady)
     }
 }
 
+/** One `phone_control` call: the relay's call id and deadline plus the payload's `op`, `idempotency_key` and `args`. */
 data class PhoneControlCall(
     val callId: String,
     val idempotencyKey: String,
@@ -75,6 +77,7 @@ data class PhoneControlCall(
     val args: JsonObject,
 ) {
     companion object {
+        /** Reads a relay payload; null when `op` is missing or blank, or `args` is present but not an object. */
         fun fromRelayPayload(callId: String, deadlineMs: Long, payload: JsonObject): PhoneControlCall? {
             val op = (payload["op"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim().orEmpty()
             if (op.isEmpty()) return null
@@ -117,6 +120,7 @@ data class PhoneControlResult(
     }
 }
 
+/** The `meta` object of the channel's `device_relay_register` frame. */
 fun buildPhoneControlRelayMeta(
     manufacturer: String,
     model: String,
@@ -139,6 +143,7 @@ fun buildPhoneControlRelayMeta(
     put("runtime", runtime.toWire())
 }
 
+/** The two safety switches the user controls on the phone. */
 data class SafetyGateConfig(
     val allowNotificationOtpAutoLogin: Boolean = true,
     val blockRealPayment: Boolean = true,
@@ -153,86 +158,43 @@ data class SafetyGateConfig(
     fun toJson(): JsonObject = toContract().toWire()
 }
 
-enum class HandoverPhase(val wireValue: String) {
+/**
+ * Where a handover stands (`handover_phase` in `overlay_control`): the task asked for the person
+ * ([PENDING_ATTENTION]), the person handles it in place with the status capsule ([INLINE]), or on the full screen with
+ * Persona's assistant overlay out of the way ([FULLSCREEN]). Names match the persona-phone extension.
+ */
+enum class HandoverPhase(val wire: String) {
     NONE(""),
     PENDING_ATTENTION("pending_attention"),
     INLINE("inline"),
     FULLSCREEN("fullscreen"),
-    RETURNING("returning"),
 }
 
-data class MainScreenReturnToken(
-    val prevMainTaskId: Int = -1,
-    val prevMainPackage: String? = null,
-    val wasHome: Boolean = true,
-    val movedTaskId: Int = -1,
-    val movedPackage: String? = null,
-) {
-    companion object {
-        fun parseCaptured(raw: String?): MainScreenReturnToken {
-            if (raw.isNullOrBlank()) return MainScreenReturnToken()
-            val parts = raw.split('|')
-            val taskId = parts.getOrNull(0)?.toIntOrNull() ?: -1
-            val pkg = parts.getOrNull(1)?.takeIf { it.isNotBlank() }
-            val isHome = parts.getOrNull(2) == "1" || taskId <= 0 || pkg == null
-            return MainScreenReturnToken(
-                prevMainTaskId = taskId,
-                prevMainPackage = pkg,
-                wasHome = isHome,
-            )
-        }
-    }
-}
-
-data class HandoverRequest(
-    val taskId: String,
-    val waitingFor: String,
-    val reason: String,
-    val appPackage: String? = null,
-    val requiresForeground: Boolean = false,
-    val handoverHint: String = "inline",
-    val timeoutSeconds: Int = 300,
-)
-
-data class OverlayTaskSummary(
-    val taskId: String?,
-    val status: String,
-    val step: Int,
-    val actionSummary: String,
-    val isPaused: Boolean = false,
-    val isWaitingOnPhone: Boolean = false,
-    val isActive: Boolean = false,
-    val usingVirtualDisplay: Boolean = false,
-    val handoverPhase: HandoverPhase = HandoverPhase.NONE,
-    val waitingFor: String? = null,
-    val targetAppLabel: String? = null,
-    val requiresForeground: Boolean = false,
-    val keepScreenOnForeground: Boolean = false,
-)
-
+/** What the person on the phone asked for during a task (`overlay_control` in results). */
 data class OverlayControlState(
     val taskId: String? = null,
     val paused: Boolean = false,
     val takeoverRequested: Boolean = false,
     val stopRequested: Boolean = false,
     val resumedFromPhone: Boolean = false,
-    val handoverPhase: HandoverPhase = HandoverPhase.NONE,
     val userCancelled: Boolean = false,
+    val handoverPhase: HandoverPhase = HandoverPhase.NONE,
 ) {
     fun toJson(): JsonObject = buildJsonObject {
         put("paused", paused)
         put("takeover_requested", takeoverRequested)
         put("stop_requested", stopRequested)
         put("resumed_from_phone", resumedFromPhone)
-        if (handoverPhase != HandoverPhase.NONE) {
-            put("handover_phase", handoverPhase.wireValue)
-        }
         if (userCancelled) {
             put("user_cancelled", true)
+        }
+        if (handoverPhase != HandoverPhase.NONE) {
+            put("handover_phase", handoverPhase.wire)
         }
     }
 }
 
+/** An encoded screenshot attached to an `observe` result. */
 data class ScreenshotPayload(
     val mimeType: String,
     val width: Int,
@@ -253,6 +215,7 @@ data class ScreenshotPayload(
     }
 }
 
+/** Metadata of the newest unconsumed verification code; never carries the code itself. */
 data class OtpMeta(
     val available: Boolean,
     val otpId: String? = null,
@@ -273,6 +236,7 @@ data class OtpMeta(
     }
 }
 
+/** A point-in-time view of everything that decides whether the phone can run a UI task. */
 data class DeviceControlSnapshot(
     val masterEnabled: Boolean,
     val interactive: Boolean,
@@ -281,15 +245,10 @@ data class DeviceControlSnapshot(
     val secure: Boolean,
     val helperAvailable: Boolean,
     val userUnlocked: Boolean,
-    val virtualDisplayActive: Boolean = false,
     val overlayActive: Boolean = false,
     val residentConnection: Boolean = false,
     val permissions: PhoneControlPermissions = PhoneControlPermissions(),
     val safetyPolicy: SafetyGateConfig = SafetyGateConfig(),
-    val virtualDisplayBackend: String = "none",
-    val virtualDisplayReady: Boolean = false,
-    val wirelessAdbPaired: Boolean = false,
-    val shizukuReady: Boolean = false,
 ) {
     val ready: Boolean
         get() = masterEnabled && permissions.accessibility && helperAvailable && userUnlocked && !deviceLocked && !keyguardShowing
@@ -299,8 +258,7 @@ data class DeviceControlSnapshot(
             !masterEnabled -> "control_disabled"
             !permissions.accessibility || !helperAvailable -> "accessibility_disabled"
             !userUnlocked || deviceLocked || keyguardShowing -> "locked"
-            ready -> "ready"
-            else -> "not_ready"
+            else -> "ready"
         }
 
     val message: String
@@ -308,8 +266,7 @@ data class DeviceControlSnapshot(
             "control_disabled" -> "Remote phone control is turned off on the phone."
             "accessibility_disabled" -> "Accessibility service is not enabled on the phone."
             "locked" -> "Phone screen is locked. Unlock the phone to run UI tasks."
-            "ready" -> "Ready for remote phone control."
-            else -> "Phone control shell is not ready."
+            else -> "Ready for remote phone control."
         }
 
     fun toRuntimeInfo(): PhoneControlRuntimeInfo = PhoneControlRuntimeInfo(
@@ -317,12 +274,7 @@ data class DeviceControlSnapshot(
         keyguardShowing = keyguardShowing,
         deviceLocked = deviceLocked,
         overlayActive = overlayActive,
-        virtualDisplayActive = virtualDisplayActive,
         residentConnection = residentConnection,
-        virtualDisplayBackend = virtualDisplayBackend,
-        virtualDisplayReady = virtualDisplayReady,
-        wirelessAdbPaired = wirelessAdbPaired,
-        shizukuReady = shizukuReady,
     )
 
     fun toDeviceJson(): JsonObject = buildJsonObject {
@@ -333,15 +285,11 @@ data class DeviceControlSnapshot(
         put("helper_available", helperAvailable)
         put("user_unlocked", userUnlocked)
         put("ready", ready)
-        put("virtual_display_active", virtualDisplayActive)
-        put("virtual_display_backend", virtualDisplayBackend)
-        put("virtual_display_ready", virtualDisplayReady)
-        put("wireless_adb_paired", wirelessAdbPaired)
-        put("shizuku_ready", shizukuReady)
         put("overlay_active", overlayActive)
         put("resident_connection", residentConnection)
     }
 
+    /** The `device_state` result. */
     fun toResultJson(activeTaskId: String, overlayControl: OverlayControlState): JsonObject = buildJsonObject {
         put("status", status)
         put("ready", ready)
@@ -358,9 +306,8 @@ fun interface DeviceControlStateProvider {
     fun snapshot(): DeviceControlSnapshot
 }
 
+/** A failure answered as `{ok: false, error: {code, message}}` on the relay. */
 class PhoneControlException(
     val code: String,
     override val message: String,
 ) : RuntimeException(message)
-
-internal fun JsonNullOrObject(obj: JsonObject?) = obj ?: JsonNull

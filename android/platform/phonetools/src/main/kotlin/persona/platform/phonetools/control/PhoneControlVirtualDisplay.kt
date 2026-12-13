@@ -12,26 +12,92 @@ import android.os.SystemClock
 import android.view.Display
 import android.view.Surface
 import android.view.WindowManager
-import android.os.Build
+import androidx.core.graphics.createBitmap
+import androidx.core.graphics.get
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import persona.platform.phonetools.control.shell.DisplayFrameGeometry
 import persona.platform.phonetools.control.shell.IPhoneControlShell
 import persona.platform.phonetools.control.shell.uprightDisplayFrame
+import java.util.concurrent.atomic.AtomicInteger
+
+/** Abstraction over [ImageReader] so frame capture can be tested deterministically on JVM/Robolectric. */
+internal interface VirtualDisplayFrameSurface : AutoCloseable {
+    val surface: Surface?
+    fun setOnFrameAvailable(handler: Handler?, listener: () -> Unit)
+    fun acquireLatestInto(reuse: Bitmap?, bufferHeight: Int): Bitmap?
+    fun discardLatest() = Unit
+}
+
+private class ImageReaderFrameSurface(
+    width: Int,
+    height: Int,
+) : VirtualDisplayFrameSurface {
+    private val reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
+
+    override val surface: Surface
+        get() = reader.surface
+
+    override fun setOnFrameAvailable(handler: Handler?, listener: () -> Unit) {
+        reader.setOnImageAvailableListener({ listener() }, handler)
+    }
+
+    override fun acquireLatestInto(reuse: Bitmap?, bufferHeight: Int): Bitmap? {
+        val image = runCatching { reader.acquireLatestImage() }.getOrNull() ?: return null
+        return try {
+            val plane = image.planes[0]
+            val strideWidth = (plane.rowStride / plane.pixelStride).coerceAtLeast(1)
+            val safeHeight = bufferHeight.coerceAtLeast(1)
+            val bmp = if (reuse != null && !reuse.isRecycled && reuse.width == strideWidth && reuse.height == safeHeight) {
+                reuse
+            } else {
+                reuse?.recycle()
+                createBitmap(strideWidth, safeHeight)
+            }
+            val _ = plane.buffer.rewind()
+            bmp.copyPixelsFromBuffer(plane.buffer)
+            bmp
+        } catch (_: Throwable) {
+            reuse
+        } finally {
+            image.close()
+        }
+    }
+
+    override fun discardLatest() {
+        val _ = runCatching { reader.acquireLatestImage()?.close() }
+    }
+
+    override fun close() {
+        val _ = runCatching { reader.setOnImageAvailableListener(null, null) }
+        val _ = runCatching { reader.close() }
+    }
+}
 
 /**
- * Strictly lazy, zero-MediaProjection background [VirtualDisplay] controller backed by the
- * privileged uid-2000 [IPhoneControlShell] helper (built-in wireless ADB or Shizuku).
+ * Strictly lazy, dual-gated background [android.hardware.display.VirtualDisplay] lifecycle manager
+ * backed by the optional uid-2000 [IPhoneControlShell] helper.
  *
- * When no privileged shell is active, [ensureCreated] returns null so the executor falls back
- * cleanly to foreground accessibility instead of creating an unusable untrusted presentation display.
- * Publishes throttled, deduplicated live preview bitmaps (~5fps, short side <= 320px) for the
- * fixed-size mini-screen floating overlay while retaining full frames for JPEG grounding captures.
+ * Guarantees:
+ * - Allocates zero threads, [ImageReader] buffers, or virtual displays while idle or while any gate
+ *   (remote phone control, privileged shell toggle, accessibility service, or Banking Safe Pause)
+ *   disallows background execution.
+ * - Returns `null` from [ensureCreated] whenever no privileged shell is active or creation fails,
+ *   allowing [AndroidScreenController] to fall back cleanly to foreground accessibility.
+ * - Deterministically releases the virtual display and all local resources via [release].
  */
 internal class PhoneControlVirtualDisplay(
     private val context: Context,
     private val shellProvider: () -> IPhoneControlShell? = { null },
+    private val masterEnabledProvider: () -> Boolean = PhoneControlGateState::isMasterEnabled,
+    private val privilegedShellActiveProvider: () -> Boolean = PhoneControlGateState::isPrivilegedShellActive,
+    private val safePausedProvider: () -> Boolean = { PrivacySafePauseStore.paused.value },
+    private val accessibilityReadyProvider: () -> Boolean = { PhoneControlAccessibilityService.instance.value != null },
+    private val displayGeometryProvider: (() -> Triple<Int, Int, Int>)? = null,
+    private val frameSurfaceFactory: (width: Int, height: Int) -> VirtualDisplayFrameSurface = ::ImageReaderFrameSurface,
+    private val displayRotationProvider: ((displayId: Int) -> Int)? = null,
+    private val frameMinIntervalMs: Long = FRAME_MIN_INTERVAL_MS,
 ) {
     private val lock = Any()
     private val displayManager: DisplayManager?
@@ -40,16 +106,18 @@ internal class PhoneControlVirtualDisplay(
 
     private var frameThread: HandlerThread? = null
     private var frameHandler: Handler? = null
-    private var imageReader: ImageReader? = null
+    private var frameSurface: VirtualDisplayFrameSurface? = null
     private var activeShell: IPhoneControlShell? = null
+    private var activeLabel: String? = null
     private var bufferWidth: Int = 0
     private var bufferHeight: Int = 0
     private var fullFrame: Bitmap? = null
     private var hasFrame: Boolean = false
     private var lastFrameProcessMs: Long = 0L
+    private var trailingCaptureScheduled: Boolean = false
+    private var previewEnabled: Boolean = false
     private var lastPreviewHash: Long = 0L
     private var consecutiveBlackFrames: Int = 0
-    private var interactiveSurfaceAttached: Boolean = false
 
     private val _displayId = MutableStateFlow<Int?>(null)
     val displayId: StateFlow<Int?> = _displayId.asStateFlow()
@@ -57,14 +125,20 @@ internal class PhoneControlVirtualDisplay(
     private val _previewFrames = MutableStateFlow<Bitmap?>(null)
     val previewFrames: StateFlow<Bitmap?> = _previewFrames.asStateFlow()
 
-    private val _previewFrameProtected = MutableStateFlow(false)
-    val previewFrameProtected: StateFlow<Boolean> = _previewFrameProtected.asStateFlow()
+    private val _previewProtected = MutableStateFlow(false)
+    val previewProtected: StateFlow<Boolean> = _previewProtected.asStateFlow()
+
+    internal val isPreviewEnabled: Boolean
+        get() = synchronized(lock) { previewEnabled }
 
     val isActive: Boolean
         get() = _displayId.value != null
 
+    val currentLabel: String?
+        get() = synchronized(lock) { activeLabel }
+
     val isBackendAvailable: Boolean
-        get() = shellProvider() != null
+        get() = canUseVirtualDisplay() && shellProvider() != null
 
     val currentWidth: Int
         get() = currentGeometry().width
@@ -72,142 +146,114 @@ internal class PhoneControlVirtualDisplay(
     val currentHeight: Int
         get() = currentGeometry().height
 
+    internal val hasAllocatedResources: Boolean
+        get() = synchronized(lock) {
+            frameThread != null || frameSurface != null || fullFrame != null || _displayId.value != null
+        }
+
+    fun canUseVirtualDisplay(): Boolean =
+        masterEnabledProvider() &&
+            privilegedShellActiveProvider() &&
+            !safePausedProvider() &&
+            accessibilityReadyProvider()
+
+    /**
+     * Lazily creates a background virtual display if all gates allow it and a privileged shell is
+     * attached. Returns `null` without leaking resources if gated off, unconfigured, or creation fails.
+     */
     fun ensureCreated(): Int? = synchronized(lock) {
-        if (!PhoneControlGateState.isMasterEnabled()) return null
+        if (!canUseVirtualDisplay()) {
+            releaseLocked()
+            return null
+        }
+        val shell = shellProvider()
+        if (shell == null) {
+            releaseLocked()
+            return null
+        }
         _displayId.value?.let { existingId ->
-            val sh = activeShell
-            if (sh != null && runCatching { sh.identity() }.isSuccess) {
+            if (activeShell === shell && runCatching { shell.identity() }.isSuccess) {
                 return existingId
             }
             releaseLocked()
         }
-        val shell = shellProvider() ?: return null
 
-        val (rawW, rawH, rawDpi) = resolveMainDisplayGeometry()
-        val width = rawW.coerceIn(720, 1440)
-        val height = rawH.coerceIn(1280, 3200)
-        val dpi = rawDpi.coerceIn(160, 640)
+        val (rawW, rawH, rawDpi) = displayGeometryProvider?.invoke() ?: resolveMainDisplayGeometry()
+        val width = rawW.coerceIn(MIN_WIDTH, MAX_WIDTH)
+        val height = rawH.coerceIn(MIN_HEIGHT, MAX_HEIGHT)
+        val dpi = rawDpi.coerceIn(MIN_DPI, MAX_DPI)
+        val label = "$DISPLAY_LABEL_PREFIX-${labelSequence.incrementAndGet()}"
+
+        val createdSurface = runCatching { frameSurfaceFactory(width, height) }.getOrNull() ?: return null
+        val targetSurface = createdSurface.surface
+        if (targetSurface == null) {
+            val _ = runCatching { createdSurface.close() }
+            return null
+        }
 
         ensureThreadLocked()
-        val reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
         bufferWidth = width
         bufferHeight = height
-        imageReader = reader
+        frameSurface = createdSurface
         hasFrame = false
-        lastPreviewHash = 0L
-        consecutiveBlackFrames = 0
-        interactiveSurfaceAttached = false
-        _previewFrameProtected.value = false
-        // Register listener BEFORE creating the virtual display so the very first rendered frame is never missed.
-        reader.setOnImageAvailableListener({ r -> captureFromReader(r) }, frameHandler)
+        lastFrameProcessMs = 0L
+        // Register listener before creating the virtual display so the first rendered frame is captured.
+        createdSurface.setOnFrameAvailable(frameHandler) { captureFromSurface(createdSurface) }
+
         val id = runCatching {
-            shell.createDisplay(reader.surface, width, height, dpi)
+            shell.createDisplay(targetSurface, width, height, dpi, label)
         }.getOrDefault(-1)
 
         if (id <= Display.DEFAULT_DISPLAY) {
-            val _ = runCatching { reader.setOnImageAvailableListener(null, null) }
-            val _ = runCatching { reader.close() }
-            imageReader = null
+            val _ = runCatching { createdSurface.close() }
+            frameSurface = null
+            bufferWidth = 0
+            bufferHeight = 0
             tearDownThreadLocked()
             _displayId.value = null
             return null
         }
 
         activeShell = shell
+        activeLabel = label
         _displayId.value = id
         return id
     }
 
     fun topTaskPackage(): String? {
-        val id = _displayId.value ?: return null
-        val sh = synchronized(lock) { activeShell } ?: return null
+        val (id, sh) = synchronized(lock) { _displayId.value to activeShell }
+        if (id == null || sh == null) return null
         return runCatching { sh.topTaskPackage(id) }.getOrNull()
     }
 
-    fun captureMainForegroundTask(): MainScreenReturnToken {
-        val sh = synchronized(lock) { activeShell } ?: shellProvider() ?: return MainScreenReturnToken()
-        val raw = runCatching { sh.captureMainForegroundTask() }.getOrNull()
-        return MainScreenReturnToken.parseCaptured(raw)
+    fun topTaskId(): Int {
+        val (id, sh) = synchronized(lock) { _displayId.value to activeShell }
+        if (id == null || sh == null) return -1
+        return runCatching { sh.topTaskId(id) }.getOrDefault(-1)
     }
 
-    fun topMainTaskPackage(): String? {
-        val sh = synchronized(lock) { activeShell } ?: shellProvider() ?: return null
-        return runCatching { sh.topTaskPackage(Display.DEFAULT_DISPLAY) }.getOrNull()
-    }
-
-    fun moveTopTaskToMainDisplay(): Pair<Int, String?>? {
-        val id = _displayId.value ?: return null
-        val sh = synchronized(lock) { activeShell } ?: return null
-        val taskId = runCatching { sh.topTaskId(id) }.getOrDefault(-1)
-        if (taskId <= 0) return null
-        val pkg = runCatching { sh.topTaskPackage(id) }.getOrNull()
-        val moved = runCatching { sh.moveTask(taskId, Display.DEFAULT_DISPLAY) }.getOrDefault(false)
-        return if (moved) taskId to pkg else null
-    }
-
-    fun bringTopTaskToMainDisplay(): Boolean = moveTopTaskToMainDisplay() != null
-
-    fun moveTaskBackToVirtualDisplay(taskId: Int): Boolean {
-        val id = _displayId.value ?: return false
-        val sh = synchronized(lock) { activeShell } ?: return false
-        if (taskId <= 0) return false
-        return runCatching { sh.moveTask(taskId, id) }.getOrDefault(false)
-    }
-
-    fun restoreMainTask(token: MainScreenReturnToken): Boolean {
-        val sh = synchronized(lock) { activeShell } ?: shellProvider() ?: return false
-        val targetId = if (token.wasHome || token.prevMainTaskId <= 0) -1 else token.prevMainTaskId
-        return runCatching { sh.restoreMainTask(targetId) }.getOrDefault(false)
+    /** Moves the active virtual display's top task back to [Display.DEFAULT_DISPLAY] for user takeover. */
+    fun moveTopTaskToDefaultDisplay(): Boolean {
+        val (id, sh) = synchronized(lock) { _displayId.value to activeShell }
+        if (id == null || sh == null) return false
+        return runCatching { sh.moveTaskToDefaultDisplay(id) }.getOrDefault(false)
     }
 
     /**
-     * Phase 2: hot-swaps VirtualDisplay output directly onto an interactive [TextureView] Surface
-     * for 60fps native-resolution rendering without tearing down the virtual display.
+     * Enables or disables throttled upright thumbnail generation for the mini-screen preview overlay.
+     * While disabled, zero preview bitmaps are allocated and zero preview frames are emitted.
      */
-    fun attachInteractiveSurface(surface: Surface): Boolean = synchronized(lock) {
-        val id = _displayId.value ?: return false
-        val sh = activeShell ?: return false
-        if (!surface.isValid) return false
-        val ok = runCatching { sh.setDisplaySurface(id, surface) }.getOrDefault(false)
-        if (ok) {
-            interactiveSurfaceAttached = true
+    fun setPreviewEnabled(enabled: Boolean) = synchronized(lock) {
+        if (previewEnabled == enabled) return@synchronized
+        previewEnabled = enabled
+        if (!enabled) {
+            clearPreviewLocked()
+            return@synchronized
         }
-        ok
-    }
-
-    /**
-     * Phase 2: seamlessly switches VirtualDisplay output back to [imageReader] before the
-     * caller releases the interactive [TextureView] Surface.
-     */
-    fun detachInteractiveSurface(): Boolean = synchronized(lock) {
-        if (!interactiveSurfaceAttached) return true
-        val id = _displayId.value
-        val sh = activeShell
-        val reader = imageReader
-        interactiveSurfaceAttached = false
-        lastPreviewHash = 0L
-        if (id == null || sh == null || reader == null) return false
-        val surf = runCatching { reader.surface }.getOrNull() ?: return false
-        if (!surf.isValid) return false
-        runCatching { sh.setDisplaySurface(id, surf) }.getOrDefault(false)
-    }
-
-    /**
-     * Phase 2: forwards a live finger [MotionEvent] into the virtual display via uid-2000 shell.
-     */
-    fun injectInteractiveMotionEvent(
-        action: Int,
-        downTime: Long,
-        eventTime: Long,
-        x: Float,
-        y: Float,
-        pressure: Float = 1f,
-    ): Boolean {
-        val id = _displayId.value ?: return false
-        val sh = synchronized(lock) { activeShell } ?: return false
-        return runCatching {
-            sh.injectMotionEvent(id, action, downTime, eventTime, x, y, pressure)
-        }.getOrDefault(false)
+        val bmp = fullFrame
+        if (_displayId.value != null && hasFrame && bmp != null && !bmp.isRecycled) {
+            publishPreviewLocked(bmp)
+        }
     }
 
     fun latestFrameJpeg(
@@ -216,8 +262,11 @@ internal class PhoneControlVirtualDisplay(
     ): ScreenshotCaptureResult? {
         val upright = synchronized(lock) {
             val bmp = fullFrame
-            if (!hasFrame || bmp == null || bmp.isRecycled) null
-            else uprightDisplayFrame(bmp, currentGeometry(), paint = paint)
+            if (!hasFrame || bmp == null || bmp.isRecycled) {
+                null
+            } else {
+                uprightDisplayFrame(bmp, currentGeometry(), paint = paint)
+            }
         } ?: return null
         return try {
             ScreenshotEncoder.encodeJpeg(upright, maxEdge, quality)
@@ -226,6 +275,7 @@ internal class PhoneControlVirtualDisplay(
         }
     }
 
+    /** Deterministically destroys the virtual display (if any) and releases all local buffers/threads. */
     fun release() = synchronized(lock) {
         releaseLocked()
     }
@@ -237,25 +287,58 @@ internal class PhoneControlVirtualDisplay(
             val _ = runCatching { sh.releaseDisplay(id) }
         }
         activeShell = null
+        activeLabel = null
         _displayId.value = null
-        val _ = runCatching { imageReader?.setOnImageAvailableListener(null, null) }
-        val _ = runCatching { imageReader?.close() }
-        imageReader = null
+        val _ = runCatching { frameSurface?.close() }
+        frameSurface = null
         fullFrame?.recycle()
         fullFrame = null
         hasFrame = false
+        bufferWidth = 0
+        bufferHeight = 0
+        lastFrameProcessMs = 0L
+        trailingCaptureScheduled = false
+        clearPreviewLocked()
+        tearDownThreadLocked()
+    }
+
+    private fun clearPreviewLocked() {
         lastPreviewHash = 0L
         consecutiveBlackFrames = 0
-        interactiveSurfaceAttached = false
         _previewFrames.value = null
-        _previewFrameProtected.value = false
-        tearDownThreadLocked()
+        _previewProtected.value = false
+    }
+
+    private fun publishPreviewLocked(source: Bitmap) {
+        if (!previewEnabled || _displayId.value == null) return
+        val geom = currentGeometry()
+        val (sampleHash, mostlyBlack) = sampleBitmapHashAndBlack(source, bufferWidth, bufferHeight)
+        if (mostlyBlack) {
+            consecutiveBlackFrames = (consecutiveBlackFrames + 1).coerceAtMost(10)
+            if (consecutiveBlackFrames >= PROTECTED_FRAME_THRESHOLD) {
+                _previewProtected.value = true
+            }
+        } else {
+            consecutiveBlackFrames = 0
+            _previewProtected.value = false
+        }
+        if (sampleHash != lastPreviewHash || _previewFrames.value == null) {
+            lastPreviewHash = sampleHash
+            _previewFrames.value = uprightDisplayFrame(
+                buffer = source,
+                geometry = geom,
+                maxWidth = PREVIEW_MAX_WIDTH_PX,
+                paint = paint,
+            )
+        }
     }
 
     private fun currentGeometry(): DisplayFrameGeometry {
         val id = _displayId.value
         val rotation = if (id != null) {
-            runCatching { displayManager?.getDisplay(id)?.rotation }.getOrNull() ?: Surface.ROTATION_0
+            displayRotationProvider?.invoke(id)
+                ?: runCatching { displayManager?.getDisplay(id)?.rotation }.getOrNull()
+                ?: Surface.ROTATION_0
         } else {
             Surface.ROTATION_0
         }
@@ -273,70 +356,58 @@ internal class PhoneControlVirtualDisplay(
     }
 
     private fun tearDownThreadLocked() {
+        frameHandler?.removeCallbacksAndMessages(null)
         val _ = frameThread?.quitSafely()
         frameThread = null
         frameHandler = null
     }
 
-    private fun captureFromReader(reader: ImageReader) {
+    private fun captureFromSurface(surface: VirtualDisplayFrameSurface) {
         val now = SystemClock.uptimeMillis()
-        if (now - lastFrameProcessMs < FRAME_MIN_INTERVAL_MS) {
-            val _ = runCatching { reader.acquireLatestImage()?.close() }
-            return
-        }
-        val image = runCatching { reader.acquireLatestImage() }.getOrNull() ?: return
-        lastFrameProcessMs = now
-        try {
-            val plane = image.planes[0]
-            val strideWidth = plane.rowStride / plane.pixelStride
-            val geom = currentGeometry()
-            synchronized(lock) {
-                if (_displayId.value == null) return
-                var bmp = fullFrame
-                if (bmp == null || bmp.isRecycled || bmp.width != strideWidth || bmp.height != bufferHeight) {
-                    bmp?.recycle()
-                    bmp = Bitmap.createBitmap(strideWidth, bufferHeight.coerceAtLeast(1), Bitmap.Config.ARGB_8888)
-                    fullFrame = bmp
-                }
-                val _ = plane.buffer.rewind()
-                bmp.copyPixelsFromBuffer(plane.buffer)
-                hasFrame = true
-                val (sampleHash, mostlyBlack) = sampleBitmapHashAndBlack(bmp, bufferWidth, bufferHeight)
-                if (mostlyBlack) {
-                    consecutiveBlackFrames = (consecutiveBlackFrames + 1).coerceAtMost(10)
-                    if (consecutiveBlackFrames >= PROTECTED_FRAME_CONSECUTIVE_THRESHOLD) {
-                        _previewFrameProtected.value = true
+        synchronized(lock) {
+            if (_displayId.value == null || frameSurface !== surface) return
+            val elapsed = now - lastFrameProcessMs
+            if (frameMinIntervalMs > 0L && lastFrameProcessMs > 0L && elapsed < frameMinIntervalMs) {
+                if (!trailingCaptureScheduled) {
+                    val handler = frameHandler
+                    if (handler != null) {
+                        trailingCaptureScheduled = true
+                        val delayMs = (frameMinIntervalMs - elapsed).coerceAtLeast(16L)
+                        val _ = handler.postDelayed({
+                            synchronized(lock) { trailingCaptureScheduled = false }
+                            captureFromSurface(surface)
+                        }, delayMs)
+                        return
                     }
-                } else {
-                    consecutiveBlackFrames = 0
-                    _previewFrameProtected.value = false
                 }
-                if (sampleHash != lastPreviewHash || _previewFrames.value == null) {
-                    lastPreviewHash = sampleHash
-                    val preview = uprightDisplayFrame(bmp, geom, geom.previewWidth(PREVIEW_SHORT_SIDE_PX), paint)
-                    _previewFrames.value = preview
-                }
+                surface.discardLatest()
+                return
             }
-        } catch (_: Throwable) {
-            // Preserve prior frame on transient ImageReader errors.
-        } finally {
-            image.close()
+            val updated = surface.acquireLatestInto(fullFrame, bufferHeight) ?: return
+            fullFrame = updated
+            hasFrame = true
+            lastFrameProcessMs = now
+            if (previewEnabled) {
+                publishPreviewLocked(updated)
+            }
         }
     }
 
     private fun sampleBitmapHashAndBlack(bmp: Bitmap, contentW: Int, contentH: Int): Pair<Long, Boolean> {
-        if (contentW <= 0 || contentH <= 0) return 0L to false
-        var h = -3750763034362895579L
-        val stepX = (contentW / 8).coerceAtLeast(1)
-        val stepY = (contentH / 8).coerceAtLeast(1)
+        val w = minOf(contentW, bmp.width)
+        val h = minOf(contentH, bmp.height)
+        if (w <= 0 || h <= 0) return 0L to false
+        var hash = -3750763034362895579L
+        val stepX = (w / 8).coerceAtLeast(1)
+        val stepY = (h / 8).coerceAtLeast(1)
         var nonBlack = 0
         var total = 0
         var y = stepY / 2
-        while (y < contentH) {
+        while (y < h) {
             var x = stepX / 2
-            while (x < contentW) {
-                val px = bmp.getPixel(x.coerceAtMost(bmp.width - 1), y.coerceAtMost(bmp.height - 1))
-                h = (h xor px.toLong()) * 1099511628211L
+            while (x < w) {
+                val px = bmp[x, y]
+                hash = (hash xor px.toLong()) * 1099511628211L
                 val r = (px ushr 16) and 0xFF
                 val g = (px ushr 8) and 0xFF
                 val b = px and 0xFF
@@ -346,26 +417,32 @@ internal class PhoneControlVirtualDisplay(
             }
             y += stepY
         }
-        return h to (total > 0 && nonBlack == 0)
+        return hash to (total > 0 && nonBlack == 0)
     }
 
     private fun resolveMainDisplayGeometry(): Triple<Int, Int, Int> {
         val metrics = context.resources.displayMetrics
-        val dpi = metrics.densityDpi.coerceAtLeast(160)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val bounds = runCatching {
-                context.getSystemService(WindowManager::class.java)?.maximumWindowMetrics?.bounds
-            }.getOrNull()
-            if (bounds != null && bounds.width() > 0 && bounds.height() > 0) {
-                return Triple(bounds.width(), bounds.height(), dpi)
-            }
+        val dpi = metrics.densityDpi.coerceAtLeast(MIN_DPI)
+        val bounds = runCatching {
+            context.getSystemService(WindowManager::class.java)?.maximumWindowMetrics?.bounds
+        }.getOrNull()
+        if (bounds != null && bounds.width() > 0 && bounds.height() > 0) {
+            return Triple(bounds.width(), bounds.height(), dpi)
         }
         return Triple(metrics.widthPixels, metrics.heightPixels, dpi)
     }
 
-    private companion object {
-        const val FRAME_MIN_INTERVAL_MS = 180L
-        const val PREVIEW_SHORT_SIDE_PX = 320
-        const val PROTECTED_FRAME_CONSECUTIVE_THRESHOLD = 2
+    companion object {
+        const val DISPLAY_LABEL_PREFIX = "persona-bg-vd"
+        const val MIN_WIDTH = 720
+        const val MAX_WIDTH = 1440
+        const val MIN_HEIGHT = 1280
+        const val MAX_HEIGHT = 3200
+        const val MIN_DPI = 160
+        const val MAX_DPI = 640
+        internal const val PREVIEW_MAX_WIDTH_PX = 320
+        internal const val PROTECTED_FRAME_THRESHOLD = 2
+        private const val FRAME_MIN_INTERVAL_MS = 180L
+        private val labelSequence = AtomicInteger(0)
     }
 }

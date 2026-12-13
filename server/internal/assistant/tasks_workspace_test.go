@@ -400,8 +400,7 @@ func TestTaskWorkspaceSettingsHTTPAndApproval(t *testing.T) {
 	if w.Code != http.StatusBadRequest || s.taskWorkspacePreference(context.Background()) != preferExisting {
 		t.Fatalf("invalid preference changed settings: %d %s", w.Code, w.Body.String())
 	}
-	setting, _, _ := s.lookupManagedOwnSetting(context.Background(), "assistant.task_workspace_preference")
-	change, err := setting.set(context.Background(), json.RawMessage(`"prefer-new"`))
+	change, err := s.setTaskWorkspacePreference(context.Background(), json.RawMessage(`"prefer-new"`))
 	if err != nil {
 		t.Fatal(err)
 	}

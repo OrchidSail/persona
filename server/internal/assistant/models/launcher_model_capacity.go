@@ -279,8 +279,8 @@ func (c *Component) ModelCapacityCooldown(ctx context.Context, machine, launcher
 	return latest, !latest.IsZero()
 }
 
-// OtherHealthyModel is a model of launcher other than current that one turn may run on instead: not cooling down after a
-// capacity shortage and not out of quota, in turnrecovery.PickOtherModel's order; "" when there is none.
+// OtherHealthyModel returns a model of launcher other than current that one turn may run on instead: not cooling down
+// after a capacity shortage and not out of quota, in turnrecovery.PickOtherModel's order, or "" when none is available.
 func (c *Component) OtherHealthyModel(ctx context.Context, machine, launcher, scope, current string, now time.Time) string {
 	rows, err := c.LauncherModelRows(ctx, machine, launcher, false)
 	if err != nil {

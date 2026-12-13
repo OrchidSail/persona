@@ -1,29 +1,41 @@
 package persona.platform.phonetools.control
 
-/** In-memory system settings for safe pause tests; [writable] is whether Persona holds WRITE_SECURE_SETTINGS. */
-class FakeSafePauseSystemSettings(
+internal class FakeSafePauseSystemSettings(
     var writable: Boolean = true,
-    val secure: MutableMap<String, String> = mutableMapOf(),
-    val global: MutableMap<String, Int> = mutableMapOf(),
+    var refuseGlobalWrites: Set<String> = emptySet(),
+    var refuseSecureWrites: Set<String> = emptySet(),
 ) : SafePauseSystemSettings {
-    val writes = mutableListOf<String>()
-    /** Keys the platform refuses to change even with the permission. */
-    val locked = mutableSetOf<String>()
+    val secureStrings = mutableMapOf<String, String>()
+    val secureInts = mutableMapOf<String, Int>()
+    val globalInts = mutableMapOf<String, Int>()
+    val writeLog = mutableListOf<String>()
 
-    override fun canWrite() = writable
-    override fun secureString(key: String) = secure[key]
-    override fun secureInt(key: String) = secure[key]?.toIntOrNull() ?: 0
-    override fun globalInt(key: String) = global[key] ?: 0
+    override fun canWrite(): Boolean = writable
 
-    override fun putSecureString(key: String, value: String): Boolean = write(key) { secure[key] = value }
-    override fun putSecureInt(key: String, value: Int): Boolean = write(key) { secure[key] = value.toString() }
-    override fun putGlobalInt(key: String, value: Int): Boolean = write(key) { global[key] = value }
+    override fun secureString(key: String): String? = secureStrings[key]
 
-    private fun write(key: String, apply: () -> Unit): Boolean {
-        if (!writable) throw SecurityException("WRITE_SECURE_SETTINGS")
-        writes += key
-        if (key in locked) return false
-        apply()
+    override fun secureInt(key: String): Int = secureInts[key] ?: 0
+
+    override fun globalInt(key: String): Int = globalInts[key] ?: 0
+
+    override fun putSecureString(key: String, value: String): Boolean {
+        writeLog += "secure:$key=$value"
+        if (!writable || key in refuseSecureWrites) return false
+        secureStrings[key] = value
+        return true
+    }
+
+    override fun putSecureInt(key: String, value: Int): Boolean {
+        writeLog += "secure:$key=$value"
+        if (!writable || key in refuseSecureWrites) return false
+        secureInts[key] = value
+        return true
+    }
+
+    override fun putGlobalInt(key: String, value: Int): Boolean {
+        writeLog += "global:$key=$value"
+        if (!writable || key in refuseGlobalWrites) return false
+        globalInts[key] = value
         return true
     }
 }

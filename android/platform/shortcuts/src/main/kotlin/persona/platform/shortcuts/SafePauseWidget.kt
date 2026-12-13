@@ -51,13 +51,13 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
-import persona.core.contracts.api.SafePauseController
-import persona.core.contracts.api.SafePauseStatus
-import persona.core.contracts.api.SafePauseTapAction
 import persona.core.designsystem.PersonaPalette
 import persona.core.designsystem.PersonaType
 import persona.core.designsystem.SystemSurfaces
 import persona.core.designsystem.Tokens
+import persona.platform.phonetools.control.SafePauseController
+import persona.platform.phonetools.control.SafePauseStatus
+import persona.platform.phonetools.control.SafePauseTapAction
 
 internal enum class SafePauseWidgetVisualState {
     Normal,
@@ -87,7 +87,7 @@ internal data class SafePauseWidgetPresentation(
 )
 
 /**
- * Pure state mapping for [SafePauseWidget], with the same tap semantics as [SafePauseTileService] and the settings page:
+ * Pure state mapping for [SafePauseWidget]:
  * - Paused -> Paused highlighted ("Safe Paused" / "Tap to restore") -> Restore.
  * - Anything else, Persona's accessibility on or already off -> Normal ("Safe Pause" / "Tap to pause") -> Pause.
  */
@@ -97,7 +97,7 @@ internal fun resolveSafePauseWidgetPresentation(status: SafePauseStatus): SafePa
             visualState = SafePauseWidgetVisualState.Paused,
             titleRes = R.string.shortcuts_safe_pause_widget_paused_title,
             subtitleRes = if (status.switchesLeftOn.isEmpty()) R.string.shortcuts_safe_pause_widget_paused_subtitle
-            else R.string.shortcuts_safe_pause_subtitle_paused_partial,
+            else R.string.shortcuts_safe_pause_widget_paused_partial,
             shortTitleRes = R.string.shortcuts_safe_pause_widget_paused_short,
             actionLabelRes = R.string.shortcuts_safe_pause_widget_action_restore,
             iconRes = R.drawable.ic_widget_safe_paused,
@@ -108,7 +108,7 @@ internal fun resolveSafePauseWidgetPresentation(status: SafePauseStatus): SafePa
             visualState = SafePauseWidgetVisualState.Normal,
             titleRes = R.string.shortcuts_safe_pause_widget_label,
             subtitleRes = R.string.shortcuts_safe_pause_widget_subtitle_normal,
-            shortTitleRes = R.string.shortcuts_safe_pause_widget_label,
+            shortTitleRes = R.string.shortcuts_safe_pause_widget_normal_short,
             actionLabelRes = R.string.shortcuts_safe_pause_widget_action_pause,
             iconRes = R.drawable.ic_widget_safe_pause,
             highlighted = false,
@@ -129,22 +129,23 @@ internal fun safePauseWidgetShowsChip(widthDp: Float, fontScale: Float = 1f): Bo
 private const val SAFE_PAUSE_WIDE_MIN_WIDTH_DP = 104f
 private const val SAFE_PAUSE_STACKED_MIN_DP = 110f
 private const val SAFE_PAUSE_CHIP_MIN_WIDTH_DP = 230f
+private const val SAFE_PAUSE_COMPACT_LABEL_MIN_DP = 68f
 
 /**
  * Banking Safe Pause home-screen widget, resizable from one cell (1x1) through one row (2x1, 4x1) to a block (2x2).
  *
- * Designed to sit right beside banking apps or inside the same home-screen folder:
+ * Opt-in widget-only surface designed to sit beside banking apps or inside the same home-screen folder:
  * - Normal state: the app's card with a filled shield-pause badge, "Safe Pause"; a tap turns off every selected switch
  *   ([SafePauseController.pause]).
- * - Paused state: the whole widget filled with the app's accent (as a Quick Settings tile that is on) and a shield-check,
- *   "Safe Paused / Tap to restore"; a tap puts the switches back as they were ([SafePauseController.restore]).
+ * - Paused state: the whole widget filled with the app's accent and a shield-check, "Safe Paused / Tap to restore";
+ *   a tap puts the switches back as they were ([SafePauseController.restore]).
  */
 class SafePauseWidget : GlanceAppWidget() {
     override val sizeMode: SizeMode = SizeMode.Exact
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         val controller = SurfacesDependencies.of(context).safePause()
-        controller.refresh()
+        val _ = controller.refresh()
         provideContent {
             val status by controller.status.collectAsState()
             val revision by WidgetLook.revision.collectAsState()
@@ -200,8 +201,8 @@ class SafePauseWidget : GlanceAppWidget() {
 }
 
 /**
- * The widget's face for one [presentation] at the current [LocalSize]; [clickAction] is what a tap runs (the debug
- * preview passes a harmless one). The whole widget is the tap target; the chip only names what the tap does.
+ * The widget's face for one [presentation] at the current [LocalSize]; [clickAction] is what a tap runs.
+ * The whole widget is the tap target; the chip only names what the tap does.
  */
 @Composable
 internal fun SafePauseWidgetContent(
@@ -214,11 +215,7 @@ internal fun SafePauseWidgetContent(
     val fontScale = context.resources.configuration.fontScale
     val layoutMode = resolveSafePauseWidgetLayoutMode(size.width.value, size.height.value)
     val colors = SafePauseWidgetColors.of(look, presentation.visualState)
-    val title = context.getString(presentation.titleRes)
-    val subtitle = context.getString(presentation.subtitleRes)
-    val actionLabel = context.getString(presentation.actionLabelRes)
     val type = SystemSurfaces.type(look.style)
-
     val container = GlanceModifier.fillMaxSize()
         .appWidgetBackground()
         .widgetCornerRadius()
@@ -226,63 +223,111 @@ internal fun SafePauseWidgetContent(
         .clickable(clickAction)
 
     when (layoutMode) {
-        SafePauseWidgetLayoutMode.Compact1x1 -> Column(
-            modifier = container.padding(Tokens.Space.xs),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            ShieldBadge(colors, presentation.iconRes, Tokens.Size.slimBar, Tokens.Size.iconXS, title)
-            // A cell too short for the word keeps the shield alone; its content description still names the state.
-            if (size.height.value >= SAFE_PAUSE_COMPACT_LABEL_MIN_DP * fontScale.coerceAtLeast(1f)) {
-                Spacer(GlanceModifier.height(Tokens.Space.xs))
-                Text(
-                    text = context.getString(presentation.shortTitleRes),
-                    style = widgetText(type.caption, colors.title, bold = true).copy(textAlign = TextAlign.Center),
-                    maxLines = 1,
-                )
-            }
-        }
+        SafePauseWidgetLayoutMode.Compact1x1 -> SafePauseCompactContent(
+            context = context,
+            container = container,
+            colors = colors,
+            type = type,
+            presentation = presentation,
+            showLabel = size.height.value >= SAFE_PAUSE_COMPACT_LABEL_MIN_DP * fontScale.coerceAtLeast(1f),
+        )
+        SafePauseWidgetLayoutMode.Wide2x1 -> SafePauseWideContent(
+            context = context,
+            container = container,
+            colors = colors,
+            type = type,
+            presentation = presentation,
+            showChip = safePauseWidgetShowsChip(size.width.value, fontScale),
+        )
+        SafePauseWidgetLayoutMode.Stacked -> SafePauseStackedContent(
+            context = context,
+            container = container,
+            colors = colors,
+            type = type,
+            presentation = presentation,
+        )
+    }
+}
 
-        SafePauseWidgetLayoutMode.Wide2x1 -> {
-            val chip = safePauseWidgetShowsChip(size.width.value, fontScale)
-            // A two-cell row gives the words every dp it can; a wider one breathes and names the action.
-            val gap = if (chip) Tokens.Space.m else Tokens.Space.s
-            Row(
-                modifier = container.padding(horizontal = gap, vertical = Tokens.Space.s),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                ShieldBadge(colors, presentation.iconRes, Tokens.Size.slimBar, Tokens.Size.iconXS, title)
-                Spacer(GlanceModifier.width(gap))
-                Column(GlanceModifier.defaultWeight()) {
-                    Text(text = title, style = widgetText(type.callout, colors.title, bold = true), maxLines = 1)
-                    Spacer(GlanceModifier.height(Tokens.Space.xxs))
-                    Text(text = subtitle, style = widgetText(type.caption, colors.subtitle), maxLines = if (chip) 1 else 2)
-                }
-                if (chip) {
-                    Spacer(GlanceModifier.width(Tokens.Space.s))
-                    ActionChip(colors, actionLabel, type)
-                }
-            }
-        }
-
-        SafePauseWidgetLayoutMode.Stacked -> Column(
-            modifier = container.padding(Tokens.Space.m),
-        ) {
-            Row(GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                ShieldBadge(colors, presentation.iconRes, Tokens.Size.slimBar, Tokens.Size.iconXS, title)
-                Spacer(GlanceModifier.defaultWeight())
-                ActionChip(colors, actionLabel, type)
-            }
-            Spacer(GlanceModifier.defaultWeight())
-            Text(text = title, style = widgetText(type.headline, colors.title, bold = true), maxLines = 2)
-            Spacer(GlanceModifier.height(Tokens.Space.xxs))
-            Text(text = subtitle, style = widgetText(type.caption, colors.subtitle), maxLines = 2)
+@Composable
+private fun SafePauseCompactContent(
+    context: Context,
+    container: GlanceModifier,
+    colors: SafePauseWidgetColors,
+    type: PersonaType,
+    presentation: SafePauseWidgetPresentation,
+    showLabel: Boolean,
+) {
+    val title = context.getString(presentation.titleRes)
+    Column(
+        modifier = container.padding(Tokens.Space.xs),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        ShieldBadge(colors, presentation.iconRes, Tokens.Size.slimBar, Tokens.Size.iconXS, title)
+        if (showLabel) {
+            Spacer(GlanceModifier.height(Tokens.Space.xs))
+            Text(
+                text = context.getString(presentation.shortTitleRes),
+                style = widgetText(type.caption, colors.title, bold = true).copy(textAlign = TextAlign.Center),
+                maxLines = 1,
+            )
         }
     }
 }
 
-/** The shortest one-cell widget that still shows its word under the shield. */
-private const val SAFE_PAUSE_COMPACT_LABEL_MIN_DP = 68f
+@Composable
+private fun SafePauseWideContent(
+    context: Context,
+    container: GlanceModifier,
+    colors: SafePauseWidgetColors,
+    type: PersonaType,
+    presentation: SafePauseWidgetPresentation,
+    showChip: Boolean,
+) {
+    val title = context.getString(presentation.titleRes)
+    val subtitle = context.getString(presentation.subtitleRes)
+    val gap = if (showChip) Tokens.Space.m else Tokens.Space.s
+    Row(
+        modifier = container.padding(horizontal = gap, vertical = Tokens.Space.s),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ShieldBadge(colors, presentation.iconRes, Tokens.Size.slimBar, Tokens.Size.iconXS, title)
+        Spacer(GlanceModifier.width(gap))
+        Column(GlanceModifier.defaultWeight()) {
+            Text(text = title, style = widgetText(type.callout, colors.title, bold = true), maxLines = 1)
+            Spacer(GlanceModifier.height(Tokens.Space.xxs))
+            Text(text = subtitle, style = widgetText(type.caption, colors.subtitle), maxLines = if (showChip) 1 else 2)
+        }
+        if (showChip) {
+            Spacer(GlanceModifier.width(Tokens.Space.s))
+            ActionChip(colors, context.getString(presentation.actionLabelRes), type)
+        }
+    }
+}
+
+@Composable
+private fun SafePauseStackedContent(
+    context: Context,
+    container: GlanceModifier,
+    colors: SafePauseWidgetColors,
+    type: PersonaType,
+    presentation: SafePauseWidgetPresentation,
+) {
+    val title = context.getString(presentation.titleRes)
+    val subtitle = context.getString(presentation.subtitleRes)
+    Column(modifier = container.padding(Tokens.Space.m)) {
+        Row(GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            ShieldBadge(colors, presentation.iconRes, Tokens.Size.slimBar, Tokens.Size.iconXS, title)
+            Spacer(GlanceModifier.defaultWeight())
+            ActionChip(colors, context.getString(presentation.actionLabelRes), type)
+        }
+        Spacer(GlanceModifier.defaultWeight())
+        Text(text = title, style = widgetText(type.headline, colors.title, bold = true), maxLines = 2)
+        Spacer(GlanceModifier.height(Tokens.Space.xxs))
+        Text(text = subtitle, style = widgetText(type.caption, colors.subtitle), maxLines = 2)
+    }
+}
 
 @Composable
 private fun ShieldBadge(
@@ -386,10 +431,9 @@ class SafePauseWidgetActionCallback : ActionCallback {
         parameters: ActionParameters,
     ) {
         val controller = SurfacesDependencies.of(context).safePause()
-        handleSafePauseWidgetTap(
+        val _ = handleSafePauseWidgetTap(
             controller = controller,
             refreshWidget = { SafePauseWidget.refreshData(context) },
-            refreshTile = { SafePauseTileService.refresh(context) },
         )
     }
 }
@@ -397,11 +441,9 @@ class SafePauseWidgetActionCallback : ActionCallback {
 internal suspend fun handleSafePauseWidgetTap(
     controller: SafePauseController,
     refreshWidget: suspend () -> Unit,
-    refreshTile: () -> Unit,
 ): SafePauseTapAction {
     val action = controller.refresh().tapAction
     val _ = controller.tap()
-    refreshTile()
     refreshWidget()
     return action
 }

@@ -4,13 +4,15 @@ import java.lang.reflect.Method
 
 /**
  * Keeps trusted virtual displays with their own display group awake so background rendering
- * and input dispatch never freeze after the system screen-off timeout. Never pokes DEFAULT_DISPLAY_GROUP.
+ * and input dispatch do not freeze after the system screen-off timeout. Never pokes
+ * `DEFAULT_DISPLAY_GROUP` (0).
  */
 internal class DisplayAwake(
     private val poke: (Int) -> Boolean,
     private val repeat: (Runnable) -> () -> Unit,
 ) {
     private val running = HashMap<Int, () -> Unit>()
+
     @Volatile
     private var unavailable = false
 

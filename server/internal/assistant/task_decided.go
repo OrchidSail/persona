@@ -128,21 +128,21 @@ func (s *Service) toolTaskDecided(ctx context.Context, machine, self string, arg
 	return fmt.Sprintf("Recorded: the owner chose %q for task %s's decision, and it went to the task's agent as their answer on the card would.", a.Option, t.ID), nil
 }
 
-// toolTaskDecidedUserCheck settles an open personal verification (user_check), or a closed task's "Please verify" or told
-// conclusion still waiting, when the owner verbally passes it. Only an explicit approval word (passWords, such as "Pass"
-// or "通过") settles the round; change requests or non-pass options are refused (rework or agent_send instead).
+// toolTaskDecidedUserCheck settles an open user_check or a closed task's still-waiting verify/conclusion round when
+// verbally passed (passWords); other options are refused so the supervisor routes them to rework or agent_send.
 func (s *Service) toolTaskDecidedUserCheck(ctx context.Context, machine, self, id, option, said string) (string, error) {
 	if !passWords.MatchString(option) {
 		return "", fmt.Errorf("task %s is awaiting the owner's verification (user_check), not a multi-option decision: pass option \"Pass\" with the owner's approval words in said to pass and close it, or use task_review(verdict=%q) if they requested changes", id, reviewRework)
 	}
+	policy := s.settings(ctx).OrchestrationPolicy
 	s.reviewDismissals.actions.acquire(id)
 	defer s.reviewDismissals.actions.release(id)
 	t, ok := s.todoNow(id)
 	asked, askOK := s.askCopy(id)
-	closed := ok && t.DoneAt != nil // its review or the auto-judge closed it; the round may still wait (acceptAskEnded)
+	closed := ok && t.DoneAt != nil // its review or the auto-judge closed it; the round may still wait (acceptAskEndedForPolicy)
 	if !ok || !closed && t.Supervision.state(t) != reviewUserCheck ||
 		!askOK || decideAsk(&asked) || asked.Conclusion && !closed || asked.AskedAt.IsZero() || !asked.AcceptedAt.IsZero() ||
-		acceptAskEnded(&asked, t) || acceptAskStale(&asked, t) {
+		acceptAskEndedForPolicy(&asked, t, policy) || acceptAskStale(&asked, t) {
 		return "", fmt.Errorf("task %s has no personal verification waiting for the owner (answered, re-asked or closed meanwhile): nothing recorded", id)
 	}
 	result, err := s.acceptTryAsDismissalLocked(ctx, id, "", asked.AskedAt, false)

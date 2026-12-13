@@ -55,7 +55,6 @@ internal fun settingsHomeGroupOf(page: SettingsPage): SettingsHomeGroup = when (
     SettingsPage.InterfaceLayout,
     SettingsPage.Persona,
     SettingsPage.NotificationBackground,
-    SettingsPage.SafePause,
     SettingsPage.Notifications,
     SettingsPage.Readiness,
     SettingsPage.Capsule,

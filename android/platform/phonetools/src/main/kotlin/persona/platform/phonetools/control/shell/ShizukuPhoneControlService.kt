@@ -9,6 +9,11 @@ import android.view.Surface
 import androidx.annotation.Keep
 import kotlin.system.exitProcess
 
+/**
+ * Optional Shizuku UserService hosting [IPhoneControlShell] with uid-2000 privileges.
+ * Instantiated by Shizuku only when the user explicitly enables the privileged shell layer
+ * and grants Shizuku permission.
+ */
 @Keep
 class ShizukuPhoneControlService : IPhoneControlShell.Stub {
     private val allowedUid: Int
@@ -28,52 +33,43 @@ class ShizukuPhoneControlService : IPhoneControlShell.Stub {
         delegate = PhoneControlShellService(allowedUid = allowedUid)
     }
 
-    override fun createDisplay(surface: Surface, width: Int, height: Int, dpi: Int): Int =
-        delegate.createDisplay(surface, width, height, dpi)
+    override fun identity(): IntArray = delegate.identity()
+
+    override fun capabilities(): String = delegate.capabilities()
+
+    override fun releaseAll() = delegate.releaseAll()
+
+    override fun destroy() {
+        val _ = runCatching { delegate.releaseAll() }
+        exitProcess(0)
+    }
+
+    override fun createDisplay(surface: Surface?, width: Int, height: Int, dpi: Int, label: String?): Int =
+        delegate.createDisplay(surface, width, height, dpi, label)
 
     override fun releaseDisplay(displayId: Int) = delegate.releaseDisplay(displayId)
 
-    override fun startApp(displayId: Int, packageName: String): Int =
+    override fun startApp(displayId: Int, packageName: String?): Int =
         delegate.startApp(displayId, packageName)
 
     override fun topTaskId(displayId: Int): Int = delegate.topTaskId(displayId)
 
     override fun topTaskPackage(displayId: Int): String? = delegate.topTaskPackage(displayId)
 
-    override fun moveTask(taskId: Int, displayId: Int): Boolean = delegate.moveTask(taskId, displayId)
+    override fun injectTap(displayId: Int, x: Int, y: Int): Boolean =
+        delegate.injectTap(displayId, x, y)
 
-    override fun injectTap(displayId: Int, x: Int, y: Int): Boolean = delegate.injectTap(displayId, x, y)
-
-    override fun injectStroke(displayId: Int, xs: IntArray, ys: IntArray, times: LongArray): Boolean =
+    override fun injectStroke(displayId: Int, xs: IntArray?, ys: IntArray?, times: LongArray?): Boolean =
         delegate.injectStroke(displayId, xs, ys, times)
 
-    override fun injectKey(displayId: Int, keyCode: Int): Boolean = delegate.injectKey(displayId, keyCode)
+    override fun injectKey(displayId: Int, keyCode: Int): Boolean =
+        delegate.injectKey(displayId, keyCode)
 
-    override fun identity(): IntArray = delegate.identity()
+    override fun injectText(displayId: Int, text: String?): Boolean =
+        delegate.injectText(displayId, text)
 
-    override fun releaseAll() = delegate.releaseAll()
-
-    override fun captureMainForegroundTask(): String? = delegate.captureMainForegroundTask()
-
-    override fun restoreMainTask(taskId: Int): Boolean = delegate.restoreMainTask(taskId)
-
-    override fun setDisplaySurface(displayId: Int, surface: Surface?): Boolean =
-        delegate.setDisplaySurface(displayId, surface)
-
-    override fun injectMotionEvent(
-        displayId: Int,
-        action: Int,
-        downTime: Long,
-        eventTime: Long,
-        x: Float,
-        y: Float,
-        pressure: Float,
-    ): Boolean = delegate.injectMotionEvent(displayId, action, downTime, eventTime, x, y, pressure)
-
-    override fun destroy() {
-        val _ = runCatching { delegate.releaseAll() }
-        exitProcess(0)
-    }
+    override fun moveTaskToDefaultDisplay(displayId: Int): Boolean =
+        delegate.moveTaskToDefaultDisplay(displayId)
 
     override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
         if (code == DESTROY_AIDL_TRANSACTION || code == DESTROY_RAW_TRANSACTION) {
@@ -99,6 +95,7 @@ class ShizukuPhoneControlService : IPhoneControlShell.Stub {
             }
         }
 
+        @Suppress("DEPRECATION")
         fun resolveHostUid(context: Context?): Int {
             val fromCtx = runCatching {
                 context?.applicationInfo?.uid?.takeIf {

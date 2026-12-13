@@ -2,15 +2,16 @@ package persona.platform.phonetools.control
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import persona.platform.phonetools.control.adb.AdbAuth
 import persona.platform.phonetools.control.adb.AdbHosts
 import persona.platform.phonetools.control.adb.AdbIdentity
 import persona.platform.phonetools.control.adb.AdbMessage
 import persona.platform.phonetools.control.adb.AdbPublicKey
-import persona.platform.phonetools.control.adb.EdPoint
 import persona.platform.phonetools.control.adb.PairingAuth
 import persona.platform.phonetools.control.adb.Spake2
 import java.io.ByteArrayInputStream
@@ -57,14 +58,31 @@ class Spake2AndPairingAuthTest {
 
     @Test
     fun adbIdentityEncodes524BytePublicKeyAndSelfSignedCertAndRecoversFromPkcs8() {
-        val id = AdbIdentity.generate("persona@S25 Plus")
+        val id = AdbIdentity.generate("persona@Example Phone")
         val raw = AdbPublicKey.encode(id.publicKey)
         assertEquals(AdbPublicKey.SIZE, raw.size)
-        assertTrue(id.adbPublicKey.endsWith(" persona@S25_Plus"))
+        assertTrue(id.adbPublicKey.endsWith(" persona@Example_Phone"))
         assertEquals("CN=Persona", id.certificate.subjectX500Principal.name)
 
-        val restored = AdbIdentity.fromPkcs8(id.keyPair.private.encoded, "persona@S25 Plus")
+        val restored = AdbIdentity.fromPkcs8(id.keyPair.private.encoded, "persona@Example Phone")
         assertEquals(id.adbPublicKey, restored.adbPublicKey)
+    }
+
+    @Test
+    fun adbAuthSignsAndVerifiesTwentyByteTokenAndParsesPorts() {
+        val id = AdbIdentity.generate("persona@Example")
+        val token = ByteArray(AdbAuth.TOKEN_SIZE) { (it * 7 + 1).toByte() }
+        val sig = AdbAuth.signToken(id, token)
+        assertTrue(AdbAuth.verifyTokenSignature(id.publicKey, token, sig))
+
+        val wrongToken = token.copyOf().also { it[0] = (it[0].toInt() xor 0xFF).toByte() }
+        assertFalse(AdbAuth.verifyTokenSignature(id.publicKey, wrongToken, sig))
+
+        assertEquals(5555, AdbAuth.resolveLoopbackTcpPort(null))
+        assertEquals(5555, AdbAuth.resolveLoopbackTcpPort("0"))
+        assertEquals(5555, AdbAuth.resolveLoopbackTcpPort("99999"))
+        assertEquals(41234, AdbAuth.resolveLoopbackTcpPort(" 41234 "))
+        assertNull(AdbAuth.parseValidPort("not-a-port"))
     }
 
     @Test
@@ -75,23 +93,15 @@ class Spake2AndPairingAuthTest {
         assertNotNull(decoded)
         assertEquals(AdbMessage.CNXN, decoded!!.command)
         assertEquals(AdbMessage.VERSION, decoded.arg0)
-        assertArrayEquals(msg.data, decoded.data)
+        assertEquals(AdbMessage.MAX_PAYLOAD, decoded.arg1)
+        assertArrayEquals("host::\u0000".toByteArray(), decoded.data)
     }
 
     @Test
-    fun adbHostsAllowsOnlyLoopbackOrLocalLiteralAddresses() {
-        assertNotNull(AdbHosts.ownAddress("127.0.0.1"))
-        assertNotNull(AdbHosts.ownAddress("localhost"))
-        assertNotNull(AdbHosts.ownAddress("::1"))
-        assertNull(AdbHosts.ownAddress("example.com"))
-        assertNull(AdbHosts.ownAddress("8.8.8.8"))
-        assertNull(AdbHosts.ownAddress("127.0. 0.1"))
-    }
-
-    @Test
-    fun edPointRejectsInvalidLengthAndMatchesIdentityArithmetic() {
-        assertNull(EdPoint.decode(ByteArray(31)))
-        assertEquals(EdPoint.BASE, EdPoint.BASE + EdPoint.IDENTITY)
-        assertEquals(EdPoint.IDENTITY, EdPoint.BASE - EdPoint.BASE)
+    fun adbHostsAllowsLoopbackAndRejectsRemoteAddresses() {
+        assertNotNull(AdbHosts.loopbackSocketAddress("127.0.0.1", 5555))
+        assertNotNull(AdbHosts.loopbackSocketAddress("localhost", 5555))
+        assertNull(AdbHosts.loopbackSocketAddress("203.0.113.10", 5555))
+        assertNull(AdbHosts.ownAddress("203.0.113.10"))
     }
 }

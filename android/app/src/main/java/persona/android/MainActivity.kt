@@ -227,7 +227,6 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         keepAmbientLightMoving()
-        settingsServices.safePause?.refresh()
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {

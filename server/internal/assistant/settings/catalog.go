@@ -31,6 +31,9 @@ const (
 	CrossSpaceBorrowKey = "assistant.cross_space_borrow_enabled"
 	// ScheduleConclusionRelayKey puts a scheduled run's conclusion into the main conversation as a quiet message (#30415).
 	ScheduleConclusionRelayKey = "assistant.schedule_conclusion_relay"
+	// ScheduleLauncherFallbackKey reruns a scheduled run once on the role's next launcher when it hits a usage limit
+	// or fails to start, and escalates repeated failures (#30414).
+	ScheduleLauncherFallbackKey = "assistant.schedule_launcher_fallback"
 )
 
 // promptSlimTierNote ends the catalog entry of each prompt-slimming switch (autonomy.PromptSlimSetting).
@@ -465,7 +468,7 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 				"Main supervises its own tasks; explicit agent_transfer assignments persist across manager restarts",
 			Value: "the whole list of leader conversation ids (conversations_list), [] for none",
 		},
-		"assistant.briefing_waits": {
+		BriefingWaitsKey: {
 			Title: "Briefing wait rows",
 			About: "thresholds for the deterministic per-direction wait rows in morning/evening facts. Defaults come from the existing " +
 				"supervision floors: stalled_minutes=20 (superviseStallMin), silent_minutes=120 (superviseSilentMin), " +
@@ -473,7 +476,7 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 				"rows per direction, and every owner-wait row is kept. These values do not change supervision notifications",
 			Value: "the whole object {stalled_minutes, silent_minutes, orphan_minutes, card_minutes, max_rows}; minutes 1–10080, max_rows 1–100; null restores the defaults",
 		},
-		"assistant.weekly_review": {
+		WeeklyReviewKey: {
 			Title: "Weekly review",
 			About: "whether Persona prepares a review of the owner's last seven days on its own each week, on which weekday and at " +
 				"what local time, and which sources it may read; a review asked for by hand is prepared either way",
@@ -663,6 +666,14 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 				"and a link to its conversation) into the main conversation as a quiet message that does not wake it, unless " +
 				"the run ended with schedule_run_quiet or ran in the main conversation itself; a failed run is relayed too. " +
 				"Applies from the next run" + promptSlimTierNote,
+			Value: "true or false",
+		},
+		ScheduleLauncherFallbackKey: {
+			Title: i18n.T(i18n.Default, "assistant-settings_tool.title_schedule_launcher_fallback"),
+			About: "off by default. On reruns a scheduled run that hit its usage limit or failed to start once, at once, on " +
+				"the next launcher of its role (the task's tier, else the default collaboration role) in a new conversation " +
+				"for that round only. When that rerun fails too, or a task fails twice in a row, the main conversation gets a " +
+				"quiet message that does not wake it and the Inbox a row. Applies from the next run" + promptSlimTierNote,
 			Value: "true or false",
 		},
 		"assistant.auto_supervision_messages": {
@@ -1049,7 +1060,7 @@ var CardTitleKeys = map[string]string{
 	DoneNeedsDeliveryKey:                            "title_done_needs_delivery",
 	"assistant.review_sample_percent":               "title_review_sample_percent",
 	"assistant.leaders":                             "title_leaders",
-	"assistant.briefing_waits":                      "title_briefing_waits",
+	BriefingWaitsKey:                                "title_briefing_waits",
 	"assistant.background_supervisor_keeps_context": "title_background_supervisor_keeps_context",
 	"assistant.main_handoff_skips_background":       "title_main_handoff_skips_background",
 	"assistant.chat_reply_relay":                    "title_chat_reply_relay",
@@ -1090,6 +1101,7 @@ var CardTitleKeys = map[string]string{
 	"assistant.supervision_triage":                  "title_supervision_triage",
 	PromptContextDedupKey:                           "title_prompt_context_dedup",
 	ScheduleConclusionRelayKey:                      "title_schedule_conclusion_relay",
+	ScheduleLauncherFallbackKey:                     "title_schedule_launcher_fallback",
 	"assistant.approval_plain_explain":              "title_approval_plain_explain",
 	"assistant.cross_space_borrow_enabled":          "title_cross_space_borrow",
 	PromptWorkerSlimKey:                             "title_prompt_worker_slim",

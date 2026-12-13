@@ -1,5 +1,6 @@
 package persona.platform.phonetools.control.adb
 
+import android.annotation.SuppressLint
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.security.Principal
@@ -68,6 +69,10 @@ internal class AdbTls(
         override fun getPrivateKey(alias: String?) = key
     }
 
+    // Android wireless ADB (AOSP adbd) uses ephemeral self-signed TLS 1.3 certificates over local
+    // addresses only (enforced by AdbHosts); peer identity is authenticated via SPAKE2 exported
+    // keying material during pairing and authorized RSA keys on subsequent connections.
+    @SuppressLint("CustomX509TrustManager", "TrustAllX509TrustManager")
     private object TrustAll : X509ExtendedTrustManager() {
         override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
         override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?, socket: Socket?) {}

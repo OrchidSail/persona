@@ -5,6 +5,8 @@ import android.app.Application
 import android.app.AppOpsManager
 import android.content.Intent
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.widget.Toast
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalUriHandler
@@ -24,8 +26,6 @@ import persona.core.navigation.*
 import persona.feature.chat.ChatWiringSource
 import persona.feature.settings.ExtensionCapsuleCards
 import persona.platform.capsule.*
-import android.os.Handler
-import android.os.Looper
 import persona.platform.notify.Notify
 import persona.platform.phonetools.control.PrivacySafePauseStore
 import javax.inject.Inject
@@ -60,6 +60,7 @@ class CapsuleRuntime @Inject constructor(
         app.startActivity(Intent(app, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
     }
+
     /** Immediately hides any active floating capsule overlay when Banking Safe Pause is triggered. */
     fun hideForSafePause() {
         mutableFullScreen.value = false
@@ -79,7 +80,6 @@ class CapsuleRuntime @Inject constructor(
             }
         }
     }
-
     internal fun leaveFullScreen() {
         mutableFullScreen.value = false
         mutablePresentation.value?.source?.fullScreen(false)

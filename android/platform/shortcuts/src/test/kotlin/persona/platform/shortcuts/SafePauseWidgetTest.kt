@@ -3,7 +3,6 @@ package persona.platform.shortcuts
 import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
-import android.content.res.Configuration
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -17,10 +16,11 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import persona.core.contracts.api.SafePauseController
-import persona.core.contracts.api.SafePauseStatus
-import persona.core.contracts.api.SafePauseTapAction
 import persona.core.designsystem.AppStyle
+import persona.platform.phonetools.control.SafePauseController
+import persona.platform.phonetools.control.SafePauseStatus
+import persona.platform.phonetools.control.SafePauseSwitch
+import persona.platform.phonetools.control.SafePauseTapAction
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -30,7 +30,7 @@ class SafePauseWidgetTest {
         private val state = MutableStateFlow(initial)
         override val status: StateFlow<SafePauseStatus> = state
         var pauseCalls = 0
-        var resumeCalls = 0
+        var restoreCalls = 0
         var refreshCalls = 0
 
         override fun refresh(): SafePauseStatus {
@@ -42,7 +42,7 @@ class SafePauseWidgetTest {
             pauseCalls += 1
             val next = state.value.copy(
                 paused = true,
-                pausedAtMillis = 5000L,
+                pausedAtMillis = 5_000L,
                 phoneControlAccessibilityEnabled = false,
                 capsuleKeeperAccessibilityEnabled = false,
             )
@@ -57,13 +57,13 @@ class SafePauseWidgetTest {
         }
 
         override fun restore(): SafePauseStatus {
-            resumeCalls += 1
+            restoreCalls += 1
             return clearPauseState()
         }
     }
 
     @Test
-    fun receiverIsRegisteredWithAppWidgetProviderMetadata() {
+    fun receiverIsRegisteredWithAppWidgetProviderMetadataAndNoSafePauseTileExists() {
         val receiver = SafePauseWidgetReceiver()
         assertTrue(receiver.glanceAppWidget is SafePauseWidget)
 
@@ -75,12 +75,18 @@ class SafePauseWidgetTest {
         assertTrue(info.exported)
         assertNotNull(info.metaData)
         assertEquals(R.xml.safe_pause_widget_info, info.metaData.getInt("android.appwidget.provider"))
+
+        val tileResult = runCatching {
+            context.packageManager.getServiceInfo(
+                ComponentName(context.packageName, "persona.platform.shortcuts.SafePauseTileService"),
+                0,
+            )
+        }
+        assertTrue("SafePause must remain widget-only without a Quick Settings tile", tileResult.isFailure)
     }
 
     @Test
     fun presentationHasTwoStatesAndATapAlwaysPausesUnlessPaused() {
-        // Persona's accessibility on, or already off (paused earlier, or switched off by the system or an update):
-        // a tap pauses either way, never opens the accessibility settings.
         for (status in listOf(
             SafePauseStatus(paused = false, phoneControlAccessibilityEnabled = true),
             SafePauseStatus(paused = false),
@@ -89,6 +95,7 @@ class SafePauseWidgetTest {
             assertEquals(SafePauseWidgetVisualState.Normal, normal.visualState)
             assertEquals(SafePauseTapAction.Pause, normal.action)
             assertEquals(R.string.shortcuts_safe_pause_widget_label, normal.titleRes)
+            assertEquals(R.string.shortcuts_safe_pause_widget_subtitle_normal, normal.subtitleRes)
             assertFalse(normal.highlighted)
         }
 
@@ -103,6 +110,11 @@ class SafePauseWidgetTest {
             assertEquals(R.string.shortcuts_safe_pause_widget_paused_subtitle, paused.subtitleRes)
             assertTrue(paused.highlighted)
         }
+
+        val partial = resolveSafePauseWidgetPresentation(
+            SafePauseStatus(paused = true, switchesLeftOn = setOf(SafePauseSwitch.DeveloperOptions)),
+        )
+        assertEquals(R.string.shortcuts_safe_pause_widget_paused_partial, partial.subtitleRes)
     }
 
     @Test
@@ -114,118 +126,63 @@ class SafePauseWidgetTest {
         assertEquals(R.drawable.ic_widget_safe_paused, paused.iconRes)
         assertEquals(R.string.shortcuts_safe_pause_widget_action_pause, normal.actionLabelRes)
         assertEquals(R.string.shortcuts_safe_pause_widget_action_restore, paused.actionLabelRes)
+        assertEquals(R.string.shortcuts_safe_pause_widget_normal_short, normal.shortTitleRes)
         assertEquals(R.string.shortcuts_safe_pause_widget_paused_short, paused.shortTitleRes)
     }
 
     @Test
-    @Config(sdk = [34], qualifiers = "en")
-    fun wordsMatchTheTileAndTheSettingsPage() {
-        val context: Context = ApplicationProvider.getApplicationContext()
-        val normal = resolveSafePauseWidgetPresentation(SafePauseStatus())
-        val paused = resolveSafePauseWidgetPresentation(SafePauseStatus(paused = true))
-        assertEquals("Tap to pause", context.getString(normal.subtitleRes))
-        assertEquals("Tap to restore", context.getString(paused.subtitleRes))
-        assertEquals("Restore", context.getString(paused.actionLabelRes))
+    fun layoutModesAdaptToCellGeometryAndFontScale() {
+        assertEquals(SafePauseWidgetLayoutMode.Compact1x1, resolveSafePauseWidgetLayoutMode(56f, 56f))
+        assertEquals(SafePauseWidgetLayoutMode.Wide2x1, resolveSafePauseWidgetLayoutMode(160f, 60f))
+        assertEquals(SafePauseWidgetLayoutMode.Stacked, resolveSafePauseWidgetLayoutMode(150f, 150f))
+
+        assertFalse(safePauseWidgetShowsChip(160f, fontScale = 1f))
+        assertTrue(safePauseWidgetShowsChip(240f, fontScale = 1f))
+        assertFalse(safePauseWidgetShowsChip(240f, fontScale = 1.3f))
     }
 
     @Test
-    fun pausedAndNormalFacesUseDifferentFillsInLightAndDark() {
-        val context: Context = ApplicationProvider.getApplicationContext()
-        val light = Configuration(context.resources.configuration).apply {
-            uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or Configuration.UI_MODE_NIGHT_NO
-        }
-        val dark = Configuration(context.resources.configuration).apply {
-            uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or Configuration.UI_MODE_NIGHT_YES
-        }
+    fun widgetColorsDistinguishNormalAndPausedAcrossAllStyles() {
         for (style in AppStyle.entries) {
             val look = WidgetLook.of(style)
             val normal = SafePauseWidgetColors.of(look, SafePauseWidgetVisualState.Normal)
             val paused = SafePauseWidgetColors.of(look, SafePauseWidgetVisualState.Paused)
-            for (config in listOf(light, dark)) {
-                val themed = context.createConfigurationContext(config)
-                assertNotEquals("$style", normal.surface.getColor(themed), paused.surface.getColor(themed))
-                assertNotEquals("$style", paused.title.getColor(themed), paused.surface.getColor(themed))
-                assertNotEquals("$style", normal.icon.getColor(themed), paused.icon.getColor(themed))
-            }
-            // Light and dark faces differ: the widget follows the system's appearance.
-            assertNotEquals("$style", normal.surface.getColor(context.createConfigurationContext(light)),
-                normal.surface.getColor(context.createConfigurationContext(dark)))
+            assertNotEquals(normal.surface, paused.surface)
+            assertNotEquals(normal.title, paused.title)
         }
     }
 
     @Test
-    fun layoutModeAdaptsBetween1x1And2x1Cells() {
-        assertEquals(SafePauseWidgetLayoutMode.Compact1x1, resolveSafePauseWidgetLayoutMode(56f, 56f))
-        assertEquals(SafePauseWidgetLayoutMode.Compact1x1, resolveSafePauseWidgetLayoutMode(80f, 80f))
-        assertEquals(SafePauseWidgetLayoutMode.Wide2x1, resolveSafePauseWidgetLayoutMode(130f, 56f))
-        assertEquals(SafePauseWidgetLayoutMode.Wide2x1, resolveSafePauseWidgetLayoutMode(180f, 64f))
-        assertEquals(SafePauseWidgetLayoutMode.Wide2x1, resolveSafePauseWidgetLayoutMode(300f, 76f))
-        assertEquals(SafePauseWidgetLayoutMode.Stacked, resolveSafePauseWidgetLayoutMode(160f, 160f))
-        assertEquals(SafePauseWidgetLayoutMode.Stacked, resolveSafePauseWidgetLayoutMode(300f, 160f))
-        assertEquals(SafePauseWidgetLayoutMode.Compact1x1, resolveSafePauseWidgetLayoutMode(76f, 160f))
+    fun widgetTapTogglesPauseAndRestoreAndRefreshesWidget() = runTest {
+        val controller = FakeSafePauseController(SafePauseStatus(paused = false))
+        var refreshes = 0
+
+        val firstAction = handleSafePauseWidgetTap(controller) { refreshes += 1 }
+        assertEquals(SafePauseTapAction.Pause, firstAction)
+        assertEquals(1, controller.pauseCalls)
+        assertEquals(0, controller.restoreCalls)
+        assertTrue(controller.status.value.paused)
+        assertEquals(1, refreshes)
+
+        val secondAction = handleSafePauseWidgetTap(controller) { refreshes += 1 }
+        assertEquals(SafePauseTapAction.Restore, secondAction)
+        assertEquals(1, controller.pauseCalls)
+        assertEquals(1, controller.restoreCalls)
+        assertFalse(controller.status.value.paused)
+        assertEquals(2, refreshes)
     }
 
     @Test
-    fun actionChipOnlyOnRowsWideEnoughForIt() {
-        assertFalse(safePauseWidgetShowsChip(160f))
-        assertTrue(safePauseWidgetShowsChip(300f))
-        assertFalse(safePauseWidgetShowsChip(250f, fontScale = 1.3f))
-    }
-
-    @Test
-    fun tapInNormalStatePausesAndSyncsTileAndWidget() = runTest {
-        val fake = FakeSafePauseController(
-            SafePauseStatus(paused = false, phoneControlAccessibilityEnabled = true),
-        )
-        var tileRefreshes = 0
-        var widgetRefreshes = 0
-
-        val action = handleSafePauseWidgetTap(
-            controller = fake,
-            refreshWidget = { widgetRefreshes += 1 },
-            refreshTile = { tileRefreshes += 1 },
-        )
-
-        assertEquals(SafePauseTapAction.Pause, action)
-        assertEquals(1, fake.pauseCalls)
-        assertEquals(0, fake.resumeCalls)
-        assertTrue(fake.status.value.paused)
-        assertEquals(1, tileRefreshes)
-        assertEquals(1, widgetRefreshes)
-    }
-
-    @Test
-    fun tapInPausedStateRestores() = runTest {
-        val fake = FakeSafePauseController(
-            SafePauseStatus(
-                paused = true,
-                phoneControlAccessibilityEnabled = false,
-                capsuleKeeperAccessibilityEnabled = false,
-            ),
-        )
-        var tileRefreshes = 0
-        var widgetRefreshes = 0
-
-        val action = handleSafePauseWidgetTap(
-            controller = fake,
-            refreshWidget = { widgetRefreshes += 1 },
-            refreshTile = { tileRefreshes += 1 },
-        )
-
-        assertEquals(SafePauseTapAction.Restore, action)
-        assertEquals(0, fake.pauseCalls)
-        assertEquals(1, fake.resumeCalls)
-        assertFalse(fake.status.value.paused)
-        assertEquals(1, tileRefreshes)
-        assertEquals(1, widgetRefreshes)
-    }
-
-    @Test
-    fun refreshDataAndAppearanceSkipWhenNoWidgetPlacedAndUpdateWhenPlaced() = runTest {
+    fun refreshNoOpsWhenNoWidgetIsPlaced() = runTest {
         val context: Context = ApplicationProvider.getApplicationContext()
         var updates = 0
 
         SafePauseWidget.refreshDataInternal(
+            context = context,
+            hasPlaced = { false },
+            updateAll = { updates += 1 },
+        )
+        SafePauseWidget.refreshAppearanceInternal(
             context = context,
             hasPlaced = { false },
             updateAll = { updates += 1 },
@@ -238,12 +195,5 @@ class SafePauseWidgetTest {
             updateAll = { updates += 1 },
         )
         assertEquals(1, updates)
-
-        SafePauseWidget.refreshAppearanceInternal(
-            context = context,
-            hasPlaced = { true },
-            updateAll = { updates += 1 },
-        )
-        assertEquals(2, updates)
     }
 }

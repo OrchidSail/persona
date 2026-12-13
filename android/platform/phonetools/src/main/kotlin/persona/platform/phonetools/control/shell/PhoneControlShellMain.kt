@@ -21,6 +21,11 @@ import java.io.File
 import java.lang.reflect.Proxy
 import kotlin.system.exitProcess
 
+/**
+ * Resident uid-2000 helper entry point started via `app_process` over built-in wireless ADB or
+ * local loopback TCP ADB. Verifies the host app's signing pin and delivers [IPhoneControlShell]
+ * through [PhoneControlHandoffProvider].
+ */
 @Keep
 object PhoneControlShellMain {
     private const val TAG = "PersonaShellMain"
@@ -44,6 +49,7 @@ object PhoneControlShellMain {
         @Suppress("DEPRECATION")
         Looper.prepareMainLooper()
         val service = PhoneControlShellService(allowedUid = appUid)
+        Runtime.getRuntime().addShutdownHook(Thread { val _ = runCatching { service.releaseAll() } })
         val helper = Helper(service, packageName, appUid, certPin)
         helper.start(launchNonce)
         Looper.loop()
@@ -156,7 +162,7 @@ object PhoneControlShellMain {
             appToken = null
             val _ = runCatching { service.releaseAll() }
             if (!installed()) exitProcess(0)
-            Log.i(TAG, "$packageName exited; released virtual displays and awaiting reconnect")
+            Log.i(TAG, "$packageName exited; cleaned up shell state and awaiting reconnect")
         }
 
         @SuppressLint("DiscouragedPrivateApi")

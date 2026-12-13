@@ -1,8 +1,6 @@
 package persona.platform.phonetools.control
 
-import kotlinx.serialization.Serializable
-
-@Serializable
+/** One visible, interactive or labeled node of the current screen, addressed by `ref` (`@e1`…). */
 data class UiElement(
     val ref: String,
     val role: String,
@@ -47,20 +45,22 @@ data class ScreenSnapshot(
     val visibleTexts: List<String>,
     val hasPasswordField: Boolean,
     val uiHash: Long,
-    val usingVirtualDisplay: Boolean = false,
     val imeVisible: Boolean = false,
     val windowDiagnostics: String? = null,
     val screenshot: ScreenshotPayload? = null,
     val screenshotOmittedReason: String? = null,
     /** Parts of [screenshot] were covered because they showed a verification code already handed out. */
     val screenshotRedacted: Boolean = false,
+    /** Physical display coordinates, one [left, top, right, bottom) rectangle per visible IME window. */
+    val imeBounds: List<List<Int>> = emptyList(),
+    /** True when this snapshot was captured from an isolated background virtual display. */
+    val usingVirtualDisplay: Boolean = false,
 ) {
     fun findRef(ref: String): UiElement? = elements.firstOrNull { it.ref == ref }
 
     /**
-     * Resolves the innermost element covering physical pixel coordinates (x, y).
-     * Used by `tap_xy` safety gate evaluation to prevent coordinate clicks from bypassing
-     * payment or login confirmation gates.
+     * The innermost labeled element covering (x, y), so a `tap_xy` is checked by the safety gate against the
+     * control it would hit, the same as a `tap` by ref.
      */
     fun findElementAt(x: Int, y: Int): UiElement? {
         val hits = elements.filter { it.containsPoint(x, y) }
@@ -70,9 +70,10 @@ data class ScreenSnapshot(
         return pool.minWithOrNull(compareBy<UiElement>({ it.area() }, { if (it.clickable) 0 else 1 }))
     }
 
+    /** A compact text table of the screen for a model prompt; secret fields show as `[secret]`. */
     fun toPromptSummary(maxElements: Int = 90): String {
         val sb = StringBuilder()
-        val _ = sb.appendLine("Display: id=$displayId (${width}x$height, virtual=$usingVirtualDisplay, ime_visible=$imeVisible) | TopPackage: ${topPackage ?: "(unknown)"}")
+        val _ = sb.appendLine("Display: id=$displayId (${width}x$height, ime_visible=$imeVisible) | TopPackage: ${topPackage ?: "(unknown)"}")
         if (hasPasswordField) {
             val _ = sb.appendLine("Notice: Screen contains a password/secret input field (masked).")
         }
@@ -95,6 +96,13 @@ data class ScreenSnapshot(
     }
 }
 
+/** Unknown or incomplete geometry must not expose a key through an app node underneath it. */
+internal fun List<List<Int>>.blocksImeTap(x: Int, y: Int): Boolean =
+    isEmpty() || any { r ->
+        r.size != 4 || r[0] >= r[2] || r[1] >= r[3] ||
+            (x in r[0] until r[2] && y in r[1] until r[3])
+    }
+
 sealed interface ActionOutcome {
     data class Ok(val detail: String, val uiChanged: Boolean = true) : ActionOutcome
     data class Failed(val error: String) : ActionOutcome
@@ -106,7 +114,8 @@ data class LaunchableApp(
 )
 
 /**
- * Platform abstraction implemented by [AndroidScreenController] and faked in JVM unit tests.
+ * What the executor needs from the screen: read it, act on it and read verification codes. The Android implementation
+ * drives the accessibility service on the default display; JVM tests use a fake.
  */
 interface ScreenPort {
     suspend fun captureSnapshot(
@@ -121,11 +130,11 @@ interface ScreenPort {
     suspend fun longPressRef(ref: String, snapshotId: String): ActionOutcome
     suspend fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Long = 320L): ActionOutcome
     suspend fun scroll(ref: String?, snapshotId: String?, down: Boolean): ActionOutcome
-    suspend fun inputText(ref: String?, snapshotId: String?, text: String, clearFirst: Boolean = true): ActionOutcome
+    suspend fun inputText(ref: String?, snapshotId: String?, text: String, clearFirst: Boolean = true, authorize: (ActionRiskContext) -> Boolean): ActionOutcome
     suspend fun pressBack(): ActionOutcome
     suspend fun pressHome(): ActionOutcome
     suspend fun pressRecents(): ActionOutcome
-    suspend fun launchApp(packageOrName: String, preferVirtualDisplay: Boolean = false): ActionOutcome
+    suspend fun launchApp(packageOrName: String): ActionOutcome
     suspend fun listLaunchableApps(): List<LaunchableApp>
     suspend fun findLatestOtp(
         windowMs: Long = 180_000L,
@@ -152,8 +161,19 @@ interface ScreenPort {
     ): ActionOutcome
 
     suspend fun waitMs(ms: Long)
+
+    /** Drops cached node references when a task ends. */
     fun clearCaches() = Unit
+
+    /** Releases any lazily created background virtual display when a task ends or aborts. */
     fun releaseVirtualDisplay() = Unit
-    fun syncActiveDisplay(displayId: Int) = Unit
-    fun isActuallyUsingVirtualDisplay(): Boolean = false
+
+    /**
+     * Moves the active task running on the background virtual display back to the main screen
+     * for user takeover, then releases the virtual display. Returns true when a task was handed off.
+     */
+    fun bringVirtualTaskToForeground(): Boolean = false
+
+    /** True while actions and observations are currently routed to a background virtual display. */
+    fun isUsingVirtualDisplay(): Boolean = false
 }

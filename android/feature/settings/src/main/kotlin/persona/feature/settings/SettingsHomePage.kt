@@ -41,32 +41,17 @@ internal fun SettingsHomePage(
     val digitalAssistantSubtitle = digitalAssistantChoice?.takeUnless { it.isDefault }?.fullLabel
         ?.takeIf(String::isNotBlank)
         ?.let { stringResource(R.string.settings_digital_assistant_model_summary, it) }
-    val safePauseStatus = services.safePause?.status?.collectAsState()?.value
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         defaultDigitalAssistant = DigitalAssistantSettings.isDefaultAssistant(context)
-        services.safePause?.refresh()
     }
 
-    val preferencesHomeRows = listOfNotNull(
+    val preferencesHomeRows = listOf(
         pageEntry(SettingsPage.General, R.string.settings_home_general, PersonaIcons.settings, R.string.settings_home_general_detail, R.string.settings_search_general_aliases, updateValue),
         pageEntry(SettingsPage.Appearance, R.string.settings_style_title, PersonaIcons.lightMode, aliases = R.string.settings_search_appearance_aliases, value = PersonaTheme.style.label),
         pageEntry(SettingsPage.Persona, R.string.settings_avatar_title, PersonaIcons.persona,
             value = if (LocalPersonaPack.current != null) LocalPersonaName.current else LocalPersonaDesign.current.title),
         pageEntry(SettingsPage.NotificationBackground, R.string.settings_notification_background_title, PersonaIcons.notifications,
             R.string.settings_home_notifications_detail, R.string.settings_search_notifications_aliases),
-        services.safePause?.let {
-            val status = safePauseStatus ?: SafePauseStatus()
-            val valueRes = if (status.paused) R.string.settings_safe_pause_status_paused else R.string.settings_safe_pause_status_ready
-            HomeEntry(
-                key = SettingsPageRoute(SettingsPage.SafePause),
-                title = R.string.settings_safe_pause_title,
-                icon = PersonaIcons.privacy,
-                subtitle = R.string.settings_safe_pause_subtitle,
-                aliases = R.string.settings_search_safe_pause_aliases,
-                value = stringResource(valueRes),
-                itemKey = "device-safe-pause",
-            )
-        },
         HomeEntry(
             key = SettingsPageRoute(SettingsPage.DigitalAssistant),
             title = R.string.settings_digital_assistant_title,

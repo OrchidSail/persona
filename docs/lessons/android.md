@@ -429,22 +429,6 @@ Pitfalls in the new multi-module Android App (`android/`, `docs/android/android.
 
 - Plugin alerts `notify.kind=alert` have no interaction ID, and one session may have multiple distinct alerts. Notification tags must distinguish individual alerts, not reuse completion alerts' `kind:machine/session` replacement rule (#1654). Empty machine or session identifiers mean a generic alert; do not use them to refresh session lists or create empty-session deep links. Check the `input` preference at both delivery and notification construction, so disabling it during async refresh does not still show an alert.
 
-## Turning off USB debugging ends the ADB that would turn it back on
-
-A switch a pause turns off is not off until it reads back off: Safe Pause first wrote only `adb_wifi_enabled`, so USB debugging
-(`adb_enabled`) and developer options (`development_settings_enabled`) stayed on, and a failed write left only a log line. Write each
-`Settings.Global` / `Settings.Secure` value under `WRITE_SECURE_SETTINGS` (granted once with `pm grant` over the app's own loopback ADB),
-read it back, and tell the user in a notification which switches stayed on and what to do; the tile and widget say so too.
-
-- `adb_enabled=0` stops adbd: every ADB connection ends, the app's loopback one and a computer's TCP `5555` one alike. `adb_wifi_enabled=0`
-  ends only wireless debugging; classic `adb tcpip` keeps listening. `service.adb.tcp.port` lasts until a reboot, so adbd listens on
-  that port again when `adb_enabled` returns to 1; if it does not, `tcpip:<port>` over the loopback connection asks for it.
-- Turn the switches off in the order wireless, USB, developer options, and back on in the reverse order, so no debugging switch is
-  ever on while developer options are off.
-- A test that pauses through ADB cannot restore through ADB. Arm the restore in the app before the pause (a DUMP-protected receiver with
-  a delay) and read the pause-time values back from the app's log once ADB returns.
-- An accessibility list written back must merge, not overwrite: a service the user turned on during the pause stays on.
-
 ## UI and Compose
 
 - Composer growth needs a real field-bounds test, not only a formula test (#5648). The old viewport-share rule
@@ -531,7 +515,7 @@ read it back, and tell the user in a notification which switches stayed on and w
   redraws at 24 fps used p50 12% of one core on the simulator; at 12 fps, p50 was 7.4% (15 samples each). Update slow decorative animations at the lowest frame rate without visible stepping (quantize frame time before writing state,
   read only in draw), not the display refresh rate; stop them in power-saving mode.
 - `JSegmented` must not be inside `horizontalScroll`. Each board-style segment uses `weight(1f, fill = false)`; infinite scroll width shrinks all segments away, leaving a vertical line (plugin-page `segmented`, #1451, found only with Robolectric screenshots; glass and morning were fine). A horizontal row must receive finite parent width.
-- Plugin UI can be screenshotted on the JVM. `feature:settings` `PluginSlotsShotsTest` uses Robolectric native rendering (`@GraphicsMode(NATIVE)`) and `captureToImage()` to save PNGs, with working Chinese fonts and no emulator. Inspect new pure Compose components this way first.
+- Plugin UI can be screenshotted on the JVM. `feature:settings` `ExtensionSlotsShotsTest` uses Robolectric native rendering (`@GraphicsMode(NATIVE)`) and `captureToImage()` to save PNGs, with working Chinese fonts and no emulator. Inspect new pure Compose components this way first.
 - Screenshot-test comments suggesting `-Dpersona.shots=<dir>` do not pass that property to the test JVM through `./gradlew … -D` (convention plugins do not forward it; 2026-11-05, Inbox phase 1). PNGs still go to the module's `build/<name>-shots/`; copy them afterward for another location. Pure `LocalizedFormats` functions (time formatting) throw `RuntimeException` in ordinary JUnit because they use Android `DateFormat`; add `@RunWith(AndroidJUnit4::class)` and run with Robolectric.
 - A large Robolectric run can exhaust the default temporary filesystem even when Gradle's own temporary directory is elsewhere (#2878). `GRADLE_OPTS=-Djava.io.tmpdir=...` configures Gradle, not every forked test JVM. Set `JAVA_TOOL_OPTIONS=-Djava.io.tmpdir=<task-owned directory>` as well so the test processes use the intended filesystem. Keep the original failure result, rerun the full checks, and do not delete another task's caches or reduce test coverage to hide the resource failure.
 - In Robolectric screenshot tests, with `rule.mainClock.autoAdvance = false` (spinners / timers never stop), changing `mutableStateOf` (such as `dark = true`) then calling `advanceTimeByFrame()` may not recompose: snapshot changes are not applied yet, so the dark screenshot is still light (#3350's first pair was identical). After changing state, call `Snapshot.sendApplyNotifications()` before advancing frames, and assert that the images' pixels differ (`LiveTurnShotsTest`).
@@ -698,7 +682,7 @@ Stable task-card upserts are identity hints, not newer than live to-dos by defin
 
 ## Voice chat
 
-- After receiving a WebSocket close frame, OkHttp calls only `onClosing`. If the listener does not call `close()` itself, the connection stays half-closed and `onClosed` never arrives; MockWebServer also fails to shut down ("Gave up waiting for queue to shut down"). Reply with `close` in `onClosing` (`HttpVoicePlugins`), using code 1000. Reserved codes such as 1005 throw when passed to `close`.
+- After receiving a WebSocket close frame, OkHttp calls only `onClosing`. If the listener does not call `close()` itself, the connection stays half-closed and `onClosed` never arrives; MockWebServer also fails to shut down ("Gave up waiting for queue to shut down"). Reply with `close` in `onClosing` (`HttpVoiceExtensions`), using code 1000. Reserved codes such as 1005 throw when passed to `close`.
 - Emulators start with `-no-audio` as required, so `AudioRecord` cannot open and the voice page only shows "Cannot open microphone." For screenshots, use DEBUG argument `debug.voiceAudio fake` (fake audio exists only in the debug source set).
 - The mock hub changes hub_id each launch; restarting breaks the App's pairing identity checks. Change mock behavior with runtime switches (`/mock/voice?mode=…`), not restarts.
 - Glass takes over 100 ms per emulator frame; color animation may take one or two seconds after a state change. Allow over 2 seconds before timed screenshots or they capture the previous state's color. Each `uiautomator dump` takes one or two seconds too; include that time.

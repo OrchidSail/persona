@@ -1,7 +1,6 @@
 package persona.platform.phonetools.control
 
 import android.graphics.Rect
-import android.os.Build
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 
@@ -23,7 +22,7 @@ internal data class CollectedScreen(
 
 /**
  * Traverses interactive accessibility windows to produce a clean, indexed (@e1..@eN) UI table
- * and deterministic FNV-1a UI fingerprint while masking password fields and ignoring our own overlay windows.
+ * and deterministic FNV-1a UI fingerprint while masking password fields and skipping the IME and overlay windows.
  */
 internal object ScreenTreeCollector {
     private const val MIN_NODE_PX = 4
@@ -38,40 +37,22 @@ internal object ScreenTreeCollector {
         AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER,
     )
 
-    private val SKIPPED_WINDOW_TITLES = setOf(
-        TaskStatusOverlay.OVERLAY_WINDOW_TITLE,
-        TaskStatusOverlay.FOREGROUND_FRAME_WINDOW_TITLE,
-    )
-
-    internal fun isOwnOverlayWindow(window: AccessibilityWindowInfo): Boolean {
-        if (window.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) return true
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            val title = runCatching { window.title?.toString() }.getOrNull()
-            if (title != null && title in SKIPPED_WINDOW_TITLES) return true
-        }
-        return false
-    }
-
-    fun hasRenderableContentWindows(
-        windows: List<AccessibilityWindowInfo>,
-        ownPackage: String,
-    ): Boolean = filterContentWindows(windows, ownPackage).any { it.root != null }
-
-    fun isImeWindowVisible(windows: List<AccessibilityWindowInfo>): Boolean {
+    fun imeBounds(windows: List<AccessibilityWindowInfo>): List<List<Int>> = windows.mapNotNull { w ->
+        if (w.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD) return@mapNotNull null
         val bounds = Rect()
-        return windows.any { w ->
-            if (w.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD) return@any false
-            w.getBoundsInScreen(bounds)
-            !bounds.isEmpty || w.root != null || w.isActive || w.isFocused
-        }
+        w.getBoundsInScreen(bounds)
+        if (bounds.isEmpty && w.root == null && !w.isActive && !w.isFocused) return@mapNotNull null
+        // Keep an empty rectangle for a visible window of unknown size. Never infer a keyboard height.
+        listOf(bounds.left, bounds.top, bounds.right, bounds.bottom)
     }
+
+    fun isImeWindowVisible(windows: List<AccessibilityWindowInfo>): Boolean = imeBounds(windows).isNotEmpty()
 
     private fun filterContentWindows(
         windows: List<AccessibilityWindowInfo>,
         ownPackage: String,
     ): List<AccessibilityWindowInfo> = windows
         .filter { it.type !in SKIPPED_WINDOW_TYPES }
-        .filter { !isOwnOverlayWindow(it) }
         .filter { it.root?.packageName?.toString() != ownPackage || it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
         .sortedByDescending { it.layer }
 
@@ -109,8 +90,8 @@ internal object ScreenTreeCollector {
         width: Int,
         height: Int,
         ownPackage: String,
+        imeVisible: Boolean = isImeWindowVisible(windows),
     ): CollectedScreen {
-        val imeVisible = isImeWindowVisible(windows)
         val contentWindows = filterContentWindows(windows, ownPackage)
 
         val topPkg = contentWindows

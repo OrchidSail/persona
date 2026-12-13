@@ -24,7 +24,7 @@ internal object ShellHandoff {
     fun processName(packageName: String): String = "$packageName:pcshell"
 
     /**
-     * Command executed via adbd `exec:` service. Nonce is delivered on stdin so it never appears
+     * Command executed via adbd `exec:` service. The nonce is passed on stdin so it never appears
      * in `/proc/<pid>/cmdline`. `setsid` detaches the helper from the adbd session group while
      * `read _` keeps the shell open until handoff completes.
      */
@@ -45,6 +45,7 @@ internal object ShellHandoff {
     private fun quote(s: String): String = "'" + s.replace("'", "'\\''") + "'"
 
     enum class Reject {
+        GateDisabled,
         NotShell,
         IdMismatch,
         StaleApk,

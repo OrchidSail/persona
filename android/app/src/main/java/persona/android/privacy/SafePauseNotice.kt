@@ -6,16 +6,16 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import androidx.core.app.NotificationCompat
 import dagger.hilt.android.EntryPointAccessors
-import persona.core.contracts.api.SafePauseSwitch
-import persona.core.contracts.api.TcpAdbRestoreOutcome
+import persona.platform.phonetools.control.PrivacySafePauseStore
+import persona.platform.phonetools.control.SafePauseSwitch
+import persona.platform.phonetools.control.TcpAdbRestoreOutcome
 
 /**
- * After a pause: what it turned off, what it could not and what to do about it, with Restore one tap away; a tap on
- * the tile or the widget is never a silent failure. After a restore: tells the user when the computer's ADB-over-TCP connection (for example the hub's
- * `adb connect <phone>:5555`) could not be brought back and what to run, and takes the notice away once it is back.
+ * Ongoing notification while Safe Pause is active: reports what was turned off, what remained on and how to handle
+ * it, with Restore one tap away so tapping the widget is never a silent failure. After a restore, informs the user if
+ * a computer's ADB-over-TCP connection (`adb connect <phone>:5555`) did not come back automatically.
  */
 internal object SafePauseNotice {
     private const val CHANNEL = "safe-pause"
@@ -24,7 +24,7 @@ internal object SafePauseNotice {
     private const val REQUEST_OPEN = 7304
     private const val REQUEST_RESTORE = 7305
 
-    /** Posts the pause report, or takes it away when [report] is null (the pause ended). */
+    /** Posts the ongoing pause report, or cancels it when [report] is null (the pause ended). */
     fun showPause(context: Context, report: SafePauseReport?) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         if (report == null) {
@@ -33,14 +33,18 @@ internal object SafePauseNotice {
         }
         channel(context, manager)
         fun names(switches: Set<SafePauseSwitch>) = switches.sortedBy { it.ordinal }
-            .joinToString(context.getString(persona.android.R.string.app_safe_pause_list_separator)) { context.getString(switchName(it)) }
+            .joinToString(context.getString(persona.android.R.string.app_safe_pause_list_separator)) {
+                context.getString(switchName(it))
+            }
         val title = when {
             report.leftOn.isNotEmpty() -> context.getString(persona.android.R.string.app_safe_pause_report_partial_title, report.leftOn.size)
             report.turnedOff.isNotEmpty() -> context.getString(persona.android.R.string.app_safe_pause_report_done_title, report.turnedOff.size)
             else -> context.getString(persona.android.R.string.app_safe_pause_report_nothing_title)
         }
         val lines = buildList {
-            if (report.turnedOff.isNotEmpty()) add(context.getString(persona.android.R.string.app_safe_pause_report_turned_off, names(report.turnedOff)))
+            if (report.turnedOff.isNotEmpty()) {
+                add(context.getString(persona.android.R.string.app_safe_pause_report_turned_off, names(report.turnedOff)))
+            }
             if (report.leftOn.isNotEmpty()) {
                 add(context.getString(persona.android.R.string.app_safe_pause_report_left_on, names(report.leftOn)))
                 add(
@@ -50,17 +54,14 @@ internal object SafePauseNotice {
                     ),
                 )
             }
-            if (report.turnedOff.isEmpty() && report.leftOn.isEmpty()) add(context.getString(persona.android.R.string.app_safe_pause_report_nothing_text))
+            if (report.turnedOff.isEmpty() && report.leftOn.isEmpty()) {
+                add(context.getString(persona.android.R.string.app_safe_pause_report_nothing_text))
+            }
         }
         val text = lines.joinToString("\n")
-        val open = PendingIntent.getActivity(
-            context, REQUEST_OPEN,
-            Intent(Intent.ACTION_VIEW, Uri.parse(SAFE_PAUSE_PAGE)).setPackage(context.packageName)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-        )
         val restore = PendingIntent.getBroadcast(
-            context, REQUEST_RESTORE,
+            context,
+            REQUEST_RESTORE,
             Intent(context, SafePauseRestoreReceiver::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
@@ -69,10 +70,22 @@ internal object SafePauseNotice {
             .setContentTitle(title)
             .setContentText(lines.first())
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
-            .setContentIntent(open)
+            .setOngoing(true)
             .setOnlyAlertOnce(true)
-        if (report.canWriteSecureSettings) {
-            builder.addAction(0, context.getString(persona.android.R.string.app_safe_pause_restore_action), restore)
+            .addAction(0, context.getString(persona.android.R.string.app_safe_pause_restore_action), restore)
+        if (report.leftOn.isNotEmpty()) {
+            val targetIntent = if (report.leftOn == setOf(SafePauseSwitch.Accessibility)) {
+                PrivacySafePauseStore.accessibilitySettingsIntent()
+            } else {
+                PrivacySafePauseStore.developerOptionsIntent()
+            }
+            val open = PendingIntent.getActivity(
+                context,
+                REQUEST_OPEN,
+                targetIntent,
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+            builder.setContentIntent(open)
         }
         val _ = runCatching { manager.notify(PAUSE_ID, builder.build()) }
     }
@@ -94,8 +107,6 @@ internal object SafePauseNotice {
         )
     }
 
-    private const val SAFE_PAUSE_PAGE = "persona://open?target=settings&page=SafePause"
-
     fun show(context: Context, outcome: TcpAdbRestoreOutcome, port: Int) {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         if (outcome != TcpAdbRestoreOutcome.ManualRequired) {
@@ -115,7 +126,7 @@ internal object SafePauseNotice {
     }
 }
 
-/** The pause notification's Restore button: the same restore a tap on the tile or the widget runs. */
+/** The pause notification's Restore button: runs the same restore a tap on the widget runs. */
 class SafePauseRestoreReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val _ = EntryPointAccessors.fromApplication(context.applicationContext, SafePauseShellReceiver.Deps::class.java)

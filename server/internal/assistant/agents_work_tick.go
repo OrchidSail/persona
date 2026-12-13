@@ -249,6 +249,10 @@ func (s *Service) workWake(ctx context.Context, v *workView, k [2]string, now ti
 			return
 		}
 		if stopped, backup := s.stopTransientRetry(ctx, k[0], c, &e, s.triageCfg(ctx)); stopped {
+			if upstreamInvalidArgument(c) {
+				s.finishInvalidArgumentStop(ctx, v, k[0], c, &e)
+				return
+			}
 			s.putWork(ctx, e)
 			if backup && sw.transientOn() {
 				s.tryGatewayFallback(ctx, k[0], c)
@@ -335,12 +339,9 @@ func (s *Service) workWake(ctx context.Context, v *workView, k [2]string, now ti
 			text = prompts.RenderRuntimeStepDesyncContinue(answerLanguage(s.hello(ctx).Locale),
 				turnrecovery.DesyncTools(c.TurnError), turnrecovery.DesyncCollision(c.TurnError))
 		} else if upstreamInvalidArgument(c) {
-			if e.Retries == 2 { // the second continue: another healthy model of the launcher, for this send only
-				if retryModel = s.invalidArgumentModel(ctx, k[0], c); retryModel == "" { // gone since it was set: stop
-					e.Retries = 0
-					clearWorkWake(&e)
-					e.Work.Line = invalidArgumentLine(s.lang(ctx), "upstream_invalid_argument_stopped", e.Work.Wait)
-					s.putWork(ctx, e)
+			if e.Retries == 2 {
+				if retryModel = s.invalidArgumentModel(ctx, k[0], c); retryModel == "" {
+					s.finishInvalidArgumentStop(ctx, v, k[0], c, &e)
 					return
 				}
 			}
@@ -414,7 +415,7 @@ func (s *Service) limitStillDue(ctx context.Context, e *db.SessionWork, c proto.
 	if reset, ok := usageLimitReset(c); ok && reset.After(now) {
 		at := limitContinueAt(reset, now)
 		e.WakeAt, e.Work.WakeAt, e.Work.ResetsAt = &at, at, reset
-		e.Work.Line = limitLine(s.lang(ctx), reset, false, now, s.location(ctx))
+		e.Work.Line = turnrecovery.LimitLine(s.lang(ctx), reset, false, now, s.location(ctx))
 		s.logf("work %s/%s: the usage limit resets at %s now: continued then", e.MachineID, short(e.SessionID), reset.UTC().Format(time.RFC3339))
 		return false
 	}
@@ -572,8 +573,8 @@ func (s *Service) backfillWork(ctx context.Context, v *workView, now time.Time) 
 			if n >= 3 {
 				return
 			}
-			if c.HiddenByDirectory() || c.Assistant && !turnErrorTransient(c) && !s.protectedQuotaWait(ctx, d.ID, c) || c.State != proto.StateUnread || c.Work != nil || now.Sub(c.UpdatedAt) > workBackfill ||
-				now.Sub(c.UpdatedAt) < settle || !full && !turnErrorTransient(c) && !s.protectedQuotaWait(ctx, d.ID, c) {
+			if c.HiddenByDirectory() || c.Assistant && !turnErrorTransient(c) && !s.protectedQuotaWait(ctx, d.ID, c) && !s.invalidArgumentRecovers(ctx, c) || c.State != proto.StateUnread || c.Work != nil || now.Sub(c.UpdatedAt) > workBackfill ||
+				now.Sub(c.UpdatedAt) < settle || !full && !turnErrorTransient(c) && !s.protectedQuotaWait(ctx, d.ID, c) && !s.invalidArgumentRecovers(ctx, c) {
 				continue
 			}
 			k := [2]string{d.ID, c.SessionID}

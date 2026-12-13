@@ -13,16 +13,16 @@ import (
 func TestSceneCoreListsPinned(t *testing.T) {
 	want := map[Scene][]string{
 		SceneMain: {
-			"agent_read", "agent_send", "agents_list", "ask_user", "cancel_followup", "conversation_read", "conversation_send",
-			"conversations_list", "interaction_answer", "kb_get", "kb_search", "list_followups", "machines_list",
-			"model_profiles_list", "notify_user", "schedule_followup", "supervision_finish", "task_plan", "task_review",
+			"agent_read", "agent_send", "agents_list", "ask_user", "conversation_read", "conversation_send",
+			"conversations_list", "interaction_answer", "kb_get", "kb_search", "list_followups",
+			"notify_user", "schedule_followup", "supervision_finish", "task_plan", "task_review",
 			"todo_get", "todo_list", "todo_update",
 		},
 		SceneLeader: {
-			"agent_read", "agent_send", "agent_start", "agents_list", "ask_user", "cancel_followup", "conversation_read",
-			"conversation_send", "conversations_list", "interaction_answer", "kb_get", "kb_search", "leader_progress",
-			"list_followups", "machines_list", "model_profiles_list", "notify_user", "schedule_followup", "supervision_finish",
-			"task_plan", "task_review", "todo_create", "todo_get", "todo_list", "todo_update",
+			"agent_read", "agent_send", "agent_start", "agents_list", "ask_user", "conversation_read", "conversation_send",
+			"conversations_list", "interaction_answer", "kb_get", "kb_search", "leader_progress",
+			"list_followups", "notify_user", "schedule_followup", "supervision_finish", "task_plan",
+			"task_review", "todo_create", "todo_get", "todo_list", "todo_update",
 		},
 		SceneOrdinary: {
 			"ask_user", "conversation_read", "conversation_send", "kb_get", "kb_search", "notify_user",
@@ -82,7 +82,7 @@ func TestSceneCoreByteBudgets(t *testing.T) {
 		budget  int
 		wantMax int // reviewed measurement bound in bytes, independent of the runtime cap
 	}{
-		{SceneMain, MainCoreBudget, 45_342}, // upstream 43,424 + the personal light tools
+		{SceneMain, MainCoreBudget, 43_424},
 		{SceneLeader, LeaderCoreBudget, 58_000},
 		{SceneOrdinary, OrdinaryCoreBudget, 30_054},
 		{SceneSpace, SpaceCoreBudget, 31_292},
@@ -156,15 +156,5 @@ func TestAgentCoreEqualsCardFreeSet(t *testing.T) {
 	slices.Sort(wantAgent)
 	if got := Core(SceneAgent); !slices.Equal(got, wantAgent) {
 		t.Errorf("Agent core %v != AgentOwnTools minus leader tools %v", got, wantAgent)
-	}
-}
-
-// TestSettingsToolStaysOutOfCore keeps persona_settings discovered through the persona-settings Skill: Settings v2
-// defers it in applySpecialCases, so a core entry would only advertise it with v2 off and split the cached prefix.
-func TestSettingsToolStaysOutOfCore(t *testing.T) {
-	for _, scene := range AllScenes() {
-		if slices.Contains(Core(scene), SettingsToolName) {
-			t.Errorf("%s must stay out of Core(%s)", SettingsToolName, scene.Name())
-		}
 	}
 }

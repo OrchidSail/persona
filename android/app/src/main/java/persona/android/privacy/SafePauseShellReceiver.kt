@@ -7,18 +7,18 @@ import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.components.SingletonComponent
-import persona.core.contracts.api.SafePauseController
+import persona.platform.phonetools.control.SafePauseController
 
 /**
- * Safe pause for ADB automation, the same pause and restore a tap runs. Only the shell user and the system hold
- * `android.permission.DUMP`, which the manifest requires of the sender, so no app can trigger it:
+ * Safe pause for ADB automation, the same pause and restore a widget tap runs. Only the shell user and the system
+ * hold `android.permission.DUMP`, which the manifest requires of the sender, so no third-party app can trigger it:
  *
  * `adb shell am broadcast -n <package>/persona.android.privacy.SafePauseShellReceiver
  *  [--es command pause|restore] [--ei restore_after_seconds N]`
  *
  * A pause turns off USB debugging and with it ADB, so a computer cannot send the restore: `restore_after_seconds`
  * (10 to 3600), with or without a command, arms what a tap does after that long (restore, when still paused), and a
- * pause that follows, from a tap or this receiver, keeps it.
+ * pause that follows keeps it.
  */
 class SafePauseShellReceiver : BroadcastReceiver() {
     @EntryPoint

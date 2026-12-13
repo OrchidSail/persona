@@ -52,57 +52,15 @@ import java.net.Inet4Address
 import java.net.Socket
 import java.util.concurrent.atomic.AtomicReference
 
-enum class PrivilegedShellStatus {
-    NotConfigured,
-    Pairing,
-    Connecting,
-    AwaitingAuthorization,
-    Running,
-    WirelessDebuggingOff,
-    Failed,
-}
-
-enum class PrivilegedShellError {
-    None,
-    UnsupportedSdk,
-    InvalidCode,
-    PairingWindowNotFound,
-    WrongCode,
-    NoWifi,
-    AuthorizationRevoked,
-    LoopbackAuthTimeout,
-    LoopbackAuthDenied,
-    KeyUnreadable,
-    ConnectFailed,
-    HelperStartFailed,
-    Unknown,
-}
-
-data class PrivilegedShellUiState(
-    val status: PrivilegedShellStatus = PrivilegedShellStatus.NotConfigured,
-    val backend: String = "none",
-    val wirelessPaired: Boolean = false,
-    val loopbackTcpAuthorized: Boolean = false,
-    val loopbackTcpPort: Int? = null,
-    val wirelessDebuggingEnabled: Boolean? = null,
-    val pairingDiscoveryActive: Boolean = false,
-    val discoveredPairingPort: Int? = null,
-    val scanningPorts: Boolean = false,
-    val shizukuInstalled: Boolean = false,
-    val shizukuRunning: Boolean = false,
-    val shizukuPermissionGranted: Boolean = false,
-    val error: PrivilegedShellError = PrivilegedShellError.None,
-) {
-    val isReady: Boolean get() = status == PrivilegedShellStatus.Running && backend != "none"
-}
-
 /**
- * Coordinates built-in wireless ADB self-pairing, loopback `127.0.0.1` classic TCP ADB fallback
- * (for mobile data / no-Wi-Fi environments with `adb tcpip 5555`), resident uid-2000 helper handoff,
- * and optional Shizuku compatibility. Respects State 0 zero-overhead: registers zero observers or
- * mDNS discovery until [setMasterActive] receives `true`.
+ * Production [PrivilegedShellController] coordinating built-in wireless ADB self-pairing,
+ * local loopback `127.0.0.1` TCP ADB fallback, resident uid-2000 helper handoff, and optional
+ * Shizuku UserService compatibility.
+ *
+ * Strictly dormant by default: registers zero system observers, Shizuku listeners, mDNS
+ * discovery, or sockets until [setActive] receives `true`.
  */
-class PrivilegedShellManager internal constructor(context: Context) {
+class PrivilegedShellManager internal constructor(context: Context) : PrivilegedShellController {
     private val app = context.applicationContext
     private val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -115,8 +73,10 @@ class PrivilegedShellManager internal constructor(context: Context) {
         range = { LocalPortScan.parseRange(runCatching { File(PORT_RANGE_FILE).readText() }.getOrNull()) },
     )
     private val portCache = object : PortCache {
-        override fun load(): Int? = prefs.getInt(KEY_CONNECT_PORT, 0).takeIf { it > 0 }
-        override fun save(port: Int) { prefs.edit().putInt(KEY_CONNECT_PORT, port).apply() }
+        override fun load(): Int? = prefs.getInt(KEY_CONNECT_PORT, 0).takeIf { it in 1..65535 }
+        override fun save(port: Int) {
+            prefs.edit { putInt(KEY_CONNECT_PORT, port) }
+        }
     }
 
     private val connectLock = Mutex()
@@ -131,25 +91,42 @@ class PrivilegedShellManager internal constructor(context: Context) {
     private var failures = 0
 
     private val _state = MutableStateFlow(computeInitialState())
-    val state: StateFlow<PrivilegedShellUiState> = _state.asStateFlow()
+    override val state: StateFlow<PrivilegedShellUiState> = _state.asStateFlow()
+
+    override val isActive: Boolean
+        @Synchronized get() = masterActive
+
+    internal val hasObserversRegistered: Boolean
+        @Synchronized get() = wirelessObserver != null || wifiCallback != null
+
+    internal val isShizukuListening: Boolean
+        get() = shizuku.isListening
 
     internal fun currentShell(): IPhoneControlShell? = hub.active.value?.shell
 
-    internal fun currentBackend(): PrivilegedBackendKind = hub.active.value?.backend ?: PrivilegedBackendKind.None
+    override fun activeShell(): IPhoneControlShell? = if (isActive) hub.active.value?.shell else null
 
-    val isReady: Boolean get() = hub.active.value != null
+    override fun releaseAllDisplays() {
+        val _ = runCatching { hub.active.value?.shell?.releaseAll() }
+    }
 
-    val isWirelessPaired: Boolean
+    internal fun currentBackend(): PrivilegedShellBackend =
+        hub.active.value?.backend ?: PrivilegedShellBackend.None
+
+    override val isReady: Boolean
+        get() = isActive && hub.active.value != null
+
+    override val isWirelessPaired: Boolean
         get() = Build.VERSION.SDK_INT >= MIN_SDK && prefs.getBoolean(KEY_PAIRED, false)
 
-    val isLoopbackTcpAuthorized: Boolean
+    override val isLoopbackTcpAuthorized: Boolean
         get() = prefs.getBoolean(KEY_LOOPBACK_TCP_AUTHORIZED, false)
 
     private fun hasAutoConnectCandidate(): Boolean =
         shizuku.status.value.ready || isWirelessPaired || isLoopbackTcpAuthorized || tcpPortProperty() != null
 
     @Synchronized
-    fun setMasterActive(active: Boolean) {
+    override fun setActive(active: Boolean) {
         if (masterActive == active) return
         masterActive = active
         if (!active) {
@@ -160,9 +137,13 @@ class PrivilegedShellManager internal constructor(context: Context) {
             watchJob?.cancel()
             watchJob = null
             unregisterObservers()
+            shizuku.unbind()
             shizuku.stop()
             val _ = runCatching { hub.active.value?.shell?.releaseAll() }
-            refreshState()
+            refreshState(
+                overrideStatus = PrivilegedShellStatus.NotConfigured,
+                error = PrivilegedShellError.None,
+            )
             return
         }
         shizuku.start()
@@ -174,7 +155,7 @@ class PrivilegedShellManager internal constructor(context: Context) {
                     retryJob?.cancel()
                     retryJob = null
                     refreshState(overrideStatus = PrivilegedShellStatus.Running, error = PrivilegedShellError.None)
-                } else if (masterActive) {
+                } else if (isActive) {
                     refreshState()
                     if (hasAutoConnectCandidate()) {
                         scheduleConnect(if (shizuku.status.value.ready) 0L else GRACE_MS)
@@ -189,12 +170,13 @@ class PrivilegedShellManager internal constructor(context: Context) {
         }
     }
 
-    fun refreshStatus() {
+    override fun refreshStatus() {
         val _ = shizuku.refresh()
         refreshState()
     }
 
-    fun startPairingDiscovery() {
+    override fun startPairingDiscovery() {
+        if (!isActive) return
         if (Build.VERSION.SDK_INT < MIN_SDK) {
             refreshState(overrideStatus = PrivilegedShellStatus.Failed, error = PrivilegedShellError.UnsupportedSdk)
             return
@@ -212,13 +194,14 @@ class PrivilegedShellManager internal constructor(context: Context) {
         }
     }
 
-    fun stopDiscovery() {
+    override fun stopDiscovery() {
         discoveryJob?.cancel()
         discoveryJob = null
         _state.value = _state.value.copy(pairingDiscoveryActive = false)
     }
 
-    suspend fun pairWithCode(rawCode: String, manualPort: Int? = null): Boolean {
+    override suspend fun pairWithCode(rawCode: String, manualPort: Int?): Boolean {
+        if (!isActive) return false
         if (Build.VERSION.SDK_INT < MIN_SDK) {
             refreshState(overrideStatus = PrivilegedShellStatus.Failed, error = PrivilegedShellError.UnsupportedSdk)
             return false
@@ -259,14 +242,15 @@ class PrivilegedShellManager internal constructor(context: Context) {
             refreshState(overrideStatus = PrivilegedShellStatus.Failed, error = error)
             return false
         }
-        prefs.edit().putBoolean(KEY_PAIRED, true).apply()
+        prefs.edit { putBoolean(KEY_PAIRED, true) }
         stopDiscovery()
         failures = 0
         connectNow()
         return hub.active.value != null
     }
 
-    suspend fun connectNow(portOverride: Int? = null) {
+    override suspend fun connectNow(portOverride: Int?) {
+        if (!isActive) return
         if (portOverride != null && portOverride in 1..65535) {
             manualConnectPort.set(portOverride)
         }
@@ -276,7 +260,7 @@ class PrivilegedShellManager internal constructor(context: Context) {
         attemptConnectOnce(explicitRequest = true)
     }
 
-    suspend fun unpair() {
+    override suspend fun unpair() {
         stopDiscovery()
         retryJob?.cancel()
         retryJob = null
@@ -296,13 +280,31 @@ class PrivilegedShellManager internal constructor(context: Context) {
         }
     }
 
-    fun requestShizukuOrOpen(context: Context): Boolean {
+    override suspend fun probeIdentity(): PrivilegedShellIdentity? {
+        if (!isActive) return null
+        val active = hub.active.value ?: return null
+        return withContext(Dispatchers.IO) {
+            val ids = runCatching { active.shell.identity() }.getOrNull()
+            if (ids == null || ids.size < 2) return@withContext null
+            val caps = PhoneControlShellService.parseCapabilities(
+                runCatching { active.shell.capabilities() }.getOrNull(),
+            )
+            PrivilegedShellIdentity(
+                uid = ids[0],
+                pid = ids[1],
+                backend = active.backend.wireName,
+                capabilities = caps,
+            )
+        }
+    }
+
+    override fun requestShizukuOrOpen(context: Context): Boolean {
         val ok = shizuku.requestPermissionOrOpenApp(context)
         refreshStatus()
         return ok
     }
 
-    fun openWirelessDebuggingSettings(context: Context): Boolean =
+    override fun openWirelessDebuggingSettings(context: Context): Boolean =
         DeveloperSettingsHelper.openWirelessDebuggingSettings(context)
 
     private fun abortActiveConnectSocket() {
@@ -312,7 +314,7 @@ class PrivilegedShellManager internal constructor(context: Context) {
     }
 
     private fun onShizukuChanged() {
-        if (!masterActive) return
+        if (!isActive) return
         if (hub.active.value == null && shizuku.status.value.ready) {
             scheduleConnect(0L)
         } else {
@@ -321,7 +323,7 @@ class PrivilegedShellManager internal constructor(context: Context) {
     }
 
     private fun scheduleConnect(delayMs: Long) {
-        if (!masterActive) return
+        if (!isActive) return
         retryJob?.cancel()
         retryJob = scope.launch {
             if (delayMs > 0L) delay(delayMs)
@@ -330,7 +332,7 @@ class PrivilegedShellManager internal constructor(context: Context) {
     }
 
     private suspend fun attemptConnectOnce(explicitRequest: Boolean) = connectLock.withLock {
-        if (!masterActive) return@withLock
+        if (!isActive) return@withLock
         if (hub.active.value != null) {
             refreshState(overrideStatus = PrivilegedShellStatus.Running, error = PrivilegedShellError.None)
             return@withLock
@@ -340,8 +342,6 @@ class PrivilegedShellManager internal constructor(context: Context) {
         val shizukuReady = shizuku.status.value.ready
         val canTryAdb = paired || isLoopbackTcpAuthorized || tcpPortProperty() != null || explicitRequest
 
-        // 1. Keep existing Shizuku priority when wireless ADB is not paired (or when wireless TLS is
-        //    unavailable and Shizuku is already running & granted, avoiding unnecessary ADB auth dialogs).
         val preferWirelessTlsNow = paired &&
             wifiConnected() &&
             DeveloperSettingsHelper.isWirelessDebuggingEnabled(app.contentResolver) != false
@@ -354,12 +354,10 @@ class PrivilegedShellManager internal constructor(context: Context) {
             }
         }
 
-        // 2. Built-in ADB path: TLS Wireless Debugging when available on Wi-Fi, with automatic
-        //    loopback 127.0.0.1:<service.adb.tcp.port|5555> classic TCP ADB fallback.
         if (canTryAdb) {
             refreshState(overrideStatus = PrivilegedShellStatus.Connecting, error = PrivilegedShellError.None)
             val outcome = launchViaBuiltinAdb()
-            if (!masterActive) return@withLock
+            if (!isActive) return@withLock
             when (outcome) {
                 is AdbLaunchOutcome.Connected -> {
                     if (outcome.transport == AdbFallbackTransport.LoopbackTcp) {
@@ -457,8 +455,8 @@ class PrivilegedShellManager internal constructor(context: Context) {
             )
 
             val backendKind = when (result.transport) {
-                AdbFallbackTransport.WirelessTls -> PrivilegedBackendKind.BuiltinWirelessAdb
-                AdbFallbackTransport.LoopbackTcp -> PrivilegedBackendKind.BuiltinLoopbackTcpAdb
+                AdbFallbackTransport.WirelessTls -> PrivilegedShellBackend.BuiltinWirelessAdb
+                AdbFallbackTransport.LoopbackTcp -> PrivilegedShellBackend.BuiltinLoopbackTcpAdb
             }
             val before = hub.active.value
             result.connection.use { conn ->
@@ -512,13 +510,9 @@ class PrivilegedShellManager internal constructor(context: Context) {
         if (wirelessObserver == null) {
             val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
                 override fun onChange(selfChange: Boolean) {
-                    if (!masterActive || (!isWirelessPaired && !isLoopbackTcpAuthorized)) return
+                    if (!isActive || (!isWirelessPaired && !isLoopbackTcpAuthorized)) return
                     val on = DeveloperSettingsHelper.isWirelessDebuggingEnabled(app.contentResolver)
-                    if (on == true && hub.active.value == null) {
-                        failures = 0
-                        scheduleConnect(500L)
-                    } else if (on == false && hub.active.value == null) {
-                        // Do not short-circuit immediately to WirelessDebuggingOff: try loopback TCP fallback first.
+                    if ((on == true || on == false) && hub.active.value == null) {
                         failures = 0
                         scheduleConnect(500L)
                     }
@@ -533,7 +527,7 @@ class PrivilegedShellManager internal constructor(context: Context) {
         if (wifiCallback == null) {
             val cb = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
-                    if (!masterActive || !isWirelessPaired || hub.active.value != null) return
+                    if (!isActive || !isWirelessPaired || hub.active.value != null) return
                     val cur = _state.value
                     if (
                         cur.error == PrivilegedShellError.NoWifi ||
@@ -572,22 +566,15 @@ class PrivilegedShellManager internal constructor(context: Context) {
     }
 
     private fun computeInitialState(): PrivilegedShellUiState {
-        val active = hub.active.value
         val paired = isWirelessPaired
         val loopbackAuthorized = isLoopbackTcpAuthorized
         val loopbackPort = tcpPortProperty()
         val wirelessOn = DeveloperSettingsHelper.isWirelessDebuggingEnabled(app.contentResolver)
         val sh = shizuku.status.value
-        val status = when {
-            active != null -> PrivilegedShellStatus.Running
-            paired && wirelessOn == false && !loopbackAuthorized && loopbackPort == null ->
-                PrivilegedShellStatus.WirelessDebuggingOff
-            paired || loopbackAuthorized || loopbackPort != null || sh.ready -> PrivilegedShellStatus.Connecting
-            else -> PrivilegedShellStatus.NotConfigured
-        }
         return PrivilegedShellUiState(
-            status = status,
-            backend = active?.backend?.wireName ?: PrivilegedBackendKind.None.wireName,
+            active = false,
+            status = PrivilegedShellStatus.NotConfigured,
+            backend = PrivilegedShellBackend.None.wireName,
             wirelessPaired = paired,
             loopbackTcpAuthorized = loopbackAuthorized,
             loopbackTcpPort = loopbackPort,
@@ -595,6 +582,7 @@ class PrivilegedShellManager internal constructor(context: Context) {
             shizukuInstalled = sh.installed,
             shizukuRunning = sh.running,
             shizukuPermissionGranted = sh.permissionGranted,
+            capabilities = emptySet(),
         )
     }
 
@@ -602,7 +590,8 @@ class PrivilegedShellManager internal constructor(context: Context) {
         overrideStatus: PrivilegedShellStatus? = null,
         error: PrivilegedShellError? = null,
     ) {
-        val active = hub.active.value
+        val gateActive = isActive
+        val active = if (gateActive) hub.active.value else null
         val paired = isWirelessPaired
         val loopbackAuthorized = isLoopbackTcpAuthorized
         val loopbackPort = tcpPortProperty()
@@ -610,6 +599,7 @@ class PrivilegedShellManager internal constructor(context: Context) {
         val sh = shizuku.status.value
         val cur = _state.value
         val nextStatus = overrideStatus ?: when {
+            !gateActive -> PrivilegedShellStatus.NotConfigured
             active != null -> PrivilegedShellStatus.Running
             cur.status == PrivilegedShellStatus.AwaitingAuthorization -> PrivilegedShellStatus.AwaitingAuthorization
             cur.status == PrivilegedShellStatus.Failed -> PrivilegedShellStatus.Failed
@@ -620,8 +610,9 @@ class PrivilegedShellManager internal constructor(context: Context) {
             else -> PrivilegedShellStatus.Connecting
         }
         _state.value = cur.copy(
+            active = gateActive,
             status = nextStatus,
-            backend = active?.backend?.wireName ?: PrivilegedBackendKind.None.wireName,
+            backend = active?.backend?.wireName ?: PrivilegedShellBackend.None.wireName,
             wirelessPaired = paired,
             loopbackTcpAuthorized = loopbackAuthorized,
             loopbackTcpPort = loopbackPort,
@@ -629,7 +620,12 @@ class PrivilegedShellManager internal constructor(context: Context) {
             shizukuInstalled = sh.installed,
             shizukuRunning = sh.running,
             shizukuPermissionGranted = sh.permissionGranted,
-            error = error ?: if (nextStatus == PrivilegedShellStatus.Running) PrivilegedShellError.None else cur.error,
+            capabilities = active?.capabilities.orEmpty(),
+            error = error ?: if (nextStatus == PrivilegedShellStatus.Running || !gateActive) {
+                PrivilegedShellError.None
+            } else {
+                cur.error
+            },
         )
     }
 
@@ -698,11 +694,26 @@ class PrivilegedShellManager internal constructor(context: Context) {
     }
 }
 
-internal object PrivilegedShellRegistry {
+/**
+ * Process-wide holder shared between the production Hilt DI binding and [PhoneControlHandoffProvider].
+ * Calling [peek] never instantiates [PrivilegedShellManager] while the layer is dormant.
+ */
+object PrivilegedShellRegistry {
+    // Holds applicationContext only (process-scoped singleton), never an Activity context.
+    @SuppressLint("StaticFieldLeak")
     @Volatile
     private var instance: PrivilegedShellManager? = null
 
     fun get(context: Context): PrivilegedShellManager = instance ?: synchronized(this) {
         instance ?: PrivilegedShellManager(context.applicationContext).also { instance = it }
+    }
+
+    internal fun peek(): PrivilegedShellManager? = instance
+
+    internal fun resetForTest() {
+        synchronized(this) {
+            instance?.setActive(false)
+            instance = null
+        }
     }
 }

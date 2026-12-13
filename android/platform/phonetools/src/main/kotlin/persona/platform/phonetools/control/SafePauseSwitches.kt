@@ -4,7 +4,6 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.provider.Settings
-import persona.core.contracts.api.SafePauseSwitch
 
 /** The system settings safe pause reads and writes; [canWrite] is WRITE_SECURE_SETTINGS. */
 interface SafePauseSystemSettings {
@@ -124,7 +123,7 @@ class SafePauseSwitches(
     }
 
     /**
-     * For a pause that recorded nothing but turning wireless debugging off (an older version's): turns it back on,
+     * For a pause that recorded nothing but turning wireless debugging off: turns it back on,
      * only while developer options are on. Returns whether it reads back on.
      */
     fun restoreWirelessAdb(): Boolean {

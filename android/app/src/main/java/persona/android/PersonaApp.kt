@@ -36,7 +36,6 @@ class PersonaApp : Application() {
     @Inject lateinit var pairingService: WiredPairingService
     @Inject lateinit var platform: persona.android.platform.PlatformRuntime
     @Inject lateinit var capsule: persona.android.capsule.CapsuleRuntime
-    @Inject lateinit var safePause: persona.core.contracts.api.SafePauseController
     /** The widget, the Quick Settings tile and the launcher shortcuts (platform/shortcuts). */
     @Inject lateinit var surfaces: persona.platform.shortcuts.SurfacesRuntime
     internal val quota by lazy { persona.android.quota.QuotaSync(this) }
@@ -93,12 +92,10 @@ class PersonaApp : Application() {
         persona.core.domain.answer.AnswerAdapters.install(AnswerSelection.choose(this))
         super.onCreate()
         developingPersona.start()
+        persona.platform.phonetools.control.PrivacySafePauseStore.initialize(this)
+        persona.platform.shortcuts.SafePauseWidget.refreshAsync(this)
         // The core modules' words (errors, the data repositories' state) in the shown language (docs/protocol/i18n.md).
         persona.core.contracts.CoreText.words = { it.resolve(this) }
-        persona.platform.phonetools.control.PrivacySafePauseStore.initialize(this)
-        safePause.refresh()
-        persona.platform.shortcuts.SafePauseTileService.refresh(this)
-        persona.platform.shortcuts.SafePauseWidget.refreshAsync(this)
         pairings = PairingStore(this)
         Notify.install(this, connection.events)
         runtime.start()

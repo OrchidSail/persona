@@ -50,6 +50,18 @@ const (
 	MManifest = "manifest"
 )
 
+// EventBusy is the event a program sends with BusyParams while it serves long-lived work the host cannot see (a
+// media session in another service, for example): until it reports zero, its run ends or the report expires
+// (host.BusyExpiry after the last one), the host counts it as in use, so automatic upgrades and idle stops wait
+// (docs/extensions/extensions.md "Process extension protocol (extension protocol 1)").
+const EventBusy = "host.busy"
+
+// BusyParams is host.busy's params: how many sessions it serves now (0: none). The latest report replaces the one
+// before.
+type BusyParams struct {
+	Sessions *int64 `json:"sessions"`
+}
+
 // Error codes (rpc.Error.Code), for callers that act on the kind of failure.
 const (
 	CodeNotInitialized   = "not_initialized"
@@ -177,12 +189,13 @@ const (
 	// HubModelCandidateEffort accepts an ordered candidates list whose entries may carry their own reasoning effort
 	// on model.complete and reports the effective effort in the result and failed attempts.
 	HubModelCandidateEffort = "model_candidate_effort"
+	HubAppointmentCalls     = "appointment_calls"
 )
 
 // HubCapabilities are this hub's.
 func HubCapabilities() []string {
 	return []string{HubInboxGroup, HubInboxGroupState, HubToolImages, HubToolViews, HubReleaseEntities,
-		HubMemoryApplicability, HubMemoryApplicabilityReincluded, HubAssistantSessionPlaces, HubStyleCards, HubAppointments, HubModelCandidateEffort}
+		HubMemoryApplicability, HubMemoryApplicabilityReincluded, HubAssistantSessionPlaces, HubStyleCards, HubAppointments, HubModelCandidateEffort, HubAppointmentCalls}
 }
 
 // ExtensionInfo is the plugin as the hub installed it.
