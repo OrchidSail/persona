@@ -388,6 +388,33 @@ class HttpTasksKernelTest {
         val missingLink = runCatching { api.unbindAgent(address, mid, sid) }.exceptionOrNull() as HubFailure
         assertEquals(404, missingLink.status)
         wire.request("DELETE", encodedAgentPath)
+
+        // 7. Multi-hub secondary group suffixes (~g<8hex>) are stripped to raw machine IDs before sending.
+        val namespacedMachine = "studio~g1234abcd"
+        wire.reply("""{"handoff":{"id":"ho_ns","summary":"Secondary hub handoff","delivery_status":"accepted"}}""")
+        api.handoff(
+            address,
+            CoreTaskHandoffInput(operationId = "op-ns-1", machine = namespacedMachine, launcher = "codex"),
+        )
+        val nsHandoffJson = wire.request("POST", "$task/handoffs").json()
+        assertEquals(JsonPrimitive("studio"), nsHandoffJson["machine"])
+
+        wire.reply("""{"ok":true}""")
+        api.bindAgent(address, namespacedMachine, "sess-ns")
+        wire.request("PUT", "$task/agents/studio/sess-ns")
+
+        wire.reply("""{"ok":true}""")
+        api.unbindAgent(address, namespacedMachine, "sess-ns")
+        wire.request("DELETE", "$task/agents/studio/sess-ns")
+
+        assertTrue(
+            runCatching {
+                api.handoff(address, CoreTaskHandoffInput(operationId = "op-ns-bad", machine = "~g1234abcd", launcher = "codex"))
+            }.exceptionOrNull() is IllegalArgumentException,
+        )
+        assertTrue(runCatching { api.bindAgent(address, "~g1234abcd", "sess-ns") }.exceptionOrNull() is IllegalArgumentException)
+        assertTrue(runCatching { api.unbindAgent(address, "~g1234abcd", "sess-ns") }.exceptionOrNull() is IllegalArgumentException)
+        assertTrue(wire.requests.isEmpty())
     }
 
     @Test fun personalTodosUseCanonicalBucketsAndKeepExplicitClearsAndHandoffReceipts() = withHub { wire, connection, _ ->

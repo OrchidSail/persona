@@ -465,10 +465,12 @@
 
     <string name="agents_tasks_kernel_hand_over_action">Hand over</string>
     <string name="agents_tasks_kernel_hand_over_title">Hand over task</string>
-    <string name="agents_tasks_kernel_hand_over_submit">Hand over</string>
-    <string name="agents_tasks_kernel_hand_over_target_label">Target Agent</string>
+    <string name="agents_tasks_kernel_hand_over_intro">Starts a new continuation Agent on the chosen computer and launcher with this task\'s context.</string>
+    <string name="agents_tasks_kernel_hand_over_submit">Start handoff</string>
+    <string name="agents_tasks_kernel_hand_over_target_label">Copy setup from a session (optional)</string>
+    <string name="agents_tasks_kernel_hand_over_target_hint">Picking a session only fills its computer and launcher.</string>
     <string name="agents_tasks_kernel_hand_over_search_placeholder">Filter sessions</string>
-    <string name="agents_tasks_kernel_hand_over_no_sessions">No online Agent sessions available. Pick a computer or enter a launcher below.</string>
+    <string name="agents_tasks_kernel_hand_over_no_sessions">No online sessions to copy from. Enter a launcher above to start a new continuation Agent.</string>
     <string name="agents_tasks_kernel_hand_over_no_matching_sessions">No matching Agent sessions.</string>
     <string name="agents_tasks_kernel_hand_over_linked_tag">Linked</string>
     <string name="agents_tasks_kernel_hand_over_launcher_label">Launcher</string>

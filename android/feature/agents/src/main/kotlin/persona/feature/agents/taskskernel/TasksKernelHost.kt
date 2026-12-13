@@ -9,12 +9,17 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dagger.hilt.android.EntryPointAccessors
+import persona.core.contracts.GroupKeys
+import persona.core.contracts.Machine
+import persona.core.contracts.Session
+import persona.core.contracts.SessionKey
 import persona.core.contracts.api.CoreTasksApi
 import persona.core.contracts.api.PersonalTodosApi
 import persona.core.contracts.api.TaskAddress
 import persona.core.contracts.generated.TaskID
 import persona.core.contracts.generated.TaskManagerID
 import persona.core.contracts.generated.TodoID
+import persona.core.designsystem.LocalManagerGroup
 import persona.core.designsystem.currentAssistant
 import persona.core.navigation.ChatRoute
 import persona.core.navigation.CoreTaskDetailRoute
@@ -130,6 +135,22 @@ fun TasksKernelCoreListHost(
     )
 }
 
+/** Keeps only machines belonging to the currently selected hub group (`LocalManagerGroup`). */
+internal fun filterMachinesForHubGroup(machines: List<Machine>, managerGroup: String?): List<Machine> =
+    machines.filter { GroupKeys.namespaceOf(it.id) == managerGroup }
+
+/** Keeps only sessions belonging to the currently selected hub group (`LocalManagerGroup`). */
+internal fun filterSessionsForHubGroup(sessions: List<Session>, managerGroup: String?): List<Session> =
+    sessions.filter { GroupKeys.namespaceOf(it.machineId) == managerGroup }
+
+/** Restores the active hub group namespace on a raw [SessionKey] returned by a hub-scoped API. */
+internal fun scopeSessionKeyForHubGroup(key: SessionKey, managerGroup: String?): SessionKey =
+    if (managerGroup != null && GroupKeys.namespaceOf(key.machineId) == null) {
+        SessionKey(GroupKeys.machine(key.machineId, managerGroup), key.sessionId)
+    } else {
+        key
+    }
+
 /** Host for `CoreTaskDetailRoute` and bare `TodoDetailRoute` (cold read by `(manager, id)`). */
 @Composable
 fun TasksKernelCoreDetailHost(
@@ -141,6 +162,7 @@ fun TasksKernelCoreDetailHost(
     val dependencies = rememberAgentsDependencies(dependenciesOverride)
     val hubFeatures by dependencies.hubFeatures().collectAsStateWithLifecycle()
     val assistant = currentAssistant()
+    val managerGroup = LocalManagerGroup.current
     val coreApi = dependencies.coreTasksApi()
     val personalApi = dependencies.personalTodosApi()
     val routeState = remember(assistant, hubFeatures, coreApi, personalApi, manager) {
@@ -159,8 +181,10 @@ fun TasksKernelCoreDetailHost(
     val address = remember(routeState.managerId, taskId) { TaskAddress(routeState.managerId, TaskID(taskId)) }
     val controller = rememberCoreController(routeState.managerId, coreApi)
     val sessionsRepo = dependencies.sessions()
-    val machines by sessionsRepo.machines.collectAsStateWithLifecycle()
-    val sessions by sessionsRepo.sessions.collectAsStateWithLifecycle()
+    val allMachines by sessionsRepo.machines.collectAsStateWithLifecycle()
+    val allSessions by sessionsRepo.sessions.collectAsStateWithLifecycle()
+    val machines = remember(allMachines, managerGroup) { filterMachinesForHubGroup(allMachines, managerGroup) }
+    val sessions = remember(allSessions, managerGroup) { filterSessionsForHubGroup(allSessions, managerGroup) }
     val machineManagement = dependencies.machines()
     val loadLaunchers = remember(machineManagement) {
         machineManagement?.let { mgmt -> suspend { machineId: String -> mgmt.launchers(machineId) } }
@@ -171,7 +195,10 @@ fun TasksKernelCoreDetailHost(
         canWrite = routeState.canWriteCore,
         onBack = { navigator.back() },
         onOpenTask = { next -> navigator.navigate(CoreTaskDetailRoute(next.manager.raw, next.id.raw)) },
-        onOpenSession = { key -> navigator.navigate(ChatRoute(key.machineId, key.sessionId)) },
+        onOpenSession = { key ->
+            val scoped = scopeSessionKeyForHubGroup(key, managerGroup)
+            navigator.navigate(ChatRoute(scoped.machineId, scoped.sessionId))
+        },
         machines = machines,
         sessions = sessions,
         loadLaunchers = loadLaunchers,
@@ -243,6 +270,7 @@ fun TasksKernelPersonalDetailHost(
     val dependencies = rememberAgentsDependencies(dependenciesOverride)
     val hubFeatures by dependencies.hubFeatures().collectAsStateWithLifecycle()
     val assistant = currentAssistant()
+    val managerGroup = LocalManagerGroup.current
     val coreApi = dependencies.coreTasksApi()
     val personalApi = dependencies.personalTodosApi()
     val routeState = remember(assistant, hubFeatures, coreApi, personalApi, manager) {
@@ -262,8 +290,10 @@ fun TasksKernelPersonalDetailHost(
         val address = remember(routeState.managerId, todoId) { TaskAddress(routeState.managerId, TaskID(todoId)) }
         val coreController = rememberCoreController(routeState.managerId, coreApi)
         val sessionsRepo = dependencies.sessions()
-        val machines by sessionsRepo.machines.collectAsStateWithLifecycle()
-        val sessions by sessionsRepo.sessions.collectAsStateWithLifecycle()
+        val allMachines by sessionsRepo.machines.collectAsStateWithLifecycle()
+        val allSessions by sessionsRepo.sessions.collectAsStateWithLifecycle()
+        val machines = remember(allMachines, managerGroup) { filterMachinesForHubGroup(allMachines, managerGroup) }
+        val sessions = remember(allSessions, managerGroup) { filterSessionsForHubGroup(allSessions, managerGroup) }
         val machineManagement = dependencies.machines()
         val loadLaunchers = remember(machineManagement) {
             machineManagement?.let { mgmt -> suspend { machineId: String -> mgmt.launchers(machineId) } }
@@ -274,7 +304,10 @@ fun TasksKernelPersonalDetailHost(
             canWrite = routeState.canWriteCore,
             onBack = { navigator.back() },
             onOpenTask = { next -> navigator.navigate(CoreTaskDetailRoute(next.manager.raw, next.id.raw)) },
-            onOpenSession = { key -> navigator.navigate(ChatRoute(key.machineId, key.sessionId)) },
+            onOpenSession = { key ->
+                val scoped = scopeSessionKeyForHubGroup(key, managerGroup)
+                navigator.navigate(ChatRoute(scoped.machineId, scoped.sessionId))
+            },
             machines = machines,
             sessions = sessions,
             loadLaunchers = loadLaunchers,

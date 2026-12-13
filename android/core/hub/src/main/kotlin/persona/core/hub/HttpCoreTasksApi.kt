@@ -7,6 +7,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import okhttp3.Response
 import persona.core.contracts.DecisionReview
+import persona.core.contracts.GroupKeys
 import persona.core.contracts.JsonCodec
 import persona.core.contracts.Todo
 import persona.core.contracts.TodoDecision
@@ -265,7 +266,13 @@ class HttpCoreTasksApi(connection: OkHttpHubConnection) : CoreTasksApi {
     override suspend fun handoff(address: TaskAddress, input: CoreTaskHandoffInput): TodoContextHandoff {
         val opId = input.operationId.trim()
         require(opId.isNotEmpty() && opId.length <= 128) { "operation_id must be 1..128 characters" }
-        val machine = input.machine?.trim()?.takeIf(String::isNotEmpty)
+        val machine = input.machine?.trim()?.takeIf(String::isNotEmpty)?.let { rawInput ->
+            GroupKeys.raw(rawInput).trim().also { normalized ->
+                require(normalized.isNotEmpty() && !normalized.startsWith(GroupKeys.SEPARATOR)) {
+                    "machine must not be blank"
+                }
+            }
+        }
         val launcher = input.launcher?.trim()?.takeIf(String::isNotEmpty)
         val tier = input.tier?.trim()?.takeIf(String::isNotEmpty)
         val model = input.model?.trim()?.takeIf(String::isNotEmpty)
@@ -308,16 +315,20 @@ class HttpCoreTasksApi(connection: OkHttpHubConnection) : CoreTasksApi {
     }
 
     override suspend fun bindAgent(address: TaskAddress, machineId: String, sessionId: String) {
-        val mid = machineId.trim()
+        val mid = GroupKeys.raw(machineId.trim()).trim()
         val sid = sessionId.trim()
-        require(mid.isNotEmpty() && sid.isNotEmpty()) { "machineId and sessionId must not be blank" }
+        require(mid.isNotEmpty() && !mid.startsWith(GroupKeys.SEPARATOR) && sid.isNotEmpty()) {
+            "machineId and sessionId must not be blank"
+        }
         http.request(address.manager, path(address, "agents", mid, sid), "PUT", consume = ::checkOK)
     }
 
     override suspend fun unbindAgent(address: TaskAddress, machineId: String, sessionId: String) {
-        val mid = machineId.trim()
+        val mid = GroupKeys.raw(machineId.trim()).trim()
         val sid = sessionId.trim()
-        require(mid.isNotEmpty() && sid.isNotEmpty()) { "machineId and sessionId must not be blank" }
+        require(mid.isNotEmpty() && !mid.startsWith(GroupKeys.SEPARATOR) && sid.isNotEmpty()) {
+            "machineId and sessionId must not be blank"
+        }
         http.request(address.manager, path(address, "agents", mid, sid), "DELETE", consume = ::checkOK)
     }
 

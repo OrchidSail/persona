@@ -462,10 +462,12 @@
 
     <string name="agents_tasks_kernel_hand_over_action">转交</string>
     <string name="agents_tasks_kernel_hand_over_title">转交任务</string>
-    <string name="agents_tasks_kernel_hand_over_submit">确认转交</string>
-    <string name="agents_tasks_kernel_hand_over_target_label">目标会话</string>
+    <string name="agents_tasks_kernel_hand_over_intro">将在所选电脑与启动器上新建续接 Agent，并携带当前任务上下文。</string>
+    <string name="agents_tasks_kernel_hand_over_submit">新建并转交</string>
+    <string name="agents_tasks_kernel_hand_over_target_label">从已有会话套用配置（可选）</string>
+    <string name="agents_tasks_kernel_hand_over_target_hint">仅用于快速填入该会话的电脑与启动器，不会向旧会话发消息。</string>
     <string name="agents_tasks_kernel_hand_over_search_placeholder">搜索会话</string>
-    <string name="agents_tasks_kernel_hand_over_no_sessions">暂无在线 Agent 会话。可在下方选择目标电脑或填写启动器。</string>
+    <string name="agents_tasks_kernel_hand_over_no_sessions">暂无可套用的在线会话。请直接在上方选择电脑并填写启动器。</string>
     <string name="agents_tasks_kernel_hand_over_no_matching_sessions">没有匹配的 Agent 会话。</string>
     <string name="agents_tasks_kernel_hand_over_linked_tag">已关联</string>
     <string name="agents_tasks_kernel_hand_over_launcher_label">启动器</string>

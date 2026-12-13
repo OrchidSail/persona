@@ -27,6 +27,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import java.util.Locale
 import java.util.UUID
 import kotlinx.coroutines.launch
+import persona.core.contracts.GroupKeys
 import persona.core.contracts.Machine
 import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
@@ -91,7 +92,7 @@ internal object CoreTaskHandoverSupport {
     fun activeAgentKeys(agents: List<TodoAgent>): Set<SessionKey> =
         agents.asSequence()
             .filter { it.releasedAt == null && it.dismissedAt == null }
-            .map { it.key }
+            .map { GroupKeys.rawKey(it.key) }
             .toSet()
 
     fun eligibleHandoverSessions(
@@ -116,8 +117,10 @@ internal object CoreTaskHandoverSupport {
                     }
             }
             .sortedWith(
-                compareByDescending<Session> { SessionKey(it.machineId, it.sessionId) in linked }
-                    .thenBy { it.machineId.lowercase(Locale.ROOT) }
+                compareByDescending<Session> {
+                    GroupKeys.rawKey(SessionKey(it.machineId, it.sessionId)) in linked
+                }
+                    .thenBy { GroupKeys.raw(it.machineId).lowercase(Locale.ROOT) }
                     .thenBy { sessionTitle(it).lowercase(Locale.ROOT) }
                     .thenBy { it.sessionId },
             )
@@ -131,7 +134,7 @@ internal object CoreTaskHandoverSupport {
     ): List<Session> {
         val linked = activeAgentKeys(linkedAgents)
         return eligibleHandoverSessions(sessions, machines, linkedAgents)
-            .filter { SessionKey(it.machineId, it.sessionId) !in linked }
+            .filter { GroupKeys.rawKey(SessionKey(it.machineId, it.sessionId)) !in linked }
     }
 
     fun filterSessions(
@@ -164,7 +167,7 @@ internal object CoreTaskHandoverSupport {
         listOfNotNull(
             session.spaceName?.trim()?.takeIf(String::isNotEmpty),
             machineNames[session.machineId]?.trim()?.takeIf(String::isNotEmpty)
-                ?: session.machineId.takeIf(String::isNotBlank),
+                ?: GroupKeys.raw(session.machineId).takeIf(String::isNotBlank),
         ).joinToString(" · ")
 
     fun defaultLauncherFor(session: Session?): String? =
@@ -302,7 +305,7 @@ private fun CoreTaskLinkedAgentRow(
     val palette = PersonaTheme.palette
     val label = CoreTaskHandoverSupport.agentDisplayLabel(agent)
     val meta = listOfNotNull(
-        agent.machineId.takeIf(String::isNotBlank),
+        GroupKeys.raw(agent.machineId).takeIf(String::isNotBlank),
         agent.agent?.trim()?.takeIf(String::isNotEmpty),
         TasksKernelFormat.formatTimestamp(agent.linkedAt).takeIf(String::isNotEmpty),
     ).joinToString(" · ").takeIf(String::isNotEmpty)
@@ -490,70 +493,14 @@ internal fun CoreTaskHandoverSheet(
                 )
             }
 
-            Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
-                Text(
-                    text = stringResource(R.string.agents_tasks_kernel_hand_over_target_label),
-                    style = PersonaTheme.type.caption,
-                    color = PersonaTheme.palette.ink2,
-                )
-                if (CoreTaskHandoverSupport.showSearch(candidates.size)) {
-                    JSearchField(
-                        query = query,
-                        onQueryChange = { query = it },
-                        placeholder = stringResource(R.string.agents_tasks_kernel_hand_over_search_placeholder),
-                        modifier = Modifier.fillMaxWidth().testTag("core-handover-search"),
-                    )
-                }
-                when {
-                    candidates.isEmpty() -> JNotice(
-                        text = stringResource(R.string.agents_tasks_kernel_hand_over_no_sessions),
-                        icon = PersonaIcons.agents,
-                        modifier = Modifier.testTag("core-handover-empty-sessions"),
-                    )
-                    visibleSessions.isEmpty() -> JNotice(
-                        text = stringResource(R.string.agents_tasks_kernel_hand_over_no_matching_sessions),
-                        icon = PersonaIcons.agents,
-                        modifier = Modifier.testTag("core-handover-no-match"),
-                    )
-                    else -> Column {
-                        visibleSessions.forEachIndexed { index, session ->
-                            val key = SessionKey(session.machineId, session.sessionId)
-                            val isSelected = selectedSessionKey == key
-                            val isLinked = key in linkedKeys
-                            val subtitle = listOfNotNull(
-                                CoreTaskHandoverSupport.sessionLocation(session, machineNames).takeIf(String::isNotEmpty),
-                                CoreTaskHandoverSupport.defaultLauncherFor(session),
-                            ).joinToString(" · ").takeIf(String::isNotEmpty)
-                            JGroupItem(GroupPosition.of(index, visibleSessions.size)) {
-                                JRow(
-                                    title = CoreTaskHandoverSupport.sessionTitle(session),
-                                    subtitle = subtitle,
-                                    leadingIcon = PersonaIcons.agents,
-                                    selected = isSelected,
-                                    enabled = !saving,
-                                    chevron = false,
-                                    titleAccessory = if (isLinked) ({
-                                        JTag(text = stringResource(R.string.agents_tasks_kernel_hand_over_linked_tag))
-                                    }) else null,
-                                    trailing = if (isSelected) ({
-                                        JIcon(PersonaIcons.done, contentDescription = null, tint = PersonaTheme.palette.accent)
-                                    }) else null,
-                                    onClick = {
-                                        selectedSessionKey = key
-                                        targetMachine = session.machineId
-                                        CoreTaskHandoverSupport.defaultLauncherFor(session)?.let { launcherText = it }
-                                        operationId = UUID.randomUUID().toString()
-                                        errorText = null
-                                    },
-                                    modifier = Modifier.testTag("core-handover-session-${session.machineId}-${session.sessionId}"),
-                                )
-                            }
-                        }
-                    }
-                }
-            }
+            Text(
+                text = stringResource(R.string.agents_tasks_kernel_hand_over_intro),
+                style = PersonaTheme.type.callout,
+                color = PersonaTheme.palette.ink2,
+                modifier = Modifier.testTag("core-handover-intro"),
+            )
 
-            if (onlineMachines.size > 1 || (candidates.isEmpty() && onlineMachines.isNotEmpty())) {
+            if (onlineMachines.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
                     Text(
                         text = stringResource(R.string.agents_tasks_kernel_hand_over_machine_label),
@@ -603,6 +550,7 @@ internal fun CoreTaskHandoverSheet(
                                 onClick = {
                                     if (!saving) {
                                         launcherText = launcher.name
+                                        selectedSessionKey = null
                                         operationId = UUID.randomUUID().toString()
                                         errorText = null
                                     }
@@ -616,6 +564,7 @@ internal fun CoreTaskHandoverSheet(
                     value = launcherText,
                     onValueChange = { next ->
                         launcherText = next
+                        selectedSessionKey = null
                         operationId = UUID.randomUUID().toString()
                         errorText = null
                     },
@@ -624,6 +573,74 @@ internal fun CoreTaskHandoverSheet(
                     enabled = !saving,
                     modifier = Modifier.fillMaxWidth().testTag("core-handover-launcher-input"),
                 )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
+                Text(
+                    text = stringResource(R.string.agents_tasks_kernel_hand_over_target_label),
+                    style = PersonaTheme.type.caption,
+                    color = PersonaTheme.palette.ink2,
+                )
+                Text(
+                    text = stringResource(R.string.agents_tasks_kernel_hand_over_target_hint),
+                    style = PersonaTheme.type.micro,
+                    color = PersonaTheme.palette.ink3,
+                )
+                if (CoreTaskHandoverSupport.showSearch(candidates.size)) {
+                    JSearchField(
+                        query = query,
+                        onQueryChange = { query = it },
+                        placeholder = stringResource(R.string.agents_tasks_kernel_hand_over_search_placeholder),
+                        modifier = Modifier.fillMaxWidth().testTag("core-handover-search"),
+                    )
+                }
+                when {
+                    candidates.isEmpty() -> JNotice(
+                        text = stringResource(R.string.agents_tasks_kernel_hand_over_no_sessions),
+                        icon = PersonaIcons.agents,
+                        modifier = Modifier.testTag("core-handover-empty-sessions"),
+                    )
+                    visibleSessions.isEmpty() -> JNotice(
+                        text = stringResource(R.string.agents_tasks_kernel_hand_over_no_matching_sessions),
+                        icon = PersonaIcons.agents,
+                        modifier = Modifier.testTag("core-handover-no-match"),
+                    )
+                    else -> Column {
+                        visibleSessions.forEachIndexed { index, session ->
+                            val key = SessionKey(session.machineId, session.sessionId)
+                            val isSelected = selectedSessionKey == key
+                            val isLinked = GroupKeys.rawKey(key) in linkedKeys
+                            val subtitle = listOfNotNull(
+                                CoreTaskHandoverSupport.sessionLocation(session, machineNames).takeIf(String::isNotEmpty),
+                                CoreTaskHandoverSupport.defaultLauncherFor(session),
+                            ).joinToString(" · ").takeIf(String::isNotEmpty)
+                            JGroupItem(GroupPosition.of(index, visibleSessions.size)) {
+                                JRow(
+                                    title = CoreTaskHandoverSupport.sessionTitle(session),
+                                    subtitle = subtitle,
+                                    leadingIcon = PersonaIcons.agents,
+                                    selected = isSelected,
+                                    enabled = !saving,
+                                    chevron = false,
+                                    titleAccessory = if (isLinked) ({
+                                        JTag(text = stringResource(R.string.agents_tasks_kernel_hand_over_linked_tag))
+                                    }) else null,
+                                    trailing = if (isSelected) ({
+                                        JIcon(PersonaIcons.done, contentDescription = null, tint = PersonaTheme.palette.accent)
+                                    }) else null,
+                                    onClick = {
+                                        selectedSessionKey = key
+                                        targetMachine = session.machineId
+                                        CoreTaskHandoverSupport.defaultLauncherFor(session)?.let { launcherText = it }
+                                        operationId = UUID.randomUUID().toString()
+                                        errorText = null
+                                    },
+                                    modifier = Modifier.testTag("core-handover-session-${session.machineId}-${session.sessionId}"),
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             JTextField(

@@ -462,10 +462,12 @@
 
     <string name="agents_tasks_kernel_hand_over_action">引き継ぐ</string>
     <string name="agents_tasks_kernel_hand_over_title">タスクを引き継ぐ</string>
-    <string name="agents_tasks_kernel_hand_over_submit">引き継ぐ</string>
-    <string name="agents_tasks_kernel_hand_over_target_label">引き継ぎ先エージェント</string>
+    <string name="agents_tasks_kernel_hand_over_intro">選択したコンピューターとランチャーで、このタスクのコンテキストを引き継ぐ新しいエージェントを開始します。</string>
+    <string name="agents_tasks_kernel_hand_over_submit">新規引き継ぎ</string>
+    <string name="agents_tasks_kernel_hand_over_target_label">既存セッションの設定を流用（任意）</string>
+    <string name="agents_tasks_kernel_hand_over_target_hint">選択するとコンピューターとランチャーのみ自動入力され、既存セッションへは送信されません。</string>
     <string name="agents_tasks_kernel_hand_over_search_placeholder">セッションを絞り込む</string>
-    <string name="agents_tasks_kernel_hand_over_no_sessions">オンラインのエージェントセッションがありません。下のコンピューターまたはランチャーを指定してください。</string>
+    <string name="agents_tasks_kernel_hand_over_no_sessions">設定を流用できるオンラインセッションがありません。上でコンピューターとランチャーを指定してください。</string>
     <string name="agents_tasks_kernel_hand_over_no_matching_sessions">一致するエージェントセッションがありません。</string>
     <string name="agents_tasks_kernel_hand_over_linked_tag">関連付け済み</string>
     <string name="agents_tasks_kernel_hand_over_launcher_label">ランチャー</string>

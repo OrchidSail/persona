@@ -24,6 +24,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
@@ -41,6 +42,7 @@ import org.robolectric.annotation.GraphicsMode
 import persona.core.contracts.Machine
 import persona.core.contracts.Session
 import persona.core.contracts.SessionCapabilities
+import persona.core.contracts.SessionKey
 import persona.core.contracts.Todo
 import persona.core.contracts.TodoAgent
 import persona.core.contracts.api.AgentLauncher
@@ -247,6 +249,151 @@ class CoreTaskDetailHandoverUiTest {
     }
 
     @Test
+    fun multiHubNamespaceFilteringAndSecondaryHubMatchingStayScoped() {
+        val groupB = "g1234abcd"
+        val groupC = "gdeadbeef"
+        val allMachines = listOf(
+            Machine(id = "primary-box", name = "Primary Mac", online = true),
+            Machine(id = "studio~$groupB", name = "Studio Secondary", online = true),
+            Machine(id = "mini~$groupB", name = "Mini Secondary", online = true),
+            Machine(id = "other~$groupC", name = "Other Hub", online = true),
+        )
+        val allSessions = listOf(
+            Session(
+                machineId = "primary-box",
+                sessionId = "sess-primary",
+                title = "Primary Session",
+                status = "idle",
+                state = "idle",
+                launcher = "claude",
+                capabilities = SessionCapabilities(send = true),
+            ),
+            Session(
+                machineId = "studio~$groupB",
+                sessionId = "sess-active",
+                title = "Secondary Linked Session",
+                status = "working",
+                state = "working",
+                launcher = "codex",
+                capabilities = SessionCapabilities(send = true),
+            ),
+            Session(
+                machineId = "mini~$groupB",
+                sessionId = "sess-free",
+                title = "Secondary Free Session",
+                status = "idle",
+                state = "idle",
+                launcher = "claude",
+                capabilities = SessionCapabilities(send = true),
+            ),
+            Session(
+                machineId = "other~$groupC",
+                sessionId = "sess-other",
+                title = "Other Hub Session",
+                status = "idle",
+                state = "idle",
+                launcher = "claude",
+                capabilities = SessionCapabilities(send = true),
+            ),
+        )
+
+        val scopedMachines = filterMachinesForHubGroup(allMachines, groupB)
+        val scopedSessions = filterSessionsForHubGroup(allSessions, groupB)
+        assertEquals(listOf("studio~$groupB", "mini~$groupB"), scopedMachines.map { it.id })
+        assertEquals(listOf("sess-active", "sess-free"), scopedSessions.map { it.sessionId })
+
+        val primaryMachines = filterMachinesForHubGroup(allMachines, null)
+        val primarySessions = filterSessionsForHubGroup(allSessions, null)
+        assertEquals(listOf("primary-box"), primaryMachines.map { it.id })
+        assertEquals(listOf("sess-primary"), primarySessions.map { it.sessionId })
+
+        // Server returns raw machineId ("studio") on TodoAgent while local merged session carries "studio~g1234abcd".
+        val linkedFromServer = listOf(TodoAgent(machineId = "studio", sessionId = "sess-active"))
+        val handoverCandidates = CoreTaskHandoverSupport.eligibleHandoverSessions(scopedSessions, scopedMachines, linkedFromServer)
+        assertEquals(listOf("sess-active", "sess-free"), handoverCandidates.map { it.sessionId })
+
+        val bindCandidates = CoreTaskHandoverSupport.eligibleBindSessions(scopedSessions, scopedMachines, linkedFromServer)
+        assertEquals(listOf("sess-free"), bindCandidates.map { it.sessionId })
+
+        // Fallback location strips internal ~group suffix when machine name map lacks an entry.
+        assertEquals("studio", CoreTaskHandoverSupport.sessionLocation(scopedSessions.first(), emptyMap()))
+
+        // Opening a raw linked agent session restores the active secondary hub namespace without double-suffixing.
+        assertEquals(
+            SessionKey("studio~$groupB", "sess-active"),
+            scopeSessionKeyForHubGroup(SessionKey("studio", "sess-active"), groupB),
+        )
+        assertEquals(
+            SessionKey("studio~$groupB", "sess-active"),
+            scopeSessionKeyForHubGroup(SessionKey("studio~$groupB", "sess-active"), groupB),
+        )
+        assertEquals(
+            SessionKey("studio", "sess-active"),
+            scopeSessionKeyForHubGroup(SessionKey("studio", "sess-active"), null),
+        )
+    }
+
+    @Test
+    fun handoverSheetPassesNamespacedMachineIdToLoadLaunchersAndExplainsNewAgentSemantics() {
+        val groupB = "g1234abcd"
+        val loadedLauncherMachines = mutableListOf<String>()
+        val api = FakeHandoverCoreTasksApi(baseDetail(), sampleTimeline())
+        val controller = CoreTasksController(managerId, api, canWrite = true)
+        val scopedMachines = listOf(
+            Machine(id = "studio~$groupB", name = "Studio Secondary", online = true),
+            Machine(id = "mini~$groupB", name = "Mini Secondary", online = true),
+        )
+        val scopedSessions = listOf(
+            Session(
+                machineId = "studio~$groupB",
+                sessionId = "sess-active",
+                title = "Android Tasks Detail",
+                status = "working",
+                state = "working",
+                launcher = "codex",
+                capabilities = SessionCapabilities(send = true),
+            ),
+            Session(
+                machineId = "mini~$groupB",
+                sessionId = "sess-free",
+                title = "Secondary Reviewer",
+                status = "idle",
+                state = "idle",
+                launcher = "claude",
+                capabilities = SessionCapabilities(send = true),
+            ),
+        )
+
+        rule.setContent {
+            PersonaTheme(style = AppStyle.Glass, darkTheme = false, reduceMotion = true) {
+                CoreTaskDetailScreen(
+                    address = address,
+                    controller = controller,
+                    canWrite = true,
+                    onBack = {},
+                    onOpenTask = {},
+                    onOpenSession = {},
+                    machines = scopedMachines,
+                    sessions = scopedSessions,
+                    loadLaunchers = { mid ->
+                        loadedLauncherMachines += mid
+                        listOf(AgentLauncher(name = "codex", agentType = "codex"))
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
+        rule.waitForIdle()
+
+        rule.onNodeWithTag("core-detail-hand-over").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("core-handover-intro").assertIsDisplayed()
+        assertTrue(loadedLauncherMachines.contains("studio~$groupB"))
+        // Linked session is recognized across raw TodoAgent ("studio") and namespaced Session ("studio~g1234abcd").
+        rule.onNodeWithText("Linked").assertIsDisplayed()
+    }
+
+    @Test
     fun controllerGatesHandoverAndAgentMutationsByCanWrite() = runTest {
         val api = FakeHandoverCoreTasksApi(baseDetail(), sampleTimeline())
         val controller = CoreTasksController(managerId, api, canWrite = false)
@@ -305,43 +452,44 @@ class CoreTaskDetailHandoverUiTest {
         rule.onNodeWithTag("core-detail-hand-over").performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("core-handover-sheet").assertIsDisplayed()
+        rule.onNodeWithTag("core-handover-intro").assertIsDisplayed()
 
         // Clearing launcher disables submit button.
-        textField("core-handover-launcher-input").performTextClearance()
+        textField("core-handover-launcher-input").performScrollTo().performTextClearance()
         rule.waitForIdle()
-        rule.onNodeWithTag("core-handover-submit").assertIsNotEnabled()
+        rule.onNodeWithTag("core-handover-submit").performScrollTo().assertIsNotEnabled()
 
         // Picking another candidate fills its machine and launcher.
-        rule.onNodeWithTag("core-handover-session-mini-sess-review").performClick()
+        rule.onNodeWithTag("core-handover-session-mini-sess-review").performScrollTo().performClick()
         rule.waitForIdle()
-        rule.onNodeWithTag("core-handover-submit").assertIsEnabled()
+        rule.onNodeWithTag("core-handover-submit").performScrollTo().assertIsEnabled()
 
         // Type instructions and enable both context switches.
-        textField("core-handover-prompt-input").performTextInput("Verify dark mode contrast and rerun tests")
-        rule.onNodeWithTag("core-handover-regenerate-switch").performClick()
-        rule.onNodeWithTag("core-handover-defer-missing-switch").performClick()
+        textField("core-handover-prompt-input").performScrollTo().performTextInput("Verify dark mode contrast and rerun tests")
+        rule.onNodeWithTag("core-handover-regenerate-switch").performScrollTo().performClick()
+        rule.onNodeWithTag("core-handover-defer-missing-switch").performScrollTo().performClick()
         rule.waitForIdle()
 
         // Cancel triggers unsaved discard confirmation; Keep editing keeps draft.
-        rule.onNodeWithTag("core-handover-cancel").performClick()
+        rule.onNodeWithTag("core-handover-cancel").performScrollTo().performClick()
         rule.waitForIdle()
         rule.onNodeWithText("Discard changes?").assertIsDisplayed()
         rule.onNodeWithText("Keep editing").performClick()
         rule.waitForIdle()
-        rule.onNodeWithText("Verify dark mode contrast and rerun tests").assertIsDisplayed()
+        rule.onNodeWithText("Verify dark mode contrast and rerun tests").performScrollTo().assertIsDisplayed()
 
         // Server 409 missing_sources fails cleanly, keeps draft, and shows human-readable error.
         api.nextHandoffError = CodedFailure(status = 409, code = "missing_sources", message = "handoff deferred")
-        rule.onNodeWithTag("core-handover-submit").performClick()
+        rule.onNodeWithTag("core-handover-submit").performScrollTo().performClick()
         rule.waitForIdle()
-        rule.onNodeWithTag("core-handover-error").assertIsDisplayed()
-        rule.onNodeWithText("Verify dark mode contrast and rerun tests").assertIsDisplayed()
+        rule.onNodeWithTag("core-handover-error").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText("Verify dark mode contrast and rerun tests").performScrollTo().assertIsDisplayed()
 
         // Clear error and turn off defer switch, then submit successfully (Pending delivery).
         api.nextHandoffError = null
         api.nextHandoffDeliveryStatus = "pending"
-        rule.onNodeWithTag("core-handover-defer-missing-switch").performClick()
-        rule.onNodeWithTag("core-handover-submit").performClick()
+        rule.onNodeWithTag("core-handover-defer-missing-switch").performScrollTo().performClick()
+        rule.onNodeWithTag("core-handover-submit").performScrollTo().performClick()
         rule.waitForIdle()
 
         assertEquals(2, api.handoffCalls.size)
@@ -545,7 +693,7 @@ class CoreTaskDetailHandoverUiTest {
             rule.onNodeWithTag("core-detail-handoff-action").performClick()
             rule.waitForIdle()
             saveDialog("03-handover-sheet-$suffix")
-            rule.onNodeWithTag("core-handover-cancel").performClick()
+            rule.onNodeWithTag("core-handover-cancel").performScrollTo().performClick()
             rule.waitForIdle()
 
             // 4. Link Agent sheet open
@@ -623,7 +771,7 @@ class CoreTaskDetailHandoverUiTest {
         rule.onNodeWithTag("core-detail-handoff-action").performClick()
         rule.waitForIdle()
         saveDialog("07-zh-handover-sheet-light")
-        rule.onNodeWithTag("core-handover-cancel").performClick()
+        rule.onNodeWithTag("core-handover-cancel").performScrollTo().performClick()
         rule.waitForIdle()
 
         list.performScrollToNode(hasTestTag("core-detail-agent-link"))
