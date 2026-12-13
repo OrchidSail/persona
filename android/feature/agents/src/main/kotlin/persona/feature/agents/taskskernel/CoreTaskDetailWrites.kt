@@ -190,7 +190,7 @@ internal fun CoreTaskAskCard(
                         enabled = !busy && !sendingReply,
                         modifier = Modifier.testTag("core-detail-ask-not-what-i-asked"),
                     )
-                    if (decisionAskId != null) {
+                    if (isDecisionAsk && decisionAskId != null) {
                         JButton(
                             text = stringResource(R.string.agents_tasks_kernel_ask_decline),
                             onClick = {
@@ -201,16 +201,16 @@ internal fun CoreTaskAskCard(
                             enabled = !busy && !sendingReply,
                             modifier = Modifier.testTag("core-detail-ask-decline"),
                         )
-                    }
-                    if (canDismiss) {
-                        JButton(
-                            text = stringResource(R.string.agents_tasks_kernel_ask_decide_later),
-                            onClick = onDismissDecision,
-                            kind = JButtonKind.Quiet,
-                            size = JButtonSize.Small,
-                            enabled = !busy && !sendingReply,
-                            modifier = Modifier.testTag("core-detail-ask-dismiss"),
-                        )
+                        if (canDismiss) {
+                            JButton(
+                                text = stringResource(R.string.agents_tasks_kernel_ask_decide_later),
+                                onClick = onDismissDecision,
+                                kind = JButtonKind.Quiet,
+                                size = JButtonSize.Small,
+                                enabled = !busy && !sendingReply,
+                                modifier = Modifier.testTag("core-detail-ask-dismiss"),
+                            )
+                        }
                     }
                 }
                 if (isDecisionAsk && decisionAskId != null) {
@@ -452,7 +452,7 @@ internal fun LazyListScope.coreTaskLinksSection(
     }
     links.forEachIndexed { index, link ->
         val key = link.id.takeIf(String::isNotBlank) ?: index.toString()
-        item(key = "core-detail-link-$key") {
+        item(key = "core-detail-link-$index-$key") {
             JGroupItem(GroupPosition.of(index, links.size)) {
                 CoreTaskLinkRow(
                     link = link,

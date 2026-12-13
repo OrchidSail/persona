@@ -124,6 +124,20 @@ fun CoreTaskDetailScreen(
     }
 
     val detail = detailRead.value.takeIf { detailRead.key == address.id }
+    val detailContent = detail?.task?.content
+    LaunchedEffect(dismissReceipt, detailContent?.ask?.askedAt, detailContent?.ask?.outcome, detailContent?.decisionReview) {
+        val current = dismissReceipt ?: return@LaunchedEffect
+        val decisionAsk = detailContent?.ask?.outcome == "decide"
+        val serverReview = detailContent?.decisionReview
+        val currentReviewAt = CoreTaskDetailFormat.effectiveReviewAt(serverReview, detailContent?.ask)
+        if (
+            !decisionAsk ||
+            (serverReview != null && serverReview.dismissalId.isNullOrBlank()) ||
+            (currentReviewAt != null && current.reviewAt != currentReviewAt)
+        ) {
+            dismissReceipt = null
+        }
+    }
     val title = detail?.task?.summary?.title?.raw ?: stringResource(R.string.agents_tasks_kernel_detail_title)
     val doneCheck = doneCheckPair?.takeIf { it.first == address.id }?.second
     val imagesState = rememberCoreTaskImagesState(
@@ -353,10 +367,18 @@ fun CoreTaskDetailScreen(
                 )
             }
         }
-        val serverDismissal = content.decisionReview?.takeIf { !it.dismissalId.isNullOrBlank() }
-        val activeDismissal = serverDismissal ?: dismissReceipt?.takeIf { local ->
-            !local.dismissalId.isNullOrBlank() &&
-                (content.decisionReview?.reviewAt.isNullOrBlank() || local.reviewAt == content.decisionReview?.reviewAt)
+        val isDecisionAsk = content.ask?.outcome == "decide"
+        val serverReview = content.decisionReview
+        val activeDismissal = if (!isDecisionAsk) {
+            null
+        } else if (serverReview != null) {
+            serverReview.takeIf { !it.dismissalId.isNullOrBlank() }
+        } else {
+            val expectedReviewAt = content.ask?.askedAt?.trim()?.takeIf(String::isNotEmpty)
+            dismissReceipt?.takeIf { local ->
+                !local.dismissalId.isNullOrBlank() &&
+                    (expectedReviewAt == null || local.reviewAt == expectedReviewAt)
+            }
         }
         if (activeDismissal != null) {
             item(key = "core-detail-ask-dismissed") {
@@ -375,7 +397,7 @@ fun CoreTaskDetailScreen(
                     CoreTaskAskCard(
                         ask = ask,
                         canWrite = canWrite,
-                        canDismiss = reviewAt != null,
+                        canDismiss = isDecisionAsk && reviewAt != null,
                         busy = busy,
                         onAccept = { input -> runAction(acceptedToast) { controller.accept(address, input) } },
                         onAnswerAsk = { askId, input ->

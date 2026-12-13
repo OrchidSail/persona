@@ -31,6 +31,7 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.io.File
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -514,6 +515,114 @@ class CoreTaskDetailWritesUiTest {
         assertTrue(api.removeLinkCalls.isEmpty())
         assertTrue(api.dismissCalls.isEmpty())
         assertTrue(api.undoDismissCalls.isEmpty())
+    }
+
+    @Test
+    fun nonDecideAcceptanceAskHidesDeclineDismissAndFreeTextReply() {
+        val acceptanceAsk = TodoAsk(
+            outcome = "deployed",
+            askedAt = askedAt,
+            headline = "Confirm the release is live",
+            detail = "Verify the rollout and accept when ready.",
+        )
+        val api = FakeWriteCoreTasksApi(
+            baseDetail(
+                ask = acceptanceAsk,
+                decisionReview = DecisionReview(reviewAt = reviewAt, dismissalId = "stale_dismiss"),
+            ),
+            sampleTimeline(),
+        )
+        val controller = CoreTasksController(managerId, api, canWrite = true)
+
+        rule.setContent {
+            PersonaTheme(style = AppStyle.Glass, darkTheme = false, reduceMotion = true) {
+                CoreTaskDetailScreen(
+                    address = address,
+                    controller = controller,
+                    canWrite = true,
+                    onBack = {},
+                    onOpenTask = {},
+                    onOpenSession = {},
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
+        rule.waitForIdle()
+
+        val list = rule.onNode(hasScrollToIndexAction())
+        list.performScrollToNode(hasTestTag("core-detail-ask-card"))
+        rule.onNodeWithTag("core-detail-ask-card").assertIsDisplayed()
+        rule.onNodeWithTag("core-detail-accept").assertIsDisplayed()
+        rule.onAllNodesWithTag("core-detail-ask-dismissed-card").assertCountEquals(0)
+        rule.onAllNodesWithTag("core-detail-ask-decline").assertCountEquals(0)
+        rule.onAllNodesWithTag("core-detail-ask-dismiss").assertCountEquals(0)
+        rule.onAllNodesWithTag("core-detail-ask-reply-input").assertCountEquals(0)
+        rule.onAllNodesWithTag("core-detail-ask-reply-send").assertCountEquals(0)
+    }
+
+    @Test
+    fun dismissedCardClearsWhenServerReloadUndoesDismissalOrClearsAsk() {
+        val api = FakeWriteCoreTasksApi(baseDetail(), sampleTimeline())
+        val feedback = RecordingFeedback()
+        val controller = CoreTasksController(managerId, api, canWrite = true)
+
+        rule.setContent {
+            CompositionLocalProvider(LocalAppFeedback provides feedback) {
+                PersonaTheme(style = AppStyle.Glass, darkTheme = false, reduceMotion = true) {
+                    CoreTaskDetailScreen(
+                        address = address,
+                        controller = controller,
+                        canWrite = true,
+                        onBack = {},
+                        onOpenTask = {},
+                        onOpenSession = {},
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+        }
+        rule.waitForIdle()
+
+        val list = rule.onNode(hasScrollToIndexAction())
+        list.performScrollToNode(hasTestTag("core-detail-ask-dismiss"))
+        rule.onNodeWithTag("core-detail-ask-dismiss").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("core-detail-ask-dismissed-card").assertIsDisplayed()
+
+        // 1. Server refresh reports dismissal was cleared (decisionReview.dismissalId == null) -> card restores ask.
+        api.currentDetail = api.currentDetail.copy(
+            task = api.currentDetail.task.copy(
+                content = api.currentDetail.task.content.copy(
+                    decisionReview = DecisionReview(reviewAt = reviewAt, dismissalId = null),
+                ),
+            ),
+        )
+        runBlocking { controller.openDetail(address.id) }
+        rule.waitForIdle()
+
+        rule.onAllNodesWithTag("core-detail-ask-dismissed-card").assertCountEquals(0)
+        list.performScrollToNode(hasTestTag("core-detail-ask-card"))
+        rule.onNodeWithTag("core-detail-ask-card").assertIsDisplayed()
+
+        // 2. Dismiss again, then server refresh clears the ask (task progressed/completed) -> dismissed card disappears.
+        list.performScrollToNode(hasTestTag("core-detail-ask-dismiss"))
+        rule.onNodeWithTag("core-detail-ask-dismiss").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("core-detail-ask-dismissed-card").assertIsDisplayed()
+
+        api.currentDetail = api.currentDetail.copy(
+            task = api.currentDetail.task.copy(
+                content = api.currentDetail.task.content.copy(
+                    ask = null,
+                    decisionReview = null,
+                ),
+            ),
+        )
+        runBlocking { controller.openDetail(address.id) }
+        rule.waitForIdle()
+
+        rule.onAllNodesWithTag("core-detail-ask-dismissed-card").assertCountEquals(0)
+        rule.onAllNodesWithTag("core-detail-ask-card").assertCountEquals(0)
     }
 
     @Test
