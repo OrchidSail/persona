@@ -97,7 +97,7 @@ func globalChatBuckets() []assistantwire.UIPlacementBucket {
 				hostedPlacement(messageCopy, pinned, "web", "android", "harmony", "ios"),
 				hostedPlacement(messageFork, pinned, "web", "android", "harmony", "ios"),
 				hostedPlacement(messageQuote, pinned, "web", "android", "harmony", "ios"),
-				hostedPlacement("core/message.translate", pinned, "web", "harmony", "ios"),
+				hostedPlacement("core/message.translate", pinned, "web", "android", "harmony", "ios"),
 				hostedPlacement("core/message.turn-usage", pinned, "web", "android", "harmony", "ios"),
 				web("core/message.pin", more),
 				hostedPlacement("core/message.forward", more, "web", "android", "harmony", "ios"),
