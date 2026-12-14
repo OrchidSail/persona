@@ -21,9 +21,11 @@ import persona.core.contracts.TaskStartQueue
 import persona.core.contracts.TodoOrphaned
 import persona.core.contracts.WorkState
 import persona.core.contracts.TodoPRStatus
+import persona.core.contracts.generated.TodoChildSummary
 import persona.core.contracts.generated.TodoID
 import persona.core.contracts.generated.TodoListSection
 import persona.core.contracts.generated.TodoReason
+import persona.core.contracts.generated.TodoStepCount
 import persona.core.contracts.generated.TodoSummary
 import persona.core.contracts.generated.TodoWait
 import persona.core.contracts.generated.TodoWaitKind
@@ -1143,5 +1145,119 @@ class AssistantOverviewTest {
         val legacyStep = legacyItem.steps.first { it.todo.id == "t-legacy-child" }
         assertTrue(legacyStep.passiveExternal)
         assertEquals("Waiting on DNS propagation", legacyStep.externalWaitReason)
+    }
+
+    @Test
+    fun `prefers server view steps and childSummary over closed_limit-truncated local children`() {
+        val activeAgent = TodoAgent(machineId = "box", sessionId = "ses_batch", title = "Batch worker")
+        val workerSession = Session(machineId = "box", sessionId = "ses_batch", title = "Batch worker", state = "working", status = "working")
+
+        // Simulate TODO_CLOSED_LIMIT=50 truncation: 50 done + 1 cancelled + 2 open loaded locally while hub reports 67/69.
+        val doneChildren = (1..50).map { idx ->
+            Todo(
+                id = "t-done-$idx",
+                title = "Completed item $idx",
+                partOf = "c-batch",
+                doneAt = recent,
+                createdAt = earlier,
+                updatedAt = recent,
+            )
+        }
+        val cancelledChild = Todo(
+            id = "t-cancelled",
+            title = "Dropped item",
+            partOf = "c-batch",
+            doneAt = recent,
+            cancelledAt = recent,
+            createdAt = earlier,
+            updatedAt = recent,
+        )
+        val openWorking = Todo(
+            id = "t-open-1",
+            title = "Process batch 68",
+            partOf = "c-batch",
+            agents = listOf(activeAgent),
+            createdAt = recent,
+            updatedAt = recent,
+        )
+        val openPending = Todo(
+            id = "t-open-2",
+            title = "Process batch 69",
+            partOf = "c-batch",
+            createdAt = recent,
+            updatedAt = recent,
+        )
+        val nestedGrandchild = Todo(
+            id = "t-grand-1",
+            title = "Nested verify step",
+            partOf = "t-open-1",
+            createdAt = recent,
+            updatedAt = recent,
+        )
+
+        val rootWithViewSteps = Todo(
+            id = "c-batch",
+            title = "Run batch migration",
+            kind = "concern",
+            createdAt = earlier,
+            updatedAt = recent,
+            view = TodoSummary(
+                section = TodoListSection.Working,
+                steps = TodoStepCount(done = 67, total = 69),
+            ),
+            childSummary = TodoChildSummary(total = 69, open = 2, needsYou = 0, working = 1, done = 67),
+        )
+        val truncatedTodos = listOf(rootWithViewSteps) + doneChildren + cancelledChild + openWorking + openPending + nestedGrandchild
+        val running = listOf(RunningEntry.Task(openWorking, TriageStatus.Working))
+
+        val withSteps = buildRunningOverview(
+            running = running,
+            allTodos = truncatedTodos,
+            lookup = { if (it == workerSession.key) workerSession else null },
+            now = now,
+        ).activeItems.single()
+        assertEquals(67, withSteps.doneCount)
+        assertEquals(69, withSteps.totalCount)
+        assertEquals(67f / 69f, withSteps.ratio, 0.001f)
+
+        // When view.steps is absent or out of range, fall back to childSummary.
+        val rootWithChildSummaryOnly = rootWithViewSteps.copy(
+            view = TodoSummary(section = TodoListSection.Working, steps = TodoStepCount(done = 70, total = 69)),
+        )
+        val withSummary = buildRunningOverview(
+            running = running,
+            allTodos = listOf(rootWithChildSummaryOnly) + doneChildren + cancelledChild + openWorking + openPending,
+            lookup = { if (it == workerSession.key) workerSession else null },
+            now = now,
+        ).activeItems.single()
+        assertEquals(67, withSummary.doneCount)
+        assertEquals(69, withSummary.totalCount)
+
+        // Legacy hub without view.steps or childSummary falls back to local non-cancelled children (50 done / 52 total).
+        val legacyRoot = rootWithViewSteps.copy(view = null, childSummary = null)
+        val legacyOverview = buildRunningOverview(
+            running = running,
+            allTodos = listOf(legacyRoot) + doneChildren + cancelledChild + openWorking + openPending,
+            lookup = { if (it == workerSession.key) workerSession else null },
+            now = now,
+        ).activeItems.single()
+        assertEquals(50, legacyOverview.doneCount)
+        assertEquals(52, legacyOverview.totalCount)
+
+        // All closed subtasks outside the list window (0 local children) still honor server totals.
+        val rootOnly = rootWithViewSteps.copy(
+            agents = listOf(activeAgent),
+            view = TodoSummary(section = TodoListSection.Working, steps = TodoStepCount(done = 60, total = 60)),
+            childSummary = null,
+        )
+        val noLocalChildren = buildRunningOverview(
+            running = listOf(RunningEntry.Task(rootOnly, TriageStatus.Working)),
+            allTodos = listOf(rootOnly),
+            lookup = { if (it == workerSession.key) workerSession else null },
+            now = now,
+        ).activeItems.single()
+        assertEquals(60, noLocalChildren.doneCount)
+        assertEquals(60, noLocalChildren.totalCount)
+        assertEquals(1f, noLocalChildren.ratio, 0.001f)
     }
 }

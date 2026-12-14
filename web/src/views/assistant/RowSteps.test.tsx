@@ -631,4 +631,81 @@ describe("In progress tray: one list whose rows open onto their steps (#24551)",
     expect(host.querySelector("[data-overview-step=unstarted-child]")?.textContent).toContain(t("lib-state-labels.not_started"));
     expect(host.querySelector("[data-overview-step=inactive-child]")?.textContent).toContain(t("todos.section_shelved"));
   });
+
+  it("prefers hub view.steps and child_summary over closed_limit-truncated local childSteps", async () => {
+    const at = new Date().toISOString();
+    const parent = makeTodo({
+      id: "parent-big",
+      title: "Migrate large workspace",
+      created_at: at,
+      updated_at: at,
+      view: { phase: "working", section: "working", reason: "agent_running", rank: 0, steps: { done: 67, total: 69 } },
+    });
+    // Simulate TODO_LIST_CLOSED_LIMIT=20 truncation: 19 done + 1 cancelled + 2 open loaded locally (21 non-cancelled steps).
+    const doneChildren = Array.from({ length: 19 }, (_, i) =>
+      makeTodo({ id: `done-${i}`, title: `Completed step ${i}`, part_of: parent.id, done_at: at, created_at: at, updated_at: at }),
+    );
+    const cancelledChild = makeTodo({
+      id: "cancelled-1",
+      title: "Dropped step",
+      part_of: parent.id,
+      done_at: at,
+      cancelled_at: at,
+      created_at: at,
+      updated_at: at,
+    });
+    const activeChild = makeTodo({
+      id: "open-1",
+      title: "Verify remaining batch",
+      part_of: parent.id,
+      created_at: at,
+      updated_at: at,
+      agents: [{ machine_id: "m1", session_id: "s-big", linked_at: at }],
+    });
+    const openChild = makeTodo({
+      id: "open-2",
+      title: "Finalize rollout",
+      part_of: parent.id,
+      created_at: at,
+      updated_at: at,
+    });
+    const nestedGrandchild = makeTodo({
+      id: "grand-1",
+      title: "Nested check",
+      part_of: activeChild.id,
+      created_at: at,
+      updated_at: at,
+    });
+    const worker = makeSession({ machine_id: "m1", session_id: "s-big", state: "working", updated_at: at });
+    const todos = [parent, ...doneChildren, cancelledChild, activeChild, openChild, nestedGrandchild];
+    await serveTodos(todos);
+    upsertSession(worker);
+    await renderRunningTray(assistantEntries({ conversation: "main", main: "main", todos, sessions: [worker], interactions: [], plans: {}, feed: [] }));
+
+    const meter = () => row("parent-big")?.querySelector("[role=progressbar]");
+    const expectedFull = t("assistant-tasks.progress_subtasks", { value: 67, total: 69 });
+    expect(meter()?.getAttribute("aria-valuenow")).toBe("67");
+    expect(meter()?.getAttribute("aria-valuemax")).toBe("69");
+    expect(meter()?.getAttribute("aria-valuetext")).toBe(expectedFull);
+    expect(row("parent-big")?.textContent).not.toContain(t("assistant-tasks.progress_subtasks", { value: 19, total: 21 }));
+
+    // Falls back to child_summary when view.steps is omitted.
+    await act(async () => putTodo({
+      ...parent,
+      view: { phase: "working", section: "working", reason: "agent_running", rank: 0 },
+      child_summary: { done: 67, total: 69, open: 2, working: 1, needs_you: 0 },
+    }));
+    expect(meter()?.getAttribute("aria-valuenow")).toBe("67");
+    expect(meter()?.getAttribute("aria-valuemax")).toBe("69");
+    expect(meter()?.getAttribute("aria-valuetext")).toBe(expectedFull);
+
+    // Falls back to local non-cancelled childSteps on legacy hubs without view.steps or child_summary.
+    await act(async () => putTodo({
+      ...parent,
+      view: undefined,
+      child_summary: undefined,
+    }));
+    expect(meter()?.getAttribute("aria-valuenow")).toBe("19");
+    expect(meter()?.getAttribute("aria-valuemax")).toBe("22");
+  });
 });

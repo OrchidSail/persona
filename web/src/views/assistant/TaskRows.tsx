@@ -184,9 +184,15 @@ export function ProgressTaskRow({ card, conversation, activity, countsOpen, supe
   // a report says the step its Agent is on; without one, the count is its Agent's checklist, which counts the items done
   // (docs/integrations/agent-goal.md "Plan"): each is worded for what it counts
   const checklistMeter = !!ownMeter && !taskMeter(todo);
-  const meter: TaskMeter | undefined = childSteps?.length
+  const serverSubtaskMeter = todo && steps ? taskSubtaskMeter(todo, []) : undefined;
+  const localSubtaskMeter: TaskMeter | undefined = childSteps?.length
     ? { source: "children", value: childSteps.filter((step) => step.state === "done").length, total: childSteps.length }
-    : ownMeter ?? (todo && steps ? taskSubtaskMeter(todo, []) : undefined);
+    : undefined;
+  // Prefer the hub's full subtask totals (view.steps / child_summary) over locally loaded childSteps, which are
+  // bounded by TODO_LIST_CLOSED_LIMIT; fall back to local counts on older hubs that omit them.
+  const meter: TaskMeter | undefined = childSteps?.length
+    ? serverSubtaskMeter ?? localSubtaskMeter
+    : ownMeter ?? serverSubtaskMeter;
   const activeSubtask = sanitizeOneLine(childSteps?.find((step) => step.state === "working")?.title ??
     (meter?.source === "children" && todo?.view?.phase === "working" ? todo.view.line?.args?.step : undefined));
   const subtaskLine = activeSubtask && !ownMeter ? t("assistant-tasks.overview_active_step", { title: activeSubtask }) : undefined;
