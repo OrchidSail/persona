@@ -172,6 +172,11 @@ class AgentShareModel(
     var previewMessages by mutableStateOf<List<ShareMessage>>(emptyList()); private set
     var loadingOlderPreview by mutableStateOf(false); private set
 
+    var claimPreview by mutableStateOf<ShareOwnershipClaimPreview?>(null); private set
+    var loadingMoreClaimPreview by mutableStateOf(false); private set
+    var claimAcknowledged by mutableStateOf(false); private set
+    private var claimExpiryTick by mutableIntStateOf(0)
+
     var requiresInsecureTransportAck by mutableStateOf(false); private set
     var transportWarning by mutableStateOf<String?>(null); private set
 
@@ -180,6 +185,7 @@ class AgentShareModel(
     private val seenCatalogCursors = mutableSetOf<String>()
     private val seenSealedCursors = mutableSetOf<String>()
     private val seenPreviewCursors = mutableSetOf<String>()
+    private val seenClaimPreviewCursors = mutableSetOf<String>()
 
     val suggestedPublicOrigin: String? get() = SharingSiteOrigin.publicOrigin(api.connectedHubUrl)
     val canSaveSite: Boolean get() = !siteBusy && site?.canEdit == true && siteDraft.trim().isNotEmpty()
@@ -199,10 +205,56 @@ class AgentShareModel(
             if (currentSite != null && !currentSite.ready) add(ShareMissing(ShareMissingCode.Site))
             val currentCatalog = catalog
             if (currentCatalog != null && !currentCatalog.canShare) {
-                add(missingForCode(currentCatalog.reason ?: "unavailable", canClaim = currentCatalog.canClaim))
+                add(
+                    missingForCode(
+                        currentCatalog.reason ?: "unavailable",
+                        canClaim = targetKind == ShareTargetKind.Agent && currentCatalog.canClaim,
+                    ),
+                )
             }
             return out.sortedBy { if (it.code == ShareMissingCode.Device) 0 else 1 }
         }
+
+    /** True when an Agent session is unbound and the hub marked this device's owner as a claimable candidate. */
+    val isClaimingCandidate: Boolean
+        get() = targetKind == ShareTargetKind.Agent &&
+            catalog?.canShare == false &&
+            catalog?.reason == "ownership_unbound" &&
+            catalog?.canClaim == true
+
+    /** Remaining whole seconds until the active pending-claim preview checkpoint expires, or null if none loaded. */
+    val claimPreviewRemainingSeconds: Long?
+        get() {
+            claimExpiryTick
+            val current = claimPreview ?: return null
+            val expiresAt = parseInstantOrNull(current.expiresAt) ?: return 0L
+            return ChronoUnit.SECONDS.between(nowProvider(), expiresAt).coerceAtLeast(0L)
+        }
+
+    /** True when a loaded pending-claim preview checkpoint has reached or passed `expires_at`. */
+    val isClaimPreviewExpired: Boolean
+        get() {
+            claimExpiryTick
+            val current = claimPreview ?: return false
+            val expiresAt = parseInstantOrNull(current.expiresAt) ?: return true
+            return !expiresAt.isAfter(nowProvider())
+        }
+
+    /** True when the loaded pending-claim preview is complete, fully paged, and unexpired. */
+    val claimPreviewValid: Boolean
+        get() {
+            claimExpiryTick
+            if (!isClaimingCandidate) return false
+            val current = claimPreview ?: return false
+            if (current.verificationId.isBlank() || current.verificationVersion.isBlank()) return false
+            if (!current.complete || current.nextCursor != null) return false
+            val expiresAt = parseInstantOrNull(current.expiresAt) ?: return false
+            return expiresAt.isAfter(nowProvider())
+        }
+
+    /** True only when the candidate has an active valid preview and has explicitly confirmed permanent ownership. */
+    val canConfirmClaim: Boolean
+        get() = !busy && !loadingMoreClaimPreview && claimAcknowledged && claimPreviewValid
 
     /** True only when nothing is missing and the conversation can be shared. */
     val canCreate: Boolean
@@ -461,6 +513,7 @@ class AgentShareModel(
 
     private fun clearContent() {
         invalidatePreview()
+        invalidateClaim()
         shares = emptyList()
         catalog = null
         catalogMessages = emptyList()
@@ -484,6 +537,25 @@ class AgentShareModel(
         previewMessages = emptyList()
         loadingOlderPreview = false
         seenPreviewCursors.clear()
+    }
+
+    private fun invalidateClaim() {
+        claimPreview = null
+        loadingMoreClaimPreview = false
+        claimAcknowledged = false
+        seenClaimPreviewCursors.clear()
+    }
+
+    fun markClaimExpiryTick() {
+        claimExpiryTick++
+        if (claimAcknowledged && !claimPreviewValid) {
+            claimAcknowledged = false
+        }
+    }
+
+    fun acknowledgeClaim(value: Boolean) {
+        if (busy || loadingMoreClaimPreview) return
+        claimAcknowledged = value && claimPreviewValid
     }
 
     private fun applyTransportMeta(requiresAck: Boolean, warning: String?) {
@@ -522,6 +594,7 @@ class AgentShareModel(
         siteError = null
         notice = null
         invalidatePreview()
+        invalidateClaim()
         seenCatalogCursors.clear()
         seenSealedCursors.clear()
 
@@ -666,10 +739,126 @@ class AgentShareModel(
         }
     }
 
-    /** "It's mine": confirms ownership of an external Agent session, then reloads catalog. */
-    fun claim() = run {
-        api.claimConfirm()
-        checkCurrent()
+    /** Loads the sealed pending-claim preview (`GET /api/v1/sessions/{mid}/{sid}/ownership-claim`). */
+    fun loadClaimPreview() {
+        if (targetKind != ShareTargetKind.Agent) {
+            invalidateClaim()
+            errorCode = "source_unsupported"
+            return
+        }
+        if (!isClaimingCandidate || busy || loadingMoreClaimPreview) return
+        val captured = epoch
+        run {
+            invalidateClaim()
+            try {
+                val loaded = api.claimPreview()
+                checkCurrent()
+                claimPreview = loaded
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                handleClaimFailure(error, captured)
+            }
+        }
+    }
+
+    /** Loads the next page of a paginated pending-claim preview using `verification_id` and `cursor`. */
+    fun moreClaimPreview() {
+        if (targetKind != ShareTargetKind.Agent) {
+            invalidateClaim()
+            errorCode = "source_unsupported"
+            return
+        }
+        val base = claimPreview ?: return
+        val cursor = base.nextCursor ?: return
+        if (!isClaimingCandidate || busy || loadingMoreClaimPreview) return
+        if (!seenClaimPreviewCursors.add(cursor) || base.preview.size >= SHARE_MAX_PAGES_ITEMS) {
+            invalidateClaim()
+            errorCode = "source_limit"
+            return
+        }
+        loadingMoreClaimPreview = true
+        errorCode = null
+        val captured = epoch
+        scope.launch {
+            try {
+                checkCurrent()
+                val page = api.claimPreview(verificationId = base.verificationId, cursor = cursor)
+                checkCurrent()
+                if (captured != epoch || claimPreview !== base) return@launch
+                if (page.verificationId != base.verificationId ||
+                    page.verificationVersion != base.verificationVersion ||
+                    page.incarnation != base.incarnation ||
+                    page.expiresAt != base.expiresAt
+                ) {
+                    invalidateClaim()
+                    throw AgentShareFailure("inspection_changed")
+                }
+                val merged = (base.preview + page.preview).distinctBy { it.messageId }
+                if (merged.size > SHARE_MAX_PAGES_ITEMS) {
+                    invalidateClaim()
+                    throw AgentShareFailure("source_limit")
+                }
+                claimPreview = page.copy(preview = merged)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                handleClaimFailure(error, captured)
+            } finally {
+                if (captured == epoch) loadingMoreClaimPreview = false
+            }
+        }
+    }
+
+    /** Confirms permanent ownership against the verified preview checkpoint, then reloads catalog into share creation. */
+    fun confirmClaim() {
+        if (targetKind != ShareTargetKind.Agent) {
+            invalidateClaim()
+            errorCode = "source_unsupported"
+            return
+        }
+        val currentClaim = claimPreview ?: return
+        if (!isClaimingCandidate || !claimAcknowledged || !claimPreviewValid || busy || loadingMoreClaimPreview) return
+        val captured = epoch
+        run {
+            try {
+                api.claimConfirm(currentClaim.verificationId, currentClaim.verificationVersion)
+                checkCurrent()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                handleClaimFailure(error, captured)
+                return@run
+            }
+            invalidateClaim()
+            reloadCatalogAfterClaim()
+        }
+    }
+
+    /** Direct single-owner / quick confirmation (`{"confirmed":true}`), then reloads catalog. */
+    fun claim() {
+        if (targetKind != ShareTargetKind.Agent) {
+            invalidateClaim()
+            errorCode = "source_unsupported"
+            return
+        }
+        val captured = epoch
+        run {
+            try {
+                api.claimConfirm()
+                checkCurrent()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                handleClaimFailure(error, captured)
+                return@run
+            }
+            invalidateClaim()
+            reloadCatalogAfterClaim()
+        }
+    }
+
+    private suspend fun reloadCatalogAfterClaim() {
         invalidatePreview()
         selection = ShareSelection.All
         val reloaded = api.catalog()
@@ -679,6 +868,68 @@ class AgentShareModel(
         seenCatalogCursors.clear()
         applyTransportMeta(reloaded.requiresInsecureTransportAck, reloaded.transportWarning)
         blockedCodes = blockedCodes.filterNot { it == "ownership_unbound" }
+    }
+
+    private suspend fun handleClaimFailure(error: Exception, captured: Long) {
+        if (captured != epoch) return
+        invalidateClaim()
+        val code = (error as? HubCodedFailure)?.code ?: "failure"
+        when (code) {
+            "authority_changed", "scope_changed" -> {
+                clearContent()
+                errorCode = code
+            }
+            "owner_enrollment_required" -> {
+                catalog = null
+                catalogMessages = emptyList()
+                blockedCodes = (blockedCodes + "owner_enrollment_required").distinct()
+                errorCode = null
+            }
+            "not_found" -> {
+                // Keep existing non-candidate ownership guidance without revealing whether a candidate exists.
+                catalog = ShareCatalog(canShare = false, reason = "ownership_unbound", canClaim = false)
+                catalogMessages = emptyList()
+                errorCode = null
+            }
+            "ownership_conflict" -> {
+                var reloadCode: String? = null
+                val reloaded = try {
+                    api.catalog().also { checkCurrent() }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    reloadCode = (failure as? HubCodedFailure)?.code
+                    null
+                }
+                if (captured != epoch) return
+                when {
+                    reloadCode == "authority_changed" || reloadCode == "scope_changed" -> {
+                        clearContent()
+                        errorCode = reloadCode
+                    }
+                    reloaded != null -> {
+                        catalog = reloaded
+                        catalogMessages = reloaded.messages
+                        seenCatalogCursors.clear()
+                        applyTransportMeta(reloaded.requiresInsecureTransportAck, reloaded.transportWarning)
+                        blockedCodes = blockedCodes.filterNot { it == "ownership_unbound" }
+                        errorCode = if (reloaded.canShare) null else "ownership_conflict"
+                    }
+                    reloadCode != null && reloadCode in SHARE_PREREQUISITE_CODES -> {
+                        catalog = null
+                        catalogMessages = emptyList()
+                        blockedCodes = (blockedCodes.filterNot { it == "ownership_unbound" } + reloadCode).distinct()
+                        errorCode = if (reloadCode == "owner_enrollment_required") null else "ownership_conflict"
+                    }
+                    else -> {
+                        errorCode = "ownership_conflict"
+                    }
+                }
+            }
+            else -> {
+                errorCode = code
+            }
+        }
     }
 
     fun newLink() {
@@ -1186,8 +1437,24 @@ internal fun siteFailureText(code: String?): UiText = UiText.Res(when (code) {
 /** Plain-language mapping for sharing request failure codes (never exposing internal jargon or raw bodies). */
 internal fun sharingErrorText(code: String?): UiText = UiText.Res(when (code) {
     "lost", "creation_uncertain", "creation_already_committed", "idempotency_conflict" -> R.string.chat_agent_share_lost
+    "inspection_changed" -> R.string.chat_agent_share_inspection_changed
     "source_changed" -> R.string.chat_agent_share_source_changed
     "ownership_conflict" -> R.string.chat_agent_share_ownership_conflict
+    "ownership_unbound" -> R.string.chat_agent_share_need_ownership_body
+    "owner_enrollment_required" -> R.string.chat_agent_share_need_device_body
+    "manager_owner_unbound" -> R.string.chat_agent_share_need_assistant_body
+    "empty_after_filter" -> R.string.chat_agent_share_need_empty_body
+    "conversation_cleared" -> R.string.chat_agent_share_conversation_cleared
+    "conversation_archived" -> R.string.chat_agent_share_conversation_archived
+    "not_owner" -> R.string.chat_agent_share_not_owner
+    "source_unsupported", "source_incomplete" -> R.string.chat_agent_share_source
+    "source_limit" -> R.string.chat_agent_share_source_limit
+    "node_outdated" -> R.string.chat_agent_share_need_outdated_body
+    "machine_offline" -> R.string.chat_agent_share_cannot_widen_offline
+    "mesh_machine_unsupported" -> R.string.chat_agent_share_mesh_machine_unsupported
+    "authority_unavailable" -> R.string.chat_agent_share_cannot_widen
+    "manager_unsupported", "unavailable" -> R.string.chat_agent_share_need_unavailable_body
+    "public_origin_unavailable" -> R.string.chat_agent_share_site_private_title
     "member_hub" -> R.string.chat_agent_share_member_hub
     "share_link_unrecoverable" -> R.string.chat_agent_share_link_unrecoverable
     "authority_changed", "scope_changed", "session_conflict", "manager_selector_conflict" -> R.string.chat_agent_share_authority

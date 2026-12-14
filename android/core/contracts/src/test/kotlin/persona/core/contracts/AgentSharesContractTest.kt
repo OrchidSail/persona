@@ -225,4 +225,54 @@ class AgentSharesContractTest {
         assertTrue(enrichedCatalog.requiresInsecureTransportAck)
         assertEquals("HTTP warning", enrichedCatalog.transportWarning)
     }
+
+    @Test fun ownershipClaimPreviewAndConfirmWireContractsMatchServerWithoutOwnerSubject() {
+        // Legacy hubs omit can_claim; defaults to false.
+        val legacyDenied = AgentShareJson.decodeFromString(
+            ShareCatalog.serializer(),
+            """{"can_share":false,"reason":"ownership_unbound","messages":[]}""",
+        )
+        assertFalse(legacyDenied.canClaim)
+        assertNull(legacyDenied.claimKind)
+
+        val preview = AgentShareJson.decodeFromString(
+            ShareOwnershipClaimPreview.serializer(),
+            """{"verification_id":"ver-1","verification_version":"vv-1","incarnation":"inc-1","source_kind":"claude","complete":true,"message_count":3,"preview":[{"message_id":"m1","role":"user","text":"Fix login bug"},{"message_id":"m2","role":"assistant","text":"Patched login handler."}],"next_cursor":"cur-2","expires_at":"2026-12-14T12:05:00Z"}""",
+        )
+        assertEquals("ver-1", preview.verificationId)
+        assertEquals("vv-1", preview.verificationVersion)
+        assertEquals("inc-1", preview.incarnation)
+        assertEquals("claude", preview.sourceKind)
+        assertTrue(preview.complete)
+        assertEquals(3, preview.messageCount)
+        assertEquals(2, preview.preview.size)
+        assertEquals("m1", preview.preview[0].messageId)
+        assertEquals("cur-2", preview.nextCursor)
+        assertEquals("2026-12-14T12:05:00Z", preview.expiresAt)
+
+        // Verified confirm request sends verification_id, verification_version, and confirmed=true, never owner_subject.
+        val verifiedConfirm = AgentShareJson.encodeToString(
+            ShareOwnershipClaimConfirmRequest.serializer(),
+            ShareOwnershipClaimConfirmRequest("ver-1", "vv-1", confirmed = true),
+        )
+        assertEquals("""{"verification_id":"ver-1","verification_version":"vv-1","confirmed":true}""", verifiedConfirm)
+        assertFalse(verifiedConfirm.contains("owner_subject"))
+
+        // Direct confirm omits null verification fields.
+        val directConfirm = AgentShareJson.encodeToString(
+            ShareOwnershipClaimConfirmRequest.serializer(),
+            ShareOwnershipClaimConfirmRequest(confirmed = true),
+        )
+        assertEquals("""{"confirmed":true}""", directConfirm)
+        assertFalse(directConfirm.contains("owner_subject"))
+
+        val claimed = AgentShareJson.decodeFromString(
+            ShareOwnershipClaim.serializer(),
+            """{"owner_subject":"sub-a","owner_revision":2,"incarnation":"inc-1","audit_id":"aud-9"}""",
+        )
+        assertEquals("sub-a", claimed.ownerSubject)
+        assertEquals(2L, claimed.ownerRevision)
+        assertEquals("inc-1", claimed.incarnation)
+        assertEquals("aud-9", claimed.auditId)
+    }
 }

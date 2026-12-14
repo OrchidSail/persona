@@ -77,6 +77,15 @@ internal fun AgentShareContent(
         if (!url.isNullOrBlank()) copyShareUrl(id, url)
     }
 
+    val activeClaimExpiry = model.claimPreview?.expiresAt
+    LaunchedEffect(model, activeClaimExpiry) {
+        if (activeClaimExpiry == null) return@LaunchedEffect
+        while (!model.isClaimPreviewExpired) {
+            kotlinx.coroutines.delay(1_000L)
+            model.markClaimExpiryTick()
+        }
+    }
+
     val safeDismiss = { if (!model.busy) onDismiss() }
     val computer = computerName.ifBlank { stringResource(R.string.chat_agent_share_computer_fallback) }
     val missing = model.missing
@@ -117,13 +126,22 @@ internal fun AgentShareContent(
 
                 if (ready) {
                     model.errorText?.let { err ->
+                        val reloadClaimPreview = model.isClaimingCandidate &&
+                            (model.errorCode == "inspection_changed" || model.errorCode == "source_changed")
                         JNotice(
                             err.text(),
                             Modifier.testTag("agent-share-error"),
                             status = Status.NeedsYou,
                             icon = PersonaIcons.error,
-                            actionLabel = stringResource(R.string.chat_agent_share_check_again),
-                            onAction = { if (!model.busy) model.open() },
+                            actionLabel = stringResource(
+                                if (reloadClaimPreview) R.string.chat_agent_share_claim_refresh
+                                else R.string.chat_agent_share_check_again,
+                            ),
+                            onAction = {
+                                if (!model.busy) {
+                                    if (reloadClaimPreview) model.loadClaimPreview() else model.open()
+                                }
+                            },
                         )
                     }
                     model.notice?.let { info ->
@@ -221,33 +239,39 @@ private fun SharePrerequisitesSection(
             )
             missing.forEachIndexed { index, need ->
                 if (index > 0) JDivider()
-                Row(
-                    Modifier.fillMaxWidth().testTag("agent-share-need-${need.code.name.lowercase()}"),
-                    horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s),
-                    verticalAlignment = Alignment.Top,
-                ) {
-                    if (numbered) {
-                        Box(
-                            Modifier
-                                .size(Tokens.Size.icon)
-                                .clip(PersonaTheme.shapes.chipShape)
-                                .background(palette.sunken),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                "${index + 1}",
-                                style = PersonaTheme.type.labelSmall,
-                                color = palette.ink2,
-                            )
-                        }
-                    } else {
-                        JIcon(PersonaIcons.error, null, size = Tokens.Size.iconS, tint = palette.cautionText, decorative = true)
+                if (!numbered && need.code == ShareMissingCode.Claim) {
+                    Box(Modifier.fillMaxWidth().testTag("agent-share-need-claim")) {
+                        ShareClaimNeedBody(model = model, showLeadingIcon = true)
                     }
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
-                        if (need.code == ShareMissingCode.Site) {
-                            ShareSiteNeedBody(model)
+                } else {
+                    Row(
+                        Modifier.fillMaxWidth().testTag("agent-share-need-${need.code.name.lowercase()}"),
+                        horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        if (numbered) {
+                            Box(
+                                Modifier
+                                    .size(Tokens.Size.icon)
+                                    .clip(PersonaTheme.shapes.chipShape)
+                                    .background(palette.sunken),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    "${index + 1}",
+                                    style = PersonaTheme.type.labelSmall,
+                                    color = palette.ink2,
+                                )
+                            }
                         } else {
-                            ShareNeedBody(model = model, need = need, computer = computer)
+                            JIcon(PersonaIcons.error, null, size = Tokens.Size.iconS, tint = palette.cautionText, decorative = true)
+                        }
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
+                            if (need.code == ShareMissingCode.Site) {
+                                ShareSiteNeedBody(model)
+                            } else {
+                                ShareNeedBody(model = model, need = need, computer = computer)
+                            }
                         }
                     }
                 }
@@ -279,16 +303,7 @@ private fun ShareNeedBody(model: AgentShareModel, need: ShareMissing, computer: 
             body(stringResource(R.string.chat_agent_share_need_device_body))
         }
         ShareMissingCode.Claim -> {
-            heading(stringResource(R.string.chat_agent_share_need_claim))
-            body(stringResource(R.string.chat_agent_share_need_claim_body))
-            JButton(
-                stringResource(R.string.chat_agent_share_claim_confirm),
-                model::claim,
-                Modifier.testTag("agent-share-claim"),
-                size = JButtonSize.Small,
-                enabled = !model.busy,
-                loading = model.busy,
-            )
+            ShareClaimNeedBody(model)
         }
         ShareMissingCode.Ownership -> {
             heading(stringResource(R.string.chat_agent_share_need_ownership))
@@ -331,6 +346,185 @@ private fun ShareNeedBody(model: AgentShareModel, need: ShareMissing, computer: 
             if (need.reason != "member_hub") checkAgain()
         }
         ShareMissingCode.Site -> Unit
+    }
+}
+
+@Composable
+private fun ShareClaimNeedBody(model: AgentShareModel, showLeadingIcon: Boolean = false) {
+    val palette = PersonaTheme.palette
+    val preview = model.claimPreview
+    Column(Modifier.fillMaxWidth().testTag("agent-share-claim-card"), verticalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
+        if (showLeadingIcon) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                JIcon(PersonaIcons.error, null, size = Tokens.Size.iconS, tint = palette.cautionText, decorative = true)
+                Text(stringResource(R.string.chat_agent_share_claim_title), style = PersonaTheme.type.bodyStrong, color = palette.ink)
+            }
+        } else {
+            Text(stringResource(R.string.chat_agent_share_claim_title), style = PersonaTheme.type.bodyStrong, color = palette.ink)
+        }
+        Text(stringResource(R.string.chat_agent_share_claim_intro), style = PersonaTheme.type.callout, color = palette.ink2)
+        if (preview == null) {
+            JButton(
+                stringResource(R.string.chat_agent_share_claim_review),
+                model::loadClaimPreview,
+                Modifier.fillMaxWidth().testTag("agent-share-claim-review"),
+                size = JButtonSize.Small,
+                enabled = !model.busy,
+                loading = model.busy,
+            )
+        } else {
+            ShareClaimPreviewBody(model = model, preview = preview)
+        }
+    }
+}
+
+@Composable
+private fun ShareClaimPreviewBody(
+    model: AgentShareModel,
+    preview: ShareOwnershipClaimPreview,
+) {
+    val palette = PersonaTheme.palette
+    val expired = model.isClaimPreviewExpired
+    val sourceLabel = preview.sourceKind.trim().ifBlank { "—" }
+    val countLabel = pluralStringResource(R.plurals.chat_agent_share_summary_messages, preview.messageCount, preview.messageCount)
+
+    Column(Modifier.fillMaxWidth().testTag("agent-share-claim-preview"), verticalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
+        Text(stringResource(R.string.chat_agent_share_claim_preview_title), style = PersonaTheme.type.bodyStrong, color = palette.ink)
+        Text(
+            stringResource(R.string.chat_agent_share_claim_meta, sourceLabel, countLabel),
+            Modifier.testTag("agent-share-claim-meta"),
+            style = PersonaTheme.type.caption,
+            color = palette.ink2,
+        )
+        if (expired) {
+            JInlineStatus(
+                stringResource(R.string.chat_agent_share_claim_expired),
+                Modifier.fillMaxWidth().testTag("agent-share-claim-expired"),
+                tone = InlineTone.Failed,
+                icon = PersonaIcons.error,
+            )
+        } else {
+            val remaining = model.claimPreviewRemainingSeconds ?: 0L
+            val formatted = formatClaimCountdown(remaining)
+            Text(
+                stringResource(R.string.chat_agent_share_claim_countdown, formatted),
+                Modifier.testTag("agent-share-claim-countdown"),
+                style = PersonaTheme.type.caption,
+                color = palette.ink2,
+            )
+        }
+        if (!preview.complete) {
+            JInlineStatus(
+                stringResource(R.string.chat_agent_share_claim_incomplete),
+                Modifier.fillMaxWidth().testTag("agent-share-claim-incomplete"),
+                tone = InlineTone.Failed,
+                icon = PersonaIcons.error,
+            )
+        }
+        if (preview.preview.isEmpty()) {
+            Text(
+                stringResource(R.string.chat_agent_share_claim_empty),
+                Modifier.testTag("agent-share-claim-empty"),
+                style = PersonaTheme.type.callout,
+                color = palette.ink2,
+            )
+        } else {
+            Column(Modifier.fillMaxWidth().testTag("agent-share-claim-messages"), verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
+                preview.preview.forEach { message ->
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(PersonaTheme.shapes.controlShape)
+                            .background(palette.sunken)
+                            .padding(Tokens.Space.s),
+                    ) {
+                        ShareMessageSnippet(
+                            message = message,
+                            targetKind = ShareTargetKind.Agent,
+                            assistantName = null,
+                        )
+                    }
+                }
+            }
+        }
+        if (preview.nextCursor != null) {
+            JButton(
+                stringResource(R.string.chat_agent_share_more),
+                model::moreClaimPreview,
+                Modifier.fillMaxWidth().testTag("agent-share-claim-more"),
+                kind = JButtonKind.Secondary,
+                size = JButtonSize.Small,
+                enabled = !model.busy && !model.loadingMoreClaimPreview,
+                loading = model.loadingMoreClaimPreview,
+            )
+            Text(
+                stringResource(R.string.chat_agent_share_claim_load_all_hint),
+                Modifier.testTag("agent-share-claim-load-all-hint"),
+                style = PersonaTheme.type.caption,
+                color = palette.ink3,
+            )
+        }
+        if (preview.complete && !expired) {
+            val ackEnabled = !model.busy && !model.loadingMoreClaimPreview && model.claimPreviewValid
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = Tokens.MinTouch.android)
+                    .clip(PersonaTheme.shapes.controlShape)
+                    .background(palette.sunken)
+                    .clickable(
+                        enabled = ackEnabled,
+                        role = Role.Checkbox,
+                        onClick = { model.acknowledgeClaim(!model.claimAcknowledged) },
+                    )
+                    .padding(Tokens.Space.s)
+                    .testTag("agent-share-claim-ack"),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s),
+            ) {
+                JCheckbox(model.claimAcknowledged, null, enabled = ackEnabled)
+                Text(
+                    stringResource(R.string.chat_agent_share_claim_ack),
+                    Modifier.weight(1f),
+                    style = PersonaTheme.type.callout,
+                    color = if (ackEnabled) palette.ink else palette.ink3,
+                )
+            }
+        }
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
+            JButton(
+                stringResource(R.string.chat_agent_share_claim_confirm_action),
+                model::confirmClaim,
+                Modifier.fillMaxWidth().testTag("agent-share-claim-confirm"),
+                size = JButtonSize.Small,
+                enabled = model.canConfirmClaim,
+                loading = model.busy,
+            )
+            JButton(
+                stringResource(R.string.chat_agent_share_claim_refresh),
+                model::loadClaimPreview,
+                Modifier.fillMaxWidth().testTag("agent-share-claim-refresh"),
+                kind = JButtonKind.Secondary,
+                size = JButtonSize.Small,
+                enabled = !model.busy && !model.loadingMoreClaimPreview,
+            )
+        }
+    }
+}
+
+@Composable
+private fun formatClaimCountdown(remainingSeconds: Long): String {
+    val safe = remainingSeconds.coerceAtLeast(0L)
+    val minutes = (safe / 60L).toInt()
+    val seconds = (safe % 60L).toInt()
+    return if (minutes > 0) {
+        stringResource(R.string.chat_agent_share_claim_countdown_min_sec, minutes, seconds)
+    } else {
+        stringResource(R.string.chat_agent_share_claim_countdown_sec, seconds)
     }
 }
 

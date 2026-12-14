@@ -204,9 +204,51 @@ private class BoundShares(
         "PATCH", sharingJson.encodeToString(ShareUpdateRequest.serializer(), request))
     override suspend fun revoke(shareId: String, expectedRevision: Long) = request(path(sharesSegment, shareId), ShareRevoked.serializer(),
         "DELETE", sharingJson.encodeToString(ShareRevokeRequest.serializer(), ShareRevokeRequest(expectedRevision)))
+    override suspend fun claimPreview(
+        verificationId: String?,
+        cursor: String?,
+        limit: Int,
+    ): ShareOwnershipClaimPreview {
+        if (kind != ShareTargetKind.Agent) throw AgentShareFailure("source_unsupported", 409)
+        val trimmedId = verificationId?.trim()?.takeIf { it.isNotEmpty() }
+        val trimmedCursor = cursor?.trim()?.takeIf { it.isNotEmpty() }
+        if (trimmedId == null && trimmedCursor != null) throw AgentShareFailure("invalid_request", 400)
+        val url = HttpUrl.Builder().scheme("https").host("example.test")
+            .encodedPath(sessionPath("ownership-claim"))
+            .addQueryParameter("limit", limit.coerceIn(1, 100).toString())
+            .apply {
+                trimmedId?.let { addQueryParameter("verification_id", it) }
+                trimmedCursor?.let { addQueryParameter("cursor", it) }
+            }
+            .build()
+            .let { it.encodedPath + "?" + it.encodedQuery }
+        return request(url, ShareOwnershipClaimPreview.serializer())
+    }
+    override suspend fun claimConfirm(
+        verificationId: String,
+        verificationVersion: String,
+    ): ShareOwnershipClaim {
+        if (kind != ShareTargetKind.Agent) throw AgentShareFailure("source_unsupported", 409)
+        val trimmedId = verificationId.trim()
+        val trimmedVersion = verificationVersion.trim()
+        if (trimmedId.isEmpty() || trimmedVersion.isEmpty()) throw AgentShareFailure("invalid_request", 400)
+        val body = sharingJson.encodeToString(
+            ShareOwnershipClaimConfirmRequest.serializer(),
+            ShareOwnershipClaimConfirmRequest(
+                verificationId = trimmedId,
+                verificationVersion = trimmedVersion,
+                confirmed = true,
+            ),
+        )
+        return request(sessionPath("ownership-claim"), ShareOwnershipClaim.serializer(), "POST", body)
+    }
     override suspend fun claimConfirm(): ShareOwnershipClaim {
         if (kind != ShareTargetKind.Agent) throw AgentShareFailure("source_unsupported", 409)
-        return request(sessionPath("ownership-claim"), ShareOwnershipClaim.serializer(), "POST", """{"confirmed":true}""")
+        val body = sharingJson.encodeToString(
+            ShareOwnershipClaimConfirmRequest.serializer(),
+            ShareOwnershipClaimConfirmRequest(confirmed = true),
+        )
+        return request(sessionPath("ownership-claim"), ShareOwnershipClaim.serializer(), "POST", body)
     }
     override suspend fun issueLink(shareId: String): ShareCreated =
         request(path(sharesSegment, shareId, "link"), ShareCreated.serializer(), "POST", "{}")

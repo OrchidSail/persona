@@ -384,4 +384,218 @@ class AgentShareDefaultHubUiTest {
         rule.onNodeWithText("このアドレスを使う").assertExists()
         rule.onNodeWithText("別のアドレスを使う").assertExists()
     }
+
+    @Test fun pendingClaimCandidateReviewsPaginatedPreviewConfirmsPermanentlyAndTransitionsToCreateForm() {
+        val fixedNow = java.time.Instant.parse("2026-12-14T12:00:00Z")
+        val expiresAt = fixedNow.plusSeconds(270).toString()
+        val api = ShareModelApi().apply {
+            liveShares = emptyList()
+            siteResponse = SharingSite(origin = "https://persona.example.com", ready = true)
+            catalogResponse = ShareCatalog(
+                canShare = false,
+                reason = "ownership_unbound",
+                canClaim = true,
+                claimKind = "candidate",
+            )
+            claimPreviewResponse = ShareOwnershipClaimPreview(
+                verificationId = "ver-ui-1",
+                verificationVersion = "vv-ui-1",
+                incarnation = "inc-1",
+                sourceKind = "claude",
+                complete = true,
+                messageCount = 2,
+                preview = listOf(ShareMessage("m1", "user", "Draft Q3 release checklist")),
+                nextCursor = "cur-2",
+                expiresAt = expiresAt,
+            )
+            claimPreviewNextPage = ShareOwnershipClaimPreview(
+                verificationId = "ver-ui-1",
+                verificationVersion = "vv-ui-1",
+                incarnation = "inc-1",
+                sourceKind = "claude",
+                complete = true,
+                messageCount = 2,
+                preview = listOf(ShareMessage("m2", "assistant", "Prepared the Q3 release checklist.")),
+                nextCursor = null,
+                expiresAt = expiresAt,
+            )
+        }
+        rule.setContent {
+            val scope = androidx.compose.runtime.rememberCoroutineScope()
+            val model = remember { AgentShareModel(api, SessionKey("synthetic-machine", "synthetic-session"), scope, nowProvider = { fixedNow }) }
+            androidx.compose.runtime.LaunchedEffect(model) { model.open() }
+            PersonaTheme(style = AppStyle.Glass, darkTheme = false, reduceMotion = true) {
+                Box(Modifier.fillMaxSize().background(PersonaTheme.palette.background)) {
+                    AgentShareContent(model = model, onDismiss = {}, title = "Release checklist")
+                }
+            }
+        }
+        rule.onNodeWithTag("agent-share-claim-card").assertExists()
+        rule.onNodeWithTag("agent-share-form").assertDoesNotExist()
+        rule.onNodeWithTag("agent-share-claim-review").performScrollTo().performClick()
+        rule.waitForIdle()
+
+        // Page 1 shows source, message count, countdown, message, Load more button; Confirm stays disabled.
+        rule.onNodeWithTag("agent-share-claim-meta").assertExists()
+        rule.onNodeWithText("Source: claude · 2 messages").assertExists()
+        rule.onNodeWithText("Preview expires in 4m 30s").assertExists()
+        rule.onNodeWithText("Draft Q3 release checklist").assertExists()
+        rule.onNodeWithTag("agent-share-claim-load-all-hint").assertExists()
+        rule.onNodeWithTag("agent-share-claim-confirm").assertIsNotEnabled()
+
+        // Load page 2 -> both messages visible, check permanent-ownership box -> Confirm enables -> transitions to form.
+        rule.onNodeWithTag("agent-share-claim-more").performScrollTo().performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("Prepared the Q3 release checklist.").assertExists()
+        rule.onNodeWithTag("agent-share-claim-more").assertDoesNotExist()
+        rule.onNodeWithTag("agent-share-claim-ack").performScrollTo().performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("agent-share-claim-confirm").performScrollTo().assertIsEnabled().performClick()
+        rule.waitForIdle()
+
+        assertEquals(listOf("ver-ui-1" to "vv-ui-1"), api.confirmedVerifications)
+        rule.onNodeWithTag("agent-share-claim-card").assertDoesNotExist()
+        rule.onNodeWithTag("agent-share-form").assertExists()
+    }
+
+    @Test fun pendingClaimExpiredPreviewDisablesConfirmAndInspectionChangedOffersDirectReload() {
+        val fixedNow = java.time.Instant.parse("2026-12-14T12:10:00Z")
+        val api = ShareModelApi().apply {
+            liveShares = emptyList()
+            siteResponse = SharingSite(origin = "https://persona.example.com", ready = true)
+            catalogResponse = ShareCatalog(canShare = false, reason = "ownership_unbound", canClaim = true)
+            claimPreviewResponse = ShareOwnershipClaimPreview(
+                verificationId = "ver-exp",
+                verificationVersion = "vv-exp",
+                incarnation = "inc-1",
+                sourceKind = "codex",
+                complete = true,
+                messageCount = 1,
+                preview = listOf(ShareMessage("m1", "user", "Expired preview message")),
+                nextCursor = null,
+                expiresAt = fixedNow.minusSeconds(5).toString(),
+            )
+        }
+        rule.setContent {
+            val scope = androidx.compose.runtime.rememberCoroutineScope()
+            val model = remember { AgentShareModel(api, SessionKey("synthetic-machine", "synthetic-session"), scope, nowProvider = { fixedNow }) }
+            androidx.compose.runtime.LaunchedEffect(model) { model.open() }
+            PersonaTheme(style = AppStyle.Glass, darkTheme = false, reduceMotion = true) {
+                Box(Modifier.fillMaxSize().background(PersonaTheme.palette.background)) {
+                    AgentShareContent(model = model, onDismiss = {})
+                }
+            }
+        }
+        rule.onNodeWithTag("agent-share-claim-review").performScrollTo().performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("agent-share-claim-expired").assertExists()
+        rule.onNodeWithTag("agent-share-claim-ack").assertDoesNotExist()
+        rule.onNodeWithTag("agent-share-claim-confirm").assertIsNotEnabled()
+
+        // Reloading hits inspection_changed -> error banner offers direct "Reload preview" action.
+        api.claimPreviewError = AgentShareFailure("inspection_changed", 409)
+        rule.onNodeWithTag("agent-share-claim-refresh").performScrollTo().performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("agent-share-error").assertExists()
+        rule.onNodeWithText("The confirmation preview expired or changed", substring = true).assertExists()
+        rule.onNodeWithText("Reload preview").assertExists()
+    }
+
+    @Test fun ownershipUnboundWithoutCanClaimPreservesAdminGuidanceWithoutJargon() {
+        val api = ShareModelApi().apply {
+            liveShares = emptyList()
+            siteResponse = SharingSite(origin = "https://persona.example.com", ready = true)
+            catalogResponse = ShareCatalog(canShare = false, reason = "ownership_unbound", canClaim = false)
+        }
+        rule.setContent {
+            PersonaTheme(style = AppStyle.Glass, darkTheme = false, reduceMotion = true) {
+                Box(Modifier.fillMaxSize().background(PersonaTheme.palette.background)) {
+                    AgentShareSheet(SessionKey("synthetic-machine", "synthetic-session"), remember { api }, {})
+                }
+            }
+        }
+        rule.onNodeWithTag("agent-share-need-ownership").assertExists()
+        rule.onNodeWithTag("agent-share-claim-card").assertDoesNotExist()
+        rule.onNodeWithText("Ask who this conversation belongs to").assertExists()
+        rule.onNodeWithTag("agent-share-form").assertDoesNotExist()
+        for (forbidden in listOf("enrolled", "verified owner", "primary hub", "trusted administrator")) {
+            rule.onAllNodesWithText(forbidden, substring = true, ignoreCase = true).assertCountEquals(0)
+        }
+    }
+
+    @Config(qualifiers = "zh-w360dp-h780dp-xhdpi")
+    @Test fun localizedChinesePendingClaimPreviewRendersCleanly() {
+        val fixedNow = java.time.Instant.parse("2026-12-14T12:00:00Z")
+        val api = ShareModelApi().apply {
+            liveShares = emptyList()
+            siteResponse = SharingSite(origin = "https://persona.example.com", ready = true)
+            catalogResponse = ShareCatalog(canShare = false, reason = "ownership_unbound", canClaim = true)
+            claimPreviewResponse = ShareOwnershipClaimPreview(
+                verificationId = "ver-zh",
+                verificationVersion = "vv-zh",
+                incarnation = "inc-1",
+                sourceKind = "claude",
+                complete = true,
+                messageCount = 2,
+                preview = listOf(ShareMessage("m1", "user", "请整理发布清单")),
+                nextCursor = null,
+                expiresAt = fixedNow.plusSeconds(270).toString(),
+            )
+        }
+        rule.setContent {
+            val scope = androidx.compose.runtime.rememberCoroutineScope()
+            val model = remember { AgentShareModel(api, SessionKey("synthetic-machine", "synthetic-session"), scope, nowProvider = { fixedNow }) }
+            androidx.compose.runtime.LaunchedEffect(model) { model.open() }
+            PersonaTheme(style = AppStyle.Glass, darkTheme = false, reduceMotion = true) {
+                Box(Modifier.fillMaxSize().background(PersonaTheme.palette.background)) {
+                    AgentShareContent(model = model, onDismiss = {})
+                }
+            }
+        }
+        rule.onNodeWithText("分享前请确认对话归属").assertExists()
+        rule.onNodeWithTag("agent-share-claim-review").performScrollTo().performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("归属确认预览").assertExists()
+        rule.onNodeWithText("来源：claude · 共 2 条消息").assertExists()
+        rule.onNodeWithText("预览将在 4 分 30 秒 后过期").assertExists()
+        rule.onNodeWithText("确认归属").assertExists()
+    }
+
+    @Config(qualifiers = "ja-w360dp-h780dp-xhdpi")
+    @Test fun localizedJapanesePendingClaimPreviewRendersCleanly() {
+        val fixedNow = java.time.Instant.parse("2026-12-14T12:00:00Z")
+        val api = ShareModelApi().apply {
+            liveShares = emptyList()
+            siteResponse = SharingSite(origin = "https://persona.example.com", ready = true)
+            catalogResponse = ShareCatalog(canShare = false, reason = "ownership_unbound", canClaim = true)
+            claimPreviewResponse = ShareOwnershipClaimPreview(
+                verificationId = "ver-ja",
+                verificationVersion = "vv-ja",
+                incarnation = "inc-1",
+                sourceKind = "claude",
+                complete = true,
+                messageCount = 2,
+                preview = listOf(ShareMessage("m1", "user", "リリース手順をまとめて")),
+                nextCursor = null,
+                expiresAt = fixedNow.plusSeconds(270).toString(),
+            )
+        }
+        rule.setContent {
+            val scope = androidx.compose.runtime.rememberCoroutineScope()
+            val model = remember { AgentShareModel(api, SessionKey("synthetic-machine", "synthetic-session"), scope, nowProvider = { fixedNow }) }
+            androidx.compose.runtime.LaunchedEffect(model) { model.open() }
+            PersonaTheme(style = AppStyle.Glass, darkTheme = false, reduceMotion = true) {
+                Box(Modifier.fillMaxSize().background(PersonaTheme.palette.background)) {
+                    AgentShareContent(model = model, onDismiss = {})
+                }
+            }
+        }
+        rule.onNodeWithText("共有前に所有権を確認").assertExists()
+        rule.onNodeWithTag("agent-share-claim-review").performScrollTo().performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("所有権確認プレビュー").assertExists()
+        rule.onNodeWithText("ソース：claude · 2件のメッセージ").assertExists()
+        rule.onNodeWithText("プレビューの有効期限まであと 4分30秒").assertExists()
+        rule.onNodeWithText("所有権を確定").assertExists()
+    }
 }

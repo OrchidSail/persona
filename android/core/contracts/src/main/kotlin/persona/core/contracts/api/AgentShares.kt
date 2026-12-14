@@ -33,7 +33,18 @@ interface AgentShares {
     suspend fun messages(shareId: String, cursor: String? = null): ShareMessages
     suspend fun update(shareId: String, request: ShareUpdateRequest): ShareResult
     suspend fun revoke(shareId: String, expectedRevision: Long): ShareRevoked
-    /** `POST /api/v1/sessions/{mid}/{sid}/ownership-claim` (`{"confirmed":true}`): single-owner or candidate self-claim. */
+    /** `GET /api/v1/sessions/{mid}/{sid}/ownership-claim`: loads a sealed pending-claim preview (with optional pagination). */
+    suspend fun claimPreview(
+        verificationId: String? = null,
+        cursor: String? = null,
+        limit: Int = 100,
+    ): ShareOwnershipClaimPreview = throw AgentShareFailure("source_unsupported", 409)
+    /** `POST /api/v1/sessions/{mid}/{sid}/ownership-claim`: confirms ownership against a verified preview checkpoint. */
+    suspend fun claimConfirm(
+        verificationId: String,
+        verificationVersion: String,
+    ): ShareOwnershipClaim = throw AgentShareFailure("source_unsupported", 409)
+    /** `POST /api/v1/sessions/{mid}/{sid}/ownership-claim` (`{"confirmed":true}`): direct single-owner or candidate self-claim. */
     suspend fun claimConfirm(): ShareOwnershipClaim = throw AgentShareFailure("source_unsupported", 409)
     /** `POST /api/v1/{agent-shares|assistant-shares}/{share_id}/link`: recovers or issues a copyable link. */
     suspend fun issueLink(shareId: String): ShareCreated = throw AgentShareFailure("share_link_unrecoverable", 409)
@@ -131,6 +142,26 @@ sealed interface ShareExecution {
     @SerialName("transport_warning") val transportWarning: String? = null,
     val messages: List<ShareCatalogMessage> = emptyList(),
     @SerialName("next_cursor") val nextCursor: String? = null,
+)
+/** Sealed ownership-claim preview checkpoint returned by `GET /api/v1/sessions/{mid}/{sid}/ownership-claim`. */
+@Serializable
+data class ShareOwnershipClaimPreview(
+    @SerialName("verification_id") val verificationId: String,
+    @SerialName("verification_version") val verificationVersion: String,
+    val incarnation: String = "",
+    @SerialName("source_kind") val sourceKind: String = "",
+    val complete: Boolean = false,
+    @SerialName("message_count") val messageCount: Int = 0,
+    val preview: List<ShareMessage> = emptyList(),
+    @SerialName("next_cursor") val nextCursor: String? = null,
+    @SerialName("expires_at") val expiresAt: String,
+)
+/** Wire payload for `POST /api/v1/sessions/{mid}/{sid}/ownership-claim`; never includes `owner_subject`. */
+@Serializable
+data class ShareOwnershipClaimConfirmRequest(
+    @SerialName("verification_id") val verificationId: String? = null,
+    @SerialName("verification_version") val verificationVersion: String? = null,
+    val confirmed: Boolean = true,
 )
 @Serializable data class ShareOwnershipClaim(
     @SerialName("owner_subject") val ownerSubject: String = "",

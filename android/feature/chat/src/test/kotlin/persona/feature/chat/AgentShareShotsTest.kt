@@ -241,4 +241,147 @@ class AgentShareShotsTest {
         rule.onNodeWithTag("agent-share-row-active-1").assertExists()
         capture("04-active-links-wide-840dp-dark")
     }
+
+    private fun pendingClaimPreviewApi(
+        fixedNow: java.time.Instant,
+        chinese: Boolean = false,
+        expired: Boolean = false,
+    ) = ShareModelApi().apply {
+        liveShares = emptyList()
+        siteResponse = SharingSite(origin = "https://persona.example.com", source = SharingSite.SOURCE_DEFAULT, ready = true)
+        catalogResponse = ShareCatalog(
+            canShare = false,
+            reason = "ownership_unbound",
+            canClaim = true,
+            claimKind = "candidate",
+        )
+        claimPreviewResponse = ShareOwnershipClaimPreview(
+            verificationId = "ver-shot-1",
+            verificationVersion = "vv-shot-1",
+            incarnation = "inc-1",
+            sourceKind = "claude",
+            complete = true,
+            messageCount = 2,
+            preview = if (chinese) {
+                listOf(
+                    ShareMessage("cm1", "user", "帮我排查登录超时问题并整理修复说明。"),
+                    ShareMessage("cm2", "assistant", "已修复会话续期逻辑，并在测试环境中验证通过。"),
+                )
+            } else {
+                listOf(
+                    ShareMessage("cm1", "user", "Investigate the login timeout and summarize the fix."),
+                    ShareMessage("cm2", "assistant", "Fixed session renewal handling and verified the regression tests."),
+                )
+            },
+            nextCursor = null,
+            expiresAt = if (expired) fixedNow.minusSeconds(10).toString() else fixedNow.plusSeconds(270).toString(),
+        )
+    }
+
+    private fun renderDeterministicClaimSheet(
+        api: ShareModelApi,
+        dark: Boolean,
+        fixedNow: java.time.Instant,
+        autoLoadPreview: Boolean = true,
+        triggerConflict: Boolean = false,
+    ) {
+        rule.setContent {
+            val scope = androidx.compose.runtime.rememberCoroutineScope()
+            val model = remember {
+                AgentShareModel(api, SessionKey("synthetic-machine", "synthetic-session"), scope, nowProvider = { fixedNow })
+            }
+            androidx.compose.runtime.LaunchedEffect(model) {
+                model.open()
+            }
+            PersonaTheme(style = AppStyle.Glass, darkTheme = dark, reduceMotion = true) {
+                CompositionLocalProvider(LocalWindowLayout provides WindowLayout(regular = false)) {
+                    Box(Modifier.fillMaxSize().background(PersonaTheme.palette.background)) {
+                        AgentShareContent(
+                            model = model,
+                            onDismiss = {},
+                            title = "Release checklist",
+                            computerName = "Workstation",
+                        )
+                    }
+                }
+            }
+        }
+        if (autoLoadPreview) {
+            rule.onNodeWithTag("agent-share-claim-review").performScrollTo().performClick()
+            rule.waitForIdle()
+            if (triggerConflict) {
+                rule.onNodeWithTag("agent-share-claim-ack").performScrollTo().performClick()
+                rule.waitForIdle()
+                api.claimConfirmError = AgentShareFailure("inspection_changed", 409)
+                rule.onNodeWithTag("agent-share-claim-confirm").performScrollTo().performClick()
+                rule.waitForIdle()
+            }
+        }
+    }
+
+    @Test fun pendingClaimPreviewEnLight() {
+        val now = java.time.Instant.parse("2026-12-14T12:00:00Z")
+        renderDeterministicClaimSheet(pendingClaimPreviewApi(now), dark = false, fixedNow = now)
+        rule.onNodeWithTag("agent-share-claim-preview").assertExists()
+        capture("05-claim-preview-en-360dp-light")
+    }
+
+    @Test fun pendingClaimPreviewEnDark() {
+        val now = java.time.Instant.parse("2026-12-14T12:00:00Z")
+        renderDeterministicClaimSheet(pendingClaimPreviewApi(now), dark = true, fixedNow = now)
+        rule.onNodeWithTag("agent-share-claim-preview").assertExists()
+        capture("05-claim-preview-en-360dp-dark")
+    }
+
+    @Config(qualifiers = "zh-w360dp-h780dp-xhdpi")
+    @Test fun pendingClaimPreviewZhLight() {
+        val now = java.time.Instant.parse("2026-12-14T12:00:00Z")
+        renderDeterministicClaimSheet(pendingClaimPreviewApi(now, chinese = true), dark = false, fixedNow = now)
+        rule.onNodeWithTag("agent-share-claim-preview").assertExists()
+        capture("06-claim-preview-zh-360dp-light")
+    }
+
+    @Config(qualifiers = "zh-w360dp-h780dp-xhdpi")
+    @Test fun pendingClaimPreviewZhDark() {
+        val now = java.time.Instant.parse("2026-12-14T12:00:00Z")
+        renderDeterministicClaimSheet(pendingClaimPreviewApi(now, chinese = true), dark = true, fixedNow = now)
+        rule.onNodeWithTag("agent-share-claim-preview").assertExists()
+        capture("06-claim-preview-zh-360dp-dark")
+    }
+
+    @Test fun pendingClaimConflictEnLight() {
+        val now = java.time.Instant.parse("2026-12-14T12:00:00Z")
+        renderDeterministicClaimSheet(pendingClaimPreviewApi(now), dark = false, fixedNow = now, triggerConflict = true)
+        rule.onNodeWithTag("agent-share-error").assertExists()
+        capture("07-claim-conflict-en-360dp-light")
+    }
+
+    @Test fun pendingClaimConflictEnDark() {
+        val now = java.time.Instant.parse("2026-12-14T12:00:00Z")
+        renderDeterministicClaimSheet(pendingClaimPreviewApi(now), dark = true, fixedNow = now, triggerConflict = true)
+        rule.onNodeWithTag("agent-share-error").assertExists()
+        capture("07-claim-conflict-en-360dp-dark")
+    }
+
+    @Test fun nonCandidateFallbackEnLight() {
+        val api = ShareModelApi().apply {
+            liveShares = emptyList()
+            siteResponse = SharingSite(origin = "https://persona.example.com", source = SharingSite.SOURCE_DEFAULT, ready = true)
+            catalogResponse = ShareCatalog(canShare = false, reason = "ownership_unbound", canClaim = false)
+        }
+        renderSheet(api, dark = false, wide = false)
+        rule.onNodeWithTag("agent-share-need-ownership").assertExists()
+        capture("08-non-candidate-fallback-en-360dp-light")
+    }
+
+    @Test fun nonCandidateFallbackEnDark() {
+        val api = ShareModelApi().apply {
+            liveShares = emptyList()
+            siteResponse = SharingSite(origin = "https://persona.example.com", source = SharingSite.SOURCE_DEFAULT, ready = true)
+            catalogResponse = ShareCatalog(canShare = false, reason = "ownership_unbound", canClaim = false)
+        }
+        renderSheet(api, dark = true, wide = false)
+        rule.onNodeWithTag("agent-share-need-ownership").assertExists()
+        capture("08-non-candidate-fallback-en-360dp-dark")
+    }
 }

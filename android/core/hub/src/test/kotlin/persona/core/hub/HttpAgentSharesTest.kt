@@ -378,15 +378,66 @@ class HttpAgentSharesTest {
             assertTrue(recovered.publicUrl.endsWith("d".repeat(64)))
 
             // Assistant conversations cannot run Agent session ownership-claim.
+            assertFailure("source_unsupported") { assistantApi.claimPreview() }
+            assertFailure("source_unsupported") { assistantApi.claimConfirm("ver-1", "vv-1") }
             assertFailure("source_unsupported") { assistantApi.claimConfirm() }
 
-            // Agent sessions run POST /api/v1/sessions/{mid}/{sid}/ownership-claim with {"confirmed":true}.
+            // Agent sessions run GET + POST /api/v1/sessions/{mid}/{sid}/ownership-claim with pagination and verified payload.
             val agentApi = provider.forSession(session, "manager-one", ShareTargetKind.Agent)
+            server.result = """{"verification_id":"ver-1","verification_version":"vv-1","incarnation":"inc-1","source_kind":"claude","complete":true,"message_count":3,"preview":[{"message_id":"m1","role":"user","text":"Fix login bug"}],"next_cursor":"cur-2","expires_at":"2099-01-01T00:05:00Z"}"""
+            val firstPage = agentApi.claimPreview()
+            assertEquals("ver-1", firstPage.verificationId)
+            assertEquals("vv-1", firstPage.verificationVersion)
+            assertEquals("claude", firstPage.sourceKind)
+            assertEquals(3, firstPage.messageCount)
+            assertEquals("cur-2", firstPage.nextCursor)
+            assertEquals("/api/v1/sessions/machine%2Fone/session%3Fone/ownership-claim?limit=100", server.last().path)
+            assertEquals("Bearer synthetic-credential", server.last().getHeader("Authorization"))
+            assertEquals("manager-one", server.last().getHeader(ManagerHeader))
+
+            server.result = """{"verification_id":"ver-1","verification_version":"vv-1","incarnation":"inc-1","source_kind":"claude","complete":true,"message_count":3,"preview":[{"message_id":"m2","role":"assistant","text":"Done."}],"next_cursor":null,"expires_at":"2099-01-01T00:05:00Z"}"""
+            val nextPage = agentApi.claimPreview(verificationId = "ver-1", cursor = "cur-2", limit = 25)
+            assertNull(nextPage.nextCursor)
+            assertEquals("ver-1", server.last().requestUrl!!.queryParameter("verification_id"))
+            assertEquals("cur-2", server.last().requestUrl!!.queryParameter("cursor"))
+            assertEquals("25", server.last().requestUrl!!.queryParameter("limit"))
+
+            // Cursor without verification_id and blank verification fields fail closed locally with zero network requests.
+            val beforeInvalid = server.requests.size
+            assertFailure("invalid_request") { agentApi.claimPreview(verificationId = null, cursor = "cur-2") }
+            assertFailure("invalid_request") { agentApi.claimConfirm("", "vv-1") }
+            assertFailure("invalid_request") { agentApi.claimConfirm("ver-1", " ") }
+            assertEquals(beforeInvalid, server.requests.size)
+
             server.result = """{"owner_subject":"sub-1","owner_revision":1,"incarnation":"inc-1","audit_id":"aud-1"}"""
-            val claimed = agentApi.claimConfirm()
+            val verifiedClaim = agentApi.claimConfirm("ver-1", "vv-1")
             assertEquals("/api/v1/sessions/machine%2Fone/session%3Fone/ownership-claim", server.last().requestUrl!!.encodedPath)
+            assertEquals("POST", server.last().method)
+            val verifiedBody = server.last().body.readUtf8()
+            assertEquals("""{"verification_id":"ver-1","verification_version":"vv-1","confirmed":true}""", verifiedBody)
+            assertFalse(verifiedBody.contains("owner_subject"))
+            assertEquals("sub-1", verifiedClaim.ownerSubject)
+
+            val claimed = agentApi.claimConfirm()
             assertEquals("""{"confirmed":true}""", server.last().body.readUtf8())
             assertEquals("sub-1", claimed.ownerSubject)
+
+            // Ownership claim server errors preserve structural codes without leaking raw error text.
+            for ((httpStatus, code) in listOf(
+                409 to "inspection_changed",
+                409 to "ownership_conflict",
+                409 to "member_hub",
+                403 to "owner_enrollment_required",
+                404 to "not_found",
+            )) {
+                server.status = httpStatus
+                server.result = """{"code":"$code","error":"Sensitive raw error body"}"""
+                val err = runCatching { agentApi.claimConfirm("ver-1", "vv-1") }.exceptionOrNull() as? AgentShareFailure
+                assertNotNull("Expected AgentShareFailure for $code", err)
+                assertEquals(code, err!!.code)
+                assertEquals(httpStatus, err.status)
+                assertFalse(err.toString().contains("Sensitive raw"))
+            }
         } }
     }
 

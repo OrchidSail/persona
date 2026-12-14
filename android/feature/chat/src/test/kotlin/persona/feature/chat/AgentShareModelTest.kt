@@ -35,6 +35,12 @@ internal open class ShareModelApi : AgentShares {
     var current = true
     var createCount = 0
     var claimCount = 0
+    var claimPreviewCalls = mutableListOf<Pair<String?, String?>>()
+    var confirmedVerifications = mutableListOf<Pair<String, String>>()
+    var claimPreviewResponse: ShareOwnershipClaimPreview? = null
+    var claimPreviewNextPage: ShareOwnershipClaimPreview? = null
+    var claimPreviewError: AgentShareFailure? = null
+    var claimConfirmError: AgentShareFailure? = null
     var issueLinkCount = 0
     var previewRequests = mutableListOf<SharePreviewRequest>()
     var updateRequest: ShareUpdateRequest? = null
@@ -179,8 +185,47 @@ internal open class ShareModelApi : AgentShares {
         return next
     }
 
+    override suspend fun claimPreview(
+        verificationId: String?,
+        cursor: String?,
+        limit: Int,
+    ): ShareOwnershipClaimPreview {
+        claimPreviewCalls += (verificationId to cursor)
+        claimPreviewError?.let { throw it }
+        if (cursor != null) {
+            claimPreviewNextPage?.let { return it }
+        }
+        claimPreviewResponse?.let { return it }
+        return ShareOwnershipClaimPreview(
+            verificationId = "ver-claim-1",
+            verificationVersion = "vv-claim-1",
+            incarnation = "inc-1",
+            sourceKind = "claude",
+            complete = true,
+            messageCount = 2,
+            preview = listOf(
+                ShareMessage("cm1", "user", "Fix login bug"),
+                ShareMessage("cm2", "assistant", "Patched login handler."),
+            ),
+            nextCursor = null,
+            expiresAt = "2099-01-01T00:05:00Z",
+        )
+    }
+
+    override suspend fun claimConfirm(
+        verificationId: String,
+        verificationVersion: String,
+    ): ShareOwnershipClaim {
+        claimCount++
+        confirmedVerifications += (verificationId to verificationVersion)
+        claimConfirmError?.let { throw it }
+        catalogResponse = null
+        return ShareOwnershipClaim("sub-1", 1, "inc-1", "aud-1")
+    }
+
     override suspend fun claimConfirm(): ShareOwnershipClaim {
         claimCount++
+        claimConfirmError?.let { throw it }
         catalogResponse = null
         return ShareOwnershipClaim("sub-1", 1, "inc-1", "aud-1")
     }
@@ -485,5 +530,298 @@ class AgentShareModelTest {
         assertFalse(isValidSharePublicUrl("https://persona.example.com/share/short", allowHttp = true))
         assertFalse(isValidSharePublicUrl("https://user:pass@persona.example.com/share/$token", allowHttp = true))
         assertFalse(isValidSharePublicUrl("https://persona.example.com/share/$token?x=1", allowHttp = true))
+    }
+
+    @Test fun pendingClaimPreviewPaginationExpiryGatingAndConfirmTransitionToCreate() = runTest {
+        var now = Instant.parse("2026-12-14T12:00:00Z")
+        val expiresAt = now.plusSeconds(300).toString()
+        val api = ShareModelApi().apply {
+            liveShares = emptyList()
+            siteResponse = SharingSite(origin = "https://persona.example.com", ready = true)
+            catalogResponse = ShareCatalog(
+                canShare = false,
+                reason = "ownership_unbound",
+                canClaim = true,
+                claimKind = "candidate",
+            )
+            claimPreviewResponse = ShareOwnershipClaimPreview(
+                verificationId = "ver-1",
+                verificationVersion = "vv-1",
+                incarnation = "inc-1",
+                sourceKind = "claude",
+                complete = true,
+                messageCount = 2,
+                preview = listOf(ShareMessage("m1", "user", "Fix login bug")),
+                nextCursor = "page-2",
+                expiresAt = expiresAt,
+            )
+            claimPreviewNextPage = ShareOwnershipClaimPreview(
+                verificationId = "ver-1",
+                verificationVersion = "vv-1",
+                incarnation = "inc-1",
+                sourceKind = "claude",
+                complete = true,
+                messageCount = 2,
+                preview = listOf(ShareMessage("m2", "assistant", "Patched login handler.")),
+                nextCursor = null,
+                expiresAt = expiresAt,
+            )
+        }
+        val model = AgentShareModel(api, SessionKey("m", "s"), this, nowProvider = { now })
+        model.open()
+        runCurrent()
+
+        assertTrue(model.isClaimingCandidate)
+        assertEquals(listOf(ShareMissing(ShareMissingCode.Claim)), model.missing)
+        assertFalse(model.showForm)
+        assertNull(model.claimPreview)
+
+        // Load page 1 -> nextCursor present so preview is not yet confirmable.
+        model.loadClaimPreview()
+        runCurrent()
+        assertEquals(listOf(null to null), api.claimPreviewCalls)
+        assertEquals(300L, model.claimPreviewRemainingSeconds)
+        assertFalse(model.isClaimPreviewExpired)
+        assertFalse(model.claimPreviewValid)
+        assertFalse(model.canConfirmClaim)
+        model.acknowledgeClaim(true)
+        assertFalse(model.claimAcknowledged)
+
+        // Load page 2 -> merges deduplicated messages, unlocks explicit confirmation.
+        model.moreClaimPreview()
+        runCurrent()
+        assertEquals("ver-1" to "page-2", api.claimPreviewCalls.last())
+        assertEquals(listOf("m1", "m2"), model.claimPreview?.preview?.map { it.messageId })
+        assertTrue(model.claimPreviewValid)
+        assertFalse(model.canConfirmClaim)
+
+        model.acknowledgeClaim(true)
+        assertTrue(model.claimAcknowledged)
+        assertTrue(model.canConfirmClaim)
+
+        // Advancing clock past expires_at disables confirmation and clears acknowledgement on tick.
+        now = Instant.parse("2026-12-14T12:05:01Z")
+        model.markClaimExpiryTick()
+        assertTrue(model.isClaimPreviewExpired)
+        assertEquals(0L, model.claimPreviewRemainingSeconds)
+        assertFalse(model.claimPreviewValid)
+        assertFalse(model.claimAcknowledged)
+        assertFalse(model.canConfirmClaim)
+
+        // Reload fresh preview and confirm -> passes verification_id + verification_version and transitions to share form.
+        now = Instant.parse("2026-12-14T12:01:00Z")
+        api.claimPreviewResponse = api.claimPreviewResponse!!.copy(
+            preview = listOf(
+                ShareMessage("m1", "user", "Fix login bug"),
+                ShareMessage("m2", "assistant", "Patched login handler."),
+            ),
+            nextCursor = null,
+        )
+        model.loadClaimPreview()
+        runCurrent()
+        assertEquals(240L, model.claimPreviewRemainingSeconds)
+        model.acknowledgeClaim(true)
+        assertTrue(model.canConfirmClaim)
+
+        model.confirmClaim()
+        runCurrent()
+        assertEquals(listOf("ver-1" to "vv-1"), api.confirmedVerifications)
+        assertNull(model.claimPreview)
+        assertFalse(model.isClaimingCandidate)
+        assertTrue(model.missing.isEmpty())
+        assertTrue(model.canCreate)
+        assertTrue(model.showForm)
+        model.close()
+    }
+
+    @Test fun pendingClaimHandlesInspectionChangedOwnershipConflictMemberHubEnrollmentAndNotFound() = runTest {
+        // 1. inspection_changed clears stale preview and surfaces dedicated localized error.
+        run {
+            val api = ShareModelApi().apply {
+                liveShares = emptyList()
+                siteResponse = SharingSite(origin = "https://persona.example.com", ready = true)
+                catalogResponse = ShareCatalog(canShare = false, reason = "ownership_unbound", canClaim = true)
+                claimConfirmError = AgentShareFailure("inspection_changed", 409)
+            }
+            val model = AgentShareModel(api, SessionKey("m", "s"), this)
+            model.open(); runCurrent()
+            model.loadClaimPreview(); runCurrent()
+            model.acknowledgeClaim(true)
+            model.confirmClaim(); runCurrent()
+            assertNull(model.claimPreview)
+            assertEquals("inspection_changed", model.errorCode)
+            assertEquals(UiText.Res(R.string.chat_agent_share_inspection_changed), model.errorText)
+            assertTrue(model.isClaimingCandidate)
+            model.close()
+        }
+
+        // 2a. ownership_conflict reloads catalog; if caller now owns it, transitions smoothly to create form.
+        run {
+            val api = ShareModelApi().apply {
+                liveShares = emptyList()
+                siteResponse = SharingSite(origin = "https://persona.example.com", ready = true)
+                catalogResponse = ShareCatalog(canShare = false, reason = "ownership_unbound", canClaim = true)
+            }
+            val model = AgentShareModel(api, SessionKey("m", "s"), this)
+            model.open(); runCurrent()
+            model.loadClaimPreview(); runCurrent()
+            model.acknowledgeClaim(true)
+            api.claimConfirmError = AgentShareFailure("ownership_conflict", 409)
+            api.catalogResponse = null // reloaded catalog is now shareable
+            model.confirmClaim(); runCurrent()
+            assertNull(model.claimPreview)
+            assertNull(model.errorCode)
+            assertTrue(model.canCreate)
+            assertTrue(model.showForm)
+            model.close()
+        }
+
+        // 2b. ownership_conflict when another person owns it reloads into NotOwner + ownership_conflict notice.
+        run {
+            val api = ShareModelApi().apply {
+                liveShares = emptyList()
+                siteResponse = SharingSite(origin = "https://persona.example.com", ready = true)
+                catalogResponse = ShareCatalog(canShare = false, reason = "ownership_unbound", canClaim = true)
+            }
+            val model = AgentShareModel(api, SessionKey("m", "s"), this)
+            model.open(); runCurrent()
+            model.loadClaimPreview(); runCurrent()
+            model.acknowledgeClaim(true)
+            api.claimConfirmError = AgentShareFailure("ownership_conflict", 409)
+            api.catalogResponse = ShareCatalog(canShare = false, reason = "not_owner")
+            model.confirmClaim(); runCurrent()
+            assertEquals("ownership_conflict", model.errorCode)
+            assertEquals(listOf(ShareMissing(ShareMissingCode.NotOwner)), model.missing)
+            assertFalse(model.isClaimingCandidate)
+            model.close()
+        }
+
+        // 3. member_hub clears preview and surfaces primary-server guidance error.
+        run {
+            val api = ShareModelApi().apply {
+                liveShares = emptyList()
+                siteResponse = SharingSite(origin = "https://persona.example.com", ready = true)
+                catalogResponse = ShareCatalog(canShare = false, reason = "ownership_unbound", canClaim = true)
+                claimPreviewError = AgentShareFailure("member_hub", 409)
+            }
+            val model = AgentShareModel(api, SessionKey("m", "s"), this)
+            model.open(); runCurrent()
+            model.loadClaimPreview(); runCurrent()
+            assertNull(model.claimPreview)
+            assertEquals("member_hub", model.errorCode)
+            assertEquals(UiText.Res(R.string.chat_agent_share_member_hub), model.errorText)
+            model.close()
+        }
+
+        // 4. owner_enrollment_required falls back to Device guidance without leaking candidate existence.
+        run {
+            val api = ShareModelApi().apply {
+                liveShares = emptyList()
+                siteResponse = SharingSite(origin = "https://persona.example.com", ready = true)
+                catalogResponse = ShareCatalog(canShare = false, reason = "ownership_unbound", canClaim = true)
+                claimPreviewError = AgentShareFailure("owner_enrollment_required", 403)
+            }
+            val model = AgentShareModel(api, SessionKey("m", "s"), this)
+            model.open(); runCurrent()
+            model.loadClaimPreview(); runCurrent()
+            assertNull(model.claimPreview)
+            assertNull(model.errorCode)
+            assertFalse(model.isClaimingCandidate)
+            assertEquals(listOf(ShareMissing(ShareMissingCode.Device)), model.missing)
+            model.close()
+        }
+
+        // 5. not_found falls back to non-candidate ownership_unbound admin guidance without leaking candidate existence.
+        run {
+            val api = ShareModelApi().apply {
+                liveShares = emptyList()
+                siteResponse = SharingSite(origin = "https://persona.example.com", ready = true)
+                catalogResponse = ShareCatalog(canShare = false, reason = "ownership_unbound", canClaim = true)
+                claimPreviewError = AgentShareFailure("not_found", 404)
+            }
+            val model = AgentShareModel(api, SessionKey("m", "s"), this)
+            model.open(); runCurrent()
+            model.loadClaimPreview(); runCurrent()
+            assertNull(model.claimPreview)
+            assertNull(model.errorCode)
+            assertFalse(model.isClaimingCandidate)
+            assertEquals(listOf(ShareMissing(ShareMissingCode.Ownership)), model.missing)
+            model.close()
+        }
+    }
+
+    @Test fun pendingClaimFallsBackWhenCanClaimFalseOrAssistantAndRejectsMismatchedOrIncompletePreview() = runTest {
+        // Non-candidate (can_claim=false) preserves admin ownership_unbound guidance.
+        run {
+            val api = ShareModelApi().apply {
+                liveShares = emptyList()
+                siteResponse = SharingSite(origin = "https://persona.example.com", ready = true)
+                catalogResponse = ShareCatalog(canShare = false, reason = "ownership_unbound", canClaim = false)
+            }
+            val model = AgentShareModel(api, SessionKey("m", "s"), this)
+            model.open(); runCurrent()
+            assertFalse(model.isClaimingCandidate)
+            assertEquals(listOf(ShareMissing(ShareMissingCode.Ownership)), model.missing)
+            model.loadClaimPreview(); runCurrent()
+            assertTrue(api.claimPreviewCalls.isEmpty())
+            model.close()
+        }
+
+        // Assistant target never enters candidate claim even if can_claim were true.
+        run {
+            val api = ShareModelApi().apply {
+                targetKind = ShareTargetKind.Assistant
+                liveShares = emptyList()
+                siteResponse = SharingSite(origin = "https://persona.example.com", ready = true)
+                catalogResponse = ShareCatalog(canShare = false, reason = "ownership_unbound", canClaim = true)
+            }
+            val model = AgentShareModel(api, SessionKey("m", "s"), this)
+            model.open(); runCurrent()
+            assertFalse(model.isClaimingCandidate)
+            assertEquals(listOf(ShareMissing(ShareMissingCode.Ownership)), model.missing)
+            model.loadClaimPreview(); runCurrent()
+            assertEquals("source_unsupported", model.errorCode)
+            assertTrue(api.claimPreviewCalls.isEmpty())
+            model.close()
+        }
+
+        // Incomplete preview disables confirmation; checkpoint mismatch on pagination triggers inspection_changed.
+        run {
+            val api = ShareModelApi().apply {
+                liveShares = emptyList()
+                siteResponse = SharingSite(origin = "https://persona.example.com", ready = true)
+                catalogResponse = ShareCatalog(canShare = false, reason = "ownership_unbound", canClaim = true)
+                claimPreviewResponse = ShareOwnershipClaimPreview(
+                    verificationId = "ver-1",
+                    verificationVersion = "vv-1",
+                    incarnation = "inc-1",
+                    sourceKind = "codex",
+                    complete = false,
+                    messageCount = 1,
+                    preview = listOf(ShareMessage("m1", "user", "Partial")),
+                    nextCursor = "page-2",
+                    expiresAt = "2099-01-01T00:05:00Z",
+                )
+                claimPreviewNextPage = ShareOwnershipClaimPreview(
+                    verificationId = "ver-1",
+                    verificationVersion = "vv-CHANGED",
+                    incarnation = "inc-1",
+                    sourceKind = "codex",
+                    complete = true,
+                    messageCount = 1,
+                    preview = listOf(ShareMessage("m2", "assistant", "Mismatch")),
+                    nextCursor = null,
+                    expiresAt = "2099-01-01T00:05:00Z",
+                )
+            }
+            val model = AgentShareModel(api, SessionKey("m", "s"), this)
+            model.open(); runCurrent()
+            model.loadClaimPreview(); runCurrent()
+            assertFalse(model.claimPreviewValid)
+            model.moreClaimPreview(); runCurrent()
+            assertNull(model.claimPreview)
+            assertEquals("inspection_changed", model.errorCode)
+            model.close()
+        }
     }
 }

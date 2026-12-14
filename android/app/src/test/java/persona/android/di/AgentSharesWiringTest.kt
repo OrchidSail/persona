@@ -41,7 +41,9 @@ class AgentSharesWiringTest {
                         requests += request
                         val body = when {
                             request.requestUrl!!.encodedPath == "/api/v1/sharing/site" -> """{"origin":"https://persona.example.test","default_origin":"https://persona.example.test","source":"default","ready":true,"http":false,"private_network":false,"can_edit":true,"reason":""}"""
-                            request.path!!.contains("share-catalog") -> """{"can_share":false,"reason":"ownership_unbound","messages":[]}"""
+                            request.path!!.contains("ownership-claim") && request.method == "GET" -> """{"verification_id":"ver-1","verification_version":"vv-1","incarnation":"inc-1","source_kind":"claude","complete":true,"message_count":1,"preview":[{"message_id":"m1","role":"user","text":"Synthetic check"}],"next_cursor":null,"expires_at":"2099-01-01T00:05:00Z"}"""
+                            request.path!!.contains("ownership-claim") && request.method == "POST" -> """{"owner_subject":"sub-1","owner_revision":1,"incarnation":"inc-1","audit_id":"aud-1"}"""
+                            request.path!!.contains("share-catalog") -> """{"can_share":false,"reason":"ownership_unbound","can_claim":true,"messages":[]}"""
                             request.method == "POST" && request.requestUrl!!.encodedPath == "/api/v1/agent-shares" -> """{"share":$metadata,"public_url":"http://share.example.test:8080/share/${"a".repeat(64)}"}"""
                             request.method == "DELETE" -> """{"share_id":"sealed","revision":2,"status":"revoked"}"""
                             request.path!!.contains("/messages") -> """{"revision":1,"content_version":1,"messages":[]}"""
@@ -86,7 +88,22 @@ class AgentSharesWiringTest {
                 val merged = source.inGroup(GroupNames("g0a1b2c3d"))
                 val session = SessionKey("machine~g0a1b2c3d", "session")
                 val api = requireNotNull(merged.agentShares).forSession(session, "explicit-manager")
-                assertFalse(api.catalog().canShare)
+                val catalog = api.catalog()
+                assertFalse(catalog.canShare)
+                assertTrue(catalog.canClaim)
+                val claimPreview = api.claimPreview("ver-1", "cur-1", limit = 25)
+                assertEquals("ver-1", claimPreview.verificationId)
+                assertEquals("claude", claimPreview.sourceKind)
+                val claimReq = server.requests.last()
+                assertEquals("/api/v1/sessions/machine/session/ownership-claim", claimReq.requestUrl!!.encodedPath)
+                assertEquals("ver-1", claimReq.requestUrl!!.queryParameter("verification_id"))
+                assertEquals("cur-1", claimReq.requestUrl!!.queryParameter("cursor"))
+                assertEquals("25", claimReq.requestUrl!!.queryParameter("limit"))
+                val claimed = api.claimConfirm("ver-1", "vv-1")
+                assertEquals("aud-1", claimed.auditId)
+                val confirmBody = server.requests.last().body.readUtf8()
+                assertEquals("""{"verification_id":"ver-1","verification_version":"vv-1","confirmed":true}""", confirmBody)
+                assertFalse(confirmBody.contains("owner_subject"))
                 api.preview(SharePreviewRequest("create", "snapshot", "v1", ShareSelection.All, false, false, 3))
                 api.previewPage("preview", "next")
                 val created = api.create(ShareCreateRequest("00000000-0000-4000-8000-000000000001", session.machineId,
@@ -105,7 +122,7 @@ class AgentSharesWiringTest {
                 assertEquals(ShareTargetKind.Assistant, assistantApi.targetKind)
                 assertEquals("sealed", assistantApi.list().shares.single().shareId)
                 assertEquals("/api/v1/assistant-shares", server.requests.last().requestUrl!!.encodedPath)
-                assertEquals(12, server.requests.size)
+                assertEquals(14, server.requests.size)
                 server.requests.forEach { request ->
                     if (request.requestUrl!!.encodedPath == "/api/v1/sharing/site") {
                         assertNull(request.getHeader(ManagerHeader))
