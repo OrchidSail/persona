@@ -17,6 +17,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
@@ -213,8 +214,11 @@ internal fun TopicTreeExportActions(
     val appFeedback = LocalAppFeedback.current
     val copy = rememberCopy()
     val words = rememberMapExportWords()
+    val currentRoot by rememberUpdatedState(root)
+    val currentWords by rememberUpdatedState(words)
     val saverOverride = LocalTopicTreeMarkdownSaver.current
     val scope = rememberCoroutineScope()
+    var pendingFileName by rememberSaveable { mutableStateOf<String?>(null) }
     val pending = remember { PendingMarkdownExport() }
     var saving by remember { mutableStateOf(false) }
     var inlineFeedback by remember { mutableStateOf<ExportFeedback?>(null) }
@@ -242,15 +246,19 @@ internal fun TopicTreeExportActions(
 
     val currentOnResult by rememberUpdatedState(::handleSaveResult)
     val documentLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/markdown")) { uri ->
-        val fileName = pending.fileName
-        val markdown = pending.markdown
+        val savedFileName = pendingFileName
+        val cachedFileName = pending.fileName
+        val cachedMarkdown = pending.markdown
+        pendingFileName = null
         pending.fileName = null
         pending.markdown = null
         pending.launching = false
-        if (uri == null || fileName == null || markdown == null) {
+        if (uri == null) {
             currentOnResult(MapExportSaveResult.Cancelled)
             return@rememberLauncherForActivityResult
         }
+        val fileName = savedFileName ?: cachedFileName ?: topicTreeExportFileName()
+        val markdown = cachedMarkdown ?: topicTreeMarkdown(currentRoot, currentWords)
         saving = true
         scope.launch {
             val outcome = try {
@@ -270,22 +278,25 @@ internal fun TopicTreeExportActions(
     fun startSave() {
         if (saving || pending.launching) return
         val fileName = topicTreeExportFileName()
-        val markdown = topicTreeMarkdown(root, words)
+        val markdown = topicTreeMarkdown(currentRoot, currentWords)
         if (saverOverride != null) {
             saverOverride.save(fileName, markdown) { currentOnResult(it) }
             return
         }
+        pendingFileName = fileName
         pending.fileName = fileName
         pending.markdown = markdown
         pending.launching = true
         try {
             documentLauncher.launch(fileName)
         } catch (_: ActivityNotFoundException) {
+            pendingFileName = null
             pending.fileName = null
             pending.markdown = null
             pending.launching = false
             currentOnResult(MapExportSaveResult.NoPicker)
         } catch (_: SecurityException) {
+            pendingFileName = null
             pending.fileName = null
             pending.markdown = null
             pending.launching = false

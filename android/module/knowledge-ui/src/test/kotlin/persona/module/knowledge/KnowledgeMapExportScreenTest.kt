@@ -240,6 +240,63 @@ class KnowledgeMapExportScreenTest {
     }
 
     @Test
+    fun safCreateDocumentSurvivesStateRestorationWithoutLeavingEmptyFile() {
+        val repo = sampleRepo()
+        val connection = object : KnowledgeConnection { override val current = MutableStateFlow<KnowledgeRepository?>(repo) }
+        val model = KnowledgeMapViewModel(connection)
+        val outFile = java.io.File.createTempFile("kb-map-export-recreate-", ".md").apply { deleteOnExit() }
+        assertEquals(0L, outFile.length())
+        var pendingRequestCode: Int? = null
+        var launchedName: String? = null
+        val registry = object : androidx.activity.result.ActivityResultRegistry() {
+            override fun <I, O> onLaunch(
+                requestCode: Int,
+                contract: androidx.activity.result.contract.ActivityResultContract<I, O>,
+                input: I,
+                options: androidx.core.app.ActivityOptionsCompat?,
+            ) {
+                pendingRequestCode = requestCode
+                launchedName = input as? String
+            }
+        }
+        val owner = object : androidx.activity.result.ActivityResultRegistryOwner {
+            override val activityResultRegistry = registry
+        }
+        val restorationTester = androidx.compose.ui.test.junit4.StateRestorationTester(rule)
+
+        restorationTester.setContent {
+            CompositionLocalProvider(androidx.activity.compose.LocalActivityResultRegistryOwner provides owner) {
+                PersonaTheme { KnowledgeMapScreen(model, NoNav, "assistant") }
+            }
+        }
+        rule.waitUntilExactlyOneExists(hasText("Gardening"), 10_000)
+        rule.waitUntil(10_000) { !model.page.value.loading }
+
+        // Open SAF picker; result has not returned yet.
+        rule.onNodeWithTag("knowledge-map-export-download").performClick()
+        rule.waitForIdle()
+        val requestCode = requireNotNull(pendingRequestCode)
+        val expectedName = requireNotNull(launchedName)
+
+        // Emulate Activity recreation while SAF picker is open: wipes all in-memory remember state
+        // (including PendingMarkdownExport) while retaining rememberSaveable and the ActivityResultRegistry.
+        restorationTester.emulateSavedInstanceStateRestore()
+        rule.waitUntilExactlyOneExists(hasText("Gardening"), 10_000)
+        rule.waitUntil(10_000) { !model.page.value.loading }
+
+        // User confirms Save in the SAF picker -> non-null URI arrives after recreation.
+        rule.runOnUiThread {
+            registry.dispatchResult(requestCode, android.net.Uri.fromFile(outFile))
+        }
+
+        rule.waitUntilExactlyOneExists(hasText("Saved $expectedName"), 10_000)
+        val written = outFile.readText(Charsets.UTF_8)
+        assertTrue("Expected non-empty Markdown after Activity recreation", written.isNotEmpty())
+        assertTrue(written.startsWith("# Knowledge\n\n## Gardening\n\nBalcony vegetables\n\n"))
+        assertTrue(written.contains("### Sowing\n\n- **How to**: Sow after the last frost"))
+    }
+
+    @Test
     fun formatsExportPointDaysByYearAndLocale() {
         val today = LocalDate.of(2026, 12, 14)
         val sameYearEn = formatExportPointDay("2026-11-20", Locale.US, today)
