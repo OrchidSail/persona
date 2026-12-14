@@ -350,4 +350,74 @@ class ScheduledRunOutcomesTest {
         rule.onNodeWithTag("task-editor-last-run").performClick()
         assertEquals(listOf(SessionKey("studio", "source-chat")), opened)
     }
+
+    @Config(sdk = [35], qualifiers = "en-w360dp-h1400dp-xhdpi")
+    @Test fun taskActionSheetHandlesMissingLastRunUnresolvedRunAndSourceChat() {
+        val opened = mutableListOf<SessionKey>()
+        val noHistoryTask = ScheduledTask(
+            id = "t_empty",
+            title = "Fresh task",
+            prompt = "Check status",
+            repeats = ScheduledTask.DAILY,
+            time = "08:00",
+            enabled = true,
+            canSkipNext = true,
+            nextRun = "2026-12-15T00:00:00Z",
+            runMachineId = "mac",
+            runSessionId = "own-fresh",
+        )
+        val runningTask = ScheduledTask(
+            id = "t_active",
+            title = "Active watch",
+            prompt = "Monitor build",
+            repeats = ScheduledTask.DAILY,
+            time = "09:00",
+            enabled = true,
+            canSkipNext = true,
+            nextRun = "2026-12-15T01:00:00Z",
+            lastPhase = "running",
+            lastPhaseAt = "2026-12-14T01:55:00Z",
+        )
+        val runningRow = Run(
+            id = "r_active",
+            kind = "routine",
+            refId = "t_active",
+            title = "Active watch",
+            at = "2026-12-14T01:55:00Z",
+            status = "ok",
+            phase = "running",
+            machineId = "mac",
+            sessionId = "exec-active",
+        )
+        val api = OutcomeFakeApi(table = listOf(noHistoryTask, runningTask), runRows = listOf(runningRow))
+        rule.setContent {
+            PersonaTheme(darkTheme = false, reduceMotion = true, style = AppStyle.Glass) {
+                val scope = rememberCoroutineScope()
+                val say = rememberProactiveText()
+                val store = remember { ProactiveStore(api, scope, say) }
+                ProactiveScreen(
+                    store = store,
+                    onBack = {},
+                    onOpenConversation = { opened += it },
+                )
+            }
+        }
+        rule.waitForIdle()
+
+        // Task with no run history: falls back to own conversation without crashing on null lastRun.
+        rule.onNodeWithTag("task-actions-t_empty").performClick()
+        rule.onNodeWithText("Open original chat").assertIsDisplayed().performClick()
+
+        // Task with unresolved running run: exposes direct execution chat action.
+        rule.onNodeWithTag("task-actions-t_active").performClick()
+        rule.onNodeWithText("Open this run's chat").assertIsDisplayed().performClick()
+
+        assertEquals(
+            listOf(
+                SessionKey("mac", "own-fresh"),
+                SessionKey("mac", "exec-active"),
+            ),
+            opened,
+        )
+    }
 }

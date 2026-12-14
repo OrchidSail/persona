@@ -226,9 +226,9 @@ internal fun ProactiveScreen(
         val lastRun = state.lastRunOf(task)
         val lastTarget = lastRun?.chatTarget
         val chatAction = when {
-            lastTarget != null && lastTarget.isSource ->
+            lastRun != null && lastTarget != null && lastTarget.isSource ->
                 stringResource(R.string.assistant_proactive_open_source_chat) to lastTarget.session
-            lastTarget != null && lastRun.phase.isUnresolved ->
+            lastRun != null && lastTarget != null && lastRun.phase.isUnresolved ->
                 stringResource(R.string.assistant_proactive_open_run_chat) to lastTarget.session
             else -> (task.origin ?: task.ownConversation)?.let { key ->
                 stringResource(R.string.assistant_proactive_open_chat) to key
