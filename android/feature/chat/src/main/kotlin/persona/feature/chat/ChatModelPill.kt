@@ -290,11 +290,12 @@ internal fun pillContent(view: PillView, pending: PillSetup?, ultracode: Boolean
     val handoff = pending != null && pending.engine != view.setup.engine
     val provider = if (handoff) mark.name else shown.provider
     val activeSpeed = shown.speed?.takeIf { pending == null }
-    val content = ModelPillContent(provider, model, mark, shown.effort?.let { pillEffort(it, res) },
+    val normalizedEffort = persona.core.domain.models.ModelPanel.normalizeEffort(shown.effort)
+    val content = ModelPillContent(provider, model, mark, normalizedEffort?.let { pillEffort(it, res) },
         ultracode = ultracode && pending == null, pending = pending != null, pendingEngine = handoff,
         loading = res.getString(R.string.chat_modelpill_loading).takeIf { view.loading && pending == null },
         failed = view.failed && pending == null, speed = activeSpeed, runtime = runtimeName)
-    val effort = shown.effort?.let { SessionModes.effortLabel(it, res) ?: it }
+    val effort = normalizedEffort?.let { SessionModes.effortLabel(it, res) ?: it }
     val spokenModel = if (runtimeName != null && model != null) "$runtimeName · $model" else model
     val loading = content.loading
     val baseSpoken = when {
@@ -469,7 +470,9 @@ internal fun AgentModelPill(
                 }, modifier = Modifier.padding(horizontal = Tokens.Space.m))
             }
         },
-        onApplyCurrent = if (effort && editable) ({ e -> state.run(session, ChatAction.Modes(effort = e)) }) else null,
+        onApplyCurrent = if (effort && editable) ({ e ->
+            if (e.isNotEmpty()) state.run(session, ChatAction.Modes(effort = e))
+        }) else null,
         onApplySpeed = if (canSpeed && editable) ({ chosen ->
             if (!speedApplying) {
                 SessionSpeed.step(latest, chosen, always = true)?.let { s ->
@@ -491,7 +494,10 @@ internal fun AgentModelPill(
                 lists.read(machine, provider, again = true, host = host) { c.launcherModels(machine, provider, refresh = true, host = host) }
             }
         },
-        onConfigure = onConfigure)
+        onConfigure = onConfigure,
+        onEffortNotKept = { modelName, effortLabel ->
+            state.notice = res.getString(DesignR.string.designsystem_modelpanel_effort_not_kept, modelName, effortLabel)
+        })
     ask?.let { (config, requested) ->
         val steps = plan(config)?.takeIf { it.singleOrNull() == requested }
         EngineSwitchConfirmation(
@@ -768,13 +774,17 @@ fun PersonaModelPill(
         val target = info?.launchers?.firstOrNull { it.name == pick.launcher } ?: return false
         return PersonaModelPanel.switchNeeded(s, target, provider.engine)
     }
-    fun cancelSwitch() {
-        if (switching) return
-        switchPick = null
-        switchConfig = null
+    fun queueSwitch(pick: ModelPick, config: PanelConfig, classic: Boolean = false) {
+        switchPick = pick
+        switchConfig = config
         switchRequest = null
         switchError = null
         switchUncertain = false
+        if (classic) forceClassicPanel = true
+    }
+    fun cancelSwitch() {
+        if (switching) return
+        switchPick = null; switchConfig = null; switchRequest = null; switchError = null; switchUncertain = false
     }
     fun confirmSwitch() {
         val s = session ?: return
@@ -844,12 +854,7 @@ fun PersonaModelPill(
             },
             onApply = { pick ->
                 if (needsExplicitSwitch(pick)) {
-                    switchPick = pick
-                    switchConfig = PanelConfig(pick.launcher, pick.model.orEmpty(), pick.effort)
-                    switchRequest = null
-                    switchError = null
-                    switchUncertain = false
-                    forceClassicPanel = true
+                    queueSwitch(pick, PanelConfig(pick.launcher, pick.model.orEmpty(), pick.effort), classic = true)
                     false
                 } else {
                     val recent = if (pick.launcher.isNotBlank() && !pick.model.isNullOrBlank()) {
@@ -898,11 +903,7 @@ fun PersonaModelPill(
                 return@JModelPanel
             }
             if (needsExplicitSwitch(pick)) {
-                switchPick = pick
-                switchConfig = picked
-                switchRequest = null
-                switchError = null
-                switchUncertain = false
+                queueSwitch(pick, picked)
                 return@JModelPanel
             }
             prefs = prefs.pushRecent(picked)
@@ -930,17 +931,14 @@ fun PersonaModelPill(
             pinComposable()
         },
         onApplyCurrent = panel.state.current?.let { now -> { effort: String ->
-            PersonaModelPanel.pickOf(now.copy(effort = effort), lists.list(machineId, now.provider).list, null)?.let { pick ->
+            val nextEffort = persona.core.domain.models.ModelPanel.normalizeEffort(effort)
+            PersonaModelPanel.pickOf(now.copy(effort = nextEffort), lists.list(machineId, now.provider).list, null)?.let { pick ->
                 if (needsExplicitSwitch(pick)) {
-                    switchPick = pick
-                    switchConfig = now.copy(effort = effort)
-                    switchRequest = null
-                    switchError = null
-                    switchUncertain = false
+                    queueSwitch(pick, now.copy(effort = nextEffort))
                 } else if (session != null && kept) {
                     keep(pick)
                 } else {
-                    onPagePick(pick); onEffort?.invoke(effort)
+                    onPagePick(pick); nextEffort?.let { onEffort?.invoke(it) }
                 }
             }
         } },
@@ -974,7 +972,10 @@ fun PersonaModelPill(
             catalog is JLoadable.Failed -> catalog.copy(title = stringResource(R.string.chat_conversation_models_failed))
             else -> catalog
         },
-        onRetryCatalog = if (machineId.isNotBlank()) ({ readCatalog(refresh = true) }) else null)
+        onRetryCatalog = if (machineId.isNotBlank()) ({ readCatalog(refresh = true) }) else null,
+        onEffortNotKept = { modelName, effortLabel ->
+            onNotice(res.getString(DesignR.string.designsystem_modelpanel_effort_not_kept, modelName, effortLabel))
+        })
     switchPick?.let { pendingSwitch ->
         val targetName = panel.providers.firstOrNull { it.id == pendingSwitch.launcher }?.name ?: pendingSwitch.launcher
         PersonaSwitchConfirmation(
