@@ -179,6 +179,7 @@ fun CoreTaskDetailScreen(
     val acceptedToast = stringResource(R.string.agents_tasks_kernel_accepted_toast)
     val askPendingToast = stringResource(R.string.agents_tasks_kernel_ask_pending_toast)
     val askRecordedToast = stringResource(R.string.agents_tasks_kernel_ask_recorded_toast)
+    val askRefusedToast = stringResource(persona.core.designsystem.R.string.designsystem_recorded_answer_refused)
     val askDeclinedToast = stringResource(R.string.agents_tasks_kernel_ask_declined_toast)
     val askUndoneToast = stringResource(R.string.agents_tasks_kernel_ask_undone_toast)
     val askDismissedToast = stringResource(R.string.agents_tasks_kernel_ask_dismissed_toast)
@@ -225,10 +226,17 @@ fun CoreTaskDetailScreen(
                 feedback?.notice(askUndoneToast, FeedbackStyle.Success)
             }
             else -> {
-                val (message, style) = when (reply.delivered) {
-                    "pending" -> askPendingToast to FeedbackStyle.Info
-                    "none" -> askRecordedToast to FeedbackStyle.Info
-                    else -> acceptedToast to FeedbackStyle.Success
+                val effectiveRound = reviewAt?.trim()?.takeIf(String::isNotEmpty) ?: askId.substringAfter('@', "").trim()
+                val effective = controller.effectiveDeliveryFor(
+                    address.id,
+                    effectiveRound,
+                    persona.core.contracts.api.TaskAnswerDelivery.fromWire(reply.delivered),
+                )
+                val (message, style) = when (effective) {
+                    persona.core.contracts.api.TaskAnswerDelivery.Pending -> askPendingToast to FeedbackStyle.Info
+                    persona.core.contracts.api.TaskAnswerDelivery.RecordedForSupervisor -> askRecordedToast to FeedbackStyle.Info
+                    persona.core.contracts.api.TaskAnswerDelivery.RecordedRefused -> askRefusedToast to FeedbackStyle.Info
+                    persona.core.contracts.api.TaskAnswerDelivery.Delivered -> acceptedToast to FeedbackStyle.Success
                 }
                 feedback?.notice(message, style)
             }

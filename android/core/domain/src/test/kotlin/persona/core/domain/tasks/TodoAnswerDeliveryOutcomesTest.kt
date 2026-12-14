@@ -353,6 +353,151 @@ class TodoAnswerDeliveryOutcomesTest {
         )
     }
 
+    @Test fun earlyFailedSettlementMapsToRecordedRefusedAndSendRoutedUsesRouteWithDelivery() {
+        val scope = TestScope()
+        val events = MutableSharedFlow<ServerEvent>(extraBufferCapacity = 16)
+        val trustedHello = SocketHello(1L, Hello(hubId = "hub", todoSendState = 1))
+        val hello = MutableStateFlow<SocketHello?>(trustedHello)
+        val connection = object : HubConnection {
+            override val state = MutableStateFlow<ConnectionState>(ConnectionState.Online)
+            override val currentHello = hello
+            override val events = events
+            override fun reconnect() = Unit
+            override fun send(message: JsonObject) = true
+        }
+        val askedAt = "2026-12-10T09:00:00Z"
+        val todo = Todo(
+            id = "todo-race",
+            title = "Race task",
+            ask = TodoAsk(
+                outcome = "decide",
+                verdict = "Pick one",
+                askedAt = askedAt,
+                options = listOf(TodoDecisionOption(label = "Alpha")),
+            ),
+        )
+        val todo2 = Todo(
+            id = "todo-race-2",
+            title = "Route refusal task",
+            ask = TodoAsk(
+                outcome = "decide",
+                verdict = "Confirm deploy",
+                askedAt = askedAt,
+                options = listOf(TodoDecisionOption(label = "Ship")),
+            ),
+        )
+        val routedCalls = mutableListOf<Triple<String, String?, String?>>()
+        var failRouteRefusal = false
+        val sharedTracker = TodoAnswerDeliveryTracker(clock = fixedClock)
+        val externalSettlements = MutableSharedFlow<TodoAnswerDeliveryRecord>(extraBufferCapacity = 16)
+
+        val api = object : TasksApi {
+            override val features = MutableStateFlow(setOf("todo_asks"))
+            override suspend fun todos() = listOf(todo, todo2)
+            override suspend fun feed(conversation: String, since: String?) = FeedResponse(emptyList())
+            override suspend fun answerAsk(
+                todoId: String,
+                askId: String,
+                answer: TodoAskAnswer,
+                operationId: String?,
+            ): TodoAskAnswered {
+                // Simulate WS todo_send_state: failed beating HTTP 200 delivered:"pending" via shared tracker!
+                val op = operationId.orEmpty().lowercase()
+                sharedTracker.onEvent(
+                    TodoSendStateEvent(todoId, op, "failed", "2026-12-10T09:00:01Z", socketGeneration = 1L),
+                    trustedHello,
+                )
+                return TodoAskAnswered(ask = askId, outcome = TodoAskOutcome.ANSWERED, delivered = "pending", deliveryRef = "ref-race")
+            }
+            override suspend fun routeWithDelivery(
+                conversation: String,
+                todoId: String,
+                text: String,
+                askedAt: String?,
+                operationId: String?,
+            ): RoutedAnswerResult {
+                routedCalls += Triple(todoId, askedAt, operationId)
+                if (failRouteRefusal) {
+                    throw CodedError("Input draft", 409, "input_draft", "none", recorded = true)
+                }
+                return RoutedAnswerResult(
+                    item = FeedItem("f-r", conversation, "2026-12-10T09:00:02Z", "routed", todoId, body = JsonObject(emptyMap())),
+                    delivery = TaskAnswerDelivery.Pending,
+                    deliveryRef = "ref-route",
+                )
+            }
+            override suspend fun startPlan(id: String, remember: Boolean): TaskPlan = error("unused")
+            override suspend fun dismissPlan(id: String): TaskPlan = error("unused")
+            override suspend fun retryTask(todoId: String): Todo = error("unused")
+            override suspend fun removeTask(todoId: String) = Unit
+            override suspend fun route(conversation: String, todoId: String, text: String): FeedItem = error("should use routeWithDelivery")
+            override suspend fun today(conversation: String): FeedItem = error("unused")
+            override suspend fun mainConversation(): String? = null
+            override suspend fun inboxReply(itemId: String, text: String, card: String?) = Unit
+        }
+
+        val store = TasksStore(
+            api = api,
+            connection = connection,
+            scope = scope,
+            clock = fixedClock,
+            answerDeliveryTracker = sharedTracker,
+            externalTodoSendSettlements = externalSettlements,
+        )
+        store.reloadTodos()
+        scope.advanceUntilIdle()
+
+        // 1. Early WS failed before HTTP 200 pending must report RecordedRefused (never Pending) and keep ask.
+        var gotDelivery: TaskAnswerDelivery? = null
+        store.answerTaskWithDelivery(
+            todo = todo,
+            answer = AskAnswer.Option("Alpha"),
+            onError = { fail("Unexpected error: $it") },
+            onChanged = { fail("Unexpected changed") },
+            onDone = { taken, delivery ->
+                assertTrue(taken)
+                gotDelivery = delivery
+            },
+        )
+        scope.advanceUntilIdle()
+        assertEquals(TaskAnswerDelivery.RecordedRefused, gotDelivery)
+        assertEquals(TodoAnswerDeliveryStatus.RecordedRefused, store.answerDeliveryFor("todo-race", askedAt)?.status)
+        assertNotNull("Early failed must not clear todo.ask", store.todos.value.first().ask)
+
+        // 2. TasksStore.sendRouted delegates active round to routeWithDelivery(asked_at, opId) and consumes route.
+        store.setRoute("conv-1", "todo-race")
+        val sent = kotlinx.coroutines.runBlocking { store.sendRouted("conv-1", "Please use Alpha") }
+        assertTrue(sent)
+        assertEquals(1, routedCalls.size)
+        assertEquals("todo-race", routedCalls.single().first)
+        assertEquals(askedAt, routedCalls.single().second)
+        assertFalse(routedCalls.single().third.isNullOrBlank())
+        assertFalse("conv-1" in store.routes.value)
+        assertEquals(TodoAnswerDeliveryStatus.Pending, store.answerDeliveryFor("todo-race", askedAt)?.status)
+
+        // 3. Shared external settlement settles Pending -> Delivered without double-handling connection.events.
+        val routedOp = routedCalls.single().third!!.lowercase()
+        val settled = sharedTracker.onEvent(
+            TodoSendStateEvent("todo-race", routedOp, "delivered", "2026-12-10T09:00:05Z", socketGeneration = 1L),
+            trustedHello,
+        )
+        assertNotNull(settled)
+        externalSettlements.tryEmit(settled!!)
+        scope.advanceUntilIdle()
+        assertEquals(TodoAnswerDeliveryStatus.Delivered, store.answerDeliveryFor("todo-race", askedAt)?.status)
+
+        // 4. sendRouted 409 recorded:true records RecordedRefused, consumes route, and preserves refusal error.
+        failRouteRefusal = true
+        store.setRoute("conv-1", "todo-race-2")
+        val refusalErr = runCatching {
+            kotlinx.coroutines.runBlocking { store.sendRouted("conv-1", "Retry Ship") }
+        }.exceptionOrNull()
+        assertNotNull(refusalErr)
+        assertTrue(isRecordedDeliveryRefusal(refusalErr!!))
+        assertFalse("conv-1" in store.routes.value)
+        assertEquals(TodoAnswerDeliveryStatus.RecordedRefused, store.answerDeliveryFor("todo-race-2", askedAt)?.status)
+    }
+
     private fun findOutcomesFixture(): File {
         var dir: File? = File(System.getProperty("user.dir") ?: ".").absoluteFile
         repeat(6) {

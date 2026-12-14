@@ -801,7 +801,7 @@ private fun TodoDetailBlockedRoundCard(
     var errorText by remember(todo.id, round) { mutableStateOf<String?>(null) }
     var settledStatus by remember(todo.id, round) { mutableStateOf<TodoAnswerDeliveryStatus?>(null) }
     var refusalTerminal by remember(todo.id, round) { mutableStateOf<SessionKey?>(null) }
-    LaunchedEffect(trackedDelivery?.status, trackedDelivery?.updatedAt) {
+    LaunchedEffect(trackedDelivery?.status, trackedDelivery?.updatedAt, settledStatus) {
         val settled = trackedDelivery ?: return@LaunchedEffect
         if (settledStatus == TodoAnswerDeliveryStatus.Pending) {
             when (settled.status) {
@@ -880,11 +880,19 @@ private fun TodoDetailBlockedRoundCard(
                                     settledStatus = TodoAnswerDeliveryStatus.Delivered
                                 },
                                 onDone = { taken, delivery ->
-                                    settledStatus = when {
-                                        !taken -> TodoAnswerDeliveryStatus.Delivered
-                                        delivery == TaskAnswerDelivery.Pending -> TodoAnswerDeliveryStatus.Pending
-                                        delivery == TaskAnswerDelivery.RecordedForSupervisor -> TodoAnswerDeliveryStatus.RecordedForSupervisor
-                                        else -> TodoAnswerDeliveryStatus.Delivered
+                                    if (taken && delivery == TaskAnswerDelivery.RecordedRefused) {
+                                        val rec = store.answerDeliveryFor(todo.id, round)
+                                        settledStatus = null
+                                        dialog = rec?.dialog
+                                        reason = rec?.reason
+                                        if (rec?.terminal != null) refusalTerminal = rec.terminal
+                                    } else {
+                                        settledStatus = when {
+                                            !taken -> TodoAnswerDeliveryStatus.Delivered
+                                            delivery == TaskAnswerDelivery.Pending -> TodoAnswerDeliveryStatus.Pending
+                                            delivery == TaskAnswerDelivery.RecordedForSupervisor -> TodoAnswerDeliveryStatus.RecordedForSupervisor
+                                            else -> TodoAnswerDeliveryStatus.Delivered
+                                        }
                                     }
                                 },
                             )

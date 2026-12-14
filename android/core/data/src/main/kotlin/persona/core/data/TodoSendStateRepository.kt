@@ -25,7 +25,8 @@ class TodoSendStateRepository(
     scope: CoroutineScope,
     clock: Clock = Clock.systemUTC(),
 ) : TodoSendReceiptSource {
-    private val tracker = TodoAnswerDeliveryTracker(clock = clock)
+    /** Shared pure state machine so pairing-scoped stores (e.g. `TasksStore`) reuse this single WS subscription. */
+    val tracker = TodoAnswerDeliveryTracker(clock = clock)
     private val mutableSettlements = MutableSharedFlow<TodoAnswerDeliveryRecord>(extraBufferCapacity = 32)
 
     override val todoAnswerDeliveries: StateFlow<Map<String, TodoAnswerDeliveryRecord>> = tracker.todoAnswerDeliveries

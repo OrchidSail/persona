@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -22,8 +23,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.MutableStateFlow
 import persona.core.contracts.SessionKey
 import persona.core.contracts.Todo
+import persona.core.contracts.api.TodoAnswerDeliveryRecord
+import persona.core.contracts.api.TodoAnswerDeliveryStatus
+import persona.core.contracts.api.TodoSendReceiptSource
 import persona.core.designsystem.BlockedRoundSection
 import persona.core.designsystem.FeedbackStyle
 import persona.core.designsystem.GroupPosition
@@ -42,6 +48,7 @@ import persona.core.designsystem.Tokens
 import persona.core.designsystem.Tone
 import persona.core.domain.tasks.OverviewDecisionItem
 import persona.core.domain.tasks.blockedDecisionChoice
+import persona.core.domain.tasks.blockedDecisionRound
 import persona.core.domain.tasks.blockedDecisionTerminal
 import persona.feature.assistant.R
 import persona.feature.assistant.NeedsYouGroupedRow
@@ -78,6 +85,7 @@ internal fun LazyListScope.overviewNeedsYouSection(
                 onSubmitOption = actions.onAnswerDecision,
                 onDeclineBlocked = actions.onDeclineBlockedDecision,
                 onOpenTerminal = actions.onOpenTerminal,
+                sendReceipts = actions.sendReceipts,
             )
         }
     }
@@ -89,7 +97,17 @@ internal fun LazyListScope.overviewNeedsYouSection(
 }
 
 /** Result of submitting a quick decision option from Overview. */
-enum class OverviewDecisionAnswerResult { Taken, Pending, RecordedForSupervisor, RecordedRefused, AlreadyHandled }
+sealed interface OverviewDecisionAnswerResult {
+    data object Taken : OverviewDecisionAnswerResult
+    data object Pending : OverviewDecisionAnswerResult
+    data object RecordedForSupervisor : OverviewDecisionAnswerResult
+    data class RecordedRefused(
+        val dialog: String? = null,
+        val reason: String? = null,
+        val terminal: SessionKey? = null,
+    ) : OverviewDecisionAnswerResult
+    data object AlreadyHandled : OverviewDecisionAnswerResult
+}
 
 /** Callback executing `POST /api/v1/todos/{id}/accept` for an Overview quick decision. */
 typealias OverviewDecisionSubmitter = (
@@ -119,21 +137,76 @@ fun OverviewDecisionCard(
     modifier: Modifier = Modifier,
     onDeclineBlocked: OverviewBlockedDecliner? = null,
     onOpenTerminal: ((SessionKey) -> Unit)? = null,
+    sendReceipts: TodoSendReceiptSource? = null,
 ) {
     val palette = PersonaTheme.palette
     val type = PersonaTheme.type
     val feedback = LocalAppFeedback.current
     val failedTemplate = stringResource(R.string.assistant_overview_decision_failed)
+    val deliveries by (sendReceipts?.todoAnswerDeliveries ?: remember { MutableStateFlow(emptyMap()) })
+        .collectAsStateWithLifecycle()
+    val round = decision.askedAt?.takeIf(String::isNotBlank) ?: decision.todo.blockedDecisionRound().orEmpty()
+    val trackedDelivery = if (round.isNotEmpty()) {
+        deliveries[TodoAnswerDeliveryRecord.roundKeyOf(decision.todo.id, round)]
+    } else null
     var submittingOption by remember(decision.todo.id, decision.askedAt) { mutableStateOf<String?>(null) }
     var decliningBlocked by remember(decision.todo.id, decision.askedAt) { mutableStateOf(false) }
+    var lastSubmittedOption by remember(decision.todo.id, decision.askedAt) { mutableStateOf<String?>(null) }
     var answeredLabel by remember(decision.todo.id, decision.askedAt) { mutableStateOf<String?>(null) }
     var refusedChoice by remember(decision.todo.id, decision.askedAt) { mutableStateOf<String?>(null) }
+    var refusalDetails by remember(decision.todo.id, decision.askedAt) {
+        mutableStateOf<OverviewDecisionAnswerResult.RecordedRefused?>(null)
+    }
     var settledResult by remember(decision.todo.id, decision.askedAt) { mutableStateOf<OverviewDecisionAnswerResult?>(null) }
-    val blockedChoice = decision.todo.blockedDecisionChoice() ?: refusedChoice
-    val terminalTarget = decision.todo.blockedDecisionTerminal() ?: decision.todo.currentAgents.firstOrNull()?.key
+
+    LaunchedEffect(trackedDelivery?.status, trackedDelivery?.updatedAt, settledResult) {
+        val settled = trackedDelivery ?: return@LaunchedEffect
+        if (settledResult == OverviewDecisionAnswerResult.Pending) {
+            when (settled.status) {
+                TodoAnswerDeliveryStatus.Delivered -> {
+                    refusedChoice = null
+                    refusalDetails = null
+                    answeredLabel = settled.chosen?.takeIf(String::isNotBlank)
+                        ?: lastSubmittedOption
+                        ?: decision.recommend
+                    settledResult = OverviewDecisionAnswerResult.Taken
+                }
+                TodoAnswerDeliveryStatus.RecordedForSupervisor -> {
+                    refusedChoice = null
+                    refusalDetails = null
+                    settledResult = OverviewDecisionAnswerResult.RecordedForSupervisor
+                }
+                TodoAnswerDeliveryStatus.RecordedRefused -> {
+                    val details = OverviewDecisionAnswerResult.RecordedRefused(
+                        dialog = settled.dialog,
+                        reason = settled.reason,
+                        terminal = settled.terminal,
+                    )
+                    answeredLabel = null
+                    refusedChoice = settled.chosen?.takeIf(String::isNotBlank)
+                        ?: lastSubmittedOption
+                        ?: decision.recommend
+                        ?: ""
+                    refusalDetails = details
+                    settledResult = details
+                }
+                TodoAnswerDeliveryStatus.Pending -> Unit
+            }
+        }
+    }
+
+    val blockedChoice = decision.todo.blockedDecisionChoice()
+        ?: refusedChoice
+        ?: trackedDelivery?.takeIf { it.status == TodoAnswerDeliveryStatus.RecordedRefused }?.chosen
+    val blockedDialog = refusalDetails?.dialog ?: trackedDelivery?.dialog
+    val blockedReason = refusalDetails?.reason ?: trackedDelivery?.reason
+    val terminalTarget = refusalDetails?.terminal
+        ?: trackedDelivery?.terminal
+        ?: decision.todo.blockedDecisionTerminal()
+        ?: decision.todo.currentAgents.firstOrNull()?.key
 
     val answered = answeredLabel != null ||
-        (settledResult != null && settledResult != OverviewDecisionAnswerResult.RecordedRefused)
+        (settledResult != null && settledResult !is OverviewDecisionAnswerResult.RecordedRefused)
     val status = if (answered) Status.Idle else Status.NeedsYou
 
     JCard(
@@ -193,27 +266,33 @@ fun OverviewDecisionCard(
                     else -> stringResource(R.string.assistant_overview_decision_chosen, answeredLabel.orEmpty()) to palette.done.text
                 }
                 Text(confirmation, style = type.caption, color = color)
-            } else if (blockedChoice != null) {
+            } else if (blockedChoice != null || refusalDetails != null || trackedDelivery?.status == TodoAnswerDeliveryStatus.RecordedRefused) {
+                val chosenText = blockedChoice.orEmpty()
                 BlockedRoundSection(
-                    chosen = blockedChoice,
+                    chosen = chosenText,
+                    dialog = blockedDialog,
+                    reason = blockedReason,
                     sendingAgain = submittingOption != null,
                     declining = decliningBlocked,
                     onSendAgain = onSubmitOption?.let { submit ->
                         {
                             if (submittingOption == null && !decliningBlocked) {
-                                submittingOption = blockedChoice
+                                submittingOption = chosenText
+                                lastSubmittedOption = chosenText.takeIf(String::isNotBlank)
                                 submit(
                                     decision.todo,
-                                    blockedChoice,
+                                    chosenText,
                                     { result ->
                                         submittingOption = null
-                                        if (result == OverviewDecisionAnswerResult.RecordedRefused) {
-                                            refusedChoice = blockedChoice
+                                        if (result is OverviewDecisionAnswerResult.RecordedRefused) {
+                                            refusedChoice = chosenText
+                                            refusalDetails = result
                                             settledResult = result
                                         } else {
                                             refusedChoice = null
+                                            refusalDetails = null
                                             settledResult = result
-                                            if (result == OverviewDecisionAnswerResult.Taken) answeredLabel = blockedChoice
+                                            if (result == OverviewDecisionAnswerResult.Taken) answeredLabel = chosenText
                                         }
                                     },
                                     { message ->
@@ -267,16 +346,19 @@ fun OverviewDecisionCard(
                             onClick = {
                                 if (submittingOption != null) return@JButton
                                 submittingOption = option.label
+                                lastSubmittedOption = option.label
                                 onSubmitOption(
                                     decision.todo,
                                     option.label,
                                     { result ->
                                         submittingOption = null
-                                        if (result == OverviewDecisionAnswerResult.RecordedRefused) {
+                                        if (result is OverviewDecisionAnswerResult.RecordedRefused) {
                                             refusedChoice = option.label
+                                            refusalDetails = result
                                             settledResult = result
                                         } else {
                                             refusedChoice = null
+                                            refusalDetails = null
                                             settledResult = result
                                             if (result == OverviewDecisionAnswerResult.Taken) {
                                                 answeredLabel = option.label

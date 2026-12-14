@@ -188,8 +188,13 @@ class TasksStore(
     private val maxFeedVersions: Int = MAX_FEED_VERSIONS,
     private val maxFeedItemsPerConversation: Int = MAX_FEED_ITEMS_PER_CONVERSATION,
     private val maxFeedTextChars: Long = MAX_FEED_TEXT_CHARS,
+    private val answerDeliveryTracker: TodoAnswerDeliveryTracker = TodoAnswerDeliveryTracker(clock = clock),
+    /**
+     * When provided (e.g. from pairing-scoped `TodoSendStateRepository.settlements`), that repository owns the single
+     * `TodoSendStateEvent` WS subscription and feeds settled records here without double-processing events.
+     */
+    private val externalTodoSendSettlements: kotlinx.coroutines.flow.SharedFlow<TodoAnswerDeliveryRecord>? = null,
 ) : TodoDecisionsSource, TodoImagesSource, TodoCausalTraceSource, TodoRepositoriesSource, TodoSendReceiptSource {
-    private val answerDeliveryTracker = TodoAnswerDeliveryTracker(clock = clock)
     override val todoAnswerDeliveries: StateFlow<Map<String, TodoAnswerDeliveryRecord>> =
         answerDeliveryTracker.todoAnswerDeliveries
 
@@ -979,23 +984,26 @@ class TasksStore(
             throw err
         }
         val delivery = recordDeliveryOutcome(todoId, askedAt, opId, chosen, outcome)
+        val settled = delivery != TaskAnswerDelivery.Pending && delivery != TaskAnswerDelivery.RecordedRefused
         synchronized(todosLock) {
-            if (delivery != TaskAnswerDelivery.Pending && askedAt.isNotBlank()) {
+            if (settled && askedAt.isNotBlank()) {
                 acceptedAsks += todoId to askedAt
                 settledBlockedAsks += todoId to askedAt
             }
-            _todos.update { rows ->
-                rows.map { row ->
-                    if (row.id != todoId) row
-                    else {
-                        val remainingViewAsks = row.view?.asks?.filterNot {
-                            if (effectiveAskId != null) it.id == effectiveAskId else it.isBlockedDelivery
+            if (settled) {
+                _todos.update { rows ->
+                    rows.map { row ->
+                        if (row.id != todoId) row
+                        else {
+                            val remainingViewAsks = row.view?.asks?.filterNot {
+                                if (effectiveAskId != null) it.id == effectiveAskId else it.isBlockedDelivery
+                            }
+                            val clearTopAsk = !useAskRoute && (row.ask?.askedAt == askedAt || row.ask?.isBlockedDelivery == true)
+                            row.copy(
+                                ask = if (clearTopAsk) null else row.ask,
+                                view = row.view?.copy(asks = remainingViewAsks?.takeIf { it.isNotEmpty() }),
+                            )
                         }
-                        val clearTopAsk = !useAskRoute && (row.ask?.askedAt == askedAt || row.ask?.isBlockedDelivery == true)
-                        row.copy(
-                            ask = if (clearTopAsk) null else row.ask,
-                            view = row.view?.copy(asks = remainingViewAsks?.takeIf { it.isNotEmpty() }),
-                        )
                     }
                 }
             }
@@ -1555,7 +1563,7 @@ class TasksStore(
             val delivery = recordDeliveryOutcome(todo.id, ask.askedAt, "", ask.recommend, outcome)
             onDone(delivery)
             synchronized(todosLock) {
-                if (delivery != TaskAnswerDelivery.Pending) {
+                if (delivery != TaskAnswerDelivery.Pending && delivery != TaskAnswerDelivery.RecordedRefused) {
                     acceptedAsks += todo.id to ask.askedAt
                     _todos.update { rows -> rows.map { if (it.id == todo.id && it.ask == ask) it.copy(ask = null) else it } }
                 }
@@ -1664,8 +1672,7 @@ class TasksStore(
         val decisionAskId = blockedAskId
             ?: ask?.takeIf { it.outcome == "decide" && it.askedAt.isNotBlank() }?.let { "todo:decision@${it.askedAt}" }
         val stepOrViewBlocked = blockedAskId != null && (blockedAskId.startsWith("step:") || ask == null)
-        val useAskRoute = answer is persona.core.contracts.api.AskAnswer.Option &&
-            decisionAskId != null &&
+        val useAskRoute = decisionAskId != null &&
             (stepOrViewBlocked || api.features?.value?.contains("todo_asks") == true)
         val chosenLabel = (answer as? persona.core.contracts.api.AskAnswer.Option)?.label
         val opId = java.util.UUID.randomUUID().toString()
@@ -1681,12 +1688,16 @@ class TasksStore(
                 val settled = withManager(todo.manager) {
                     if (useAskRoute) {
                         try {
+                            val askAnswer = when (answer) {
+                                is persona.core.contracts.api.AskAnswer.Option ->
+                                    persona.core.contracts.generated.TodoAskAnswer(option = answer.label)
+                                is persona.core.contracts.api.AskAnswer.Response ->
+                                    persona.core.contracts.generated.TodoAskAnswer(response = answer.code)
+                            }
                             val res = api.answerAsk(
                                 todoId = todo.id,
                                 askId = decisionAskId,
-                                answer = persona.core.contracts.generated.TodoAskAnswer(
-                                    option = chosenLabel,
-                                ),
+                                answer = askAnswer,
                                 operationId = opId,
                             )
                             TaskAnswerOutcome(TaskAnswerDelivery.fromWire(res.delivered), res.deliveryRef)
@@ -1717,11 +1728,10 @@ class TasksStore(
                 outcome.delivery
             }
             onDone(taken, delivery)
-            if (taken && answer is persona.core.contracts.api.AskAnswer.Option) synchronized(todosLock) {
-                if (delivery != TaskAnswerDelivery.Pending) {
-                    acceptedAsks += todo.id to askedAt
-                    if (todo.isBlockedDecision) settledBlockedAsks += todo.id to askedAt
-                }
+            val settled = delivery != TaskAnswerDelivery.Pending && delivery != TaskAnswerDelivery.RecordedRefused
+            if (taken && settled && answer is persona.core.contracts.api.AskAnswer.Option) synchronized(todosLock) {
+                acceptedAsks += todo.id to askedAt
+                if (todo.isBlockedDecision) settledBlockedAsks += todo.id to askedAt
                 _todos.update { rows ->
                     rows.map { row ->
                         if (row.id == todo.id && (row.ask == ask || row.blockedDecisionRound() == askedAt || (blockedAskId != null && row.blockedDecisionAskId() == blockedAskId))) {
@@ -1818,9 +1828,10 @@ class TasksStore(
                 val briefOutcome = when (delivery) {
                     TaskAnswerDelivery.Pending -> BriefOutcome.Pending
                     TaskAnswerDelivery.RecordedForSupervisor -> BriefOutcome.RecordedForSupervisor
+                    TaskAnswerDelivery.RecordedRefused -> BriefOutcome.RecordedRefused
                     TaskAnswerDelivery.Delivered -> BriefOutcome.Taken
                 }
-                if (delivery != TaskAnswerDelivery.Pending) {
+                if (delivery != TaskAnswerDelivery.Pending && delivery != TaskAnswerDelivery.RecordedRefused) {
                     synchronized(todosLock) {
                         acceptedAsks += todoId to askedAt
                         _todos.update { rows -> rows.map { if (it.id == todoId && it.ask?.askedAt == askedAt) it.copy(ask = null) else it } }
@@ -1956,7 +1967,8 @@ class TasksStore(
             when (record.status) {
                 TodoAnswerDeliveryStatus.Delivered -> TaskAnswerDelivery.Delivered
                 TodoAnswerDeliveryStatus.RecordedForSupervisor -> TaskAnswerDelivery.RecordedForSupervisor
-                TodoAnswerDeliveryStatus.Pending, TodoAnswerDeliveryStatus.RecordedRefused -> TaskAnswerDelivery.Pending
+                TodoAnswerDeliveryStatus.RecordedRefused -> TaskAnswerDelivery.RecordedRefused
+                TodoAnswerDeliveryStatus.Pending -> TaskAnswerDelivery.Pending
             }
         }
         TaskAnswerDelivery.RecordedForSupervisor -> {
@@ -1968,6 +1980,15 @@ class TasksStore(
                 chosen = chosen,
             )
             TaskAnswerDelivery.RecordedForSupervisor
+        }
+        TaskAnswerDelivery.RecordedRefused -> {
+            answerDeliveryTracker.recordRefused(
+                todoId = todoId,
+                round = round,
+                operationId = operationId,
+                chosen = chosen,
+            )
+            TaskAnswerDelivery.RecordedRefused
         }
         TaskAnswerDelivery.Delivered -> {
             answerDeliveryTracker.recordSettled(
@@ -2071,13 +2092,36 @@ class TasksStore(
 
     /**
      * Sends text straight to the task the conversation is routed to; false when there is none or its to-do is gone.
-     * The route is consumed only by the hub's accepting response. A failure or cancellation leaves it ready to retry.
+     * When the routed task has an active decision round (`askedAt`), uses [sendRoutedAnswer] (`routeWithDelivery`
+     * with `asked_at` and `X-Persona-Op-Id`) so `delivered: "pending"` settles via `todo_send_state` and `409`
+     * `recorded: true` records a retryable refusal while consuming the route.
      */
     suspend fun sendRouted(conversation: String, text: String): Boolean {
         val todoId = routes.value[conversation] ?: return false
-        if (_todos.value.none { it.id == todoId }) {
+        val todo = _todos.value.firstOrNull { it.id == todoId }
+        if (todo == null) {
             setRoute(conversation, null)
             return false // the hub would refuse it (409): Persona gets it instead
+        }
+        val askedAt = todo.blockedDecisionRound()
+            ?: todo.ask?.askedAt?.takeIf(String::isNotBlank)
+        if (askedAt != null) {
+            try {
+                sendRoutedAnswer(
+                    conversation = conversation,
+                    text = text,
+                    todoId = todoId,
+                    askedAt = askedAt,
+                    manager = todo.manager,
+                )
+            } catch (err: Throwable) {
+                if (isRecordedDeliveryRefusal(err)) {
+                    routes.update { current -> if (current[conversation] == todoId) current - conversation else current }
+                }
+                throw err
+            }
+            routes.update { current -> if (current[conversation] == todoId) current - conversation else current }
+            return true
         }
         val routed = api.route(conversation, todoId, text)
         received(listOf(routed))
@@ -2185,6 +2229,26 @@ class TasksStore(
         }
     }
 
+    private fun onAnswerDeliverySettled(settled: TodoAnswerDeliveryRecord) {
+        val briefKey = briefAcceptOutcomeKey(settled.todoId, settled.round)
+        _briefOutcomes.update { outcomes ->
+            if (outcomes[briefKey] == BriefOutcome.Pending) {
+                outcomes + (briefKey to when (settled.status) {
+                    TodoAnswerDeliveryStatus.Delivered -> BriefOutcome.Taken
+                    TodoAnswerDeliveryStatus.RecordedForSupervisor -> BriefOutcome.RecordedForSupervisor
+                    TodoAnswerDeliveryStatus.RecordedRefused -> BriefOutcome.RecordedRefused
+                    TodoAnswerDeliveryStatus.Pending -> BriefOutcome.Pending
+                })
+            } else outcomes
+        }
+        if (settled.status == TodoAnswerDeliveryStatus.Delivered && settled.round.isNotBlank()) {
+            synchronized(todosLock) {
+                acceptedAsks += settled.todoId to settled.round
+            }
+        }
+        reloadTodos()
+    }
+
     init {
         require(maxPlans > 0 && maxFeedVersions > 0 && maxFeedItemsPerConversation > 0 && maxFeedTextChars > 0)
         if (cache != null) scope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -2193,30 +2257,21 @@ class TasksStore(
                 if (answered == null && _todos.value.isEmpty()) { written = cached; _todos.value = cached }
             }
         }
+        if (externalTodoSendSettlements != null) {
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                externalTodoSendSettlements.collect(::onAnswerDeliverySettled)
+            }
+        }
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             connection.events.collect { e ->
                 when (e) {
                     is TodosEvent -> requestTodosReload(immediate = false)
                     is persona.core.contracts.TodoSendStateEvent -> {
-                        val settled = answerDeliveryTracker.onEvent(e, connection.currentHello.value)
-                        if (settled != null) {
-                            val briefKey = briefAcceptOutcomeKey(settled.todoId, settled.round)
-                            _briefOutcomes.update { outcomes ->
-                                if (outcomes[briefKey] == BriefOutcome.Pending) {
-                                    outcomes + (briefKey to when (settled.status) {
-                                        TodoAnswerDeliveryStatus.Delivered -> BriefOutcome.Taken
-                                        TodoAnswerDeliveryStatus.RecordedForSupervisor -> BriefOutcome.RecordedForSupervisor
-                                        TodoAnswerDeliveryStatus.RecordedRefused -> BriefOutcome.RecordedRefused
-                                        TodoAnswerDeliveryStatus.Pending -> BriefOutcome.Pending
-                                    })
-                                } else outcomes
+                        if (externalTodoSendSettlements == null) {
+                            val settled = answerDeliveryTracker.onEvent(e, connection.currentHello.value)
+                            if (settled != null) {
+                                onAnswerDeliverySettled(settled)
                             }
-                            if (settled.status == TodoAnswerDeliveryStatus.Delivered && settled.round.isNotBlank()) {
-                                synchronized(todosLock) {
-                                    acceptedAsks += settled.todoId to settled.round
-                                }
-                            }
-                            reloadTodos()
                         }
                     }
                     is persona.core.contracts.SessionsListEvent -> agentLookup.refresh()

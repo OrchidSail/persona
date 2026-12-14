@@ -140,6 +140,7 @@ internal fun CoreTaskAskCardHost(
     val deliveryRecord = deliveries[TodoAnswerDeliveryRecord.roundKeyOf(address.id.raw, ask.askedAt)]
     val pendingToast = stringResource(persona.core.designsystem.R.string.designsystem_recorded_answer_pending)
     val supervisorToast = stringResource(persona.core.designsystem.R.string.designsystem_recorded_answer_supervisor)
+    val refusedToast = stringResource(persona.core.designsystem.R.string.designsystem_recorded_answer_refused)
     val refusal = overlays.blockedRefusal?.takeIf { it.askedAt == ask.askedAt }
     val effectiveAsk = if (ask.blockedChoice == null && refusal != null && refusal.choice.isNotBlank()) {
         ask.copy(delivery = ASK_DELIVERY_BLOCKED, chosen = refusal.choice)
@@ -180,9 +181,10 @@ internal fun CoreTaskAskCardHost(
                 val chosenLabel = input.option ?: ask.recommend
                 controller.accept(address, input, chosenLabel = chosenLabel).onSuccess { acceptance ->
                     overlays.blockedRefusal = null
-                    when (acceptance.toTaskAnswerDelivery()) {
+                    when (controller.effectiveDeliveryFor(address.id, input.askedAt, acceptance.toTaskAnswerDelivery())) {
                         TaskAnswerDelivery.Pending -> feedback?.notice(pendingToast, FeedbackStyle.Info)
                         TaskAnswerDelivery.RecordedForSupervisor -> feedback?.notice(supervisorToast, FeedbackStyle.Info)
+                        TaskAnswerDelivery.RecordedRefused -> feedback?.notice(refusedToast, FeedbackStyle.Info)
                         TaskAnswerDelivery.Delivered -> feedback?.notice(acceptedToast, FeedbackStyle.Success)
                     }
                 }.onFailure { err ->
@@ -280,11 +282,14 @@ internal fun CoreTaskRecordedDeliveryCard(
     val feedback = LocalAppFeedback.current
     val pendingToast = stringResource(persona.core.designsystem.R.string.designsystem_recorded_answer_pending)
     val supervisorToast = stringResource(persona.core.designsystem.R.string.designsystem_recorded_answer_supervisor)
+    val refusedToast = stringResource(persona.core.designsystem.R.string.designsystem_recorded_answer_refused)
     val terminalTarget = record.terminal
         ?: agents.firstOrNull { it.releasedAt.isNullOrBlank() && it.dismissedAt.isNullOrBlank() }?.key
     val round = record.round.trim()
-    val askId = if (round.isNotEmpty()) "todo:decision@$round" else null
     val chosen = record.chosen?.trim()?.takeIf(String::isNotEmpty)
+    val canResend = canWrite &&
+        record.status == TodoAnswerDeliveryStatus.RecordedRefused &&
+        controller.canResendRecordedDelivery(address.id, round)
     JCard(
         status = if (record.status == TodoAnswerDeliveryStatus.RecordedRefused) Status.NeedsYou else null,
         modifier = Modifier.fillMaxWidth().testTag("core-detail-recorded-delivery-card"),
@@ -296,21 +301,16 @@ internal fun CoreTaskRecordedDeliveryCard(
             reason = record.reason,
             enabled = canWrite && !busy,
             sendingAgain = busy,
-            onSendAgain = if (canWrite && record.status == TodoAnswerDeliveryStatus.RecordedRefused && round.isNotEmpty()) {
+            onSendAgain = if (canResend) {
                 {
                     onActionError(null)
                     scope.launch {
-                        val result = if (askId != null && chosen != null) {
-                            controller.answerAsk(address, askId, TodoAskAnswer(option = chosen), round = round)
-                                .map { TaskAnswerDelivery.fromWire(it.delivered) }
-                        } else {
-                            controller.accept(address, CoreTaskAccept(askedAt = round, option = chosen), chosenLabel = chosen)
-                                .map { it.toTaskAnswerDelivery() }
-                        }
+                        val result = controller.resendRecordedDelivery(address, round) ?: return@launch
                         result.onSuccess { delivery ->
                             when (delivery) {
                                 TaskAnswerDelivery.Pending -> feedback?.notice(pendingToast, FeedbackStyle.Info)
                                 TaskAnswerDelivery.RecordedForSupervisor -> feedback?.notice(supervisorToast, FeedbackStyle.Info)
+                                TaskAnswerDelivery.RecordedRefused -> feedback?.notice(refusedToast, FeedbackStyle.Info)
                                 TaskAnswerDelivery.Delivered -> feedback?.notice(acceptedToast, FeedbackStyle.Success)
                             }
                         }.onFailure { err ->

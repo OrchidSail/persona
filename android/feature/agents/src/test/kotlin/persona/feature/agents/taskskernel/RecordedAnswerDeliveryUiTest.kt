@@ -309,6 +309,85 @@ class RecordedAnswerDeliveryUiTest {
         rule.onNodeWithTag("core-detail-ask-delivery-delivered").assertIsDisplayed()
     }
 
+    @Test fun recordedDeliveryCardResendsExactCustomAskIdAndTextPayloadWithoutHardcoding() {
+        val manager = TaskManagerID("assistant")
+        val taskId = TaskID("todo-custom-step")
+        val address = TaskAddress(manager, taskId)
+        val round = "2026-12-10T09:00:00Z"
+        val customAskId = "step:deploy@$round"
+        val events = MutableSharedFlow<ServerEvent>(extraBufferCapacity = 16)
+        val hello = MutableStateFlow<SocketHello?>(SocketHello(1L, Hello(hubId = "hub", todoSendState = 1)))
+        val connection = object : HubConnection {
+            override val state = MutableStateFlow<ConnectionState>(ConnectionState.Online)
+            override val currentHello = hello
+            override val events = events
+            override fun reconnect() = Unit
+            override fun send(message: JsonObject) = true
+        }
+        val recordedCalls = mutableListOf<Triple<String, TodoAskAnswer, String>>()
+        val api = FakeCoreApi(
+            address = address,
+            askProvider = { null },
+            onAnswerAsk = { _, askId, input, opId ->
+                recordedCalls += Triple(askId, input, opId)
+                TodoAskAnswered(
+                    ask = askId,
+                    outcome = TodoAskOutcome.ANSWERED,
+                    delivered = if (recordedCalls.size == 1) "pending" else "agent",
+                    deliveryRef = "ref-${recordedCalls.size}",
+                )
+            },
+        )
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val controller = CoreTasksController(manager, api, canWrite = true, connection = connection, scope = scope)
+
+        try {
+            // Submit a free-text answer on a custom non-decision ask id.
+            kotlinx.coroutines.runBlocking {
+                controller.answerAsk(
+                    address = address,
+                    askId = customAskId,
+                    input = TodoAskAnswer(text = "Ship it now"),
+                    round = round,
+                ).getOrThrow()
+            }
+            val firstOpId = recordedCalls.single().third.lowercase()
+            // Settle to failed so CoreTaskRecordedDeliveryCard shows Send again.
+            events.tryEmit(TodoSendStateEvent(taskId.raw, firstOpId, "failed", "2026-12-10T09:00:02Z", socketGeneration = 1L))
+            val record = controller.deliveryFor(taskId, round)!!
+            assertEquals(TodoAnswerDeliveryStatus.RecordedRefused, record.status)
+
+            rule.setContent {
+                PersonaTheme(darkTheme = false, reduceMotion = true) {
+                    CoreTaskRecordedDeliveryCard(
+                        address = address,
+                        controller = controller,
+                        record = record,
+                        agents = emptyList(),
+                        canWrite = true,
+                        busy = false,
+                        acceptedToast = "Accepted",
+                        fallbackError = "Failed",
+                        onActionError = {},
+                        onOpenTerminal = null,
+                    )
+                }
+            }
+            rule.waitForIdle()
+
+            // Tap Send again -> must resend exact customAskId and TodoAskAnswer(text = "Ship it now")!
+            rule.onNodeWithTag("core-detail-delivery-send-again").assertIsDisplayed().performClick()
+            rule.waitUntil(5_000) { recordedCalls.size == 2 }
+            val resent = recordedCalls.last()
+            assertEquals(customAskId, resent.first)
+            assertEquals(null, resent.second.option)
+            assertEquals("Ship it now", resent.second.text)
+            assertTrue(resent.third != recordedCalls.first().third)
+        } finally {
+            scope.cancel()
+        }
+    }
+
     @Test
     @Config(sdk = [35], qualifiers = "en-w360dp-h800dp-xhdpi")
     fun capture360dpLightAndDarkEnShots() = captureLocaleShots("en")

@@ -65,7 +65,13 @@ class CoreTasksController(
     connection: HubConnection? = null,
     scope: CoroutineScope? = null,
 ) : TodoSendReceiptSource {
+    private sealed interface RetryPayload {
+        data class Accept(val input: CoreTaskAccept, val chosenLabel: String?) : RetryPayload
+        data class AnswerAsk(val askId: String, val input: TodoAskAnswer, val round: String) : RetryPayload
+    }
+
     private val answerDeliveryTracker = TodoAnswerDeliveryTracker()
+    private val retryPayloads = java.util.concurrent.ConcurrentHashMap<String, RetryPayload>()
     override val todoAnswerDeliveries: StateFlow<Map<String, TodoAnswerDeliveryRecord>> =
         answerDeliveryTracker.todoAnswerDeliveries
 
@@ -106,6 +112,35 @@ class CoreTasksController(
         }
         return entries.values.lastOrNull { it.todoId == taskId.raw }
     }
+
+    /** Whether this controller retains the exact original payload to resend `(taskId, round)` safely. */
+    fun canResendRecordedDelivery(taskId: TaskID, round: String): Boolean =
+        round.isNotBlank() && retryPayloads.containsKey(TodoAnswerDeliveryRecord.roundKeyOf(taskId.raw, round))
+
+    /** Resends the exact previously submitted ask/accept payload for `(address, round)` with a fresh operation id. */
+    suspend fun resendRecordedDelivery(address: TaskAddress, round: String): Result<TaskAnswerDelivery>? {
+        val payload = retryPayloads[TodoAnswerDeliveryRecord.roundKeyOf(address.id.raw, round)] ?: return null
+        return when (payload) {
+            is RetryPayload.AnswerAsk ->
+                answerAsk(address, payload.askId, payload.input, round = payload.round).map { reply ->
+                    effectiveDeliveryFor(address.id, payload.round, TaskAnswerDelivery.fromWire(reply.delivered))
+                }
+            is RetryPayload.Accept ->
+                accept(address, payload.input, chosenLabel = payload.chosenLabel).map { acceptance ->
+                    effectiveDeliveryFor(address.id, payload.input.askedAt, acceptance.toTaskAnswerDelivery())
+                }
+        }
+    }
+
+    /** Resolves the live post-write delivery state, accounting for early WS `todo_send_state` settlement. */
+    fun effectiveDeliveryFor(taskId: TaskID, round: String, fallback: TaskAnswerDelivery): TaskAnswerDelivery =
+        when (deliveryFor(taskId, round)?.status) {
+            TodoAnswerDeliveryStatus.Delivered -> TaskAnswerDelivery.Delivered
+            TodoAnswerDeliveryStatus.RecordedForSupervisor -> TaskAnswerDelivery.RecordedForSupervisor
+            TodoAnswerDeliveryStatus.RecordedRefused -> TaskAnswerDelivery.RecordedRefused
+            TodoAnswerDeliveryStatus.Pending -> TaskAnswerDelivery.Pending
+            null -> fallback
+        }
     private val mutableFilter = MutableStateFlow(CoreTaskFilter.Active)
     val filter = mutableFilter.asStateFlow()
 
@@ -203,6 +238,10 @@ class CoreTasksController(
     ): Result<CoreTaskAcceptance> =
         guardedWrite {
             val choice = chosenLabel?.takeIf(String::isNotBlank) ?: input.option
+            if (input.askedAt.isNotBlank()) {
+                retryPayloads[TodoAnswerDeliveryRecord.roundKeyOf(address.id.raw, input.askedAt)] =
+                    RetryPayload.Accept(input = input, chosenLabel = choice)
+            }
             val acceptance = try {
                 api.accept(address, input)
             } catch (err: Exception) {
@@ -259,6 +298,10 @@ class CoreTasksController(
         guardedWrite {
             val effectiveRound = round?.trim()?.takeIf(String::isNotEmpty) ?: askId.substringAfter('@', "").trim()
             val choice = input.option?.takeIf(String::isNotBlank) ?: input.text?.trim()?.takeIf(String::isNotEmpty)
+            if (effectiveRound.isNotEmpty() && input.outcome != persona.core.contracts.generated.TodoAskAnswerOutcome.DECLINE) {
+                retryPayloads[TodoAnswerDeliveryRecord.roundKeyOf(address.id.raw, effectiveRound)] =
+                    RetryPayload.AnswerAsk(askId = askId, input = input, round = effectiveRound)
+            }
             val reply = try {
                 api.answerAsk(address, askId, input, operationId)
             } catch (err: Exception) {
@@ -311,6 +354,14 @@ class CoreTasksController(
                     todoId = address.id.raw,
                     round = round,
                     status = TodoAnswerDeliveryStatus.RecordedForSupervisor,
+                    operationId = operationId,
+                    chosen = chosen,
+                )
+            }
+            TaskAnswerDelivery.RecordedRefused -> {
+                answerDeliveryTracker.recordRefused(
+                    todoId = address.id.raw,
+                    round = round,
                     operationId = operationId,
                     chosen = chosen,
                 )

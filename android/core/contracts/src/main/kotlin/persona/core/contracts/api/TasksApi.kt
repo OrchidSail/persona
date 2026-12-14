@@ -296,6 +296,8 @@ enum class TaskAnswerDelivery {
     Pending,
     /** Recorded and handed to the supervisor because no Agent could take it (`delivered: "none"`). */
     RecordedForSupervisor,
+    /** Recorded on the hub, but delivery to the Agent was refused or settled as `failed` (`todo_send_state`). */
+    RecordedRefused,
     ;
 
     companion object {
