@@ -300,41 +300,48 @@ internal fun registerContextLocator(locators: MutableMap<String, String>, itemId
     locators[itemId] = if (existing != null && existing != lineId) "" else lineId
 }
 
+/**
+ * Builds [itemId] -> [lineId] locators strictly matching [searchTarget]'s two-pass priority and keys:
+ * Pass 1 indexes visible top-level lines (`Row` by `row.id` only, `Step`, `Collaboration`, `ApiError`, `Recaps`);
+ * Pass 2 indexes collapsed `Work` steps only for IDs absent from Pass 1. `ChatLine.Wakes.drawer` is intentionally not
+ * indexed because [searchTarget] does not traverse wake drawers. Conflicting rows within the same pass remain ambiguous.
+ */
 internal fun buildContextLocators(lines: List<ChatLine>): Map<String, String> {
-    val locators = LinkedHashMap<String, String>()
-    fun collectWorkItem(workItem: WorkItem, rowId: String) {
+    val primaryLocators = LinkedHashMap<String, String>()
+    val workLocators = LinkedHashMap<String, String>()
+    fun collectWorkItem(target: MutableMap<String, String>, workItem: WorkItem, rowId: String) {
         when (workItem) {
             is WorkItem.Tool -> {
-                registerContextLocator(locators, workItem.call.use.id, rowId)
-                workItem.call.results.forEach { registerContextLocator(locators, it.id, rowId) }
+                registerContextLocator(target, workItem.call.use.id, rowId)
+                workItem.call.results.forEach { registerContextLocator(target, it.id, rowId) }
             }
-            is WorkItem.Thought -> registerContextLocator(locators, workItem.item.id, rowId)
-            is WorkItem.Narration -> registerContextLocator(locators, workItem.item.id, rowId)
-            is WorkItem.Folded -> registerContextLocator(locators, workItem.item.id, rowId)
+            is WorkItem.Thought -> registerContextLocator(target, workItem.item.id, rowId)
+            is WorkItem.Narration -> registerContextLocator(target, workItem.item.id, rowId)
+            is WorkItem.Folded -> registerContextLocator(target, workItem.item.id, rowId)
         }
     }
-    fun visit(list: List<ChatLine>) {
-        for (line in list) {
-            when (line) {
-                is ChatLine.Row -> {
-                    registerContextLocator(locators, line.row.id, line.contentKey)
-                    line.row.item?.id?.let { registerContextLocator(locators, it, line.contentKey) }
-                }
-                is ChatLine.Step -> collectWorkItem(line.step, line.id)
-                is ChatLine.Work -> line.steps.forEach { step -> collectWorkItem(step, "${line.id}/${step.id}") }
-                is ChatLine.Collaboration -> {
-                    registerContextLocator(locators, line.call.use.id, line.id)
-                    line.call.results.forEach { registerContextLocator(locators, it.id, line.id) }
-                }
-                is ChatLine.ApiError -> registerContextLocator(locators, line.item.id, line.id)
-                is ChatLine.Recaps -> line.items.forEach { registerContextLocator(locators, it.id, line.id) }
-                is ChatLine.Wakes -> visit(line.drawer)
-                else -> Unit
+    for (line in lines) {
+        when (line) {
+            is ChatLine.Row -> registerContextLocator(primaryLocators, line.row.id, line.contentKey)
+            is ChatLine.Step -> collectWorkItem(primaryLocators, line.step, line.id)
+            is ChatLine.Collaboration -> {
+                registerContextLocator(primaryLocators, line.call.use.id, line.id)
+                line.call.results.forEach { registerContextLocator(primaryLocators, it.id, line.id) }
             }
+            is ChatLine.ApiError -> registerContextLocator(primaryLocators, line.item.id, line.id)
+            is ChatLine.Recaps -> line.items.forEach { registerContextLocator(primaryLocators, it.id, line.id) }
+            else -> Unit
         }
     }
-    visit(lines)
-    return locators
+    for (line in lines) {
+        if (line is ChatLine.Work) {
+            line.steps.forEach { step -> collectWorkItem(workLocators, step, "${line.id}/${step.id}") }
+        }
+    }
+    for ((id, rowId) in workLocators) {
+        if (id !in primaryLocators) primaryLocators[id] = rowId
+    }
+    return primaryLocators
 }
 
 private class MutableSegment(
@@ -429,7 +436,6 @@ internal object ContextInspector {
         fun resolveLineId(itemId: String): String? {
             val displayId = canonicalItemIds.displayItemId(itemId)
             return locators[displayId]?.takeIf { it.isNotEmpty() }
-                ?: locators[itemId]?.takeIf { it.isNotEmpty() }
         }
 
         for (item in items) {

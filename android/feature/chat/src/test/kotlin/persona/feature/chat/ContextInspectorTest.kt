@@ -18,6 +18,7 @@ import persona.core.contracts.Injected
 import persona.core.contracts.Item
 import persona.core.domain.lines.ChatLine
 import persona.core.domain.lines.ChatRow
+import persona.core.domain.lines.ChatTurn
 import persona.core.domain.lines.LineItem
 import persona.core.domain.lines.ToolCall
 import persona.core.domain.lines.WorkItem
@@ -314,5 +315,109 @@ class ContextInspectorTest {
         assertTrue(inspection.bucket(ContextInspectorBucketKey.PersonaContext).segments.isEmpty())
         val userSeg = inspection.bucket(ContextInspectorBucketKey.TurnsAndOutputs).segments.single()
         assertEquals("Please explain $tag in detail", userSeg.preview?.text)
+    }
+
+    @Test
+    fun locatorsStayStrictlyConsistentWithMessageJumpStepAcrossWakesTwoPassPriorityAndAliases() {
+        val wakeReply = item("wake-reply", "Background wake drawer reply", role = "assistant")
+        val sharedNarration = item("shared-1", "Visible reply also referenced in work", role = "assistant")
+        val collapsedToolUse = item("work-tool", "", role = "assistant", kind = "tool_use", toolUseId = "c-1", toolName = "Read")
+        val collapsedToolRes = item("work-res", "output body", role = "user", kind = "tool_result", toolUseId = "c-1")
+        val remappedOriginal = item("orig-only", "Original ID mapped to absent display ID", role = "user")
+        val remappedFound = item("canonical-ok", "Canonical item mapped to visible display ID", role = "user")
+        val rowDisplay = item("display-ok", "Canonical item mapped to visible display ID", role = "user")
+
+        val emptyTurn = ChatTurn(
+            id = "turn-wakes",
+            users = emptyList(),
+            process = emptyList(),
+            answer = null,
+            trailing = emptyList(),
+            wakes = emptyList(),
+            afterWake = emptyList(),
+            tail = emptyList(),
+            ordered = emptyList(),
+            start = null,
+            end = null,
+        )
+
+        val lines = listOf(
+            // Wake drawer is not traversed by searchTarget -> must NOT be jumpable
+            ChatLine.Wakes(turn = emptyTurn, live = false, drawer = listOf(rowLine(wakeReply, "reply"))),
+            // Present in BOTH visible Row (Pass 1) and collapsed Work (Pass 2) -> Pass 1 wins, remains jumpable
+            ChatLine.Row(ChatRow(type = "reply", item = LineItem(sharedNarration)), contentKey = "shared-row-key"),
+            ChatLine.Work(
+                id = "work-group",
+                steps = listOf(
+                    WorkItem.Narration(LineItem(sharedNarration)),
+                    WorkItem.Tool(ToolCall(use = LineItem(collapsedToolUse), result = LineItem(collapsedToolRes), images = emptyList())),
+                ),
+                live = false,
+                start = null,
+                end = null,
+                open = false,
+            ),
+            // Raw orig-only exists in lines, but canonicalItemIds redirects orig-only -> absent-display-id
+            rowLine(remappedOriginal, "user"),
+            // Visible display-ok represents canonical-ok
+            rowLine(rowDisplay, "user"),
+        )
+        val canonicalItemIds = mapOf(
+            "absent-display-id" to "orig-only",
+            "display-ok" to "canonical-ok",
+        )
+
+        val inspection = ContextInspector.build(
+            items = listOf(wakeReply, sharedNarration, collapsedToolUse, collapsedToolRes, remappedOriginal, remappedFound),
+            lines = lines,
+            canonicalItemIds = canonicalItemIds,
+        )
+        val allSegments = inspection.buckets.flatMap { it.segments }
+
+        // 1. Wakes drawer entry must not claim jumpability
+        val wakeSeg = allSegments.first { it.itemId == "wake-reply" }
+        assertFalse(wakeSeg.canJump)
+        assertNull(wakeSeg.lineId)
+        assertEquals(
+            MessageJumpStep.NotFound,
+            messageJumpStep(lines, "wake-reply", expanded = emptySet(), hasOlder = false, pages = 0, canonicalItemIds = canonicalItemIds),
+        )
+
+        // 2. Visible Row + Work duplicate keeps Pass 1 Row target and stays jumpable
+        val sharedSeg = allSegments.first { it.itemId == "shared-1" }
+        assertTrue(sharedSeg.canJump)
+        assertEquals("shared-row-key", sharedSeg.lineId)
+
+        // 3. No fallback to locators[itemId] when canonical displayId is absent from lines
+        val remappedAbsentSeg = allSegments.first { it.itemId == "orig-only" }
+        assertFalse(remappedAbsentSeg.canJump)
+        assertNull(remappedAbsentSeg.lineId)
+        assertEquals(
+            MessageJumpStep.NotFound,
+            messageJumpStep(lines, "orig-only", expanded = emptySet(), hasOlder = false, pages = 0, canonicalItemIds = canonicalItemIds),
+        )
+
+        // 4. Canonical alias present in lines is jumpable
+        val remappedOkSeg = allSegments.first { it.itemId == "canonical-ok" }
+        assertTrue(remappedOkSeg.canJump)
+        assertEquals("display-ok", remappedOkSeg.lineId)
+
+        // 5. Every jumpable segment strictly resolves to Scroll or Expand in messageJumpStep (never NotFound/LoadOlder)
+        val jumpable = allSegments.filter { it.canJump }
+        assertEquals(setOf("shared-1", "work-tool", "canonical-ok"), jumpable.mapNotNull { it.itemId }.toSet())
+        for (seg in jumpable) {
+            val step = messageJumpStep(
+                lines = lines,
+                itemId = seg.itemId!!,
+                expanded = emptySet(),
+                hasOlder = true,
+                pages = 0,
+                canonicalItemIds = canonicalItemIds,
+            )
+            assertTrue(
+                "Expected Scroll or Expand for ${seg.itemId}, got $step",
+                step is MessageJumpStep.Scroll || step is MessageJumpStep.Expand,
+            )
+        }
     }
 }
