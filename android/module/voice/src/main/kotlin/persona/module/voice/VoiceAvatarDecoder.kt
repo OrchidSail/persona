@@ -10,6 +10,22 @@ import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * One decoded video output buffer held by [VoiceAvatarSchedule] until the audio playout clock
+ * reaches its `pts_us` (or discarded immediately if late, hidden by `clear(gen)`, or without a valid Surface).
+ */
+internal interface DecodedVideoBuffer {
+    /** Whether a valid rendering Surface is currently attached for this buffer. */
+    val hasSurface: Boolean
+
+    /** Renders the decoded picture onto its attached Surface; returns true iff actually rendered. */
+    fun render(): Boolean
+
+    /** Releases the decoded output buffer without displaying it (idempotent). */
+    fun discard()
+}
 
 /**
  * Callbacks emitted by a [VoiceAvatarVideoDecoder] as H.264 access units are decoded.
@@ -17,10 +33,11 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 internal interface VoiceAvatarDecoderCallbacks {
     /**
-     * Called for every decoded output frame (even hidden ones, so stall timers know the stream is alive).
-     * Returns true if the decoder should render this frame to its attached Surface, or false to decode-and-drop.
+     * Called for every decoded output frame (even when hidden or without a Surface, so stall timers know
+     * the stream is alive). Ownership of [buffer] transfers to the callee, which must call either
+     * [DecodedVideoBuffer.render] or [DecodedVideoBuffer.discard].
      */
-    fun onDecodedFrame(stamp: VoiceMediaStamp, size: VoiceAvatarVideoSize?): Boolean
+    fun onDecodedBuffer(stamp: VoiceMediaStamp, size: VoiceAvatarVideoSize?, buffer: DecodedVideoBuffer)
 
     /** Called when the decoded video dimensions become known or change at a keyframe. */
     fun onVideoSize(size: VoiceAvatarVideoSize)
@@ -41,8 +58,9 @@ internal interface VoiceAvatarVideoDecoder {
  * - Starts decoding at a keyframe carrying SPS + PPS (reconfiguring whenever SPS/PPS changes).
  * - Feeds every access unit in the run to `MediaCodec` even while hidden (e.g. cut by `clear(gen)` or during
  *   PCM fallback) so H.264 inter-frame prediction stays intact.
- * - Renders directly to the attached [Surface] when [VoiceAvatarDecoderCallbacks.onDecodedFrame] returns true,
- *   and releases without rendering (`render = false`) when hidden.
+ * - Hands each decoded output buffer to [VoiceAvatarDecoderCallbacks.onDecodedBuffer] wrapped as a
+ *   [DecodedVideoBuffer] carrying [DecodedVideoBuffer.hasSurface], so [VoiceAvatarSchedule] can release it
+ *   to the attached [Surface] at the exact audio playhead time or discard it without displaying.
  */
 internal class AndroidH264AvatarDecoder(
     private val callbacks: VoiceAvatarDecoderCallbacks,
@@ -53,9 +71,11 @@ internal class AndroidH264AvatarDecoder(
     }
     private val closed = AtomicBoolean(false)
     private val pendingStamps = LinkedBlockingQueue<VoiceMediaStamp>()
+    private val codecLock = Any()
+    private val codecEpoch = AtomicLong(0L)
 
-    // Accessed only on executor thread:
-    private var surface: Surface? = null
+    // Accessed on executor thread; codec / surface reads guarded by codecLock for cross-thread buffer release.
+    @Volatile private var surface: Surface? = null
     private var codec: MediaCodec? = null
     private var currentSps: ByteArray? = null
     private var currentPps: ByteArray? = null
@@ -69,10 +89,12 @@ internal class AndroidH264AvatarDecoder(
             if (closed.get()) return@execute
             if (this.surface === surface) return@execute
             this.surface = surface
-            val active = codec ?: return@execute
+            val active = synchronized(codecLock) { codec } ?: return@execute
             if (surface != null && surface.isValid) {
                 try {
-                    active.setOutputSurface(surface)
+                    synchronized(codecLock) {
+                        if (codec === active) active.setOutputSurface(surface)
+                    }
                 } catch (_: Exception) {
                     // Surface change rejected by this codec: rebuild on the next keyframe.
                     releaseCodec()
@@ -100,11 +122,13 @@ internal class AndroidH264AvatarDecoder(
             if (closed.get()) return@execute
             waitingForKey = true
             pendingStamps.clear()
-            codec?.let {
+            synchronized(codecLock) {
+                val active = codec ?: return@synchronized
+                codecEpoch.incrementAndGet()
                 try {
-                    it.flush()
+                    active.flush()
                 } catch (_: Exception) {
-                    releaseCodec()
+                    releaseCodecLocked()
                 }
             }
         }
@@ -152,7 +176,6 @@ internal class AndroidH264AvatarDecoder(
         try {
             val inIndex = active.dequeueInputBuffer(INPUT_TIMEOUT_US)
             if (inIndex < 0) {
-                // Drain output and retry once before dropping.
                 drainOutput(active)
                 val retry = active.dequeueInputBuffer(INPUT_TIMEOUT_US)
                 if (retry < 0) {
@@ -186,18 +209,18 @@ internal class AndroidH264AvatarDecoder(
 
     private fun drainOutput(active: MediaCodec) {
         val info = MediaCodec.BufferInfo()
+        val activeEpoch = codecEpoch.get()
         while (!closed.get()) {
             val outIndex = active.dequeueOutputBuffer(info, OUTPUT_TIMEOUT_US)
             when {
                 outIndex >= 0 -> {
                     val stamp = takeStamp(info.presentationTimeUs)
-                    val render = if (stamp != null && surface?.isValid == true) {
-                        callbacks.onDecodedFrame(stamp, outputSize)
+                    if (stamp == null) {
+                        releaseOutputSafe(active, activeEpoch, outIndex, render = false)
                     } else {
-                        if (stamp != null) callbacks.onDecodedFrame(stamp, outputSize)
-                        false
+                        val handle = MediaCodecOutputBuffer(active, activeEpoch, outIndex)
+                        callbacks.onDecodedBuffer(stamp, outputSize, handle)
                     }
-                    active.releaseOutputBuffer(outIndex, render && surface?.isValid == true)
                 }
                 outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                     val size = parseOutputSize(active.outputFormat)
@@ -211,6 +234,39 @@ internal class AndroidH264AvatarDecoder(
         }
     }
 
+    private inner class MediaCodecOutputBuffer(
+        private val owner: MediaCodec,
+        private val epoch: Long,
+        private val index: Int,
+    ) : DecodedVideoBuffer {
+        private val released = AtomicBoolean(false)
+
+        override val hasSurface: Boolean
+            get() = !closed.get() && codecEpoch.get() == epoch && surface?.isValid == true
+
+        override fun render(): Boolean {
+            if (!released.compareAndSet(false, true)) return false
+            return releaseOutputSafe(owner, epoch, index, render = true)
+        }
+
+        override fun discard() {
+            if (!released.compareAndSet(false, true)) return
+            releaseOutputSafe(owner, epoch, index, render = false)
+        }
+    }
+
+    private fun releaseOutputSafe(owner: MediaCodec, epoch: Long, index: Int, render: Boolean): Boolean =
+        synchronized(codecLock) {
+            if (closed.get() || codec !== owner || codecEpoch.get() != epoch) return false
+            val canRender = render && surface?.isValid == true
+            try {
+                owner.releaseOutputBuffer(index, canRender)
+                canRender
+            } catch (_: Exception) {
+                false
+            }
+        }
+
     private fun takeStamp(ptsUs: Long): VoiceMediaStamp? {
         val exact = pendingStamps.firstOrNull { it.ptsUs == ptsUs }
         if (exact != null) {
@@ -221,7 +277,7 @@ internal class AndroidH264AvatarDecoder(
     }
 
     private fun ensureCodec(): MediaCodec? {
-        codec?.let { return it }
+        synchronized(codecLock) { codec }?.let { return it }
         val sps = currentSps ?: return null
         val pps = currentPps ?: return null
         val width = outputSize?.width ?: DEFAULT_WIDTH
@@ -238,7 +294,10 @@ internal class AndroidH264AvatarDecoder(
             val targetSurface = surface?.takeIf { it.isValid }
             created.configure(format, targetSurface, null, 0)
             created.start()
-            codec = created
+            synchronized(codecLock) {
+                codecEpoch.incrementAndGet()
+                codec = created
+            }
             created
         } catch (error: Exception) {
             recordFailure("init:${error.javaClass.simpleName}")
@@ -264,8 +323,13 @@ internal class AndroidH264AvatarDecoder(
         return if (width > 0 && height > 0) VoiceAvatarVideoSize(width, height) else null
     }
 
-    private fun releaseCodec() {
+    private fun releaseCodec() = synchronized(codecLock) {
+        releaseCodecLocked()
+    }
+
+    private fun releaseCodecLocked() {
         val active = codec ?: return
+        codecEpoch.incrementAndGet()
         codec = null
         pendingStamps.clear()
         val _ = runCatching { active.stop() }

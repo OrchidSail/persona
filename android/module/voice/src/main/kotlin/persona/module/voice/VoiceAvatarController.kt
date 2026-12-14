@@ -30,7 +30,7 @@ internal data class VoiceAvatarSnapshot(
     val videoWanted: Boolean
         get() = negotiated && state != VoiceAvatarState.Off && mode.showsVideo && deviceVideoAllowed && pageVisible
 
-    /** Whether the stage shows video right now (live, wanted, decoded frame arrived within 1 s, not PCM fallback). */
+    /** Whether the stage shows video right now (live, wanted, frame actually rendered to a valid Surface within 1 s, not PCM fallback). */
     val videoVisible: Boolean
         get() = videoWanted && state == VoiceAvatarState.Live && showingVideo && !voiceAsPcm
 
@@ -46,7 +46,10 @@ internal data class VoiceAvatarSnapshot(
  *   mode / battery-saver / reduced-motion change.
  * - Dedicated `/avatar/ws?call=<token>` socket (a newer socket replaces an older one, retry backoff 1s/2s/4s).
  * - H.264 decoding via [VoiceAvatarVideoDecoder] (always decoding every access unit even while hidden).
- * - Interruption `clear(gen=N)` watermark: drops Opus frames and hides video frames where `gen != 0 && gen <= N`.
+ * - True audio-clock scheduling of decoded output buffers ([VoiceAvatarSchedule]<[DecodedVideoBuffer]>):
+ *   early frames wait in the schedule until the audio playhead reaches their `pts_us`, late frames (> 100 ms)
+ *   are discarded, `clear(gen=N)` discards queued buffers of cut generations immediately, and `showingVideo`
+ *   never turns true unless a buffer is actually rendered onto a valid Surface.
  * - Stall fallback (> 1 s without a decoded frame) and PCM fallback (falls back to poster, else VoiceOrb).
  */
 internal class VoiceAvatarController(
@@ -61,10 +64,14 @@ internal class VoiceAvatarController(
     private val decoderFactory: (VoiceAvatarDecoderCallbacks, VoiceAvatarVideoSize?) -> VoiceAvatarVideoDecoder =
         { cb, size -> AndroidH264AvatarDecoder(cb, size) },
     private val nowMs: () -> Long = { SystemClock.elapsedRealtime() },
+    maxBufferedFrames: Int = DEFAULT_MAX_BUFFERED_FRAMES,
     private val onSnapshot: (VoiceAvatarSnapshot) -> Unit,
 ) {
     private val lock = Any()
-    private val schedule = VoiceAvatarSchedule<Unit>()
+    private val schedule = VoiceAvatarSchedule<DecodedVideoBuffer>(
+        maxPictures = maxBufferedFrames,
+        onDiscard = { it.discard() },
+    )
 
     private var connected = false
     private var negotiated = false
@@ -86,6 +93,7 @@ internal class VoiceAvatarController(
     private var attempt = 0
     private var retryJob: Job? = null
     private var stallJob: Job? = null
+    private var tickJob: Job? = null
 
     private var lastDecodedAtMs: Long? = null
     private var voiceAsPcm = false
@@ -96,6 +104,9 @@ internal class VoiceAvatarController(
 
     /** Current clear generation watermark (`gen != 0 && gen <= cut` is dropped/hidden). */
     val cut: Long get() = synchronized(lock) { schedule.cut }
+
+    /** Number of decoded video buffers currently waiting in the audio-clock schedule. */
+    val pendingBuffers: Int get() = synchronized(lock) { schedule.pendingCount }
 
     /** Whether an Opus frame with [gen] must be dropped because of a prior `clear(gen)`. */
     fun shouldDropOpus(gen: Long): Boolean = synchronized(lock) {
@@ -204,7 +215,7 @@ internal class VoiceAvatarController(
         snap?.let(onSnapshot)
     }
 
-    /** Called on `{"type":"reply","state":"start"|"end"}`. */
+    /** Called on `{"type":"reply","state":"end"}`. */
     fun onReplyEnded() {
         val snap = synchronized(lock) {
             if (stopped || !voiceAsPcm) return
@@ -236,8 +247,9 @@ internal class VoiceAvatarController(
     }
 
     /**
-     * Called on `clear(gen=N)` or local `interrupt()`: raises clear watermark and immediately hides video
-     * (showing poster / fallback) until fresh un-cut or idle frames arrive.
+     * Called on `clear(gen=N)` or local `interrupt()`: raises clear watermark, immediately discards all
+     * buffered output frames belonging to `gen != 0 && gen <= cut`, and hides video (showing poster /
+     * fallback) until fresh un-cut or idle frames are rendered.
      */
     fun onClear(gen: Long?) {
         val snap = synchronized(lock) {
@@ -287,11 +299,29 @@ internal class VoiceAvatarController(
 
     /** Attaches or detaches the [TextureView] rendering [Surface]. */
     fun attachSurface(surface: Surface?) {
-        val dec = synchronized(lock) {
+        val (dec, snap) = synchronized(lock) {
             this.surface = surface
-            decoder
+            val detached = surface == null || !surface.isValid
+            val changed = detached && showingVideo
+            if (detached) showingVideo = false
+            decoder to (if (changed) buildSnapshotLocked() else null)
         }
         dec?.attachSurface(surface)
+        snap?.let(onSnapshot)
+    }
+
+    /**
+     * Advances the display schedule once against the current audio playhead and clock (also callable
+     * directly from unit tests for deterministic frame-sync assertions).
+     */
+    fun tick() {
+        val now = nowMs()
+        val voice = playhead()
+        val snap = synchronized(lock) {
+            if (stopped || !wantedLocked()) return
+            drainScheduleLocked(voice, now)
+        }
+        snap?.let(onSnapshot)
     }
 
     /** Ends the avatar controller when the call stops or disconnects. */
@@ -347,8 +377,11 @@ internal class VoiceAvatarController(
 
         val dec = decoderFactory(
             object : VoiceAvatarDecoderCallbacks {
-                override fun onDecodedFrame(stamp: VoiceMediaStamp, size: VoiceAvatarVideoSize?): Boolean =
-                    handleDecodedFrame(epoch, stamp, size)
+                override fun onDecodedBuffer(
+                    stamp: VoiceMediaStamp,
+                    size: VoiceAvatarVideoSize?,
+                    buffer: DecodedVideoBuffer,
+                ) = handleDecodedBuffer(epoch, stamp, size, buffer)
 
                 override fun onVideoSize(size: VoiceAvatarVideoSize) = handleVideoSize(epoch, size)
             },
@@ -400,10 +433,13 @@ internal class VoiceAvatarController(
         val snap = synchronized(lock) {
             if (epoch != socketEpoch || stopped) return
             videoSocket = null
+            schedule.reset()
             decoder?.close()
             decoder = null
             stallJob?.cancel()
             stallJob = null
+            tickJob?.cancel()
+            tickJob = null
             showingVideo = false
             if (status == 404) {
                 tokenGone = true
@@ -415,51 +451,111 @@ internal class VoiceAvatarController(
         onSnapshot(snap)
     }
 
-    private fun handleDecodedFrame(epoch: Int, stamp: VoiceMediaStamp, size: VoiceAvatarVideoSize?): Boolean {
+    private fun handleDecodedBuffer(
+        epoch: Int,
+        stamp: VoiceMediaStamp,
+        size: VoiceAvatarVideoSize?,
+        buffer: DecodedVideoBuffer,
+    ) {
         val now = nowMs()
         val voice = playhead()
-        var shouldEmit = false
-        val render: Boolean
-        val snap: VoiceAvatarSnapshot?
-        synchronized(lock) {
-            if (epoch != socketEpoch || stopped || !wantedLocked()) return false
+        val snap = synchronized(lock) {
+            if (epoch != socketEpoch || stopped || !wantedLocked()) {
+                buffer.discard()
+                return@synchronized null
+            }
             lastDecodedAtMs = now
             attempt = 0
+            var changed = false
             if (size != null && size != decodedSize) {
                 decodedSize = size
-                shouldEmit = true
+                changed = true
             }
             val avatarHeard = voice != null && !schedule.isCut(voice.gen)
             if (voiceAsPcm && ((pcmReplyEnded && avatarHeard) || (!audioPlaying && now - pcmArrivedAtMs > PCM_QUIET_MS))) {
                 voiceAsPcm = false
                 pcmReplyEnded = false
-                shouldEmit = true
+                changed = true
             }
-            val hiddenByGen = schedule.isCut(stamp.gen)
-            val canShow = state == VoiceAvatarState.Live && !voiceAsPcm && !hiddenByGen
-            if (!canShow) {
+            if (state != VoiceAvatarState.Live || voiceAsPcm || schedule.isCut(stamp.gen)) {
+                buffer.discard()
                 if (showingVideo) {
                     showingVideo = false
-                    shouldEmit = true
+                    changed = true
                 }
-                render = false
-            } else {
-                schedule.add(stamp, Unit)
-                val decision = schedule.next(voice, now)
-                val tooLate = voice != null && !schedule.isCut(voice.gen) &&
-                    stamp.ptsUs < voice.ptsUs - VoiceAvatarSchedule.LATE_US
-                val displayNow = !tooLate && (decision.show != null || !showingVideo || stamp.gen == VoiceAvatarWire.IDLE_GEN)
-                if (displayNow && !showingVideo) {
-                    showingVideo = true
-                    shouldEmit = true
-                }
-                if (displayNow) armStallWatchLocked()
-                render = displayNow
+                return@synchronized if (changed) buildSnapshotLocked() else null
             }
-            snap = if (shouldEmit) buildSnapshotLocked() else null
+            if (!buffer.hasSurface) {
+                // Never flip showingVideo = true without a valid Surface (would fade out poster onto black).
+                buffer.discard()
+                if (showingVideo) {
+                    showingVideo = false
+                    changed = true
+                }
+                return@synchronized if (changed) buildSnapshotLocked() else null
+            }
+            schedule.add(stamp, buffer)
+            val drainedSnap = drainScheduleLocked(voice, now)
+            if (schedule.pendingCount > 0) ensureTickLoopLocked()
+            drainedSnap ?: if (changed) buildSnapshotLocked() else null
         }
         snap?.let(onSnapshot)
-        return render
+    }
+
+    /** Runs one schedule step under [lock], rendering a due buffer onto its Surface when valid. */
+    private fun drainScheduleLocked(voice: VoiceMediaStamp?, now: Long): VoiceAvatarSnapshot? {
+        if (state != VoiceAvatarState.Live || voiceAsPcm) {
+            if (showingVideo) {
+                showingVideo = false
+                return buildSnapshotLocked()
+            }
+            return null
+        }
+        val decision = schedule.next(voice, now)
+        val entry = decision.show
+        var changed = false
+        if (entry != null) {
+            val buffer = entry.picture
+            val rendered = if (buffer.hasSurface) buffer.render() else {
+                buffer.discard()
+                false
+            }
+            if (rendered) {
+                if (!showingVideo) {
+                    showingVideo = true
+                    changed = true
+                }
+                armStallWatchLocked()
+            } else if (showingVideo) {
+                showingVideo = false
+                changed = true
+            }
+        }
+        val last = lastDecodedAtMs
+        if (showingVideo && (last == null || now - last > STALL_AFTER_MS)) {
+            showingVideo = false
+            changed = true
+        }
+        return if (changed) buildSnapshotLocked() else null
+    }
+
+    private fun ensureTickLoopLocked() {
+        if (tickJob?.isActive == true) return
+        tickJob = scope.launch {
+            while (true) {
+                delay(TICK_INTERVAL_MS)
+                val now = nowMs()
+                val voice = playhead()
+                val snap = synchronized(lock) {
+                    if (stopped || !wantedLocked() || schedule.pendingCount == 0) {
+                        tickJob = null
+                        return@launch
+                    }
+                    drainScheduleLocked(voice, now)
+                }
+                snap?.let(onSnapshot)
+            }
+        }
     }
 
     private fun handleVideoSize(epoch: Int, size: VoiceAvatarVideoSize) {
@@ -509,6 +605,8 @@ internal class VoiceAvatarController(
         retryJob = null
         stallJob?.cancel()
         stallJob = null
+        tickJob?.cancel()
+        tickJob = null
         attempt = 0
         socketEpoch++
         val sock = videoSocket
@@ -538,6 +636,8 @@ internal class VoiceAvatarController(
         const val STALL_AFTER_MS = 1_000L
         private const val STALL_CHECK_MARGIN_MS = 40L
         const val PCM_QUIET_MS = 3_000L
+        const val TICK_INTERVAL_MS = 16L
+        const val DEFAULT_MAX_BUFFERED_FRAMES = 4
         val RETRY_DELAYS_MS = longArrayOf(1_000L, 2_000L, 4_000L)
     }
 }

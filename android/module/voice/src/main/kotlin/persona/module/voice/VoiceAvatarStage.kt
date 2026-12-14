@@ -23,13 +23,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -38,6 +37,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,10 +47,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -174,13 +176,15 @@ internal fun VoiceAvatarModeSwitch(
 }
 
 /**
- * Renders the voice conversation body when an avatar was negotiated on protocol 2:
- * - [VoiceAvatarLayout.Place.Cover] (Full screen): portrait/square avatar stage fills the call area with
- *   aspect-fit centering, with status and recent captions over a subtle bottom scrim.
- * - [VoiceAvatarLayout.Place.Banner] (Side by side, narrow): fixed-aspect avatar frame at top (zero jump
- *   from poster to first decoded video frame), status and captions below.
+ * Renders the voice conversation body when an avatar was negotiated on protocol 2, resolving the
+ * active placement through [VoiceAvatarLayout.shownPlace]:
+ * - [VoiceAvatarLayout.Place.Cover] (Full screen): avatar stage fits cleanly inside the call area with
+ *   a matching edge backdrop and a high-contrast bottom scrim for status and captions.
+ * - [VoiceAvatarLayout.Place.Banner] (Side by side, narrow): centred aspect-fit avatar frame above
+ *   status and captions (zero jump across portrait, square, and landscape shapes).
  * - [VoiceAvatarLayout.Place.Column] (Side by side, wide): avatar column beside status and captions.
- * - [VoiceAvatarLayout.Place.None] (Voice only): classic [VoiceOrb] + [VoiceStatus] + captions.
+ * - [VoiceAvatarLayout.Place.None] (Voice only, or neither video nor poster available): falls back
+ *   to the classic [VoiceOrb] + [VoiceStatus] + captions.
  */
 @Composable
 internal fun VoiceAvatarConversationBody(
@@ -202,7 +206,15 @@ internal fun VoiceAvatarConversationBody(
     ) {
         val pageWidth = constraints.maxWidth.toFloat()
         val pageHeight = constraints.maxHeight.toFloat()
-        val place = VoiceAvatarLayout.place(avatar.mode, pageWidth, pageHeight)
+        val videoPossible = avatar.state != VoiceAvatarState.Off && avatar.deviceVideoAllowed
+        val place = VoiceAvatarLayout.shownPlace(
+            mode = avatar.mode,
+            negotiated = avatar.negotiated,
+            videoPossible = videoPossible,
+            posterCovers = avatar.poster.covers,
+            pageWidth = pageWidth,
+            pageHeight = pageHeight,
+        )
         Column(Modifier.fillMaxSize()) {
             VoiceAvatarModeSwitch(mode = avatar.mode, text = text, onSelect = onSelectMode)
             when (place) {
@@ -257,7 +269,7 @@ internal fun VoiceAvatarConversationBody(
 private fun AvatarCoverBody(
     talk: VoiceState,
     text: VoiceText,
-    bottomPadding: androidx.compose.ui.unit.Dp,
+    bottomPadding: Dp,
     level: () -> Float,
     onAttachSurface: (Surface?) -> Unit,
     onInterrupt: () -> Unit,
@@ -269,8 +281,8 @@ private fun AvatarCoverBody(
     val stageBackdrop = talk.avatar.backdropArgb?.let { Color(it) } ?: palette.surface
     val scrim = Brush.verticalGradient(
         0.0f to palette.background.copy(alpha = 0f),
-        0.24f to palette.background.copy(alpha = 0.82f),
-        0.60f to palette.background.copy(alpha = 0.94f),
+        0.14f to palette.background.copy(alpha = 0.90f),
+        0.36f to palette.background.copy(alpha = 0.96f),
         1.0f to palette.background,
     )
     Box(
@@ -278,23 +290,18 @@ private fun AvatarCoverBody(
             .fillMaxSize()
             .background(stageBackdrop),
     ) {
-        Box(
-            Modifier
+        VoiceAvatarFrame(
+            talk = talk,
+            text = text,
+            level = level,
+            onAttachSurface = onAttachSurface,
+            onInterrupt = onInterrupt,
+            livePreviewFrame = livePreviewFrame,
+            rounded = false,
+            modifier = Modifier
                 .fillMaxSize()
                 .padding(bottom = bottomPadding),
-            contentAlignment = Alignment.Center,
-        ) {
-            VoiceAvatarFrame(
-                talk = talk,
-                text = text,
-                level = level,
-                onAttachSurface = onAttachSurface,
-                onInterrupt = onInterrupt,
-                livePreviewFrame = livePreviewFrame,
-                rounded = false,
-                modifier = Modifier.fillMaxHeight(),
-            )
-        }
+        )
         Column(
             Modifier
                 .align(Alignment.BottomCenter)
@@ -318,7 +325,7 @@ private fun AvatarCoverBody(
 private fun AvatarBannerBody(
     talk: VoiceState,
     text: VoiceText,
-    bottomPadding: androidx.compose.ui.unit.Dp,
+    bottomPadding: Dp,
     level: () -> Float,
     onAttachSurface: (Surface?) -> Unit,
     onInterrupt: () -> Unit,
@@ -330,24 +337,19 @@ private fun AvatarBannerBody(
         modifier.fillMaxSize(),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Box(
-            Modifier
+        VoiceAvatarFrame(
+            talk = talk,
+            text = text,
+            level = level,
+            onAttachSurface = onAttachSurface,
+            onInterrupt = onInterrupt,
+            livePreviewFrame = livePreviewFrame,
+            rounded = true,
+            modifier = Modifier
                 .fillMaxWidth()
                 .weight(VoiceAvatarLayout.BANNER_SHARE)
                 .padding(horizontal = Tokens.Space.page, vertical = Tokens.Space.xs),
-            contentAlignment = Alignment.Center,
-        ) {
-            VoiceAvatarFrame(
-                talk = talk,
-                text = text,
-                level = level,
-                onAttachSurface = onAttachSurface,
-                onInterrupt = onInterrupt,
-                livePreviewFrame = livePreviewFrame,
-                rounded = true,
-                modifier = Modifier.fillMaxHeight(),
-            )
-        }
+        )
         Spacer(Modifier.height(Tokens.Space.xs))
         VoiceStatus(statusText(talk, text), error = talk.error)
         captions(
@@ -363,7 +365,7 @@ private fun AvatarBannerBody(
 private fun AvatarColumnBody(
     talk: VoiceState,
     text: VoiceText,
-    bottomPadding: androidx.compose.ui.unit.Dp,
+    bottomPadding: Dp,
     level: () -> Float,
     onAttachSurface: (Surface?) -> Unit,
     onInterrupt: () -> Unit,
@@ -378,24 +380,19 @@ private fun AvatarColumnBody(
         horizontalArrangement = Arrangement.spacedBy(Tokens.Space.m),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            Modifier
+        VoiceAvatarFrame(
+            talk = talk,
+            text = text,
+            level = level,
+            onAttachSurface = onAttachSurface,
+            onInterrupt = onInterrupt,
+            livePreviewFrame = livePreviewFrame,
+            rounded = true,
+            modifier = Modifier
                 .weight(VoiceAvatarLayout.COLUMN_MAX_SHARE)
                 .fillMaxHeight()
                 .padding(bottom = bottomPadding),
-            contentAlignment = Alignment.Center,
-        ) {
-            VoiceAvatarFrame(
-                talk = talk,
-                text = text,
-                level = level,
-                onAttachSurface = onAttachSurface,
-                onInterrupt = onInterrupt,
-                livePreviewFrame = livePreviewFrame,
-                rounded = true,
-                modifier = Modifier.fillMaxHeight(),
-            )
-        }
+        )
         Column(
             Modifier
                 .weight(1f - VoiceAvatarLayout.COLUMN_MAX_SHARE)
@@ -408,9 +405,9 @@ private fun AvatarColumnBody(
 }
 
 /**
- * Single fixed-aspect box holding the poster, live H.264 video surface, and VoiceOrb fallback in the
- * exact same centred frame (`aspectRatio(avatar.aspect)` + aspect-fit) so a portrait avatar such as
- * 448×768 never jumps when its first video frame arrives (docs/assistant/voice.md §5.13 "Video size").
+ * Single aspect-fit centred box computed via [VoiceAvatarLayout.fit] inside its available space,
+ * holding the poster, live H.264 video surface, and VoiceOrb fallback in the exact same frame so
+ * portrait (e.g. 448×768), square (512×512), and landscape avatars never stretch or jump on the first frame.
  */
 @Composable
 internal fun VoiceAvatarFrame(
@@ -425,6 +422,7 @@ internal fun VoiceAvatarFrame(
 ) {
     val avatar = talk.avatar
     val palette = PersonaTheme.palette
+    val density = LocalDensity.current
     val shape = if (rounded) RoundedCornerShape(Tokens.Radius.card) else RoundedCornerShape(Tokens.Space.flush)
     val backdropColor = avatar.backdropArgb?.let { Color(it) } ?: palette.surface
     val stageDescription = avatarStageDescription(avatar, text)
@@ -441,64 +439,74 @@ internal fun VoiceAvatarFrame(
         Modifier
     }
 
-    Box(
-        modifier
-            .testTag("voice-avatar-stage")
-            .aspectRatio(avatar.aspect, matchHeightConstraintsFirst = true)
-            .clip(shape)
-            .background(backdropColor)
-            .then(interactive)
-            .semantics(mergeDescendants = true) { contentDescription = stageDescription },
-        contentAlignment = Alignment.Center,
-    ) {
-        when (poster) {
-            is VoiceAvatarPosterState.Ready -> Image(
-                bitmap = poster.image.bitmap,
-                contentDescription = null,
-                contentScale = ContentScale.Fit,
-                alignment = Alignment.Center,
-                modifier = Modifier
-                    .testTag("voice-avatar-poster")
-                    .fillMaxSize(),
-            )
-            VoiceAvatarPosterState.Loading -> {
-                // Plain backdrop while the named poster loads (avoids flashing VoiceOrb; voice.md §5.13).
-                Box(Modifier.fillMaxSize())
-            }
-            VoiceAvatarPosterState.None, VoiceAvatarPosterState.Failed -> {
-                if (!avatar.videoVisible) {
-                    VoiceOrb(orbMode(talk), Modifier.fillMaxSize(), level = level)
+    BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
+        val fitted = VoiceAvatarLayout.fit(
+            areaWidth = constraints.maxWidth.toFloat(),
+            areaHeight = constraints.maxHeight.toFloat(),
+            aspect = avatar.aspect,
+        )
+        val boxModifier = with(density) {
+            Modifier.size(fitted.width.toDp(), fitted.height.toDp())
+        }
+        Box(
+            boxModifier
+                .testTag("voice-avatar-stage")
+                .clip(shape)
+                .background(backdropColor)
+                .then(interactive)
+                .semantics(mergeDescendants = true) { contentDescription = stageDescription },
+            contentAlignment = Alignment.Center,
+        ) {
+            when (poster) {
+                is VoiceAvatarPosterState.Ready -> Image(
+                    bitmap = poster.image.bitmap,
+                    contentDescription = null,
+                    contentScale = ContentScale.Fit,
+                    alignment = Alignment.Center,
+                    modifier = Modifier
+                        .testTag("voice-avatar-poster")
+                        .fillMaxSize(),
+                )
+                VoiceAvatarPosterState.Loading -> {
+                    // Plain backdrop while the named poster loads (avoids flashing VoiceOrb; voice.md §5.13).
+                    Box(Modifier.fillMaxSize())
+                }
+                VoiceAvatarPosterState.None, VoiceAvatarPosterState.Failed -> {
+                    if (!avatar.videoVisible) {
+                        VoiceOrb(orbMode(talk), Modifier.fillMaxSize(), level = level)
+                    }
                 }
             }
-        }
 
-        if (livePreviewFrame != null && avatar.videoVisible) {
-            Image(
-                bitmap = livePreviewFrame,
-                contentDescription = null,
-                contentScale = ContentScale.Fit,
-                alignment = Alignment.Center,
-                modifier = Modifier
-                    .testTag("voice-avatar-video")
-                    .fillMaxSize()
-                    .stableAlpha(videoAlpha),
-            )
-        } else if (avatar.videoWanted) {
-            AvatarVideoTextureView(
-                videoSize = avatar.decodedSize ?: avatar.announcedSize,
-                onAttachSurface = onAttachSurface,
-                modifier = Modifier
-                    .testTag("voice-avatar-video")
-                    .fillMaxSize()
-                    .stableAlpha(videoAlpha),
-            )
+            if (livePreviewFrame != null && avatar.videoVisible) {
+                Image(
+                    bitmap = livePreviewFrame,
+                    contentDescription = null,
+                    contentScale = ContentScale.Fit,
+                    alignment = Alignment.Center,
+                    modifier = Modifier
+                        .testTag("voice-avatar-video")
+                        .fillMaxSize()
+                        .stableAlpha(videoAlpha),
+                )
+            } else if (avatar.videoWanted) {
+                AvatarVideoTextureView(
+                    videoSize = avatar.decodedSize ?: avatar.announcedSize,
+                    onAttachSurface = onAttachSurface,
+                    modifier = Modifier
+                        .testTag("voice-avatar-video")
+                        .fillMaxSize()
+                        .stableAlpha(videoAlpha),
+                )
+            }
         }
     }
 }
 
 /**
  * Hardware-accelerated [TextureView] hosting the decoded H.264 [Surface], applying an aspect-fit
- * centred transform matrix whenever view or video frame dimensions change.
+ * centred transform matrix whenever view or video frame dimensions change. Uses [rememberUpdatedState]
+ * so `SurfaceTextureListener` callbacks always observe the latest `videoSize` and `onAttachSurface`.
  */
 @Composable
 private fun AvatarVideoTextureView(
@@ -506,10 +514,12 @@ private fun AvatarVideoTextureView(
     onAttachSurface: (Surface?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val currentVideoSize by rememberUpdatedState(videoSize)
+    val currentOnAttachSurface by rememberUpdatedState(onAttachSurface)
     var activeSurface by remember { mutableStateOf<Surface?>(null) }
     DisposableEffect(Unit) {
         onDispose {
-            onAttachSurface(null)
+            currentOnAttachSurface(null)
             activeSurface?.release()
             activeSurface = null
         }
@@ -521,19 +531,19 @@ private fun AvatarVideoTextureView(
                 isOpaque = false
                 surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                     override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
-                        applyAspectFitTransform(this@apply, width, height, videoSize)
+                        applyAspectFitTransform(this@apply, width, height, currentVideoSize)
                         val created = Surface(st)
                         activeSurface?.release()
                         activeSurface = created
-                        onAttachSurface(created)
+                        currentOnAttachSurface(created)
                     }
 
                     override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
-                        applyAspectFitTransform(this@apply, width, height, videoSize)
+                        applyAspectFitTransform(this@apply, width, height, currentVideoSize)
                     }
 
                     override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
-                        onAttachSurface(null)
+                        currentOnAttachSurface(null)
                         activeSurface?.release()
                         activeSurface = null
                         return true
@@ -545,7 +555,7 @@ private fun AvatarVideoTextureView(
         },
         update = { view ->
             if (view.width > 0 && view.height > 0) {
-                applyAspectFitTransform(view, view.width, view.height, videoSize)
+                applyAspectFitTransform(view, view.width, view.height, currentVideoSize)
             }
         },
     )

@@ -259,4 +259,68 @@ class VoiceAvatarWireAndLayoutTest {
         assertTrue("Fixture should contain Opus packets", opusCount > 0)
         assertTrue("Fixture should contain H.264 keyframes with SPS/PPS/IDR", keyframesWithParamSets >= 2)
     }
+
+    @Test fun playheadClockReanchorsAfterClearAndRejectsStaleEpochWrites() {
+        val clock = VoicePlayheadClock(initialRateHz = 24_000)
+        clock.reset(24_000)
+        val epoch1 = clock.currentEpoch()
+
+        // First reply: 480 frames (20 ms at 24 kHz) starting at frame 0, pts = 1_000_000 us.
+        assertTrue(clock.onWritten(epoch1, 480L, VoiceMediaStamp(1L, 1_000_000L)))
+        assertEquals(VoiceMediaStamp(1L, 1_010_000L), clock.playhead(240L))
+
+        // Clear: AudioTrack.pause/flush/play keeps playbackHeadPosition at a non-zero offset (e.g. 48_000).
+        val epoch2 = clock.beginClear()
+        // Stale in-flight write from epoch1 arriving concurrently with clear must be rejected.
+        assertFalse(clock.onWritten(epoch1, 480L, VoiceMediaStamp(1L, 1_020_000L)))
+        assertNull(clock.playhead(48_000L))
+
+        clock.reanchorAfterClear(epoch2, actualHeadPosition = 48_000L)
+        // New reply written after clear starts at 48_000 and resolves accurately as playbackHead advances.
+        assertTrue(clock.onWritten(epoch2, 480L, VoiceMediaStamp(2L, 5_000_000L)))
+        assertEquals(VoiceMediaStamp(2L, 5_000_000L), clock.playhead(48_000L))
+        assertEquals(VoiceMediaStamp(2L, 5_010_000L), clock.playhead(48_240L))
+        assertNull("Past end of written frames returns null", clock.playhead(48_480L))
+    }
+
+    @Test fun layoutFitPreservesSquareAndLandscapeInsideNarrowStageWithoutOverflow() {
+        // 512x512 square in 360x640 narrow Cover stays 360x360 centred (never 640x640 stretched/clipped).
+        val squareCover = VoiceAvatarLayout.fit(360f, 640f, 1f)
+        assertEquals(360f, squareCover.width, 0.01f)
+        assertEquals(360f, squareCover.height, 0.01f)
+        assertEquals(0f, squareCover.left, 0.01f)
+        assertEquals(140f, squareCover.top, 0.01f)
+
+        // 1280x720 landscape (16:9) in 360x260 Banner stays 360x202.5 centred.
+        val landscapeBanner = VoiceAvatarLayout.fit(360f, 260f, 1280f / 720f)
+        assertEquals(360f, landscapeBanner.width, 0.01f)
+        assertEquals(202.5f, landscapeBanner.height, 0.05f)
+        assertEquals(0f, landscapeBanner.left, 0.01f)
+        assertEquals((260f - 202.5f) / 2f, landscapeBanner.top, 0.05f)
+
+        // shownPlace falls back to None when avatar is off / video impossible and no poster covers.
+        assertEquals(
+            VoiceAvatarLayout.Place.None,
+            VoiceAvatarLayout.shownPlace(
+                mode = VoiceAvatarMode.Full,
+                negotiated = true,
+                videoPossible = false,
+                posterCovers = false,
+                pageWidth = 360f,
+                pageHeight = 780f,
+            ),
+        )
+        // Keeps Cover when video is off/disabled but a poster is available.
+        assertEquals(
+            VoiceAvatarLayout.Place.Cover,
+            VoiceAvatarLayout.shownPlace(
+                mode = VoiceAvatarMode.Full,
+                negotiated = true,
+                videoPossible = false,
+                posterCovers = true,
+                pageWidth = 360f,
+                pageHeight = 780f,
+            ),
+        )
+    }
 }

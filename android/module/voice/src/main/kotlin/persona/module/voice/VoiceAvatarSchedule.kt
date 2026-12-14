@@ -14,7 +14,10 @@ import kotlin.math.min
  * - On `clear(gen=N)`, raises [cut] to at least `N`, drops queued frames whose `gen != 0 && gen <= cut`, and
  *   rejects late-arriving frames of cut generations while allowing idle frames (`gen == 0`) immediately.
  */
-internal class VoiceAvatarSchedule<P>(private val onDiscard: (P) -> Unit = {}) {
+internal class VoiceAvatarSchedule<P>(
+    private val maxPictures: Int = PICTURES_MOST,
+    private val onDiscard: (P) -> Unit = {},
+) {
 
     data class Entry<P>(val stamp: VoiceMediaStamp, val picture: P)
 
@@ -82,7 +85,7 @@ internal class VoiceAvatarSchedule<P>(private val onDiscard: (P) -> Unit = {}) {
         } else {
             queue.addLast(entry)
         }
-        while (queue.size > 1 && (queue.last().stamp.ptsUs - queue.first().stamp.ptsUs > AHEAD_MOST_US || queue.size > PICTURES_MOST)) {
+        while (queue.size > 1 && (queue.last().stamp.ptsUs - queue.first().stamp.ptsUs > AHEAD_MOST_US || queue.size > maxPictures)) {
             onDiscard(queue.removeFirst().picture)
         }
         newestPtsUs = newestPtsUs?.let { max(it, stamp.ptsUs) } ?: stamp.ptsUs

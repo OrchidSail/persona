@@ -21,13 +21,18 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.height
+import androidx.compose.ui.unit.width
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.io.File
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -236,6 +241,75 @@ class VoiceAvatarShotsTest {
             ),
         )
         snap("voice-only")
+    }
+
+    @Config(sdk = [35], qualifiers = "en-w360dp-h780dp-xhdpi")
+    @Test fun shownPlaceFallsBackToOrbWithoutVideoOrPosterAndSquareNeverStretches() {
+        var talk by mutableStateOf(
+            VoiceState(
+                phase = VoiceState.Phase.Live,
+                avatar = VoiceAvatarSnapshot(
+                    negotiated = true,
+                    state = VoiceAvatarState.Off,
+                    showingVideo = false,
+                    mode = VoiceAvatarMode.Full,
+                    poster = VoiceAvatarPosterState.None,
+                    announcedSize = VoiceAvatarVideoSize(512, 512),
+                ),
+            ),
+        )
+        val squarePoster = VoiceAvatarPosterImage(
+            version = "square0123456789",
+            etag = "\"square0123456789\"",
+            bitmap = syntheticPortrait(512, 512, live = false),
+            size = VoiceAvatarVideoSize(512, 512),
+            backdropArgb = 0xFF1A2838.toInt(),
+        )
+        rule.setContent {
+            PersonaTheme(darkTheme = false, reduceMotion = true, style = AppStyle.Glass) {
+                val text = rememberVoiceText()
+                Box(Modifier.width(360.dp).height(780.dp).background(PersonaTheme.palette.background)) {
+                    VoiceAvatarConversationBody(
+                        talk = talk,
+                        text = text,
+                        padding = PaddingValues(),
+                        level = { 0f },
+                        onSelectMode = {},
+                        onAttachSurface = {},
+                        onInterrupt = {},
+                        captions = { _, _ -> },
+                    )
+                }
+            }
+        }
+        rule.waitForIdle()
+        // Avatar is Off with no poster -> shownPlace resolves to Place.None (classic VoiceOrb fallback).
+        rule.onNodeWithTag("voice-avatar-stage").assertDoesNotExist()
+
+        // Square 512x512 in 360dp Cover uses VoiceAvatarLayout.fit() and stays 1:1 within 360dp width.
+        talk = talk.copy(
+            avatar = talk.avatar.copy(
+                state = VoiceAvatarState.Live,
+                poster = VoiceAvatarPosterState.Ready(squarePoster),
+                announcedSize = VoiceAvatarVideoSize(512, 512),
+            ),
+        )
+        rule.waitForIdle()
+        val squareBounds = rule.onNodeWithTag("voice-avatar-stage").getUnclippedBoundsInRoot()
+        assertTrue("Square width fits inside 360dp (${squareBounds.width})", squareBounds.width <= 360.5.dp)
+        assertEquals(squareBounds.width.value, squareBounds.height.value, 1.5f)
+
+        // Landscape 1280x720 in 360dp Banner stays 16:9 within width without distortion.
+        talk = talk.copy(
+            avatar = talk.avatar.copy(
+                mode = VoiceAvatarMode.Side,
+                announcedSize = VoiceAvatarVideoSize(1280, 720),
+            ),
+        )
+        rule.waitForIdle()
+        val landscapeBounds = rule.onNodeWithTag("voice-avatar-stage").getUnclippedBoundsInRoot()
+        assertTrue("Landscape width fits inside 360dp (${landscapeBounds.width})", landscapeBounds.width <= 360.5.dp)
+        assertEquals(1280f / 720f, landscapeBounds.width.value / landscapeBounds.height.value, 0.05f)
     }
 
     /** Generates a clean synthetic 448×768 portrait silhouette for deterministic Robolectric captures. */

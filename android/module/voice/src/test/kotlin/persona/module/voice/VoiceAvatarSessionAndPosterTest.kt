@@ -232,10 +232,11 @@ class VoiceAvatarSessionAndPosterTest {
 
         // Avatar transitions to live and delivers a keyframe -> video becomes visible.
         extensions.extension.onText("""{"type":"avatar","state":"live","poster":"abcd1234abcd1234"}""")
+        fakeAudio.currentPlayhead = VoiceMediaStamp(1L, 100_000L)
         val keyUnit = VoiceAvatarAccessUnit(VoiceMediaStamp(1L, 100_000L), keyframe = true, annexB = byteArrayOf(0, 0, 0, 1, 0x65))
         extensions.avatarListener.onBinary(VoiceAvatarWire.encodeVideoFrame(keyUnit))
         assertEquals(1, fakeDecoder.decodedUnits.size)
-        assertTrue("Live un-cut frame renders", fakeDecoder.renderDecisions.last())
+        assertTrue("Live un-cut frame renders", fakeDecoder.buffers.last().rendered)
         assertTrue(session.state.value.avatar.videoVisible)
 
         // Opus frame (0x02) decodes into audio; unknown type (0x99) ignored.
@@ -255,19 +256,22 @@ class VoiceAvatarSessionAndPosterTest {
         extensions.extension.onBinary(VoiceAvatarWire.encodeOpusFrame(VoiceOpusPacket(VoiceMediaStamp(1L, 120_000L), byteArrayOf(30))))
         assertEquals("Dropped Opus gen<=1", 1, fakeAudio.timedPlayed.size)
 
-        // Stale video frame of gen 1 is STILL fed to the H.264 decoder, but NOT displayed (render = false).
+        // Stale video frame of gen 1 is STILL fed to the H.264 decoder, but discarded without displaying.
         val staleVideo = VoiceAvatarAccessUnit(VoiceMediaStamp(1L, 140_000L), keyframe = false, annexB = byteArrayOf(0, 0, 0, 1, 0x41))
         extensions.avatarListener.onBinary(VoiceAvatarWire.encodeVideoFrame(staleVideo))
         assertEquals("Decoded to preserve reference chain", 2, fakeDecoder.decodedUnits.size)
-        assertFalse("Hidden by gen<=1 rule", fakeDecoder.renderDecisions.last())
+        assertFalse("Hidden by gen<=1 rule", fakeDecoder.buffers.last().rendered)
+        assertTrue("Cut buffer was discarded", fakeDecoder.buffers.last().discarded)
         assertFalse(session.state.value.avatar.videoVisible)
 
-        // Idle frame (gen 0) displays again; dynamic resolution change at keyframe updates aspect.
+        // Idle frame (gen 0) displays once due on the idle clock; dynamic resolution change updates aspect.
         now = 1_200L
         val idleFrame = VoiceAvatarAccessUnit(VoiceMediaStamp(0L, 180_000L), keyframe = true, annexB = byteArrayOf(0, 0, 0, 1, 0x65))
         fakeDecoder.nextReportedSize = VoiceAvatarVideoSize(512, 512)
         extensions.avatarListener.onBinary(VoiceAvatarWire.encodeVideoFrame(idleFrame))
-        assertTrue(fakeDecoder.renderDecisions.last())
+        now = 1_350L
+        advanceTimeBy(160L)
+        assertTrue(fakeDecoder.buffers.last().rendered)
         assertTrue(session.state.value.avatar.videoVisible)
         assertEquals(VoiceAvatarVideoSize(512, 512), session.state.value.avatar.decodedSize)
         assertEquals(1f, session.state.value.avatar.aspect, 0.0001f)
@@ -278,12 +282,14 @@ class VoiceAvatarSessionAndPosterTest {
 
         // After reply{end} and playback finishes, fresh idle frame restores live video.
         extensions.extension.onText("""{"type":"reply","state":"end"}""")
-        now = 1_400L
+        now = 1_500L
         extensions.avatarListener.onBinary(VoiceAvatarWire.encodeVideoFrame(VoiceAvatarAccessUnit(VoiceMediaStamp(0L, 240_000L), false, byteArrayOf(0, 0, 0, 1, 0x41))))
+        now = 1_650L
+        advanceTimeBy(160L)
         assertTrue(session.state.value.avatar.videoVisible)
 
         // Stall > 1 s without a new frame falls back to poster.
-        now = 2_500L
+        now = 2_800L
         advanceTimeBy(1_100L)
         assertFalse("Stall > 1 s falls back to poster", session.state.value.avatar.videoVisible)
 
@@ -312,6 +318,85 @@ class VoiceAvatarSessionAndPosterTest {
     }
 
     @Test
+    fun controllerNeverShowsVideoWithoutValidSurfaceAndSchedulesBuffersByAudioClock() = runTest {
+        var now = 5_000L
+        var playhead: VoiceMediaStamp? = VoiceMediaStamp(1L, 150_000L)
+        val fakeDecoder = RecordingVideoDecoder().apply { surfaceReady = false }
+        val sent = mutableListOf<String>()
+        val videoListeners = mutableListOf<VoiceSocketListener>()
+        var latestSnap = VoiceAvatarSnapshot()
+        val loader = VoiceAvatarPosterLoader(
+            scope = this,
+            cacheKey = "sched/voice",
+            fetchPoster = { _, _ -> AvatarPosterFetchResult.None },
+            onState = {},
+        )
+        val controller = VoiceAvatarController(
+            scope = this,
+            initialMode = VoiceAvatarMode.Full,
+            sendControl = { sent += it },
+            openVideoSocket = { _, listener ->
+                videoListeners += listener
+                FakeSocket()
+            },
+            playhead = { playhead },
+            posterLoader = loader,
+            decoderFactory = { cb, _ -> fakeDecoder.also { it.callbacks = cb } },
+            nowMs = { now },
+            onSnapshot = { latestSnap = it },
+        )
+
+        controller.onReady(
+            VoiceEvent.Ready(
+                inputRate = 16_000,
+                outputRate = 24_000,
+                protocol = 2,
+                features = setOf("avatar"),
+                avatar = VoiceAvatarReady(VoiceAvatarState.Live, token = "t1"),
+            ),
+        )
+        val vListener = videoListeners.single()
+
+        // 1. Without a valid Surface (hasSurface = false), buffer is discarded and showingVideo stays FALSE.
+        vListener.onBinary(VoiceAvatarWire.encodeVideoFrame(VoiceAvatarAccessUnit(VoiceMediaStamp(1L, 100_000L), true, byteArrayOf(0, 0, 0, 1, 0x65))))
+        assertTrue("Buffer discarded when no surface", fakeDecoder.buffers.last().discarded)
+        assertFalse("Never fade out poster without a valid Surface", latestSnap.showingVideo)
+
+        // 2. Attach valid Surface: frame 1 (100 ms <= playhead 150 ms) renders immediately;
+        //    frames 2 (200 ms) and 3 (300 ms) are held in schedule waiting for audio playhead (neither rendered nor discarded!).
+        fakeDecoder.surfaceReady = true
+        vListener.onBinary(VoiceAvatarWire.encodeVideoFrame(VoiceAvatarAccessUnit(VoiceMediaStamp(1L, 100_000L), true, byteArrayOf(0, 0, 0, 1, 0x65))))
+        val buf100 = fakeDecoder.buffers.last()
+        assertTrue(buf100.rendered)
+        assertTrue(latestSnap.showingVideo)
+
+        vListener.onBinary(VoiceAvatarWire.encodeVideoFrame(VoiceAvatarAccessUnit(VoiceMediaStamp(1L, 200_000L), false, byteArrayOf(0, 0, 0, 1, 0x41))))
+        val buf200 = fakeDecoder.buffers.last()
+        vListener.onBinary(VoiceAvatarWire.encodeVideoFrame(VoiceAvatarAccessUnit(VoiceMediaStamp(1L, 300_000L), false, byteArrayOf(0, 0, 0, 1, 0x41))))
+        val buf300 = fakeDecoder.buffers.last()
+        assertFalse("Early 200 ms frame waits for playhead", buf200.rendered || buf200.discarded)
+        assertFalse("Early 300 ms frame waits for playhead", buf300.rendered || buf300.discarded)
+        assertEquals(2, controller.pendingBuffers)
+
+        // 3. Advance audio playhead to 220 ms -> 200 ms frame renders on tick; 300 ms frame still waits.
+        playhead = VoiceMediaStamp(1L, 220_000L)
+        now = 5_070L
+        controller.tick()
+        assertTrue("200 ms frame rendered on playhead", buf200.rendered)
+        assertFalse("300 ms frame still waiting", buf300.rendered || buf300.discarded)
+        assertEquals(1, controller.pendingBuffers)
+
+        // 4. clear(gen=1) immediately discards the queued 300 ms buffer of gen 1 and hides video.
+        controller.onClear(1L)
+        assertTrue("Queued cut-generation buffer discarded immediately on clear", buf300.discarded)
+        assertFalse(buf300.rendered)
+        assertEquals(0, controller.pendingBuffers)
+        assertFalse(latestSnap.showingVideo)
+
+        controller.stop()
+    }
+
+    @Test
     fun avatarModePersistsInVoicePrefsWithoutDisturbingVoiceKeys() {
         val prefs = VoicePrefs(File(tempDir, "voice.json"))
         assertNull(prefs.avatarMode())
@@ -334,10 +419,26 @@ class VoiceAvatarSessionAndPosterTest {
         override fun close() { closed = true }
     }
 
+    private class FakeVideoBuffer(override val hasSurface: Boolean) : DecodedVideoBuffer {
+        var rendered = false
+        var discarded = false
+
+        override fun render(): Boolean {
+            if (!hasSurface || rendered || discarded) return false
+            rendered = true
+            return true
+        }
+
+        override fun discard() {
+            if (!rendered) discarded = true
+        }
+    }
+
     private class RecordingVideoDecoder : VoiceAvatarVideoDecoder {
         lateinit var callbacks: VoiceAvatarDecoderCallbacks
         val decodedUnits = mutableListOf<VoiceAvatarAccessUnit>()
-        val renderDecisions = mutableListOf<Boolean>()
+        val buffers = mutableListOf<FakeVideoBuffer>()
+        var surfaceReady = true
         var nextReportedSize: VoiceAvatarVideoSize? = null
         var closed = false
 
@@ -348,7 +449,9 @@ class VoiceAvatarSessionAndPosterTest {
             nextReportedSize?.let {
                 callbacks.onVideoSize(it)
             }
-            renderDecisions += callbacks.onDecodedFrame(unit.stamp, nextReportedSize)
+            val buf = FakeVideoBuffer(hasSurface = surfaceReady)
+            buffers += buf
+            callbacks.onDecodedBuffer(unit.stamp, nextReportedSize, buf)
         }
 
         override fun reset() = Unit
