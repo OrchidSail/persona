@@ -340,6 +340,11 @@ class AssistantRunningOverviewTrayTest {
         rule.onAllNodesWithText("Overview", useUnmergedTree = true).assertCountEquals(0)
         rule.onAllNodesWithText("Details", useUnmergedTree = true).assertCountEquals(0)
 
+        // Capsule badge and tray header count match the 2 folded top-level rows (1 grouped parent + 1 standalone agent)
+        rule.onAllNodes(hasText("2") and hasAnyAncestor(hasTestTag("assistant-entry-running")), useUnmergedTree = true)
+            .assertCountEquals(1)
+        rule.onNodeWithText("2 items", useUnmergedTree = true).assertIsDisplayed()
+
         // Parent row folds its subtask into one expandable row with step count and collapsed semantics
         val parentRow = rule.onNodeWithTag("assistant-progress-todo:concern-1")
         parentRow.assertIsDisplayed()
@@ -519,6 +524,260 @@ class AssistantRunningOverviewTrayTest {
         rule.onNodeWithText("Refactor parser", useUnmergedTree = true).performClick()
         rule.waitForIdle()
         assertEquals(TaskSheet.Task("task-limit"), host.sheet.value)
+    }
+
+    @Test
+    fun `buildRunningTrayProjection promotes notStarted and queued parents with active or queued children and keeps UsageLimit unabsorbed`() {
+        val nowMs = Instant.now().toEpochMilli()
+        val depTask = Todo(id = "dep-base", title = "Build base", origin = "main", createdAt = nowIso, updatedAt = nowIso)
+
+        // 1. Untouched personal parent (details.notStarted) with an active working child
+        val nsParentActive = Todo(id = "p-ns-active", title = "Ship mobile release", createdAt = nowIso, updatedAt = nowIso)
+        val childUnderNsActive = Todo(
+            id = "c-ns-active",
+            title = "Run Android smoke test",
+            partOf = "p-ns-active",
+            origin = "main",
+            agents = listOf(TodoAgent("box", "w-ns-active", linkedAt = nowIso)),
+            createdAt = nowIso,
+            updatedAt = nowIso,
+        )
+
+        // 2. Untouched personal parent (details.notStarted) with a queued child
+        val nsParentQueued = Todo(id = "p-ns-queued", title = "Publish docs", createdAt = nowIso, updatedAt = nowIso)
+        val childUnderNsQueued = Todo(
+            id = "c-ns-queued",
+            title = "Update changelog",
+            partOf = "p-ns-queued",
+            origin = "main",
+            after = listOf("dep-base"),
+            createdAt = nowIso,
+            updatedAt = nowIso,
+        )
+
+        // 3. Queued parent (details.queued) with an active working child
+        val qParentActive = Todo(
+            id = "p-q-active",
+            title = "Deploy service",
+            origin = "main",
+            view = TodoSummary(section = TodoListSection.Waiting, reason = TodoReason.Queued),
+            createdAt = nowIso,
+            updatedAt = nowIso,
+        )
+        val childUnderQActive = Todo(
+            id = "c-q-active",
+            title = "Verify canary metrics",
+            partOf = "p-q-active",
+            origin = "main",
+            agents = listOf(TodoAgent("box", "w-q-active", linkedAt = nowIso)),
+            createdAt = nowIso,
+            updatedAt = nowIso,
+        )
+
+        // 4. UsageLimit parent with a working child — must NOT swallow active child
+        val limitParent = Todo(
+            id = "p-limit",
+            title = "Rate-limited parent",
+            origin = "main",
+            agents = listOf(TodoAgent("box", "w-limit", linkedAt = nowIso)),
+            createdAt = nowIso,
+            updatedAt = nowIso,
+        )
+        val childUnderLimit = Todo(
+            id = "c-under-limit",
+            title = "Active child under limit parent",
+            partOf = "p-limit",
+            origin = "main",
+            agents = listOf(TodoAgent("box", "w-child-limit", linkedAt = nowIso)),
+            createdAt = nowIso,
+            updatedAt = nowIso,
+        )
+
+        // 5. Normal parent with a UsageLimit child — must NOT swallow UsageLimit child
+        val normalParent = Todo(id = "p-normal", title = "Normal parent", origin = "main", createdAt = nowIso, updatedAt = nowIso)
+        val limitChild = Todo(
+            id = "c-limit",
+            title = "Rate-limited child",
+            partOf = "p-normal",
+            origin = "main",
+            agents = listOf(TodoAgent("box", "w-limit-child", linkedAt = nowIso)),
+            createdAt = nowIso,
+            updatedAt = nowIso,
+        )
+
+        val resetsAt = Instant.now().plusSeconds(1800).toString()
+        val sessions = mapOf(
+            SessionKey("box", "w-ns-active") to Session("box", "w-ns-active", title = "Smoke", state = "working", status = "working", updatedAt = nowIso),
+            SessionKey("box", "w-q-active") to Session("box", "w-q-active", title = "Canary", state = "working", status = "working", updatedAt = nowIso),
+            SessionKey("box", "w-limit") to Session("box", "w-limit", title = "Limit", state = "idle", status = "done", turnError = "Limit", turnErrorKind = "usage_limit", turnErrorResetsAt = resetsAt, updatedAt = nowIso),
+            SessionKey("box", "w-child-limit") to Session("box", "w-child-limit", title = "Child", state = "working", status = "working", updatedAt = nowIso),
+            SessionKey("box", "w-limit-child") to Session("box", "w-limit-child", title = "Limit child", state = "idle", status = "done", turnError = "Limit", turnErrorKind = "usage_limit", turnErrorResetsAt = resetsAt, updatedAt = nowIso),
+        )
+        val allTodos = listOf(
+            depTask,
+            nsParentActive, childUnderNsActive,
+            nsParentQueued, childUnderNsQueued,
+            qParentActive, childUnderQActive,
+            limitParent, childUnderLimit,
+            normalParent, limitChild,
+        )
+        val running = listOf(
+            RunningEntry.Task(childUnderNsActive, TriageStatus.Working),
+            RunningEntry.Task(childUnderQActive, TriageStatus.Working),
+            RunningEntry.Task(limitParent, TriageStatus.UsageLimit),
+            RunningEntry.Task(childUnderLimit, TriageStatus.Working),
+            RunningEntry.Task(normalParent, TriageStatus.Working),
+            RunningEntry.Task(limitChild, TriageStatus.UsageLimit),
+            RunningEntry.Task(depTask, TriageStatus.NotStarted),
+            RunningEntry.Task(nsParentActive, TriageStatus.NotStarted),
+            RunningEntry.Task(nsParentQueued, TriageStatus.NotStarted),
+            RunningEntry.Task(childUnderNsQueued, TriageStatus.NotStarted),
+            RunningEntry.Task(qParentActive, TriageStatus.NotStarted),
+        )
+
+        val projection = buildRunningTrayProjection(
+            running = running,
+            allTodos = allTodos,
+            lookup = { sessions[it] },
+            now = nowMs,
+        )
+
+        val activeIds = projection.active.filterIsInstance<RunningEntry.Task>().map { it.todo.id }
+        val queuedIds = projection.queued.map { it.entry.todo.id }
+        val notStartedIds = projection.notStarted.map { it.todo.id }
+
+        // Promoted to active: nsParentActive & qParentActive; children folded under them
+        assertTrue("nsParentActive must be promoted to active: $activeIds", "p-ns-active" in activeIds)
+        assertTrue("qParentActive must be promoted to active: $activeIds", "p-q-active" in activeIds)
+        assertFalse("childUnderNsActive must be folded under parent", "c-ns-active" in activeIds)
+        assertFalse("childUnderQActive must be folded under parent", "c-q-active" in activeIds)
+        assertFalse("nsParentActive must leave notStarted", "p-ns-active" in notStartedIds)
+        assertFalse("qParentActive must leave queued", "p-q-active" in queuedIds)
+
+        // Promoted to queued: nsParentQueued inherits child's prerequisite wait and leaves notStarted
+        assertEquals(listOf("p-ns-queued"), queuedIds)
+        assertEquals(listOf("Build base"), projection.queued.single().waitingOnTitles)
+        assertFalse("nsParentQueued must leave notStarted", "p-ns-queued" in notStartedIds)
+
+        // UsageLimit rows neither absorb active children nor get swallowed by parents
+        assertEquals("c-under-limit", projection.roots["c-under-limit"])
+        assertEquals("c-limit", projection.roots["c-limit"])
+        assertTrue("limitParent stays visible in active", "p-limit" in activeIds)
+        assertTrue("childUnderLimit stays visible in active", "c-under-limit" in activeIds)
+        assertTrue("normalParent stays visible in active", "p-normal" in activeIds)
+        assertTrue("limitChild stays visible in active", "c-limit" in activeIds)
+
+        // Projection count equals active.size + queued.size (exact match with rendered top-level rows)
+        assertEquals(projection.active.size + projection.queued.size, projection.count)
+    }
+
+    @Test
+    fun `notStarted parent with active child is promoted to active list with matching capsule and header count`() {
+        val worker = Session("box", "w-promo", title = "Promo worker", state = "working", status = "working", activity = "Running tests", updatedAt = nowIso)
+        // Untouched personal parent (no origin, no agents -> normally details.notStarted)
+        val personalParent = Todo(id = "p-promo", title = "Personal umbrella task", createdAt = nowIso, updatedAt = nowIso)
+        val activeChild = Todo(
+            id = "c-promo",
+            title = "Active implementation step",
+            partOf = "p-promo",
+            origin = "main",
+            agents = listOf(TodoAgent("box", "w-promo", linkedAt = nowIso)),
+            createdAt = nowIso,
+            updatedAt = nowIso,
+        )
+        val host = hostFor(todos = listOf(personalParent, activeChild), sessions = listOf(worker))
+        val store = AppStyleStore(rule.activity)
+        val trayState = AssistantTrayState().apply { expanded = AssistantTray.Running }
+
+        rule.setContent {
+            CompositionLocalProvider(LocalAppStyleStore provides store) {
+                PersonaTheme(reduceMotion = true) {
+                    AssistantTrays(
+                        host, trayState, emptyList(), emptyList(), { 540.dp },
+                        busy = false, enabled = true, onApprove = {}, onReview = {}, onSend = {},
+                    )
+                }
+            }
+        }
+        rule.waitForIdle()
+
+        // Capsule and header both show 1 (matching the single promoted parent row), never buried under Not started
+        rule.onAllNodes(hasText("1") and hasAnyAncestor(hasTestTag("assistant-entry-running")), useUnmergedTree = true)
+            .assertCountEquals(1)
+        rule.onNodeWithText("1 item", useUnmergedTree = true).assertIsDisplayed()
+        rule.onAllNodesWithTag("assistant-running-not-started-header").assertCountEquals(0)
+        rule.onNodeWithTag("assistant-progress-todo:p-promo").assertIsDisplayed()
+        rule.onNodeWithText("Subtasks 0/1 · Working on Active implementation step", useUnmergedTree = true).assertIsDisplayed()
+
+        // Tapping promoted parent expands in place to show the active child step
+        rule.onNodeWithTag("assistant-progress-todo:p-promo").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("assistant-row-step-c-promo").assertIsDisplayed()
+    }
+
+    @Test
+    fun `usage limit parent never swallows active child subtask in UI`() {
+        val resetsAt = Instant.now().plusSeconds(1800).toString()
+        val limitSession = Session(
+            machineId = "box",
+            sessionId = "w-limit-parent",
+            title = "Limited worker",
+            state = "idle",
+            status = "done",
+            turnError = "Usage limit reached",
+            turnErrorKind = "usage_limit",
+            turnErrorResetsAt = resetsAt,
+            turnErrorResumes = false,
+            updatedAt = nowIso,
+        )
+        val activeSession = Session(
+            machineId = "box",
+            sessionId = "w-child-active",
+            title = "Active child worker",
+            state = "working",
+            status = "working",
+            activity = "Building APK",
+            updatedAt = nowIso,
+        )
+        val limitParent = Todo(
+            id = "p-limit-ui",
+            title = "Parent hit limit",
+            origin = "main",
+            agents = listOf(TodoAgent("box", "w-limit-parent", linkedAt = nowIso)),
+            createdAt = nowIso,
+            updatedAt = nowIso,
+        )
+        val activeChild = Todo(
+            id = "c-active-ui",
+            title = "Independent active child",
+            partOf = "p-limit-ui",
+            origin = "main",
+            agents = listOf(TodoAgent("box", "w-child-active", linkedAt = nowIso)),
+            createdAt = nowIso,
+            updatedAt = nowIso,
+        )
+        val host = hostFor(todos = listOf(limitParent, activeChild), sessions = listOf(limitSession, activeSession))
+        val store = AppStyleStore(rule.activity)
+        val trayState = AssistantTrayState().apply { expanded = AssistantTray.Running }
+
+        rule.setContent {
+            CompositionLocalProvider(LocalAppStyleStore provides store) {
+                PersonaTheme(reduceMotion = true) {
+                    AssistantTrays(
+                        host, trayState, emptyList(), emptyList(), { 540.dp },
+                        busy = false, enabled = true, onApprove = {}, onReview = {}, onSend = {},
+                    )
+                }
+            }
+        }
+        rule.waitForIdle()
+
+        // Both rows stay visible and counted (2 items)
+        rule.onAllNodes(hasText("2") and hasAnyAncestor(hasTestTag("assistant-entry-running")), useUnmergedTree = true)
+            .assertCountEquals(1)
+        rule.onNodeWithText("2 items", useUnmergedTree = true).assertIsDisplayed()
+        rule.onNodeWithTag("assistant-tray-usage-limit").assertIsDisplayed()
+        rule.onNodeWithTag("assistant-progress-todo:c-active-ui").assertIsDisplayed()
     }
 
     @Test

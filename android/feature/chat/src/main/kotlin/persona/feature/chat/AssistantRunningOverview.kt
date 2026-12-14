@@ -57,6 +57,7 @@ import persona.core.designsystem.Tokens
 import persona.core.designsystem.icons.PersonaIcons
 import persona.core.designsystem.naturalWaitSummary
 import persona.core.domain.tasks.BackgroundWork
+import persona.core.domain.tasks.QueuedRunningTask
 import persona.core.domain.tasks.RunningEntry
 import persona.core.domain.tasks.TodoRestStatus
 import persona.core.domain.tasks.TriageSection
@@ -64,6 +65,7 @@ import persona.core.domain.tasks.TriageStatus
 import persona.core.domain.tasks.backgroundWork
 import persona.core.domain.tasks.isExternalPr
 import persona.core.domain.tasks.isQueuedTodo
+import persona.core.domain.tasks.partitionRunningDetails
 import persona.core.domain.tasks.restStatus
 import persona.core.domain.tasks.sanitizeSummaryText
 import persona.core.domain.tasks.sanitizeWaitForSummary
@@ -95,6 +97,27 @@ internal class RunningTrayUiState {
 
 @Composable
 internal fun rememberRunningTrayUiState(): RunningTrayUiState = remember { RunningTrayUiState() }
+
+@Composable
+internal fun rememberRunningTrayProjection(
+    entries: persona.core.domain.tasks.AssistantEntries,
+    todos: List<Todo>,
+    plans: Collection<TaskPlan>,
+    requests: List<Interaction>,
+    bySession: Map<SessionKey, Session>,
+    nowMs: Long,
+): RunningTrayProjection = remember(entries.running, entries.shelved, todos, plans, requests, bySession, nowMs) {
+    val clock = maxOf(nowMs, System.currentTimeMillis())
+    buildRunningTrayProjection(
+        running = entries.running,
+        shelved = entries.shelved,
+        allTodos = todos,
+        lookup = { key -> bySession[persona.core.contracts.GroupKeys.rawKey(key)] },
+        now = clock,
+        pendingCards = persona.core.domain.tasks.indexPendingCards(requests),
+        plans = plans,
+    )
+}
 
 internal enum class RowStepState {
     Done,
@@ -183,18 +206,28 @@ internal fun sanitizeOriginalText(raw: String?): String? {
 }
 
 /**
- * Assigns each visible task in [running] to its highest visible ancestor in [running] through `partOf`
+ * Assigns each visible task in [running] to its highest visible foldable ancestor in [running] through `partOf`
  * (matching Web `trayTaskRoots`), with cycle protection so cyclic tasks stay visible.
+ *
+ * Tasks in [TriageStatus.UsageLimit] render as non-expandable `TrayUsageLimitRow` controls with their own
+ * Continue action, so they never absorb subtasks and are never absorbed into a parent row.
  */
 internal fun runningTrayTaskRoots(
     running: List<RunningEntry>,
     allTodos: List<Todo>,
 ): Map<String, String> {
     val roots = LinkedHashMap<String, String>()
+    val runningTasksById = HashMap<String, RunningEntry.Task>()
     for (entry in running) {
-        if (entry is RunningEntry.Task) roots[entry.todo.id] = entry.todo.id
+        if (entry is RunningEntry.Task) {
+            roots[entry.todo.id] = entry.todo.id
+            runningTasksById[entry.todo.id] = entry
+        }
     }
     if (roots.size < 2) return roots
+    val foldableRoots = roots.keys.filterTo(HashSet()) { id ->
+        runningTasksById[id]?.status != TriageStatus.UsageLimit
+    }
     val parents = HashMap<String, String?>()
     for (entry in running) {
         if (entry is RunningEntry.Task) parents[entry.todo.id] = entry.todo.partOf?.trim()?.takeIf(String::isNotEmpty)
@@ -203,22 +236,202 @@ internal fun runningTrayTaskRoots(
         parents[todo.id] = todo.partOf?.trim()?.takeIf(String::isNotEmpty)
     }
     for (id in roots.keys.toList()) {
+        if (id !in foldableRoots) continue
         val path = mutableListOf(id)
         var root = id
         var parent = parents[id]
         while (parent != null) {
             val cycle = path.indexOf(parent)
             if (cycle >= 0) {
-                root = if (cycle == 0) id else path.subList(cycle, path.size).firstOrNull { it in roots } ?: root
+                root = if (cycle == 0) id else path.subList(cycle, path.size).firstOrNull { it in foldableRoots } ?: root
                 break
             }
             path += parent
-            if (parent in roots) root = parent
+            if (parent in foldableRoots) root = parent
             parent = parents[parent]
         }
         roots[id] = root
     }
     return roots
+}
+
+/**
+ * Unified In progress tray projection shared by the entry capsule count, tray header count, and list rows so the
+ * displayed count always matches the rendered top-level active + queued rows, and parents in `notStarted` or `queued`
+ * are promoted when their folded subtasks hold active or queued work.
+ */
+internal data class RunningTrayProjection(
+    val active: List<RunningEntry>,
+    val queued: List<QueuedRunningTask>,
+    val notStarted: List<RunningEntry.Task>,
+    val roots: Map<String, String>,
+    val rowSteps: Map<String, RowSteps>,
+) {
+    /** Top-level visible rows excluding the collapsed Not started personal section (matches entry & header badges). */
+    val count: Int get() = active.size + queued.size
+    val hasVisibleRows: Boolean get() = active.isNotEmpty() || queued.isNotEmpty() || notStarted.isNotEmpty()
+}
+
+private fun hasActiveSubtree(
+    foldedChildIds: List<String>,
+    steps: List<RowSubtaskStep>,
+    activeIds: Set<String>,
+): Boolean = foldedChildIds.any { it in activeIds } ||
+    steps.any { it.state == RowStepState.Working || it.state == RowStepState.NeedsYou || it.state == RowStepState.Open }
+
+private fun hasQueuedSubtree(
+    foldedChildIds: List<String>,
+    steps: List<RowSubtaskStep>,
+    queuedById: Map<String, QueuedRunningTask>,
+): Boolean = foldedChildIds.any { it in queuedById } ||
+    steps.any { it.state == RowStepState.Queued }
+
+internal fun buildRunningTrayProjection(
+    running: List<RunningEntry>,
+    shelved: List<RunningEntry> = emptyList(),
+    allTodos: List<Todo>,
+    lookup: (SessionKey) -> Session?,
+    now: Long = System.currentTimeMillis(),
+    pendingCards: Map<SessionKey, List<Interaction>> = emptyMap(),
+    plans: Collection<TaskPlan> = emptyList(),
+): RunningTrayProjection {
+    if (running.isEmpty()) {
+        return RunningTrayProjection(
+            active = emptyList(),
+            queued = emptyList(),
+            notStarted = emptyList(),
+            roots = emptyMap(),
+            rowSteps = emptyMap(),
+        )
+    }
+    val roots = runningTrayTaskRoots(running, allTodos)
+    val rowSteps = buildRowSteps(
+        running = running,
+        shelved = shelved,
+        allTodos = allTodos,
+        lookup = lookup,
+        now = now,
+        pendingCards = pendingCards,
+        plans = plans,
+        roots = roots,
+    )
+    val details = partitionRunningDetails(
+        running = running,
+        allTodos = allTodos,
+        lookup = lookup,
+        now = now,
+        pendingCards = pendingCards,
+        plans = plans,
+    )
+
+    val activeIds = details.active.mapNotNullTo(HashSet()) { (it as? RunningEntry.Task)?.todo?.id }
+    val queuedById = details.queued.associateBy { it.entry.todo.id }
+    val notStartedById = details.notStarted.associateBy { it.todo.id }
+    val foldedChildrenByRoot = HashMap<String, MutableList<String>>()
+    for (entry in running) {
+        if (entry !is RunningEntry.Task) continue
+        val rootId = roots[entry.todo.id] ?: entry.todo.id
+        if (rootId != entry.todo.id) {
+            foldedChildrenByRoot.getOrPut(rootId) { mutableListOf() }.add(entry.todo.id)
+        }
+    }
+
+    val promotedToActiveIds = LinkedHashSet<String>()
+    val promotedToQueued = LinkedHashMap<String, QueuedRunningTask>()
+
+    for (queuedTask in details.queued) {
+        val id = queuedTask.entry.todo.id
+        if (roots[id] != id) continue
+        val folded = foldedChildrenByRoot[id].orEmpty()
+        val steps = rowSteps[id]?.steps.orEmpty()
+        if (hasActiveSubtree(folded, steps, activeIds)) {
+            promotedToActiveIds += id
+        }
+    }
+    for (notStartedTask in details.notStarted) {
+        val id = notStartedTask.todo.id
+        if (roots[id] != id) continue
+        val folded = foldedChildrenByRoot[id].orEmpty()
+        val steps = rowSteps[id]?.steps.orEmpty()
+        when {
+            hasActiveSubtree(folded, steps, activeIds) -> promotedToActiveIds += id
+            hasQueuedSubtree(folded, steps, queuedById) -> {
+                val waitingTitles = LinkedHashSet<String>()
+                for (childId in folded) {
+                    queuedById[childId]?.waitingOnTitles?.let { waitingTitles += it }
+                }
+                for (step in steps) {
+                    if (step.state == RowStepState.Queued) waitingTitles += step.waitingOnTitles
+                }
+                promotedToQueued[id] = QueuedRunningTask(
+                    entry = notStartedTask,
+                    waitingOnTitles = waitingTitles.toList(),
+                )
+            }
+        }
+    }
+
+    val visibleActive = mutableListOf<RunningEntry>()
+    val emittedActiveTaskIds = HashSet<String>()
+    for (entry in details.active) {
+        if (entry !is RunningEntry.Task) {
+            visibleActive += entry
+            continue
+        }
+        val id = entry.todo.id
+        val rootId = roots[id] ?: id
+        if (rootId == id) {
+            if (emittedActiveTaskIds.add(id)) visibleActive += entry
+        } else if (rootId in promotedToActiveIds && emittedActiveTaskIds.add(rootId)) {
+            val rootEntry = queuedById[rootId]?.entry ?: notStartedById[rootId]
+            if (rootEntry != null) visibleActive += rootEntry
+        }
+    }
+    for (rootId in promotedToActiveIds) {
+        if (emittedActiveTaskIds.add(rootId)) {
+            val rootEntry = queuedById[rootId]?.entry ?: notStartedById[rootId]
+            if (rootEntry != null) visibleActive += rootEntry
+        }
+    }
+
+    val visibleQueued = mutableListOf<QueuedRunningTask>()
+    val emittedQueuedIds = HashSet<String>()
+    for (queuedTask in details.queued) {
+        val id = queuedTask.entry.todo.id
+        val rootId = roots[id] ?: id
+        if (rootId == id) {
+            if (id !in promotedToActiveIds && emittedQueuedIds.add(id)) {
+                val waitingTitles = if (queuedTask.waitingOnTitles.isNotEmpty()) {
+                    queuedTask.waitingOnTitles
+                } else {
+                    val aggregated = LinkedHashSet<String>()
+                    for (childId in foldedChildrenByRoot[id].orEmpty()) {
+                        queuedById[childId]?.waitingOnTitles?.let { aggregated += it }
+                    }
+                    aggregated.toList()
+                }
+                visibleQueued += queuedTask.copy(waitingOnTitles = waitingTitles)
+            }
+        } else if (rootId in promotedToQueued && emittedQueuedIds.add(rootId)) {
+            visibleQueued += promotedToQueued.getValue(rootId)
+        }
+    }
+    for ((rootId, promoted) in promotedToQueued) {
+        if (emittedQueuedIds.add(rootId)) visibleQueued += promoted
+    }
+
+    val visibleNotStarted = details.notStarted.filter { entry ->
+        val id = entry.todo.id
+        roots[id] == id && id !in promotedToActiveIds && id !in promotedToQueued
+    }
+
+    return RunningTrayProjection(
+        active = visibleActive,
+        queued = visibleQueued,
+        notStarted = visibleNotStarted,
+        roots = roots,
+        rowSteps = rowSteps,
+    )
 }
 
 private fun rowStepOrder(state: RowStepState): Int = when (state) {

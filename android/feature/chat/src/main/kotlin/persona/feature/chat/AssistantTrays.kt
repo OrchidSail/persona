@@ -80,8 +80,6 @@ import persona.core.domain.tasks.reviewState
 import persona.core.domain.tasks.retryLauncher
 import persona.core.domain.tasks.TasksStore
 import persona.core.domain.tasks.assistantEntries
-import persona.core.domain.tasks.partitionRunningDetails
-import persona.core.domain.tasks.indexPendingCards
 import persona.core.domain.tasks.finishedSummary
 import persona.core.domain.tasks.showsJustFinished
 import persona.core.domain.tasks.triage
@@ -368,6 +366,14 @@ internal fun AssistantTrays(host: AssistantTaskHost, state: AssistantTrayState,
         val clock = maxOf(nowMs, System.currentTimeMillis())
         assistantEntries(host.conversation, main, todos, host.sessions, requests, plans.values, visibleFeed, clock, restoredMap, hierarchy)
     }
+    val runningProjection = rememberRunningTrayProjection(
+        entries = entries,
+        todos = todos,
+        plans = plans.values,
+        requests = requests,
+        bySession = bySession,
+        nowMs = nowMs,
+    )
     // "Later" is only a local, card-scoped choice; it never hides a newer draft for the same source item.
     // The rows, their order and their count come from the shared projection the home-screen widget reads too (#23995).
     val needs = remember(entries, requests, inbox, host.conversation, groupByOrigin) {
@@ -444,7 +450,7 @@ internal fun AssistantTrays(host: AssistantTaskHost, state: AssistantTrayState,
                     item {
                         val count = when (tray) {
                             AssistantTray.NeedsYou -> needsCount
-                            AssistantTray.Running -> entries.runningCount
+                            AssistantTray.Running -> runningProjection.count
                             AssistantTray.Parked -> entries.parkedCount
                             AssistantTray.Finished -> entries.finished.size
                             AssistantTray.HeldPushes -> heldGroups.total
@@ -624,10 +630,7 @@ internal fun AssistantTrays(host: AssistantTaskHost, state: AssistantTrayState,
                         AssistantTray.Running -> {
                             runningTrayItems(
                                 entries = entries,
-                                todos = todos,
-                                plans = plans.values,
-                                requests = requests,
-                                bySession = bySession,
+                                projection = runningProjection,
                                 progressByTodo = progressByTodo,
                                 runningTrayState = runningTrayState,
                                 host = host,
@@ -653,7 +656,7 @@ internal fun AssistantTrays(host: AssistantTaskHost, state: AssistantTrayState,
             state = state,
             showHeldEntry = showHeldEntry,
             needsCount = needsCount,
-            runningCount = entries.runningCount,
+            runningCount = runningProjection.count,
             parkedCount = entries.parkedCount,
             finishedCount = entries.finished.size,
             heldCount = heldGroups.total,
@@ -671,10 +674,7 @@ internal fun AssistantTrays(host: AssistantTaskHost, state: AssistantTrayState,
 
 private fun androidx.compose.foundation.lazy.LazyListScope.runningTrayItems(
     entries: persona.core.domain.tasks.AssistantEntries,
-    todos: List<Todo>,
-    plans: Collection<TaskPlan>,
-    requests: List<Interaction>,
-    bySession: Map<SessionKey, Session>,
+    projection: RunningTrayProjection,
     progressByTodo: Map<String, TrayProgress>,
     runningTrayState: RunningTrayUiState,
     host: AssistantTaskHost,
@@ -686,37 +686,10 @@ private fun androidx.compose.foundation.lazy.LazyListScope.runningTrayItems(
     backgroundRecords: Boolean,
     onBackground: (() -> Unit)?,
 ) {
-    val clock = maxOf(nowMs, System.currentTimeMillis())
-    val lookup: (SessionKey) -> Session? = { key -> bySession[GroupKeys.rawKey(key)] }
-    val pendingCards = indexPendingCards(requests)
-    val roots = runningTrayTaskRoots(entries.running, todos)
-    val rowStepsByTodo = buildRowSteps(
-        running = entries.running,
-        shelved = entries.shelved,
-        allTodos = todos,
-        lookup = lookup,
-        now = clock,
-        pendingCards = pendingCards,
-        plans = plans,
-        roots = roots,
-    )
-    val details = partitionRunningDetails(
-        running = entries.running,
-        allTodos = todos,
-        lookup = lookup,
-        now = clock,
-        pendingCards = pendingCards,
-        plans = plans,
-    )
-    val visibleActive = details.active.filter { entry ->
-        entry !is RunningEntry.Task || roots[entry.todo.id] == entry.todo.id
-    }
-    val visibleQueued = details.queued.filter { queuedTask ->
-        roots[queuedTask.entry.todo.id] == queuedTask.entry.todo.id
-    }
-    val visibleNotStarted = details.notStarted.filter { entry ->
-        roots[entry.todo.id] == entry.todo.id
-    }
+    val rowStepsByTodo = projection.rowSteps
+    val visibleActive = projection.active
+    val visibleQueued = projection.queued
+    val visibleNotStarted = projection.notStarted
     items(visibleActive, key = { it.key }) { entry ->
         when (entry) {
             is RunningEntry.Task -> {
@@ -734,6 +707,8 @@ private fun androidx.compose.foundation.lazy.LazyListScope.runningTrayItems(
                     }
                     val rowSteps = rowStepsByTodo[entry.todo.id]
                     val hasWorkingSubtask = rowSteps?.steps?.any { it.state == RowStepState.Working } == true
+                    val hasActiveSubtask = hasWorkingSubtask ||
+                        rowSteps?.steps?.any { it.state == RowStepState.NeedsYou || it.state == RowStepState.Open } == true
                     TrayProgressRow(
                         row = row,
                         activity = entry.activity,
@@ -741,7 +716,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.runningTrayItems(
                         working = entry.status == TriageStatus.Working || hasWorkingSubtask,
                         supervisorReview = entry.supervisorReview,
                         supervisorHandling = entry.supervisorHandling,
-                        undispatched = entry.todo.isUndispatchedRunningTodo(entry.status) && !hasWorkingSubtask,
+                        undispatched = entry.todo.isUndispatchedRunningTodo(entry.status) && !hasActiveSubtask,
                         rowSteps = rowSteps,
                         expanded = entry.todo.id in runningTrayState.expandedIds,
                         onToggleExpand = { runningTrayState.toggleRow(entry.todo.id) },
@@ -822,7 +797,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.runningTrayItems(
             leadingIcon = PhIcons.Clock,
         )
     }
-    if (entries.running.isEmpty() && !hasBackgroundEntry &&
+    if (!projection.hasVisibleRows && !hasBackgroundEntry &&
         !(shelvedLine && entries.shelved.isNotEmpty())) item(key = "running:empty") {
         JEmptyState(stringResource(R.string.chat_tray_no_progress), "", icon = PhIcons.ListChecks)
     }

@@ -15,11 +15,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.dp
@@ -248,8 +253,11 @@ class AssistantRunningUnifiedShotsTest {
         }
         rule.waitForIdle()
 
-        // Verify unified list (no mode toggle) and single-line header on 360dp
+        // Verify unified list (no mode toggle), count parity (3 folded rows == capsule 3 == header 3), and single-line 360dp header
         assertTrue(rule.onAllNodesWithTag("assistant-running-mode-toggle").fetchSemanticsNodes().isEmpty())
+        rule.onAllNodes(hasText("3") and hasAnyAncestor(hasTestTag("assistant-entry-running")), useUnmergedTree = true)
+            .assertCountEquals(1)
+        rule.onNodeWithText(if (zh) "3 件" else "3 items", useUnmergedTree = true).assertIsDisplayed()
         val header = rule.onNodeWithTag("assistant-tray-header").fetchSemanticsNode().boundsInRoot
         val allBtn = rule.onNodeWithTag("assistant-task-board").fetchSemanticsNode().boundsInRoot
         val closeBtn = rule.onNodeWithTag("assistant-tray-close").fetchSemanticsNode().boundsInRoot
