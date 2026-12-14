@@ -1298,32 +1298,7 @@ private fun assistantHeaderActions(ctx: AssistantPageContext): AssistantHeaderAc
     val inSpace = ctx.frontSpace.takeUnless { health }
     val showNew = health || inSpace != null || LocalHomeChrome.current?.showSwitch != false
     val views = persona.core.moduleapi.LocalModulePlaces.current
-    val shareProvider = LocalAssistantHost.current?.agentShares
-    val shareFailure = stringResource(persona.feature.chat.R.string.chat_agent_share_authority)
-    val managerChoice by persona.core.contracts.api.AssistantManagerChoice.current.collectAsStateWithLifecycle()
-    val active = ctx.active
-    val shown = active?.let { key -> ctx.snapshot.conversations.firstOrNull { it.key == key } }
-    val shareManager = shown?.manager?.takeIf(String::isNotBlank)
-        ?: managerChoice.shown.takeIf(String::isNotBlank)
-        ?: managerChoice.defaultId?.takeIf(String::isNotBlank)
     val actions = buildMap {
-        if (active != null && !ctx.inputs.demo && shareProvider != null && shareManager != null) {
-            put(HeaderAction.Share, JAction(
-                stringResource(HeaderAction.Share.label),
-                HeaderAction.Share.icon,
-                enabled = ctx.inputs.hubOnline && ctx.inputs.connection in setOf(null, persona.core.contracts.api.ConnectionState.Online),
-            ) {
-                try {
-                    ctx.flags.sharing.value = shareProvider.forSession(
-                        active,
-                        shareManager,
-                        persona.core.contracts.api.ShareTargetKind.Assistant,
-                    )
-                } catch (_: Exception) {
-                    ctx.say(shareFailure)
-                }
-            })
-        }
         if (topics.shown) {
             put(HeaderAction.Topics, JAction(stringResource(HeaderAction.Topics.label), HeaderAction.Topics.icon) {
                 ctx.view.info.value = AssistantInfo.Session
