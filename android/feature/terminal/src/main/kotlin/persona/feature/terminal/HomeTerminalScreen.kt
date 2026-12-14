@@ -659,8 +659,8 @@ private fun HomeTerminalEmptyState(
                                 text = stringResource(R.string.terminal_home_new),
                                 onClick = { onNewShell(r.machineId) },
                                 kind = JButtonKind.Primary,
-                                loading = state.openingMachineId == r.machineId,
-                                enabled = state.openingMachineId != r.machineId,
+                                loading = r.machineId in state.openingMachineIds,
+                                enabled = r.machineId !in state.openingMachineIds,
                             )
                         }
                     } else null,

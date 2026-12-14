@@ -43,7 +43,7 @@ data class HomeTerminalUiState(
     /** Plain shells of the current computer's My terminals strip, reflecting optimistic renames and pending closes. */
     val shells: List<HomeShell> = emptyList(),
     val closingTabIds: Set<String> = emptySet(),
-    val openingMachineId: String? = null,
+    val openingMachineIds: Set<String> = emptySet(),
     val openFailure: HomeOpenFailure? = null,
     val canWrite: Boolean = false,
     val savedCommands: List<String> = SavedCommands.SHELL_DEFAULTS,
@@ -54,10 +54,10 @@ data class HomeTerminalUiState(
     val shownTerminalId: String?
         get() = (resolution as? HomeTerminalResolution.Show)?.terminalId
     val canAdd: Boolean
-        get() = canWrite && currentMachineId != null && openingMachineId != currentMachineId &&
+        get() = canWrite && currentMachineId != null && currentMachineId !in openingMachineIds &&
             (resolution is HomeTerminalResolution.Show || resolution is HomeTerminalResolution.Create || resolution is HomeTerminalResolution.Closed)
     val isOpeningCurrent: Boolean
-        get() = currentMachineId != null && openingMachineId == currentMachineId
+        get() = currentMachineId != null && currentMachineId in openingMachineIds
 }
 
 sealed interface HomeTerminalEvent {
@@ -87,10 +87,11 @@ class HomeTerminalViewModel(
     private val gone = MutableStateFlow<Set<String>>(emptySet())
     private val optimisticNames = MutableStateFlow<Map<String, String>>(emptyMap())
     private val closingTabs = MutableStateFlow<Set<String>>(emptySet())
-    private val openingMachine = MutableStateFlow<String?>(null)
+    private val openingMachines = MutableStateFlow<Set<String>>(emptySet())
     private val openFailure = MutableStateFlow<HomeOpenFailure?>(null)
     private val savedCommands = MutableStateFlow(SavedCommands.resolve(preferences.savedCommands))
     private val autoAttempted = mutableSetOf<String>()
+    private var computerSwitchGeneration: Long = 0L
 
     private val _events = MutableSharedFlow<HomeTerminalEvent>(extraBufferCapacity = 8)
     val events = _events.asSharedFlow()
@@ -105,7 +106,7 @@ class HomeTerminalViewModel(
         val gone: Set<String>,
         val optimisticNames: Map<String, String>,
         val closingTabs: Set<String>,
-        val openingMachine: String?,
+        val openingMachines: Set<String>,
         val openFailure: HomeOpenFailure?,
         val savedCommands: List<String>,
     )
@@ -114,7 +115,7 @@ class HomeTerminalViewModel(
         combine(selectedMachine, selectedTerminal, recency, gone) { mid, term, rec, goneSet ->
             Quad(mid, term, rec, goneSet)
         },
-        combine(optimisticNames, closingTabs, openingMachine, openFailure, savedCommands) { names, closing, opening, failure, cmds ->
+        combine(optimisticNames, closingTabs, openingMachines, openFailure, savedCommands) { names, closing, opening, failure, cmds ->
             Quint(names, closing, opening, failure, cmds)
         },
     ) { first, second ->
@@ -125,7 +126,7 @@ class HomeTerminalViewModel(
             gone = first.d,
             optimisticNames = second.a,
             closingTabs = second.b,
-            openingMachine = second.c,
+            openingMachines = second.c,
             openFailure = second.d,
             savedCommands = second.e,
         )
@@ -185,7 +186,7 @@ class HomeTerminalViewModel(
             homeSpace = space,
             shells = shells,
             closingTabIds = activeClosingTabs,
-            openingMachineId = local.openingMachine,
+            openingMachineIds = local.openingMachines,
             openFailure = local.openFailure,
             canWrite = canWrite,
             savedCommands = local.savedCommands,
@@ -209,6 +210,7 @@ class HomeTerminalViewModel(
     }
 
     fun selectComputer(machineId: String) {
+        computerSwitchGeneration += 1
         selectedMachine.value = machineId
         selectedTerminal.value = null
         openFailure.value = null
@@ -217,6 +219,9 @@ class HomeTerminalViewModel(
     }
 
     fun selectShell(machineId: String, terminalId: String) {
+        if (selectedMachine.value != machineId && state.value.currentMachineId != machineId) {
+            computerSwitchGeneration += 1
+        }
         selectedMachine.value = machineId
         selectedTerminal.value = terminalId
         if (openFailure.value?.machineId == machineId && openFailure.value?.atTerminal != terminalId) {
@@ -236,16 +241,19 @@ class HomeTerminalViewModel(
 
     /** Triggers the initial `reuse = true` open once per machine when resolution is [HomeTerminalResolution.Create]. */
     fun autoOpenIfNeeded(machineId: String) {
-        if (machineId in autoAttempted || openingMachine.value == machineId) return
+        if (machineId in autoAttempted || machineId in openingMachines.value) return
         autoAttempted.add(machineId)
         openShell(machineId, reuse = true, atTerminal = null)
     }
 
     /** Opens a home-space shell: `reuse = true` reopens the last plain shell; `+` passes `reuse = false`. */
     fun openShell(machineId: String, reuse: Boolean, atTerminal: String? = state.value.shownTerminalId) {
-        if (openingMachine.value == machineId) return
-        openingMachine.value = machineId
-        openFailure.value = null
+        if (machineId in openingMachines.value) return
+        val startGen = computerSwitchGeneration
+        openingMachines.update { it + machineId }
+        if (openFailure.value?.machineId == machineId) {
+            openFailure.value = null
+        }
         viewModelScope.launch {
             try {
                 val created = panes.openHomeShell(machineId, reuse = reuse)
@@ -253,22 +261,29 @@ class HomeTerminalViewModel(
                 val key = homeTerminalKey(machineId, terminalId)
                 gone.update { it - key }
                 loadMachines(listOf(machineId))
-                noteShown(machineId, terminalId)
-                selectedMachine.value = machineId
-                selectedTerminal.value = terminalId
+                if (isStillFocusedOn(machineId, startGen)) {
+                    noteShown(machineId, terminalId)
+                    selectedMachine.value = machineId
+                    selectedTerminal.value = terminalId
+                    if (openFailure.value?.machineId == machineId) {
+                        openFailure.value = null
+                    }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                val kind = HomeShellFailureKind.from(e)
-                openFailure.value = HomeOpenFailure(
-                    machineId = machineId,
-                    atTerminal = atTerminal,
-                    kind = kind,
-                    detail = e.message.orEmpty().ifEmpty { e.javaClass.simpleName },
-                    reuse = reuse,
-                )
+                if (isStillFocusedOn(machineId, startGen)) {
+                    val kind = HomeShellFailureKind.from(e)
+                    openFailure.value = HomeOpenFailure(
+                        machineId = machineId,
+                        atTerminal = atTerminal,
+                        kind = kind,
+                        detail = e.message.orEmpty().ifEmpty { e.javaClass.simpleName },
+                        reuse = reuse,
+                    )
+                }
             } finally {
-                if (openingMachine.value == machineId) openingMachine.value = null
+                openingMachines.update { it - machineId }
             }
         }
     }
@@ -303,14 +318,20 @@ class HomeTerminalViewModel(
     fun closeTab(machineId: String, shell: HomeShell, hostKind: String?) {
         val key = tabKey(machineId, shell.tabId)
         if (key in closingTabs.value) return
+        val startGen = computerSwitchGeneration
         closingTabs.update { it + key }
         val response = listings.value[machineId]?.response
         val terminals = homeTabTerminals(response, shell.tabId).ifEmpty { listOf(shell.id) }
-        val currentShells = state.value.shells
-        val currentShown = state.value.shownTerminalId
         viewModelScope.launch {
             try {
                 panes.closeTab(machineId, shell.tabId, hostKind?.ifEmpty { null })
+                // Check focus before updating recency/gone, since updating recency can immediately recompute `state`.
+                val stillFocused = isStillFocusedOn(machineId, startGen)
+                val liveShown = if (stillFocused) state.value.shownTerminalId else null
+                val liveShells = if (stillFocused) state.value.shells else emptyList()
+                val affectedShown = stillFocused && liveShown != null && liveShown in terminals
+                val affectedSelected = stillFocused && selectedMachine.value == machineId && selectedTerminal.value in terminals
+
                 val closedKeys = terminals.map { homeTerminalKey(machineId, it) }.toSet()
                 gone.update { it + closedKeys }
                 var nextRec = recency.value
@@ -321,16 +342,14 @@ class HomeTerminalViewModel(
                     recency.value = nextRec
                     preferences.homeRecency = nextRec
                 }
-                val affectedShown = currentShown != null && currentShown in terminals
-                val affectedSelected = selectedMachine.value == machineId && selectedTerminal.value in terminals
                 if (affectedShown || affectedSelected) {
                     selectedMachine.value = machineId
                     val next = nextShellAfterTabClose(
-                        currentShells.filter { it.tabId == shell.tabId || tabKey(machineId, it.tabId) !in closingTabs.value },
+                        liveShells.filter { it.tabId == shell.tabId || tabKey(machineId, it.tabId) !in closingTabs.value },
                         shell.tabId,
                     )
                     // Keep the closed terminal selected while marked gone so resolution stays in Closed (never auto-create).
-                    selectedTerminal.value = next ?: (currentShown ?: shell.id)
+                    selectedTerminal.value = next ?: (liveShown ?: shell.id)
                 }
                 _events.emit(HomeTerminalEvent.TabClosed)
                 loadMachines(listOf(machineId))
@@ -343,6 +362,12 @@ class HomeTerminalViewModel(
             }
         }
     }
+
+    /** True only when the user has not switched away from [machineId] since [expectedGeneration]. */
+    private fun isStillFocusedOn(machineId: String, expectedGeneration: Long): Boolean =
+        computerSwitchGeneration == expectedGeneration &&
+            (selectedMachine.value == null || selectedMachine.value == machineId) &&
+            state.value.currentMachineId == machineId
 
     // ── Device-local saved commands ──────────────────────────────────────────────
 

@@ -1,11 +1,13 @@
 package persona.feature.terminal
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
@@ -338,5 +340,209 @@ class HomeTerminalTest {
         vm.removeSavedCommand(vm.state.value.savedCommands.lastIndex)
         advanceUntilIdle()
         assertFalse("docker ps" in vm.state.value.savedCommands)
+    }
+
+    @Test fun openShellDoesNotHijackFocusRecencyOrFailureAfterSwitchingComputers() = runTest(mainDispatcher) {
+        val openGateA1 = CompletableDeferred<NewPaneTab>()
+        val openGateA2 = CompletableDeferred<NewPaneTab>()
+        val openGateB = CompletableDeferred<NewPaneTab>()
+        var openCallsA = 0
+        var panesReadsA = 0
+        val listingA = PanesResponse(
+            listOf(
+                PaneHost(
+                    kind = "herdr",
+                    newTab = true,
+                    abilities = PaneAbilities(rename = true, closeTab = true, homeSpace = true),
+                    workspaces = listOf(PaneSpace("w-a", "Persona ~/", role = "home")),
+                    tabs = listOf(PaneTab("w-a:t1", "w-a", "shell-a", 1)),
+                    panes = listOf(PaneItem("w-a:p1", "pane:w-a:p1", "w-a:t1", "w-a", foreground = "zsh")),
+                ),
+            ),
+        )
+        val listingB = PanesResponse(
+            listOf(
+                PaneHost(
+                    kind = "herdr",
+                    newTab = true,
+                    abilities = PaneAbilities(rename = true, closeTab = true, homeSpace = true),
+                    workspaces = listOf(PaneSpace("w-b", "Persona ~/", role = "home")),
+                    tabs = listOf(PaneTab("w-b:t1", "w-b", "shell-b", 1)),
+                    panes = listOf(PaneItem("w-b:p1", "pane:w-b:p1", "w-b:t1", "w-b", foreground = "zsh")),
+                ),
+            ),
+        )
+        val fakePanes = object : TerminalPanes {
+            override val available = MutableStateFlow(true)
+            override val homeSpaceAvailable = MutableStateFlow(true)
+            override fun supportsHomeSpace(machineId: String) = true
+            override suspend fun panes(machineId: String): PanesResponse {
+                if (machineId == "mA") {
+                    panesReadsA += 1
+                    return listingA
+                }
+                return listingB
+            }
+
+            override suspend fun newTab(machineId: String, workspaceId: String, kind: String?, cwd: String?) = NewPaneTab("p", "pane:p")
+            override suspend fun openHomeShell(machineId: String, reuse: Boolean, cwd: String?, kind: String?): NewPaneTab {
+                return if (machineId == "mA") {
+                    openCallsA += 1
+                    if (openCallsA == 1) openGateA1.await() else openGateA2.await()
+                } else {
+                    openGateB.await()
+                }
+            }
+        }
+        val sessions = object : SessionsRepository {
+            override val machines = MutableStateFlow(
+                listOf(
+                    Machine("mA", "Studio", online = true),
+                    Machine("mB", "Laptop", online = true),
+                ),
+            )
+            override val sessions = MutableStateFlow(emptyList<Session>())
+            override suspend fun refresh() = Unit
+        }
+        val prefs = MemoryTerminalPreferences()
+        val vm = HomeTerminalViewModel(fakePanes, sessions, prefs, initialMachineId = "mA")
+
+        vm.refresh()
+        advanceUntilIdle()
+        assertEquals(HomeTerminalResolution.Create("mA"), vm.state.value.resolution)
+
+        // Start opening mA, then switch to mB while mA is still in-flight.
+        vm.autoOpenIfNeeded("mA")
+        runCurrent()
+        assertTrue("mA" in vm.state.value.openingMachineIds)
+
+        vm.selectComputer("mB")
+        advanceUntilIdle()
+        assertEquals("mB", vm.state.value.currentMachineId)
+        assertFalse(vm.state.value.isOpeningCurrent)
+
+        // Concurrent openShell on mB must NOT be blocked by in-flight mA.
+        vm.openShell("mB", reuse = true, atTerminal = null)
+        runCurrent()
+        assertEquals(setOf("mA", "mB"), vm.state.value.openingMachineIds)
+
+        openGateB.complete(NewPaneTab("w-b:p1", "pane:w-b:p1", "w-b:t1"))
+        advanceUntilIdle()
+        assertEquals(HomeTerminalResolution.Show("mB", "pane:w-b:p1"), vm.state.value.resolution)
+        assertEquals(listOf("mB"), prefs.homeRecency.order)
+
+        // Stale mA completes successfully: refreshes mA listing, but NEVER hijacks focus or recency from mB!
+        val readsBeforeComplete = panesReadsA
+        openGateA1.complete(NewPaneTab("w-a:p1", "pane:w-a:p1", "w-a:t1"))
+        advanceUntilIdle()
+        assertTrue(panesReadsA > readsBeforeComplete)
+        assertEquals(HomeTerminalResolution.Show("mB", "pane:w-b:p1"), vm.state.value.resolution)
+        assertEquals(listOf("mB"), prefs.homeRecency.order)
+        assertNull(prefs.homeRecency.pane["mA"])
+        assertTrue(vm.state.value.openingMachineIds.isEmpty())
+
+        // Stale mA fails after switching to mB: NEVER overwrites openFailure on mB!
+        vm.selectComputer("mA")
+        advanceUntilIdle()
+        vm.openShell("mA", reuse = false, atTerminal = null)
+        runCurrent()
+        vm.selectComputer("mB")
+        advanceUntilIdle()
+        openGateA2.completeExceptionally(
+            object : RuntimeException("update node"), HubCodedFailure {
+                override val status: Int = 409
+                override val code: String = "node_outdated"
+            },
+        )
+        advanceUntilIdle()
+        assertEquals(HomeTerminalResolution.Show("mB", "pane:w-b:p1"), vm.state.value.resolution)
+        assertNull(vm.state.value.openFailure)
+        assertTrue(vm.state.value.openingMachineIds.isEmpty())
+    }
+
+    @Test fun closeTabDoesNotJumpFocusBackAfterSwitchingComputers() = runTest(mainDispatcher) {
+        val closeGateA = CompletableDeferred<Unit>()
+        var listingA = PanesResponse(
+            listOf(
+                PaneHost(
+                    kind = "herdr",
+                    newTab = true,
+                    abilities = PaneAbilities(rename = true, closeTab = true, homeSpace = true),
+                    workspaces = listOf(PaneSpace("w-a", "Persona ~/", role = "home")),
+                    tabs = listOf(PaneTab("w-a:t1", "w-a", "shell-a", 1)),
+                    panes = listOf(PaneItem("w-a:p1", "pane:w-a:p1", "w-a:t1", "w-a", foreground = "zsh")),
+                ),
+            ),
+        )
+        val listingB = PanesResponse(
+            listOf(
+                PaneHost(
+                    kind = "herdr",
+                    newTab = true,
+                    abilities = PaneAbilities(rename = true, closeTab = true, homeSpace = true),
+                    workspaces = listOf(PaneSpace("w-b", "Persona ~/", role = "home")),
+                    tabs = listOf(PaneTab("w-b:t1", "w-b", "shell-b", 1)),
+                    panes = listOf(PaneItem("w-b:p1", "pane:w-b:p1", "w-b:t1", "w-b", foreground = "zsh")),
+                ),
+            ),
+        )
+        val fakePanes = object : TerminalPanes {
+            override val available = MutableStateFlow(true)
+            override val homeSpaceAvailable = MutableStateFlow(true)
+            override fun supportsHomeSpace(machineId: String) = true
+            override suspend fun panes(machineId: String) = if (machineId == "mA") listingA else listingB
+            override suspend fun newTab(machineId: String, workspaceId: String, kind: String?, cwd: String?) = NewPaneTab("p", "pane:p")
+            override suspend fun closeTab(machineId: String, tabId: String, kind: String?) {
+                closeGateA.await()
+                listingA = PanesResponse(
+                    listOf(
+                        PaneHost(
+                            kind = "herdr",
+                            newTab = true,
+                            abilities = PaneAbilities(rename = true, closeTab = true, homeSpace = true),
+                            workspaces = listOf(PaneSpace("w-a", "Persona ~/", role = "home")),
+                        ),
+                    ),
+                )
+            }
+        }
+        val sessions = object : SessionsRepository {
+            override val machines = MutableStateFlow(
+                listOf(
+                    Machine("mA", "Studio", online = true),
+                    Machine("mB", "Laptop", online = true),
+                ),
+            )
+            override val sessions = MutableStateFlow(emptyList<Session>())
+            override suspend fun refresh() = Unit
+        }
+        val prefs = MemoryTerminalPreferences(
+            homeRecency = HomeTerminalRecency(
+                order = listOf("mA", "mB"),
+                pane = mapOf("mA" to "pane:w-a:p1", "mB" to "pane:w-b:p1"),
+            ),
+        )
+        val vm = HomeTerminalViewModel(fakePanes, sessions, prefs)
+
+        vm.refresh()
+        advanceUntilIdle()
+        assertEquals(HomeTerminalResolution.Show("mA", "pane:w-a:p1"), vm.state.value.resolution)
+
+        // Start closing mA's tab, then switch to mB before closeTab returns.
+        val shellA = vm.state.value.shells.single()
+        vm.closeTab("mA", shellA, "herdr")
+        runCurrent()
+
+        vm.selectComputer("mB")
+        advanceUntilIdle()
+        assertEquals(HomeTerminalResolution.Show("mB", "pane:w-b:p1"), vm.state.value.resolution)
+
+        // Complete closeTab(mA): forgets mA's closed shell and refreshes mA, but NEVER jumps focus back to mA!
+        closeGateA.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(HomeTerminalResolution.Show("mB", "pane:w-b:p1"), vm.state.value.resolution)
+        assertNull(prefs.homeRecency.pane["mA"])
+        assertEquals("pane:w-b:p1", prefs.homeRecency.pane["mB"])
+        assertTrue(homeShells(vm.state.value.listings["mA"]?.response).isEmpty())
     }
 }
