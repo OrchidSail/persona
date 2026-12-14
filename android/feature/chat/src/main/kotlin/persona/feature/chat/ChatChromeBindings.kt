@@ -109,6 +109,8 @@ data class ChatChromeBindings(
     val archives: persona.core.contracts.api.AgentArchives? = null,
     /** Called after restoring an archived Agent from its transcript notice so callers can refresh or leave preview. */
     val onArchivedRestored: ((SessionKey) -> Unit)? = null,
+    /** Skill catalog queries scoped to this conversation's hub group; null when unavailable. */
+    val skillCatalog: persona.core.contracts.api.SkillCatalogApi? = null,
 )
 
 /** Where a branch made by "Branch to new chat" opens: an assistant's branch is an assistant conversation, an agent's an agent chat. */
