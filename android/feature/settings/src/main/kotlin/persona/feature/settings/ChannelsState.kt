@@ -390,11 +390,24 @@ internal class ChannelModel(private val api: ChannelManagement, private val id: 
 
     private suspend fun change(what: ChannelBusy, change: ChannelChange): Boolean {
         if (state.value.busy != null) return false
-        val previousPending = state.value.conflict?.pendingChange
-        val mergedDraft = mergeChannelDraft(previousPending, change)
-        val expectedRev = state.value.conflict?.latestDetail?.revision
-            ?: state.value.conflict?.currentRevision
-            ?: state.value.detail?.revision
+        val existingConflict = state.value.conflict
+        if (existingConflict != null) {
+            // While an unresolved conflict is shown, further edits only accumulate in the local
+            // draft and wait for an explicit recovery action instead of blindly overwriting.
+            mutable.update { prev ->
+                val conflict = prev.conflict ?: return@update prev
+                prev.copy(
+                    conflict = conflict.copy(
+                        pendingChange = mergeChannelDraft(conflict.pendingChange, change),
+                        pendingBusy = what,
+                    ),
+                    error = null,
+                )
+            }
+            return false
+        }
+        val mergedDraft = change.copy(expectedRevision = null)
+        val expectedRev = state.value.detail?.revision
         mutable.update { it.copy(busy = what, error = null) }
         return try {
             val detail = api.update(id, mergedDraft.copy(expectedRevision = expectedRev))

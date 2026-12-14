@@ -401,4 +401,196 @@ class IntegrationsV2StateTest {
         assertNull(model.state.value.configConflict)
         assertNull(model.state.value.value(listOf("machines")))
     }
+
+    @Test
+    fun extensionModelRevisionOnly409FetchesAndRebasesBeforeApplySaveAndSaveNow() = runBlocking {
+        var fetchCalls = 0
+        val sentRevisions = mutableListOf<String?>()
+        val sentConfigs = mutableListOf<JsonObject>()
+        val sentPreservingConfigs = mutableListOf<JsonObject>()
+        var serverDetail = ExtensionDetail(
+            extension = HubExtension(id = "sync", name = "Sync", kind = "api", status = "running", source = "installed", enabled = true),
+            form = listOf(
+                ExtensionField(name = "endpoint", type = "string", title = "Endpoint"),
+                ExtensionField(name = "interval", type = "integer", title = "Interval"),
+                ExtensionField(name = "machines", type = "array", title = "Machines", items = ExtensionItems(format = "machine")),
+            ),
+            config = JsonObject(
+                mapOf(
+                    "endpoint" to JsonPrimitive("https://old.example.com"),
+                    "interval" to JsonPrimitive(10),
+                ),
+            ),
+            revision = "ext-rev-1",
+        )
+        var nextConflictRemoteInterval: Int? = null
+        var nextConflictRevision: String? = null
+        val api = object : ExtensionApiStub() {
+            override suspend fun extension(id: String): ExtensionDetail {
+                fetchCalls++
+                return serverDetail
+            }
+            override suspend fun setConfig(id: String, config: JsonObject, expectedRevision: String?): ExtensionDetail {
+                sentRevisions += expectedRevision
+                sentConfigs += config
+                val conflictRev = nextConflictRevision
+                val remoteInterval = nextConflictRemoteInterval
+                if (conflictRev != null && remoteInterval != null) {
+                    nextConflictRevision = null
+                    nextConflictRemoteInterval = null
+                    serverDetail = serverDetail.copy(
+                        config = JsonObject(serverDetail.config + ("interval" to JsonPrimitive(remoteInterval))),
+                        revision = conflictRev,
+                    )
+                    // Revision-only 409: currentConfig is intentionally null.
+                    throw ExtensionSettingsMoved("Settings moved", currentRevision = conflictRev, currentConfig = null)
+                }
+                assertEquals(serverDetail.revision, expectedRevision)
+                serverDetail = serverDetail.copy(config = config, revision = "${expectedRevision}-saved")
+                return serverDetail
+            }
+            override suspend fun setConfigPreservingEntries(id: String, config: JsonObject, expectedRevision: String?): ExtensionDetail {
+                sentRevisions += expectedRevision
+                sentPreservingConfigs += config
+                assertEquals(serverDetail.revision, expectedRevision)
+                serverDetail = serverDetail.copy(config = config, revision = "${expectedRevision}-saved")
+                return serverDetail
+            }
+        }
+
+        val model = ExtensionModel(api, "sync", res)
+        model.load()
+        assertEquals(1, fetchCalls)
+
+        // (a) Revision-only 409 -> latestLoaded MUST be false; applyDraftToLatest() fetches & rebases first.
+        nextConflictRevision = "ext-rev-2"
+        nextConflictRemoteInterval = 45
+        model.edit(listOf("endpoint"), JsonPrimitive("https://mine.example.com"))
+        assertFalse(model.save())
+        val conflictA = model.state.value.configConflict
+        assertNotNull(conflictA)
+        assertFalse(conflictA!!.latestLoaded)
+        assertEquals("ext-rev-2", conflictA.latestRevision)
+        assertNull(conflictA.latestConfig)
+        assertEquals("ext-rev-1", model.state.value.detail?.revision)
+
+        assertTrue(model.applyDraftToLatest())
+        assertEquals(2, fetchCalls)
+        assertEquals("ext-rev-2", sentRevisions.last())
+        assertEquals(JsonPrimitive("https://mine.example.com"), sentConfigs.last()["endpoint"])
+        assertEquals(JsonPrimitive(45), sentConfigs.last()["interval"])
+        assertNull(model.state.value.configConflict)
+
+        // (b) Revision-only 409 -> explicit save() ALSO fetches & rebases before submitting full draft.
+        nextConflictRevision = "ext-rev-4"
+        nextConflictRemoteInterval = 90
+        model.edit(listOf("endpoint"), JsonPrimitive("https://mine-v2.example.com"))
+        assertFalse(model.save())
+        val conflictB = model.state.value.configConflict
+        assertNotNull(conflictB)
+        assertFalse(conflictB!!.latestLoaded)
+
+        assertTrue(model.save())
+        assertEquals(3, fetchCalls)
+        assertEquals("ext-rev-4", sentRevisions.last())
+        assertEquals(JsonPrimitive("https://mine-v2.example.com"), sentConfigs.last()["endpoint"])
+        assertEquals(JsonPrimitive(90), sentConfigs.last()["interval"])
+        assertNull(model.state.value.configConflict)
+
+        // (c) Revision-only 409 -> saveNow() fetches & rebases first so remote interval=120 is not clobbered.
+        nextConflictRevision = "ext-rev-6"
+        nextConflictRemoteInterval = 120
+        model.edit(listOf("endpoint"), JsonPrimitive("https://mine-v3.example.com"))
+        assertFalse(model.save())
+        assertFalse(model.state.value.configConflict!!.latestLoaded)
+
+        val macList = JsonArray(listOf(JsonPrimitive("mac-2")))
+        assertTrue(model.saveNow(listOf("machines"), macList))
+        assertEquals(4, fetchCalls)
+        assertEquals("ext-rev-6", sentRevisions.last())
+        assertEquals(JsonPrimitive(120), sentPreservingConfigs.last()["interval"])
+        assertEquals(macList, sentPreservingConfigs.last()["machines"])
+        assertEquals(JsonPrimitive("https://mine-v3.example.com"), model.state.value.value(listOf("endpoint")))
+        assertNull(model.state.value.configConflict)
+    }
+
+    @Test
+    fun channelModelDoesNotBlindWriteFurtherEditsWhileConflictIsUnresolved() = runBlocking {
+        val updates = mutableListOf<ChannelChange>()
+        var serverDetail = ChannelDetail(
+            HubChannel(
+                id = "feishu",
+                name = "Feishu",
+                kind = "im",
+                source = "builtin",
+                installed = true,
+                enabled = true,
+                state = "connected",
+                target = ChannelTarget.Main,
+                revision = "rev-1",
+                features = listOf(ChannelFeature("pushes", "Forward pushes", on = false)),
+            ),
+        )
+        var rejectFirst = true
+        val api = object : ChannelManagement {
+            override val available = flowOf(true)
+            override suspend fun channels() = listOf(serverDetail.channel)
+            override suspend fun channel(id: String) = serverDetail
+            override suspend fun update(id: String, change: ChannelChange): ChannelDetail {
+                updates += change
+                if (rejectFirst) {
+                    rejectFirst = false
+                    serverDetail = serverDetail.copy(channel = serverDetail.channel.copy(revision = "rev-2"))
+                    // Server supplies currentRevision on 409, but client has not loaded latestDetail yet.
+                    throw ChannelSettingsMoved("Changed elsewhere", currentRevision = "rev-2")
+                }
+                assertEquals("rev-2", change.expectedRevision)
+                serverDetail = serverDetail.copy(
+                    channel = serverDetail.channel.copy(
+                        enabled = change.enabled ?: serverDetail.channel.enabled,
+                        target = change.target ?: serverDetail.channel.target,
+                        revision = "rev-3",
+                    ),
+                )
+                return serverDetail
+            }
+            override suspend fun bind(id: String, step: String?, values: Map<String, String>?) = BindPrompt(done = true)
+            override suspend fun unbind(id: String) = serverDetail
+            override suspend fun test(id: String) = Unit
+        }
+
+        val model = ChannelModel(api, "feishu")
+        model.load()
+
+        // First edit hits 409 with currentRevision="rev-2" and latestDetail=null.
+        assertFalse(model.setTarget(ChannelTarget.New))
+        assertEquals(1, updates.size)
+        val initialConflict = model.state.value.conflict
+        assertNotNull(initialConflict)
+        assertEquals("rev-2", initialConflict!!.currentRevision)
+        assertNull(initialConflict.latestDetail)
+
+        // Further edits while in conflict MUST accumulate locally without sending api.update().
+        assertFalse(model.setEnabled(false))
+        assertFalse(model.setFeature("pushes", true))
+        assertEquals(1, updates.size)
+        val mergedConflict = model.state.value.conflict
+        assertNotNull(mergedConflict)
+        assertEquals(ChannelTarget.New, mergedConflict!!.pendingChange.target)
+        assertEquals(false, mergedConflict.pendingChange.enabled)
+        assertEquals(true, mergedConflict.pendingChange.features["pushes"])
+        assertEquals(false, model.state.value.effectiveEnabled)
+        assertEquals(ChannelTarget.New, model.state.value.effectiveTarget)
+        assertTrue(model.state.value.effectiveFeatureOn(ChannelFeature("pushes", "Forward pushes", on = false)))
+
+        // Only explicit recovery action submits the combined draft against rev-2.
+        assertTrue(model.applyDraftToLatest())
+        assertEquals(2, updates.size)
+        assertEquals("rev-2", updates.last().expectedRevision)
+        assertEquals(ChannelTarget.New, updates.last().target)
+        assertEquals(false, updates.last().enabled)
+        assertEquals(mapOf("pushes" to true), updates.last().features)
+        assertNull(model.state.value.conflict)
+        assertEquals("rev-3", model.state.value.detail?.revision)
+    }
 }
