@@ -2,6 +2,7 @@ package persona.core.hub
 
 import java.net.URI
 import java.net.URLDecoder
+import java.security.MessageDigest
 import java.time.Instant
 import java.util.Locale
 import kotlinx.serialization.json.JsonArray
@@ -63,7 +64,7 @@ class HubUrlSigner internal constructor(
         activeBaseUrl = { connection.route.value?.endpoint?.url },
         credentialScope = {
             val base = connection.route.value?.endpoint?.url.orEmpty()
-            "$base\u0000${connection.token.hashCode()}"
+            "$base\u0000${sha256Hex(connection.token)}"
         },
         postSign = { path, body -> connection.request(path, "POST", body) },
         clockMillis = clockMillis,
@@ -200,6 +201,10 @@ class HubUrlSigner internal constructor(
             } else if (chunk.size > 1) {
                 // Retry each target alone when one bad/forbidden URL poisoned the batch.
                 for (single in chunk) {
+                    if (capabilityState(owner) == CapabilityState.Unsupported) {
+                        signedByPath[single] = SignedUrlResult.Unsupported
+                        continue
+                    }
                     val singleOutcome = executeSignChunk(baseHttpUrl, owner, listOf(single))
                     if (singleOutcome != null) {
                         signedByPath.putAll(singleOutcome)
@@ -312,17 +317,15 @@ class HubUrlSigner internal constructor(
     }
 
     private fun capabilityState(owner: String): CapabilityState {
+        if (synchronized(lock) { unsupportedOwner == owner }) {
+            return CapabilityState.Unsupported
+        }
         val currentFeatures = features()
         if (URL_SIGN_FEATURE in currentFeatures) {
-            synchronized(lock) {
-                if (unsupportedOwner == owner) unsupportedOwner = ""
-            }
             return CapabilityState.Supported
         }
         if (currentFeatures.isNotEmpty()) return CapabilityState.Unsupported
-        return synchronized(lock) {
-            if (unsupportedOwner == owner) CapabilityState.Unsupported else CapabilityState.Unknown
-        }
+        return CapabilityState.Unknown
     }
 
     private fun markUnsupported(owner: String) {
@@ -366,6 +369,12 @@ class HubUrlSigner internal constructor(
         private val HAS_SIG_PARAM = Regex("""[?&]sig=""")
 
         internal fun isUnsupportedStatus(status: Int?): Boolean = status == 404 || status == 405 || status == 501
+
+        /** Full SHA-256 hex digest for credential-scoped cache partitioning (never 32-bit hashCode). */
+        internal fun sha256Hex(secret: String): String =
+            MessageDigest.getInstance("SHA-256")
+                .digest(secret.toByteArray(Charsets.UTF_8))
+                .joinToString("") { byte -> "%02x".format(byte) }
 
         /**
          * Normalizes a relative `/api/v1/...` path or same-origin hub URL (including any deployment sub-path prefix)

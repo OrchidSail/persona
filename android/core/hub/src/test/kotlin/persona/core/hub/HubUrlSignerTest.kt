@@ -180,6 +180,44 @@ class HubUrlSignerTest {
             assertEquals(SignedUrlResult.InvalidTarget, out[crossOrigin])
         }
 
+        // Single-item retry loop short-circuits remaining targets to Unsupported once 404/405/501 is seen.
+        var retryCalls = 0
+        MockWebServer().use { server ->
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    retryCalls++
+                    return if (retryCalls == 1) {
+                        // First batch call returns 400 so signBatch falls back to per-item retries.
+                        MockResponse().setResponseCode(400).setBody("""{"error":"bad batch"}""")
+                    } else {
+                        // First single-item retry discovers 404 (unsupported); remaining items must short-circuit.
+                        MockResponse().setResponseCode(404)
+                    }
+                }
+            }
+            server.start(InetAddress.getLoopbackAddress(), 0)
+            val baseUrl = server.url("/").toString().trimEnd('/')
+            val client = OkHttpClient()
+            val signer = HubUrlSigner(
+                features = { setOf(URL_SIGN_FEATURE) },
+                activeBaseUrl = { baseUrl },
+                credentialScope = { "jd_batch_404" },
+                postSign = { path, body ->
+                    client.newCall(Request.Builder().url("$baseUrl$path").post(body).build()).execute()
+                },
+            )
+            val targets = listOf(
+                "/api/v1/sessions/s1/image?name=1.png",
+                "/api/v1/sessions/s1/image?name=2.png",
+                "/api/v1/sessions/s1/image?name=3.png",
+            )
+            val out = signer.signBatch(targets)
+            assertEquals(2, retryCalls)
+            for (t in targets) {
+                assertEquals(SignedUrlResult.Unsupported, out[t])
+            }
+        }
+
         // Input validation & stripping of existing token/sig.
         assertEquals(
             "/api/v1/machines/m1/file/download?path=a.pdf",

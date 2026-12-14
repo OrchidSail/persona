@@ -65,6 +65,14 @@ class ShareRedactTest {
             "/api/v1/sessions/s1/image?name=a.png",
             ShareRedact.stripHubUrlCredentials("/api/v1/sessions/s1/image?name=a.png&%73ig=$signature"),
         )
+        assertEquals(
+            "https://hub.example.com/screen/mac-1#name=Studio+Mac&embed=1",
+            ShareRedact.stripHubUrlCredentials("https://hub.example.com/screen/mac-1#token=jd_legacy&name=Studio+Mac&embed=1"),
+        )
+        assertEquals(
+            "https://docs.example.com/guide#token",
+            ShareRedact.stripHubUrlCredentials("https://docs.example.com/guide#token"),
+        )
     }
 
     @Test

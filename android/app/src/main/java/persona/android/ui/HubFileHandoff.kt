@@ -14,6 +14,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.CancellationException
 import persona.android.R
 import persona.core.hub.SignedUrlResult
 import persona.core.navigation.ChatRoute
@@ -60,13 +61,19 @@ internal fun HubFileHandoffPage(
     val targetApiPath = route.targetApiPath
     val signer = session.urlSigner
     if (targetApiPath == null || signer == null) {
-        UnavailablePage(stringResource(R.string.app_demo_no_machines), navigator)
+        UnavailablePage(stringResource(R.string.app_page_unavailable), navigator)
         return
     }
 
     var unavailable by remember(route) { mutableStateOf(false) }
     LaunchedEffect(route, signer) {
-        val result = runCatching { signer.sign(targetApiPath, fresh = true) }.getOrNull()
+        val result = try {
+            signer.sign(targetApiPath, fresh = true)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
         if (result is SignedUrlResult.Signed) {
             val opened = runCatching { uriHandler.openUri(result.url) }.isSuccess
             if (opened) navigator.back() else unavailable = true
@@ -76,7 +83,7 @@ internal fun HubFileHandoffPage(
     }
 
     if (unavailable) {
-        UnavailablePage(stringResource(R.string.app_demo_no_machines), navigator)
+        UnavailablePage(stringResource(R.string.app_page_unavailable), navigator)
     } else {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             CircularProgressIndicator()

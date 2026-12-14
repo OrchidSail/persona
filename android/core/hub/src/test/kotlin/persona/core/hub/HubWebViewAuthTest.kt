@@ -2,6 +2,7 @@ package persona.core.hub
 
 import java.net.InetAddress
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
@@ -119,6 +120,112 @@ class HubWebViewAuthTest {
             assertFalse(fallback!!.isDedicatedWebToken)
             assertEquals("jd_legacy_device", fallback.token)
             assertNull(fallback.tokenId)
+        }
+    }
+
+    @Test
+    fun transient500DoesNotPoisonCacheAndNextCallMintsDedicatedWebToken() = runBlocking {
+        val pairCalls = AtomicInteger(0)
+        val tokenCalls = AtomicInteger(0)
+
+        MockWebServer().use { server ->
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    return when (request.path) {
+                        "/api/v1/auth/pair-codes" -> {
+                            val n = pairCalls.incrementAndGet()
+                            if (n == 1) {
+                                MockResponse().setResponseCode(500).setBody("""{"error":"temporary"}""")
+                            } else {
+                                MockResponse().setBody("""{"token":"jp_recovered_$n","expires_at":"2026-12-15T12:00:00Z"}""")
+                            }
+                        }
+                        "/api/v1/auth/tokens" -> {
+                            val n = tokenCalls.incrementAndGet()
+                            MockResponse().setBody("""{"id":"dev_web_rec_$n","token":"jd_web_rec_$n","role":"full"}""")
+                        }
+                        else -> MockResponse().setResponseCode(404)
+                    }
+                }
+            }
+            server.start(InetAddress.getLoopbackAddress(), 0)
+            val baseUrl = server.url("/").toString().trimEnd('/')
+            val client = OkHttpClient()
+            val auth = HubWebViewAuth(
+                postPairCode = { body ->
+                    client.newCall(Request.Builder().url("$baseUrl/api/v1/auth/pair-codes").post(body).build()).execute()
+                },
+                exchangePairCode = { base, pairToken, body ->
+                    client.newCall(
+                        Request.Builder()
+                            .url("$base/api/v1/auth/tokens")
+                            .header("Authorization", "Bearer $pairToken")
+                            .post(body)
+                            .build(),
+                    ).execute()
+                },
+            )
+
+            val first = auth.prepareSession(baseUrl, "jd_durable_device")
+            assertNotNull(first)
+            assertFalse(first!!.isDedicatedWebToken)
+            assertEquals("jd_durable_device", first.token)
+            assertNull(first.tokenId)
+            assertEquals(1, pairCalls.get())
+            assertEquals(0, tokenCalls.get())
+
+            // Next call without forceRefresh must retry minting and succeed with a dedicated web token.
+            val recovered = auth.prepareSession(baseUrl, "jd_durable_device")
+            assertNotNull(recovered)
+            assertTrue(recovered!!.isDedicatedWebToken)
+            assertEquals("jd_web_rec_1", recovered.token)
+            assertEquals("dev_web_rec_1", recovered.tokenId)
+            assertEquals(2, pairCalls.get())
+            assertEquals(1, tokenCalls.get())
+
+            // Once dedicated web token is minted, subsequent calls reuse the cache.
+            val cached = auth.prepareSession(baseUrl, "jd_durable_device")
+            assertEquals(recovered, cached)
+            assertEquals(2, pairCalls.get())
+            assertEquals(1, tokenCalls.get())
+        }
+    }
+
+    @Test
+    fun rethrowsCancellationExceptionDuringPairCodeAndExchange() = runBlocking {
+        val cancelledAtPair = HubWebViewAuth(
+            postPairCode = { throw CancellationException("cancelled at pair-codes") },
+            exchangePairCode = { _, _, _ -> error("unreachable") },
+        )
+        var pairCancelled = false
+        try {
+            cancelledAtPair.prepareSession("https://hub.example.com", "jd_durable_device")
+        } catch (_: CancellationException) {
+            pairCancelled = true
+        }
+        assertTrue("CancellationException from postPairCode must be rethrown", pairCancelled)
+
+        MockWebServer().use { server ->
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse =
+                    MockResponse().setBody("""{"token":"jp_once","expires_at":"2026-12-15T12:00:00Z"}""")
+            }
+            server.start(InetAddress.getLoopbackAddress(), 0)
+            val baseUrl = server.url("/").toString().trimEnd('/')
+            val client = OkHttpClient()
+            val cancelledAtExchange = HubWebViewAuth(
+                postPairCode = { body ->
+                    client.newCall(Request.Builder().url("$baseUrl/api/v1/auth/pair-codes").post(body).build()).execute()
+                },
+                exchangePairCode = { _, _, _ -> throw CancellationException("cancelled at tokens") },
+            )
+            var exchangeCancelled = false
+            try {
+                cancelledAtExchange.prepareSession(baseUrl, "jd_durable_device")
+            } catch (_: CancellationException) {
+                exchangeCancelled = true
+            }
+            assertTrue("CancellationException from exchangePairCode must be rethrown", exchangeCancelled)
         }
     }
 

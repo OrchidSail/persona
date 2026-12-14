@@ -1,6 +1,7 @@
 package persona.core.hub
 
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonObject
@@ -65,6 +66,12 @@ class HubWebViewAuth internal constructor(
             "WebViewAuthSession(tokenId=$tokenId, isDedicatedWebToken=$isDedicatedWebToken, token=<redacted>)"
     }
 
+    private sealed interface MintResult {
+        data class Dedicated(val session: WebViewAuthSession) : MintResult
+        data object Unsupported : MintResult
+        data object TransientFailure : MintResult
+    }
+
     private val mutex = Mutex()
     private var cachedOwner: String = ""
     private var cachedSession: WebViewAuthSession? = null
@@ -85,8 +92,9 @@ class HubWebViewAuth internal constructor(
      * Prefers minting a dedicated, revocable `web` credential by first requesting a short-lived one-time
      * `jp_` pairing code (`POST /api/v1/auth/pair-codes`) and redeeming it via `POST /api/v1/auth/tokens`
      * with `replaces` pointing at any previous WebView credential ID. If the hub does not support pairing
-     * codes or token exchange (404/405/501/503, or offline/no-database hub), falls back to [fallbackDeviceToken]
-     * delivered strictly through the same-origin in-memory bootstrap (still never placed in any URL).
+     * codes or token exchange (403/404/405/501/503), caches a fallback session delivered strictly through
+     * the same-origin in-memory bootstrap (never placed in any URL). Transient failures (500/502/504/429
+     * or network timeouts) return an uncached fallback so subsequent opens retry minting a dedicated web token.
      */
     suspend fun prepareSession(
         hubBaseUrl: String,
@@ -95,7 +103,7 @@ class HubWebViewAuth internal constructor(
     ): WebViewAuthSession? {
         val base = hubBaseUrl.trim().takeIf(String::isNotEmpty) ?: return null
         val fallback = fallbackDeviceToken.trim().takeIf(String::isNotEmpty) ?: return null
-        val owner = "${endpointKey(base)}\u0000${fallback.hashCode()}"
+        val owner = "${endpointKey(base)}\u0000${HubUrlSigner.sha256Hex(fallback)}"
 
         return mutex.withLock {
             if (cachedOwner != owner) {
@@ -107,38 +115,55 @@ class HubWebViewAuth internal constructor(
                 cachedSession?.let { return@withLock it }
             }
 
-            val minted = tryMintDedicatedWebToken(base, lastWebTokenId)
-            val session = minted ?: WebViewAuthSession(
-                token = fallback,
-                tokenId = null,
-                isDedicatedWebToken = false,
-            )
-            cachedSession = session
-            if (session.tokenId != null) {
-                lastWebTokenId = session.tokenId
+            when (val result = tryMintDedicatedWebToken(base, lastWebTokenId)) {
+                is MintResult.Dedicated -> {
+                    cachedSession = result.session
+                    if (result.session.tokenId != null) {
+                        lastWebTokenId = result.session.tokenId
+                    }
+                    result.session
+                }
+                MintResult.Unsupported -> {
+                    val fallbackSession = WebViewAuthSession(
+                        token = fallback,
+                        tokenId = null,
+                        isDedicatedWebToken = false,
+                    )
+                    cachedSession = fallbackSession
+                    fallbackSession
+                }
+                MintResult.TransientFailure -> {
+                    // Never poison the cache with the durable device token on transient 5xx/network hiccups.
+                    WebViewAuthSession(
+                        token = fallback,
+                        tokenId = null,
+                        isDedicatedWebToken = false,
+                    )
+                }
             }
-            session
         }
     }
 
     private suspend fun tryMintDedicatedWebToken(
         hubBaseUrl: String,
         replaces: String?,
-    ): WebViewAuthSession? {
+    ): MintResult {
         val pairCode = try {
             postPairCode("{}".toRequestBody(JSON_MEDIA_TYPE)).use { res ->
-                if (isFallbackStatus(res.code)) return null
-                if (!res.isSuccessful) return null
+                if (isUnsupportedStatus(res.code)) return MintResult.Unsupported
+                if (!res.isSuccessful) return MintResult.TransientFailure
                 val body = res.body?.string().orEmpty()
-                val obj = runCatching { JsonCodec.parseToJsonElement(body).jsonObject }.getOrNull() ?: return null
-                obj.nonBlankText("token")
+                val obj = runCatching { JsonCodec.parseToJsonElement(body).jsonObject }.getOrNull()
+                    ?: return MintResult.TransientFailure
+                obj.nonBlankText("token") ?: return MintResult.TransientFailure
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (failure: HubFailure) {
-            if (isFallbackStatus(failure.status)) return null
-            return null
+            return if (isUnsupportedStatus(failure.status)) MintResult.Unsupported else MintResult.TransientFailure
         } catch (_: Exception) {
-            return null
-        } ?: return null
+            return MintResult.TransientFailure
+        }
 
         val exchangeBody = buildJsonObject {
             put("name", deviceName)
@@ -148,15 +173,21 @@ class HubWebViewAuth internal constructor(
 
         return try {
             exchangePairCode(hubBaseUrl, pairCode, exchangeBody).use { res ->
-                if (!res.isSuccessful) return null
+                if (isUnsupportedStatus(res.code)) return MintResult.Unsupported
+                if (!res.isSuccessful) return MintResult.TransientFailure
                 val body = res.body?.string().orEmpty()
-                val obj = runCatching { JsonCodec.parseToJsonElement(body).jsonObject }.getOrNull() ?: return null
-                val token = obj.nonBlankText("token") ?: return null
+                val obj = runCatching { JsonCodec.parseToJsonElement(body).jsonObject }.getOrNull()
+                    ?: return MintResult.TransientFailure
+                val token = obj.nonBlankText("token") ?: return MintResult.TransientFailure
                 val tokenId = obj.nonBlankText("id")
-                WebViewAuthSession(token = token, tokenId = tokenId, isDedicatedWebToken = true)
+                MintResult.Dedicated(WebViewAuthSession(token = token, tokenId = tokenId, isDedicatedWebToken = true))
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: HubFailure) {
+            if (isUnsupportedStatus(failure.status)) MintResult.Unsupported else MintResult.TransientFailure
         } catch (_: Exception) {
-            null
+            MintResult.TransientFailure
         }
     }
 
@@ -167,7 +198,7 @@ class HubWebViewAuth internal constructor(
         const val DEFAULT_WEBVIEW_DEVICE_NAME = "Persona Space Pro WebView"
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
-        private fun isFallbackStatus(status: Int?): Boolean =
+        private fun isUnsupportedStatus(status: Int?): Boolean =
             status == 403 || status == 404 || status == 405 || status == 501 || status == 503
 
         /**

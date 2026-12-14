@@ -119,35 +119,75 @@ object ShareRedact {
     }
 
     /**
-     * Strips `token` and `sig` query parameters (case-insensitive and percent-encoded key names) from a single URL
-     * while preserving all non-credential query parameters, path, and fragment. Preserves one-time pairing protocol
-     * links (`persona://pair?...`, `persona://link?...`) when [options.preservePairingLinks] is true.
+     * Strips `token` and `sig` query/fragment parameters (case-insensitive and percent-encoded key names) from a
+     * single URL while preserving all non-credential query parameters, path, and ordinary fragment anchors.
+     * Preserves one-time pairing protocol links (`persona://pair?...`, `persona://link?...`) when
+     * [options.preservePairingLinks] is true.
      */
     fun stripHubUrlCredentials(url: String, options: Options = Options()): String {
         if (url.isEmpty()) return url
         if (options.preservePairingLinks && isPairingProtocolUrl(url)) return url
         val fragmentIndex = url.indexOf('#')
         val head = if (fragmentIndex >= 0) url.substring(0, fragmentIndex) else url
-        val fragment = if (fragmentIndex >= 0) url.substring(fragmentIndex) else ""
-        val questionIndex = head.indexOf('?')
-        if (questionIndex < 0) return url
-        val base = head.substring(0, questionIndex)
-        val rawQuery = head.substring(questionIndex + 1)
-        val kept = mutableListOf<String>()
+        val rawFragment = if (fragmentIndex >= 0) url.substring(fragmentIndex + 1) else null
         var changed = false
-        for (part in rawQuery.split('&')) {
-            if (part.isEmpty()) continue
-            val eq = part.indexOf('=')
-            val rawKey = if (eq >= 0) part.substring(0, eq) else part
-            val key = decodeQueryKey(rawKey)
-            if (key != null && key in HUB_CREDENTIAL_QUERY_KEYS) {
-                changed = true
-                continue
+
+        val questionIndex = head.indexOf('?')
+        val cleanedHead = if (questionIndex >= 0) {
+            val base = head.substring(0, questionIndex)
+            val rawQuery = head.substring(questionIndex + 1)
+            val kept = mutableListOf<String>()
+            var queryChanged = false
+            for (part in rawQuery.split('&')) {
+                if (part.isEmpty()) continue
+                val eq = part.indexOf('=')
+                val rawKey = if (eq >= 0) part.substring(0, eq) else part
+                val key = decodeQueryKey(rawKey)
+                if (key != null && key in HUB_CREDENTIAL_QUERY_KEYS) {
+                    queryChanged = true
+                    continue
+                }
+                kept += part
             }
-            kept += part
+            if (queryChanged) {
+                changed = true
+                if (kept.isEmpty()) base else "$base?${kept.joinToString("&")}"
+            } else {
+                head
+            }
+        } else {
+            head
         }
+
+        val cleanedFragment = if (rawFragment != null && '=' in rawFragment) {
+            val kept = mutableListOf<String>()
+            var fragmentChanged = false
+            for (part in rawFragment.split('&')) {
+                if (part.isEmpty()) continue
+                val eq = part.indexOf('=')
+                if (eq > 0) {
+                    val key = decodeQueryKey(part.substring(0, eq))
+                    if (key != null && key in HUB_CREDENTIAL_QUERY_KEYS) {
+                        fragmentChanged = true
+                        continue
+                    }
+                }
+                kept += part
+            }
+            if (fragmentChanged) {
+                changed = true
+                if (kept.isEmpty()) "" else "#${kept.joinToString("&")}"
+            } else {
+                "#$rawFragment"
+            }
+        } else if (rawFragment != null) {
+            "#$rawFragment"
+        } else {
+            ""
+        }
+
         if (!changed) return url
-        return if (kept.isEmpty()) "$base$fragment" else "$base?${kept.joinToString("&")}$fragment"
+        return "$cleanedHead$cleanedFragment"
     }
 
     /**

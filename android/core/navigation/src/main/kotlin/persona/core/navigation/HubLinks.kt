@@ -45,7 +45,7 @@ object HubLinks {
     private val PERSONAL_TODO_VIEWS = setOf("list", "board", "calendar")
     private val CALENDAR_MODES = setOf("default", "day", "week", "month", "year")
     private val ISO_DATE = Regex("""^\d{4}-\d{2}-\d{2}$""")
-    private val ALLOWED_FILE_TARGET_PREFIXES = listOf(
+    private val ALLOWED_FILE_TARGET_DIR_PREFIXES = listOf(
         "/api/v1/machines/",
         "/api/v1/sessions/",
         "/api/v1/mail/",
@@ -53,12 +53,12 @@ object HubLinks {
         "/api/v1/connectors/",
         "/api/v1/messaging/",
         "/api/v1/review-shares/",
-        "/api/v1/remote-image",
         "/api/v1/extensions/",
         "/api/v1/agents/",
         "/api/v1/avatars/",
         "/api/v1/personas/",
     )
+    private const val REMOTE_IMAGE_PATH = "/api/v1/remote-image"
     private val MACHINE_FILE_DOWNLOAD_PATH = Regex("""^/api/v1/machines/([^/?#]+)/file/download$""")
 
     data class Hub(val id: String, val addresses: List<String>)
@@ -342,10 +342,12 @@ object HubLinks {
 
     private fun safeFileTarget(raw: String): String? {
         if (!raw.safeRoute() || raw.length > 4096 || '#' in raw) return null
-        if (ALLOWED_FILE_TARGET_PREFIXES.none { raw.startsWith(it) }) return null
         val parsed = uri(raw) ?: return null
         if (parsed.scheme != null || parsed.rawAuthority != null || parsed.rawFragment != null) return null
         val rawPath = parsed.rawPath ?: return null
+        val allowedPath = ALLOWED_FILE_TARGET_DIR_PREFIXES.any { rawPath.startsWith(it) } ||
+            rawPath == REMOTE_IMAGE_PATH || rawPath.startsWith("$REMOTE_IMAGE_PATH/")
+        if (!allowedPath) return null
         val lowerRawPath = rawPath.lowercase()
         if ("//" in rawPath || "%2f" in lowerRawPath || "%5c" in lowerRawPath) return null
         val pathSegments = segments(rawPath) ?: return null
