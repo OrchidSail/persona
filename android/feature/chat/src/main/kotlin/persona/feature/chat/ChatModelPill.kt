@@ -417,6 +417,7 @@ internal fun AgentModelPill(
     val latest by rememberUpdatedState(session)
     LaunchedEffect(session, ultracodeAsk) { ultracodeAsk?.let { ask -> if (Ultracode.spent(session, ask)) ultracodeAsk = null } }
     var ask by remember(session.key) { mutableStateOf<Pair<PanelConfig, ModeStep.Launcher>?>(null) }
+    val running = isRunningSession(session)
     fun plan(config: PanelConfig): List<ModeStep>? =
         AgentModelPanel.pickPlan(session, config, { listFor(it).list }, features, launchers)
     fun apply(config: PanelConfig, steps: List<ModeStep>) {
@@ -426,6 +427,8 @@ internal fun AgentModelPill(
             if (!ok) return@run
             prefs = prefs.pushRecent(config)
             open = false
+            val effortNotice = effortNotKeptMessage(config, panel.providers, panel.state, running, res)
+            var switchNotice: String? = null
             steps.filterIsInstance<ModeStep.Launcher>().firstOrNull()?.let { s ->
                 if (s.launcher == s.from) onSwitch(DrawnSwitch(null, switchObservation))
                 else {
@@ -435,9 +438,10 @@ internal fun AgentModelPill(
                     val models = listFor(s.launcher).list?.models.orEmpty()
                     val modelName = s.model?.let { id -> models.firstOrNull { it.id == id }?.label ?: AgentModelPanel.modelLabel(id) }
                         ?: AgentModelPanel.defaultModel(models)?.label
-                    state.notice = res.getString(R.string.chat_modelpanel_switch_scheduled, listOfNotNull(target, modelName).joinToString(" · "))
+                    switchNotice = res.getString(R.string.chat_modelpanel_switch_scheduled, listOfNotNull(target, modelName).joinToString(" · "))
                 }
             }
+            listOfNotNull(switchNotice, effortNotice).joinToString(" · ").takeIf(String::isNotEmpty)?.let { state.notice = it }
         }
     }
     JModelPanel(panel.providers, panel.state, prefs, { prefs = it }, remember(res, names) { panelWords(res, names) },
@@ -494,10 +498,7 @@ internal fun AgentModelPill(
                 lists.read(machine, provider, again = true, host = host) { c.launcherModels(machine, provider, refresh = true, host = host) }
             }
         },
-        onConfigure = onConfigure,
-        onEffortNotKept = { modelName, effortLabel ->
-            state.notice = res.getString(DesignR.string.designsystem_modelpanel_effort_not_kept, modelName, effortLabel)
-        })
+        onConfigure = onConfigure)
     ask?.let { (config, requested) ->
         val steps = plan(config)?.takeIf { it.singleOrNull() == requested }
         EngineSwitchConfirmation(
@@ -531,6 +532,21 @@ internal fun EngineSwitchConfirmation(onDismiss: () -> Unit, confirmEnabled: Boo
         JRow(stringResource(R.string.chat_engine_switch_skip),
             trailing = { JCheckbox(skip, null) }, onClick = { skip = !skip }, role = Role.Checkbox, titleLines = 2)
     }
+}
+
+/** Whether [session] is an active running chat whose effort carry-over notice applies (#26575 #5). */
+internal fun isRunningSession(session: Session?): Boolean =
+    session != null && session.isLive && !session.isArchivedAgent && (!session.assistant || !session.agent.isNullOrBlank())
+
+/** Localized effort-not-kept notice for an actually applied switch on a running chat; null otherwise. */
+private fun effortNotKeptMessage(
+    config: PanelConfig,
+    providers: List<persona.core.domain.models.PanelProvider>,
+    state: persona.core.domain.models.PanelState,
+    running: Boolean,
+    res: Resources,
+): String? = persona.core.domain.models.ModelPanel.effortNotKept(config, providers, state, running)?.let { (modelName, dropped) ->
+    res.getString(DesignR.string.designsystem_modelpanel_effort_not_kept, modelName, SessionModes.effortLabel(dropped, res) ?: dropped)
 }
 
 /**
@@ -732,7 +748,7 @@ fun PersonaModelPill(
     val executionCatalog = rememberExecutionCatalog(execution, machineId, enabled = open && execution != null)
     val recommended = remember(executionCatalog) { ExecutionRules.recommendedPicks(executionCatalog) }
     if (!open) return
-    val running = session?.agent?.isNotBlank() == true
+    val running = isRunningSession(session)
     val panel = PersonaModelPanel.panel(
         setup,
         info,
@@ -802,16 +818,18 @@ fun PersonaModelPill(
                         ?: throw ConversationSwitchUnavailableException()
                 }.also { switchRequest = it }
                 submitted = true
+                val confirmedConfig = switchConfig
                 api.submitConversationSwitch(s.key, request)
                 requestedSwitch = pick
-                switchConfig?.let { prefs = prefs.pushRecent(it) }
+                confirmedConfig?.let { prefs = prefs.pushRecent(it) }
                 switchPick = null
                 switchConfig = null
                 switchRequest = null
                 switchError = null
                 switchUncertain = false
                 open = false
-                onNotice(res.getString(R.string.chat_modelpanel_switch_requested))
+                val effortNotice = confirmedConfig?.let { effortNotKeptMessage(it, panel.providers, panel.state, running, res) }
+                onNotice(listOfNotNull(res.getString(R.string.chat_modelpanel_switch_requested), effortNotice).joinToString(" · "))
                 onSwitched()
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -907,7 +925,9 @@ fun PersonaModelPill(
                 return@JModelPanel
             }
             prefs = prefs.pushRecent(picked)
-            keep(pick)
+            keep(pick) {
+                effortNotKeptMessage(picked, panel.providers, panel.state, running, res)?.let(onNotice)
+            }
             if (shownSession == null && onPageServiceTier != null) {
                 val row = targetList?.models?.firstOrNull { it.id == picked.model }
                 onPageServiceTier(if (starterSpeedAllowed) PersonaModelPanel.startServiceTier(row, picked.effectiveSpeed) else null)
@@ -938,7 +958,7 @@ fun PersonaModelPill(
                 } else if (session != null && kept) {
                     keep(pick)
                 } else {
-                    onPagePick(pick); nextEffort?.let { onEffort?.invoke(it) }
+                    onPagePick(pick); onEffort?.invoke(nextEffort.orEmpty())
                 }
             }
         } },
@@ -972,10 +992,7 @@ fun PersonaModelPill(
             catalog is JLoadable.Failed -> catalog.copy(title = stringResource(R.string.chat_conversation_models_failed))
             else -> catalog
         },
-        onRetryCatalog = if (machineId.isNotBlank()) ({ readCatalog(refresh = true) }) else null,
-        onEffortNotKept = { modelName, effortLabel ->
-            onNotice(res.getString(DesignR.string.designsystem_modelpanel_effort_not_kept, modelName, effortLabel))
-        })
+        onRetryCatalog = if (machineId.isNotBlank()) ({ readCatalog(refresh = true) }) else null)
     switchPick?.let { pendingSwitch ->
         val targetName = panel.providers.firstOrNull { it.id == pendingSwitch.launcher }?.name ?: pendingSwitch.launcher
         PersonaSwitchConfirmation(

@@ -302,10 +302,32 @@ object ModelPanel {
      * True when picking [row] in a running chat switches models and drops the session's current thinking effort
      * because the target model does not support it (#26575 #5).
      */
-    fun effortNotKept(row: PanelRow, state: PanelState): Boolean {
-        if (row.current || state.starting) return false
+    fun effortNotKept(row: PanelRow, state: PanelState, running: Boolean = !state.starting): Boolean {
+        if (!running || row.current || state.starting) return false
         val was = normalizeEffort(state.current?.effort) ?: return false
         return normalizeEffort(row.setup.effort) == null && was !in row.model.efforts
+    }
+
+    /**
+     * Returns `(modelDisplayName, droppedEffort)` when applying [config] in a running chat switches models and drops
+     * the session's current thinking effort because the target model does not support it (#26575 #5). Returns `null`
+     * for non-running / starting chats, same-model picks, kept/overridden efforts, or when the target supports it.
+     */
+    fun effortNotKept(
+        config: PanelConfig,
+        providers: List<PanelProvider>,
+        state: PanelState,
+        running: Boolean = !state.starting,
+    ): Pair<String, String>? {
+        if (!running || state.starting) return null
+        val was = normalizeEffort(state.current?.effort) ?: return null
+        if (normalizeEffort(config.effort) != null) return null
+        val provider = providers.firstOrNull { it.id == config.provider } ?: return null
+        val target = provider.models.orEmpty().firstOrNull {
+            it.id == config.model || sameLauncherModel(it.id, config.model)
+        } ?: return null
+        if (runsNow(provider, target, state.current) || was in target.efforts) return null
+        return (target.runs ?: target.name) to was
     }
 
     /** A saved copy as it applies to the model now: an effort or speed it no longer takes is left out. A list not read yet keeps the copy. */

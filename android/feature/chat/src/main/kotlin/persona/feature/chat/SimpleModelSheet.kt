@@ -171,10 +171,39 @@ fun SimpleModelSheet(
             spec
         }
         val pick = ExecutionRules.pickOfSpec(finalSpec, resolvedLauncher, current.launcher)
+        val startEffort = ModelPanel.normalizeEffort(startSpec.effort)
+        val targetModelId = finalSpec.model.orEmpty()
+        val droppedEffortNotice = if (
+            isRunningSession(keptSession) &&
+            startEffort != null &&
+            targetModelId.isNotEmpty() &&
+            !ModelPanel.sameLauncherModel(targetModelId, startSpec.model) &&
+            ModelPanel.normalizeEffort(finalSpec.effort) == null
+        ) {
+            val supported = ExecutionRules.pickEfforts(picks, targetModelId)
+                .mapNotNull(ModelPanel::normalizeEffort)
+                .ifEmpty {
+                    catalog.channels.asSequence()
+                        .flatMap { it.models.asSequence() }
+                        .firstOrNull { it.canonical == targetModelId }
+                        ?.efforts.orEmpty()
+                        .mapNotNull(ModelPanel::normalizeEffort)
+                }
+            if (startEffort !in supported) {
+                res.getString(
+                    DesignR.string.designsystem_modelpanel_effort_not_kept,
+                    executionModelLabel(res, catalog, targetModelId),
+                    SessionModes.effortLabel(startEffort, res) ?: startEffort,
+                )
+            } else null
+        } else null
         busy = true
         scope.launch {
             try {
-                if (onApply(pick)) onDismiss()
+                if (onApply(pick)) {
+                    droppedEffortNotice?.let(onNotice)
+                    onDismiss()
+                }
             } finally {
                 busy = false
             }
@@ -381,22 +410,12 @@ fun SimpleModelSheet(
                                 .fillMaxWidth()
                                 .clickable(role = Role.Button) {
                                     val prevEffort = ModelPanel.normalizeEffort(effort)
-                                    val changed = id != model
                                     model = id
                                     val nextEfforts = ExecutionRules.pickEfforts(picks, id)
                                         .mapNotNull(ModelPanel::normalizeEffort)
                                         .distinct()
                                     if (prevEffort != null && prevEffort !in nextEfforts) {
                                         effort = ""
-                                        if (changed && keptSession != null) {
-                                            onNotice(
-                                                res.getString(
-                                                    DesignR.string.designsystem_modelpanel_effort_not_kept,
-                                                    label,
-                                                    SessionModes.effortLabel(prevEffort, res) ?: prevEffort,
-                                                ),
-                                            )
-                                        }
                                     }
                                     pickingModel = false
                                 }

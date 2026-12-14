@@ -103,8 +103,6 @@ fun JModelPanel(
     onConfigure: (() -> Unit)? = null,
     catalog: JLoadable<*>? = null,
     onRetryCatalog: (() -> Unit)? = null,
-    /** Called when switching models in a running chat drops the current thinking effort because the target model lacks it (#26575). */
-    onEffortNotKept: ((model: String, effort: String) -> Unit)? = null,
 ) {
     var view by remember { mutableStateOf<PanelView>(PanelView.All) }
     var query by remember { mutableStateOf("") }
@@ -146,15 +144,7 @@ fun JModelPanel(
             Rail(providers, view, query.isNotBlank(), onView = { view = it; query = "" })
             Box(Modifier.width(Tokens.Size.line).fillMaxHeight().background(PersonaTheme.palette.line))
             ModelList(sections, view, query, state, prefs, onPrefs, words, picking,
-                onPick = { row ->
-                    if (ModelPanel.effortNotKept(row, state)) {
-                        val was = ModelPanel.normalizeEffort(state.current?.effort)
-                        if (was != null) {
-                            onEffortNotKept?.invoke(row.model.runs ?: row.model.name, words.effort(was))
-                        }
-                    }
-                    onPick(row.setup)
-                },
+                onPick = { row -> onPick(row.setup) },
                 onCustomize = { customizing = it.key }, live = onApplyCurrent != null || onApplySpeed != null, onReload = onReload,
                 modifier = Modifier.weight(1f), catalog = if (refreshFailure != null) cached?.copy(failure = null) else catalog,
                 onRetryCatalog = onRetryCatalog)

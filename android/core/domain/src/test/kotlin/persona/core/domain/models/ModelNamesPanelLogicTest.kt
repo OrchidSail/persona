@@ -124,5 +124,12 @@ class ModelNamesPanelLogicTest {
         // "auto" is not an effort level, so switching away from "auto" never triggers effortNotKept.
         val autoState = PanelState(current = PanelConfig("gw", "seed-ultrafast[1m]", effort = "auto"), starting = false)
         assertFalse(ModelPanel.effortNotKept(PanelRow("k4", PanelRow.Kind.Model, provider, provider.models[1], liteSetup), autoState))
+
+        // Config-level effortNotKept strictly gates on running && !starting.
+        assertEquals("Seed Lite" to "max", ModelPanel.effortNotKept(liteSetup, listOf(provider), runningState, running = true))
+        assertNull(ModelPanel.effortNotKept(liteSetup, listOf(provider), runningState, running = false))
+        assertNull(ModelPanel.effortNotKept(liteSetup, listOf(provider), startingState, running = true))
+        assertNull(ModelPanel.effortNotKept(opusSetup, listOf(provider), runningState, running = true))
+        assertNull(ModelPanel.effortNotKept(PanelConfig("gw", "seed-ultrafast[1m]"), listOf(provider), runningState, running = true))
     }
 }

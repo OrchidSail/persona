@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
@@ -20,6 +21,9 @@ import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -31,6 +35,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -39,21 +44,33 @@ import org.robolectric.annotation.GraphicsMode
 import persona.core.contracts.ModelPick as WireModelPick
 import persona.core.contracts.Session
 import persona.core.contracts.SessionInfo
+import persona.core.contracts.SessionKey
 import persona.core.contracts.api.AgentLauncher
 import persona.core.contracts.api.AgentModel
+import persona.core.contracts.api.AssistantConfig
+import persona.core.contracts.api.AssistantLaunchers
+import persona.core.contracts.api.AssistantManagement
+import persona.core.contracts.api.AssistantNotes
 import persona.core.contracts.api.ChannelModel
 import persona.core.contracts.api.ChannelSupply
 import persona.core.contracts.api.ChatAction
 import persona.core.contracts.api.ChatActionResult
 import persona.core.contracts.api.ChatActions
 import persona.core.contracts.api.CombinationVerdict
+import persona.core.contracts.api.ConversationSwitchRequest
+import persona.core.contracts.api.ConversationSwitchState
 import persona.core.contracts.api.ExecutionCatalog
 import persona.core.contracts.api.ExecutionSpec
+import persona.core.contracts.api.LauncherDefault
 import persona.core.contracts.api.LauncherModels
+import persona.core.contracts.api.MemoryFile
+import persona.core.contracts.api.Run
 import persona.core.contracts.api.RuntimeCapability
+import persona.core.contracts.api.ScheduledTask
 import persona.core.designsystem.AppStyle
 import persona.core.designsystem.JModelPanel
 import persona.core.designsystem.JModelPill
+import persona.core.designsystem.LocalHubFeatures
 import persona.core.designsystem.ModelPillWidth
 import persona.core.designsystem.PersonaTheme
 import persona.core.designsystem.Tokens
@@ -62,6 +79,7 @@ import persona.core.domain.models.AgentModelPanel
 import persona.core.domain.models.ExecutionRules
 import persona.core.domain.models.ModelList
 import persona.core.domain.models.PanelPrefs
+import persona.core.domain.models.PersonaModelPanel
 import java.io.File
 
 /**
@@ -239,7 +257,7 @@ class ModelNamesAndReplyModelShotsTest {
         )
         val lists = sampleLists()
         val data = AgentModelPanel.panel(session, sampleLaunchers(), { ModelList(read = true, list = lists[it]) }, emptySet())
-        val notices = mutableListOf<String>()
+        val picked = mutableListOf<String>()
         var dark by mutableStateOf(false)
 
         rule.setContent {
@@ -252,11 +270,8 @@ class ModelNamesAndReplyModelShotsTest {
                         prefs = PanelPrefs(),
                         onPrefs = {},
                         words = panelWords(res),
-                        onPick = {},
+                        onPick = { picked += it.model },
                         onDismiss = {},
-                        onEffortNotKept = { model, effort ->
-                            notices += res.getString(persona.core.designsystem.R.string.designsystem_modelpanel_effort_not_kept, model, effort)
-                        },
                     )
                 }
             }
@@ -274,13 +289,9 @@ class ModelNamesAndReplyModelShotsTest {
             saveShot("model-panel-$slug", dialog = true)
         }
 
-        // Switching to Seed Lite drops "max" effort and notifies the user cleanly.
         rule.onNodeWithText("Seed Lite").performClick()
         rule.waitForIdle()
-        assertEquals(
-            listOf("Seed Lite has no Max thinking effort, so it uses its own default"),
-            notices,
-        )
+        assertEquals(listOf("seed-lite"), picked)
     }
 
     @Test fun simpleModelSheetUsesPlainAdvancedCopyAndDefaultEffort() {
@@ -407,5 +418,219 @@ class ModelNamesAndReplyModelShotsTest {
             rule.onNodeWithText("Context 31.8K · 6%", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
             saveShot("session-info-$slug", dialog = true)
         }
+    }
+
+    private open class FakeAssistantHub(
+        private val launchersList: List<AgentLauncher> = listOf(
+            AgentLauncher("gw", agentType = "claude", displayName = "Team Gateway"),
+            AgentLauncher("codex", agentType = "codex", displayName = "Codex"),
+        ),
+    ) : AssistantManagement {
+        override suspend fun config() = AssistantConfig(machineId = "m1", launcher = "gw", main = "p1")
+        override suspend fun assistantLauncherList(machineId: String) = AssistantLaunchers(
+            launchers = launchersList,
+            default = LauncherDefault("gw", "seed-ultrafast[1m]", "max"),
+        )
+        override suspend fun assistantLauncherList(machineId: String, refresh: Boolean) = assistantLauncherList(machineId)
+        override suspend fun mainAssistantLauncherList(machineId: String, refresh: Boolean) = assistantLauncherList(machineId)
+        override suspend fun launcherModels(machineId: String, launcher: String) = when (launcher) {
+            "codex" -> LauncherModels("codex", listOf(AgentModel("gpt-5.5", "GPT-5.5", efforts = listOf("low", "medium"))))
+            else -> LauncherModels(
+                "claude",
+                listOf(
+                    AgentModel("seed-ultrafast[1m]", "Seed Ultrafast", efforts = listOf("low", "high", "max")),
+                    AgentModel("seed-lite", "Seed Lite", efforts = listOf("low", "medium")),
+                ),
+            )
+        }
+        override suspend fun setModelPick(session: SessionKey, pick: WireModelPick) = pick
+        override suspend fun clearModelPick(session: SessionKey) = Unit
+        override suspend fun conversationSwitchState(session: SessionKey) = ConversationSwitchState(enabled = true, epoch = 2)
+        override suspend fun submitConversationSwitch(session: SessionKey, request: ConversationSwitchRequest) = Unit
+        override suspend fun warm() = Unit
+        override suspend fun endConversation(session: SessionKey) = Unit
+        override suspend fun tasks() = emptyList<ScheduledTask>()
+        override suspend fun saveTask(task: ScheduledTask) = task
+        override suspend fun deleteTask(id: String) = Unit
+        override suspend fun runTask(id: String) = SessionKey("m1", "p1")
+        override suspend fun freshTask(id: String) = ScheduledTask(id)
+        override suspend fun runs() = emptyList<Run>()
+        override suspend fun notes() = AssistantNotes()
+        override suspend fun setNotes(text: String) = Unit
+        override suspend fun memory() = emptyList<MemoryFile>()
+        override suspend fun saveMemory(name: String, content: String) = Unit
+        override suspend fun deleteMemory(name: String) = Unit
+    }
+
+    @Test fun personaModelPillClearsEffortBackToDefaultOnUnkeptChat() {
+        val hub = FakeAssistantHub()
+        val effortCalls = mutableListOf<String>()
+        val pagePicks = mutableListOf<WireModelPick?>()
+        rule.setContent {
+            CompositionLocalProvider(LocalHubFeatures provides emptySet()) {
+                PersonaTheme(darkTheme = false, reduceMotion = true, style = AppStyle.Glass) {
+                    PersonaModelPill(
+                        session = null,
+                        machineId = "m1",
+                        management = hub,
+                        width = ModelPillWidth.Wide,
+                        pagePick = WireModelPick(launcher = "gw", model = "seed-ultrafast[1m]", effort = "high"),
+                        onPagePick = { pagePicks += it },
+                        onNotice = {},
+                        onEffort = { effortCalls += it },
+                    )
+                }
+            }
+        }
+        rule.onNodeWithTag("model-pill").performClick()
+        rule.waitUntil(5_000) {
+            rule.onAllNodes(hasText("Seed Ultrafast") and hasAnyAncestor(isDialog()), useUnmergedTree = true)
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.onAllNodes(hasContentDescription("Customize") and hasAnyAncestor(isDialog()), useUnmergedTree = true)
+            .onFirst()
+            .performClick()
+        rule.waitUntil(5_000) {
+            rule.onAllNodes(hasText("Default") and hasAnyAncestor(isDialog()), useUnmergedTree = true)
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.onNode(hasText("Default") and hasAnyAncestor(isDialog()), useUnmergedTree = true).performClick()
+        rule.waitUntil(5_000) { effortCalls.isNotEmpty() }
+        assertEquals(listOf(""), effortCalls)
+        assertEquals(null, pagePicks.last()?.effort)
+    }
+
+    @Test fun personaModelPillEffortNotKeptFiresOnlyForAppliedRunningSwitchNeverOnCancelOrStopped() {
+        val hub = FakeAssistantHub()
+        val notices = mutableListOf<String>()
+        val runningSession = Session(
+            machineId = "m1",
+            sessionId = "p1",
+            assistant = true,
+            agent = "claude",
+            launcher = "gw",
+            requestedModel = "seed-ultrafast[1m]",
+            effort = "max",
+            status = "idle",
+            state = "idle",
+            rev = 1,
+        )
+        var currentSession by mutableStateOf<Session?>(runningSession.copy(status = "offline"))
+        rule.setContent {
+            CompositionLocalProvider(LocalHubFeatures provides setOf(PersonaModelPanel.MODEL_PICK, PersonaModelPanel.SEGMENTS)) {
+                PersonaTheme(darkTheme = false, reduceMotion = true, style = AppStyle.Glass) {
+                    PersonaModelPill(
+                        session = currentSession,
+                        machineId = "m1",
+                        management = hub,
+                        width = ModelPillWidth.Wide,
+                        pagePick = null,
+                        onPagePick = {},
+                        onNotice = { notices += it },
+                    )
+                }
+            }
+        }
+
+        // 1) Stopped/offline session: switching to Seed Lite (no "max") must NOT emit effort_not_kept.
+        rule.onNodeWithTag("model-pill").performClick()
+        rule.waitUntil(5_000) {
+            rule.onAllNodes(hasText("Seed Lite") and hasAnyAncestor(isDialog()), useUnmergedTree = true)
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.onNode(hasText("Seed Lite") and hasAnyAncestor(isDialog()), useUnmergedTree = true).performClick()
+        rule.waitForIdle()
+        assertTrue("Offline session must not emit effort_not_kept: $notices", notices.isEmpty())
+
+        // 2) Running session: picking cross-engine GPT-5.5 and cancelling confirmation must NOT emit effort_not_kept.
+        rule.runOnIdle { currentSession = runningSession.copy(rev = 2) }
+        rule.waitForIdle()
+        rule.onNodeWithTag("model-pill").performClick()
+        rule.waitUntil(5_000) {
+            rule.onAllNodes(hasText("GPT-5.5") and hasAnyAncestor(isDialog()), useUnmergedTree = true)
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.onNode(hasText("GPT-5.5") and hasAnyAncestor(isDialog()), useUnmergedTree = true).performClick()
+        rule.waitUntil(5_000) {
+            rule.onAllNodes(hasText("Cancel") and hasAnyAncestor(isDialog()), useUnmergedTree = true)
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.onNode(hasText("Cancel") and hasAnyAncestor(isDialog()), useUnmergedTree = true).performClick()
+        rule.waitForIdle()
+        assertTrue("Cancelled confirmation must not emit effort_not_kept: $notices", notices.isEmpty())
+
+        // 3) Running session: applying Seed Lite directly (no "max") emits localized effort_not_kept.
+        rule.onNode(hasText("Seed Lite") and hasAnyAncestor(isDialog()), useUnmergedTree = true).performClick()
+        rule.waitUntil(5_000) { notices.isNotEmpty() }
+        assertEquals(listOf("Seed Lite has no Max thinking effort, so it uses its own default"), notices)
+    }
+
+    @Test fun simpleModelSheetEffortNotKeptFiresOnlyOnApplyForRunningSession() {
+        val catalog = ExecutionCatalog(
+            runtimes = listOf(RuntimeCapability("claude", efforts = listOf("low", "high"))),
+            channels = listOf(
+                ChannelSupply(
+                    name = "team-gw",
+                    runtimes = listOf("claude"),
+                    models = listOf(
+                        ChannelModel(canonical = "seed-ultrafast[1m]", name = "seed-ultrafast[1m]", efforts = listOf("low", "high")),
+                        ChannelModel(canonical = "seed-lite", name = "seed-lite", efforts = listOf("low")),
+                    ),
+                ),
+            ),
+            combinations = listOf(
+                CombinationVerdict(
+                    spec = ExecutionSpec("claude", "team-gw", "seed-ultrafast[1m]", "high"),
+                    launcher = "gw",
+                    tier = CombinationVerdict.TIER_NATIVE,
+                    recommended = true,
+                ),
+                CombinationVerdict(
+                    spec = ExecutionSpec("claude", "team-gw", "seed-lite", "low"),
+                    launcher = "gw",
+                    tier = CombinationVerdict.TIER_NATIVE,
+                    recommended = true,
+                ),
+            ),
+        )
+        val picks = ExecutionRules.recommendedPicks(catalog)
+        val notices = mutableListOf<String>()
+        var applyAccepted by mutableStateOf(false)
+        var kept by mutableStateOf<Session?>(
+            Session(machineId = "m1", sessionId = "p1", assistant = true, agent = "claude", status = "idle"),
+        )
+        rule.setContent {
+            PersonaTheme(darkTheme = false, reduceMotion = true, style = AppStyle.Glass) {
+                SimpleModelSheet(
+                    catalog = catalog,
+                    picks = picks,
+                    machine = "m1",
+                    current = WireModelPick(launcher = "gw", model = "seed-ultrafast[1m]", effort = "high"),
+                    keptSession = kept,
+                    onApply = { applyAccepted },
+                    onNotice = { notices += it },
+                    onMore = {},
+                    onDismiss = {},
+                )
+            }
+        }
+
+        // Selecting Seed Lite in the sub-sheet does NOT fire notice before Save.
+        rule.onNodeWithTag("sheet-model").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("Seed Lite").performClick()
+        rule.waitForIdle()
+        assertTrue("Picking inside sub-sheet must not notify before applying: $notices", notices.isEmpty())
+
+        // If Save is rejected / escalated to confirmation (onApply returns false), still no notice.
+        rule.onNodeWithTag("model-sheet-apply").performClick()
+        rule.waitForIdle()
+        assertTrue("Rejected/unconfirmed apply must not notify: $notices", notices.isEmpty())
+
+        // Once Save succeeds on a running session, localized effort_not_kept fires.
+        applyAccepted = true
+        rule.onNodeWithTag("model-sheet-apply").performClick()
+        rule.waitUntil(5_000) { notices.isNotEmpty() }
+        assertEquals(listOf("Seed Lite has no High thinking effort, so it uses its own default"), notices)
     }
 }
