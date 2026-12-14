@@ -298,4 +298,57 @@ class ChatQueueStripDeliverNowTest {
         rule.onAllNodesWithTag("queue-relay-feedback").assertCountEquals(0)
         rule.onNodeWithTag("queue-deliver-now").assertIsEnabled()
     }
+
+    @Test fun hidesSendNowInMixedQueueWhileQuietRelayDeliveryIsInFlightBothExpandedAndCollapsed() {
+        val gate = CompletableDeferred<QuietRelayDeliveryResult>()
+        val management = FakeAssistantManagement { gate.await() }
+        val notices = mutableListOf<String>()
+        val mixed = baseAssistant.copy(
+            status = "working",
+            queued = listOf(
+                "我自己的排队消息",
+                "来自「日报」（不唤醒）：今日摘要已整理好",
+            ),
+            queuedRelayed = 1,
+        )
+
+        rule.setContent {
+            PersonaTheme(style = AppStyle.Glass, reduceMotion = true) {
+                ChatQueueStrip(
+                    session = mixed,
+                    actions = StubActions(),
+                    composer = ChatComposerState(),
+                    onNotice = { notices += it },
+                    refresh = {},
+                    initiallyExpanded = true,
+                    assistantManagement = management,
+                )
+            }
+        }
+
+        // Idle expanded mixed queue shows both header Send now (for own row) and relayed Deliver now.
+        rule.onAllNodesWithText("立即发送").assertCountEquals(1)
+        rule.onNodeWithTag("queue-deliver-now").assertIsEnabled()
+
+        // Clicking Deliver now enters busy state: header must hide Send now (not leave a dead button).
+        rule.onNodeWithTag("queue-deliver-now").performClick()
+        rule.waitForIdle()
+        rule.onAllNodesWithText("立即发送").assertCountEquals(0)
+        rule.onNodeWithTag("queue-deliver-now").assertIsNotEnabled()
+        rule.onNodeWithText("正在入队…").assertExists()
+
+        // Collapsing while still in flight must also keep Send now hidden and show disabled Queuing state on header.
+        rule.onNodeWithContentDescription("排队中 2 条，已展开").performClick()
+        rule.waitForIdle()
+        rule.onAllNodesWithText("立即发送").assertCountEquals(0)
+        rule.onNodeWithTag("queue-deliver-now").assertIsNotEnabled()
+        rule.onNodeWithText("正在入队…").assertExists()
+
+        // Once delivery admission finishes, feedback appears and header restores Send now.
+        gate.complete(QuietRelayDeliveryResult.Admitted(1))
+        rule.waitUntil(5_000) { notices.isNotEmpty() }
+        rule.waitForIdle()
+        rule.onNodeWithTag("queue-relay-feedback").assertExists()
+        rule.onAllNodesWithText("立即发送").assertCountEquals(1)
+    }
 }

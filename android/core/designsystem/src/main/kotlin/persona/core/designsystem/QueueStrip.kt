@@ -124,19 +124,25 @@ fun QueueStrip(
         ) {
             JIcon(PhIcons.Tray, null, size = Tokens.Space.l, tint = palette.ink2)
             Text(title, style = headerLine, color = palette.ink2, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            if (busy && !deliverRelaysBusy) JSpinner(Modifier.size(Tokens.Space.Standard.m), stroke = Tokens.Space.Standard.xxs)
-            else {
-                when {
-                    enabled && sendNow != null -> SendNowButton(sendNow, sendNowDescription, sendNowStyle, onSendNow)
-                    !expanded && showDeliverRelays -> DeliverRelaysButton(
-                        label = deliverLabel,
-                        description = deliverRelaysDescription,
-                        style = sendNowStyle,
-                        busy = deliverRelaysBusy,
-                        enabled = !busy && !deliverRelaysBusy,
-                        onClick = onDeliverRelays,
-                    )
-                }
+            when {
+                deliverRelaysBusy && !expanded && showDeliverRelays -> DeliverRelaysButton(
+                    label = deliverLabel,
+                    description = deliverRelaysDescription,
+                    style = sendNowStyle,
+                    busy = true,
+                    enabled = false,
+                    onClick = onDeliverRelays,
+                )
+                busy -> JSpinner(Modifier.size(Tokens.Space.Standard.m), stroke = Tokens.Space.Standard.xxs)
+                enabled && sendNow != null -> SendNowButton(sendNow, sendNowDescription, sendNowStyle, onSendNow)
+                !expanded && showDeliverRelays -> DeliverRelaysButton(
+                    label = deliverLabel,
+                    description = deliverRelaysDescription,
+                    style = sendNowStyle,
+                    busy = false,
+                    enabled = true,
+                    onClick = onDeliverRelays,
+                )
             }
             JIcon(if (expanded) PersonaIcons.expand else PhIcons.CaretRight, null, size = Tokens.Space.m, tint = palette.ink3)
         }
