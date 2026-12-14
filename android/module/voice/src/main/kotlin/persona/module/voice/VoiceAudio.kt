@@ -43,6 +43,12 @@ internal interface VoiceAudio {
     /** Plays [pcm] (PCM16 mono at the output rate) after what is already queued. */
     fun play(pcm: ByteArray)
 
+    /** Plays [pcm] stamped with its avatar timeline position [stamp] (default delegates to [play]). */
+    fun playTimed(pcm: ByteArray, stamp: VoiceMediaStamp) = play(pcm)
+
+    /** Current heard position on the avatar's audio timeline, or null when no avatar audio is playing. */
+    fun playhead(): VoiceMediaStamp? = null
+
     /** Drops what has not been played yet. */
     fun clear()
 
@@ -90,11 +96,18 @@ internal class AndroidVoiceAudio(context: Context, private val focus: AudioFocus
     private var startedSco = false
     private var grant: AudioGrant? = null
     private var effects = emptyList<AudioEffect>()
+    private class AudioChunk(val pcm: ByteArray, val stamp: VoiceMediaStamp? = null)
+    private data class PlayedSegment(val startFrame: Long, val frameCount: Long, val stamp: VoiceMediaStamp)
+
     private var track: AudioTrack? = null
     private var recorder: AudioRecord? = null
     private var mic: Thread? = null
     private var player: Thread? = null
-    private val queue = LinkedBlockingQueue<ByteArray>()
+    private val queue = LinkedBlockingQueue<AudioChunk>()
+    private val clockLock = Any()
+    private var outputRateHz = 24_000
+    private var writtenFrames = 0L
+    private val segments = ArrayDeque<PlayedSegment>()
     @Volatile private var lastAudioAt = 0L
 
     private val attributes = AudioAttributes.Builder()
@@ -164,6 +177,11 @@ internal class AndroidVoiceAudio(context: Context, private val focus: AudioFocus
     }
 
     private fun startPlayer(rate: Int, listener: VoiceAudio.Listener): AudioTrack {
+        synchronized(clockLock) {
+            outputRateHz = rate
+            writtenFrames = 0L
+            segments.clear()
+        }
         val minimum = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
         val output = AudioTrack.Builder().setAudioAttributes(attributes)
             .setAudioFormat(AudioFormat.Builder().setSampleRate(rate).setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
@@ -178,7 +196,19 @@ internal class AndroidVoiceAudio(context: Context, private val focus: AudioFocus
                     // Speaking while chunks keep coming, and a moment after the last: writes block at the speed of playback.
                     val playing = chunk != null || SystemClock.elapsedRealtime() - lastAudioAt < SpeakingTailMillis
                     if (playing != speaking) { speaking = playing; listener.onSpeaking(playing) }
-                    if (chunk != null) output.write(chunk, 0, chunk.size)
+                    if (chunk != null) {
+                        val writtenBytes = output.write(chunk.pcm, 0, chunk.pcm.size)
+                        if (writtenBytes > 0) {
+                            val frames = (writtenBytes / 2).toLong()
+                            synchronized(clockLock) {
+                                chunk.stamp?.let { stamp ->
+                                    segments.addLast(PlayedSegment(writtenFrames, frames, stamp))
+                                    while (segments.size > MaxClockSegments) segments.removeFirst()
+                                }
+                                writtenFrames += frames
+                            }
+                        }
+                    }
                 }
             } finally {
                 val _ = runCatching { output.pause(); output.flush(); output.stop() }
@@ -243,12 +273,38 @@ internal class AndroidVoiceAudio(context: Context, private val focus: AudioFocus
     override fun play(pcm: ByteArray) {
         if (closed) return
         lastAudioAt = SystemClock.elapsedRealtime()
-        queue.offer(pcm)
+        queue.offer(AudioChunk(pcm))
+    }
+
+    override fun playTimed(pcm: ByteArray, stamp: VoiceMediaStamp) {
+        if (closed) return
+        lastAudioAt = SystemClock.elapsedRealtime()
+        queue.offer(AudioChunk(pcm, stamp))
+    }
+
+    override fun playhead(): VoiceMediaStamp? {
+        val active = track ?: return null
+        val head = try { active.playbackHeadPosition.toLong() and 0xFFFF_FFFFL } catch (_: Exception) { return null }
+        synchronized(clockLock) {
+            if (segments.isEmpty() || outputRateHz <= 0) return null
+            while (segments.size > 1 && segments.first().let { it.startFrame + it.frameCount <= head }) {
+                segments.removeFirst()
+            }
+            val current = segments.firstOrNull { head in it.startFrame until (it.startFrame + it.frameCount) }
+                ?: return null
+            val offsetFrames = (head - current.startFrame).coerceAtLeast(0L)
+            val offsetUs = (offsetFrames * 1_000_000L) / outputRateHz
+            return current.stamp.advancedByUs(offsetUs)
+        }
     }
 
     override fun clear() {
         queue.clear()
         lastAudioAt = 0
+        synchronized(clockLock) {
+            segments.clear()
+            writtenFrames = 0L
+        }
         // Pausing cuts a write in progress short; what it had not written is dropped with the queue.
         track?.let { runCatching { it.pause(); it.flush(); it.play() } }
     }
@@ -260,6 +316,10 @@ internal class AndroidVoiceAudio(context: Context, private val focus: AudioFocus
             listOfNotNull(mic, player) to effects
         }
         queue.clear()
+        synchronized(clockLock) {
+            segments.clear()
+            writtenFrames = 0L
+        }
         threads.forEach { it.interrupt() }
         held.forEach { val _ = runCatching { it.release() } }
         // The player and the microphone release their own device when their threads end; one never started is ours.
@@ -275,5 +335,6 @@ internal class AndroidVoiceAudio(context: Context, private val focus: AudioFocus
     private companion object {
         const val Tag = "PersonaVoice"
         const val SpeakingTailMillis = 300L
+        const val MaxClockSegments = 128
     }
 }
