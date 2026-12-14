@@ -185,6 +185,9 @@ fun CoreTaskDetailScreen(
     val undoActionLabel = stringResource(R.string.agents_tasks_kernel_undo_action)
     val blockerDoneToast = stringResource(R.string.agents_tasks_kernel_blocker_done_toast)
     val blockerRemovedToast = stringResource(R.string.agents_tasks_kernel_blocker_removed_toast)
+    val trackedDeliveries by controller.todoAnswerDeliveries.collectAsStateWithLifecycle()
+    val latestTaskDelivery = trackedDeliveries.values.lastOrNull { it.todoId == address.id.raw }
+    CoreTaskAnswerSettlementEffect(controller = controller, taskId = address.id)
     val placement = rememberSecondaryPlacement(SecondaryPlacementRegion.TaskDetail)
     val onToggleQuiet: (Boolean) -> Unit = { quiet ->
         runAction(if (quiet) mutedToast else unmutedToast) { controller.setQuiet(address, quiet) }
@@ -222,12 +225,12 @@ fun CoreTaskDetailScreen(
                 feedback?.notice(askUndoneToast, FeedbackStyle.Success)
             }
             else -> {
-                val message = when (reply.delivered) {
-                    "pending" -> askPendingToast
-                    "none" -> askRecordedToast
-                    else -> acceptedToast
+                val (message, style) = when (reply.delivered) {
+                    "pending" -> askPendingToast to FeedbackStyle.Info
+                    "none" -> askRecordedToast to FeedbackStyle.Info
+                    else -> acceptedToast to FeedbackStyle.Success
                 }
-                feedback?.notice(message, FeedbackStyle.Success)
+                feedback?.notice(message, style)
             }
         }
     }
@@ -394,14 +397,15 @@ fun CoreTaskDetailScreen(
                 )
             }
         } else {
-            content.ask?.let { ask ->
-                val reviewAt = CoreTaskDetailFormat.effectiveReviewAt(content.decisionReview, ask)
+            val openAsk = content.ask
+            if (openAsk != null) {
+                val reviewAt = CoreTaskDetailFormat.effectiveReviewAt(content.decisionReview, openAsk)
                 item(key = "core-detail-ask") {
                     Spacer(Modifier.height(Tokens.Space.m))
                     CoreTaskAskCardHost(
                         address = address,
                         controller = controller,
-                        ask = ask,
+                        ask = openAsk,
                         agents = content.agents,
                         reviewAt = reviewAt,
                         isDecisionAsk = isDecisionAsk,
@@ -413,6 +417,22 @@ fun CoreTaskDetailScreen(
                         onActionError = { actionError = it },
                         onAnsweredFeedback = ::showAnsweredFeedback,
                         onDismissDecision = { reviewAt?.let(::runDismissDecision) },
+                        onOpenTerminal = onOpenTerminal,
+                    )
+                }
+            } else if (latestTaskDelivery != null) {
+                item(key = "core-detail-recorded-delivery") {
+                    Spacer(Modifier.height(Tokens.Space.m))
+                    CoreTaskRecordedDeliveryCard(
+                        address = address,
+                        controller = controller,
+                        record = latestTaskDelivery,
+                        agents = content.agents,
+                        canWrite = canWrite,
+                        busy = busy,
+                        acceptedToast = acceptedToast,
+                        fallbackError = fallbackError,
+                        onActionError = { actionError = it },
                         onOpenTerminal = onOpenTerminal,
                     )
                 }

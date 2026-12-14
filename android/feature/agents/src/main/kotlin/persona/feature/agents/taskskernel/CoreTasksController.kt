@@ -3,10 +3,19 @@ package persona.feature.agents.taskskernel
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import persona.core.contracts.DecisionReview
+import persona.core.contracts.SessionKey
 import persona.core.contracts.TodoDecision
+import persona.core.contracts.TodoSendStateEvent
 import persona.core.contracts.api.CoreTaskAccept
 import persona.core.contracts.api.CoreTaskAcceptance
 import persona.core.contracts.api.CoreTaskBlocker
@@ -22,15 +31,26 @@ import persona.core.contracts.api.CoreTaskPatch
 import persona.core.contracts.api.CoreTaskQuery
 import persona.core.contracts.api.CoreTaskRetry
 import persona.core.contracts.api.CoreTasksApi
+import persona.core.contracts.api.HubConnection
+import persona.core.contracts.api.SocketHello
 import persona.core.contracts.api.TaskAddress
+import persona.core.contracts.api.TaskAnswerDelivery
+import persona.core.contracts.api.TodoAnswerDeliveryRecord
+import persona.core.contracts.api.TodoAnswerDeliveryStatus
 import persona.core.contracts.api.TodoContextHandoff
+import persona.core.contracts.api.TodoSendReceiptSource
+import persona.core.contracts.api.hubCodedFailure
 import persona.core.contracts.generated.TaskID
 import persona.core.contracts.generated.TaskManagerID
 import persona.core.contracts.generated.TaskSummary
 import persona.core.contracts.generated.TodoAskAnswer
 import persona.core.contracts.generated.TodoAskAnswered
+import persona.core.contracts.generated.TodoAskOutcome
 import persona.core.contracts.generated.TodoBlockerID
 import persona.core.domain.tasks.CoreTasksStore
+import persona.core.domain.tasks.TodoAnswerDeliveryTracker
+import persona.core.domain.tasks.isRecordedDeliveryRefusal
+import persona.core.domain.tasks.recordedDeliveryRefusalReason
 
 /**
  * UI action controller wrapping [CoreTasksStore] and [CoreTasksApi] for a single assistant.
@@ -42,7 +62,50 @@ class CoreTasksController(
     val store: CoreTasksStore = CoreTasksStore(manager, api),
     var canWrite: Boolean = false,
     var canSearch: Boolean = false,
-) {
+    connection: HubConnection? = null,
+    scope: CoroutineScope? = null,
+) : TodoSendReceiptSource {
+    private val answerDeliveryTracker = TodoAnswerDeliveryTracker()
+    override val todoAnswerDeliveries: StateFlow<Map<String, TodoAnswerDeliveryRecord>> =
+        answerDeliveryTracker.todoAnswerDeliveries
+
+    private val mutableAnswerSettlements = MutableSharedFlow<TodoAnswerDeliveryRecord>(extraBufferCapacity = 32)
+    /** Emits when a pending recorded answer settles via `todo_send_state` (`Delivered` or `RecordedRefused`). */
+    val answerDeliverySettlements: SharedFlow<TodoAnswerDeliveryRecord> = mutableAnswerSettlements.asSharedFlow()
+
+    init {
+        if (connection != null && scope != null) {
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                connection.events.collect { event ->
+                    if (event is TodoSendStateEvent) {
+                        val settled = onTodoSendStateEvent(event, connection.currentHello.value)
+                        if (settled != null) {
+                            refreshDetailAndListBestEffort(TaskAddress(manager, TaskID(settled.todoId)))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /** Applies a hub `todo_send_state` frame under [trustedHello], emitting to [answerDeliverySettlements] on settlement. */
+    fun onTodoSendStateEvent(event: TodoSendStateEvent, trustedHello: SocketHello?): TodoAnswerDeliveryRecord? {
+        val settled = answerDeliveryTracker.onEvent(event, trustedHello)
+        if (settled != null) {
+            mutableAnswerSettlements.tryEmit(settled)
+        }
+        return settled
+    }
+
+    /** Latest tracked delivery state for [taskId], preferring [round] when given. */
+    fun deliveryFor(taskId: TaskID, round: String? = null): TodoAnswerDeliveryRecord? {
+        val entries = todoAnswerDeliveries.value
+        val trimmedRound = round?.trim()?.takeIf(String::isNotEmpty)
+        if (trimmedRound != null) {
+            entries[TodoAnswerDeliveryRecord.roundKeyOf(taskId.raw, trimmedRound)]?.let { return it }
+        }
+        return entries.values.lastOrNull { it.todoId == taskId.raw }
+    }
     private val mutableFilter = MutableStateFlow(CoreTaskFilter.Active)
     val filter = mutableFilter.asStateFlow()
 
@@ -133,9 +196,23 @@ class CoreTasksController(
             refreshDetailAndList(address)
         }
 
-    suspend fun accept(address: TaskAddress, input: CoreTaskAccept): Result<CoreTaskAcceptance> =
+    suspend fun accept(
+        address: TaskAddress,
+        input: CoreTaskAccept,
+        chosenLabel: String? = null,
+    ): Result<CoreTaskAcceptance> =
         guardedWrite {
-            val acceptance = api.accept(address, input)
+            val choice = chosenLabel?.takeIf(String::isNotBlank) ?: input.option
+            val acceptance = try {
+                api.accept(address, input)
+            } catch (err: Exception) {
+                if (isRecordedDeliveryRefusal(err)) {
+                    recordRefusal(address, input.askedAt, "", choice, err)
+                    refreshDetailAndListBestEffort(address)
+                }
+                throw err
+            }
+            recordDelivery(address, input.askedAt, "", choice, acceptance.toTaskAnswerDelivery(), acceptance.deliveryRef)
             refreshDetailAndList(address)
             acceptance
         }
@@ -177,12 +254,102 @@ class CoreTasksController(
         askId: String,
         input: TodoAskAnswer,
         operationId: String = UUID.randomUUID().toString(),
+        round: String? = null,
     ): Result<TodoAskAnswered> =
         guardedWrite {
-            val reply = api.answerAsk(address, askId, input, operationId)
+            val effectiveRound = round?.trim()?.takeIf(String::isNotEmpty) ?: askId.substringAfter('@', "").trim()
+            val choice = input.option?.takeIf(String::isNotBlank) ?: input.text?.trim()?.takeIf(String::isNotEmpty)
+            val reply = try {
+                api.answerAsk(address, askId, input, operationId)
+            } catch (err: Exception) {
+                if (isRecordedDeliveryRefusal(err)) {
+                    recordRefusal(address, effectiveRound, operationId, choice, err)
+                    refreshDetailAndListBestEffort(address)
+                }
+                throw err
+            }
+            if (reply.outcome != TodoAskOutcome.DECLINED &&
+                reply.outcome != TodoAskOutcome.UNDONE &&
+                reply.outcome != TodoAskOutcome.LATER
+            ) {
+                recordDelivery(
+                    address = address,
+                    round = effectiveRound,
+                    operationId = operationId,
+                    chosen = choice,
+                    delivery = TaskAnswerDelivery.fromWire(reply.delivered),
+                    deliveryRef = reply.deliveryRef,
+                )
+            }
             refreshDetailAndList(address)
             reply
         }
+
+    private fun recordDelivery(
+        address: TaskAddress,
+        round: String,
+        operationId: String,
+        chosen: String?,
+        delivery: TaskAnswerDelivery,
+        deliveryRef: String?,
+    ) {
+        when (delivery) {
+            TaskAnswerDelivery.Pending -> {
+                val record = answerDeliveryTracker.trackPending(
+                    todoId = address.id.raw,
+                    round = round,
+                    operationId = operationId,
+                    chosen = chosen,
+                    deliveryRef = deliveryRef,
+                )
+                if (record.status != TodoAnswerDeliveryStatus.Pending) {
+                    mutableAnswerSettlements.tryEmit(record)
+                }
+            }
+            TaskAnswerDelivery.RecordedForSupervisor -> {
+                answerDeliveryTracker.recordSettled(
+                    todoId = address.id.raw,
+                    round = round,
+                    status = TodoAnswerDeliveryStatus.RecordedForSupervisor,
+                    operationId = operationId,
+                    chosen = chosen,
+                )
+            }
+            TaskAnswerDelivery.Delivered -> {
+                answerDeliveryTracker.recordSettled(
+                    todoId = address.id.raw,
+                    round = round,
+                    status = TodoAnswerDeliveryStatus.Delivered,
+                    operationId = operationId,
+                    chosen = chosen,
+                )
+            }
+        }
+    }
+
+    private fun recordRefusal(
+        address: TaskAddress,
+        round: String,
+        operationId: String,
+        chosen: String?,
+        error: Throwable,
+    ) {
+        val coded = hubCodedFailure(error)
+        val machineId = coded?.machineId?.takeIf(String::isNotBlank)
+        val sessionId = coded?.sessionId?.takeIf(String::isNotBlank)
+        val terminal = if (machineId != null && sessionId != null) {
+            SessionKey(machineId, sessionId)
+        } else null
+        answerDeliveryTracker.recordRefused(
+            todoId = address.id.raw,
+            round = round,
+            operationId = operationId,
+            chosen = chosen,
+            reason = recordedDeliveryRefusalReason(error),
+            dialog = coded?.dialog,
+            terminal = terminal,
+        )
+    }
 
     suspend fun recordDecision(address: TaskAddress, input: CoreTaskDecisionInput): Result<CoreTaskDecisionWrite> =
         guardedWrite {
@@ -258,6 +425,16 @@ class CoreTasksController(
             store.closeDetail()
             store.refresh(currentQuery())
         }
+
+    private suspend fun refreshDetailAndListBestEffort(address: TaskAddress) {
+        try {
+            refreshDetailAndList(address)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            Unit
+        }
+    }
 
     private suspend fun refreshDetailAndList(address: TaskAddress) {
         store.openDetail(address.id)

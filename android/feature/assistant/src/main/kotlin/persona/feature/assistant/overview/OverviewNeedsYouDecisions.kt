@@ -89,7 +89,7 @@ internal fun LazyListScope.overviewNeedsYouSection(
 }
 
 /** Result of submitting a quick decision option from Overview. */
-enum class OverviewDecisionAnswerResult { Taken, Pending, RecordedForSupervisor, AlreadyHandled }
+enum class OverviewDecisionAnswerResult { Taken, Pending, RecordedForSupervisor, RecordedRefused, AlreadyHandled }
 
 /** Callback executing `POST /api/v1/todos/{id}/accept` for an Overview quick decision. */
 typealias OverviewDecisionSubmitter = (
@@ -127,11 +127,13 @@ fun OverviewDecisionCard(
     var submittingOption by remember(decision.todo.id, decision.askedAt) { mutableStateOf<String?>(null) }
     var decliningBlocked by remember(decision.todo.id, decision.askedAt) { mutableStateOf(false) }
     var answeredLabel by remember(decision.todo.id, decision.askedAt) { mutableStateOf<String?>(null) }
+    var refusedChoice by remember(decision.todo.id, decision.askedAt) { mutableStateOf<String?>(null) }
     var settledResult by remember(decision.todo.id, decision.askedAt) { mutableStateOf<OverviewDecisionAnswerResult?>(null) }
-    val blockedChoice = decision.todo.blockedDecisionChoice()
+    val blockedChoice = decision.todo.blockedDecisionChoice() ?: refusedChoice
     val terminalTarget = decision.todo.blockedDecisionTerminal() ?: decision.todo.currentAgents.firstOrNull()?.key
 
-    val answered = answeredLabel != null || settledResult != null
+    val answered = answeredLabel != null ||
+        (settledResult != null && settledResult != OverviewDecisionAnswerResult.RecordedRefused)
     val status = if (answered) Status.Idle else Status.NeedsYou
 
     JCard(
@@ -181,13 +183,16 @@ fun OverviewDecisionCard(
             }
 
             if (answered) {
-                val confirmation = when (settledResult) {
-                    OverviewDecisionAnswerResult.AlreadyHandled -> stringResource(R.string.assistant_overview_decision_handled)
-                    OverviewDecisionAnswerResult.Pending -> stringResource(persona.core.designsystem.R.string.designsystem_blocked_round_pending_delivery)
-                    OverviewDecisionAnswerResult.RecordedForSupervisor -> stringResource(persona.core.designsystem.R.string.designsystem_blocked_round_handed_to_supervisor)
-                    else -> stringResource(R.string.assistant_overview_decision_chosen, answeredLabel.orEmpty())
+                val (confirmation, color) = when (settledResult) {
+                    OverviewDecisionAnswerResult.AlreadyHandled ->
+                        stringResource(R.string.assistant_overview_decision_handled) to palette.ink2
+                    OverviewDecisionAnswerResult.Pending ->
+                        stringResource(persona.core.designsystem.R.string.designsystem_recorded_answer_pending) to palette.working.text
+                    OverviewDecisionAnswerResult.RecordedForSupervisor ->
+                        stringResource(persona.core.designsystem.R.string.designsystem_recorded_answer_supervisor) to palette.done.text
+                    else -> stringResource(R.string.assistant_overview_decision_chosen, answeredLabel.orEmpty()) to palette.done.text
                 }
-                Text(confirmation, style = type.caption, color = palette.done.text)
+                Text(confirmation, style = type.caption, color = color)
             } else if (blockedChoice != null) {
                 BlockedRoundSection(
                     chosen = blockedChoice,
@@ -202,8 +207,14 @@ fun OverviewDecisionCard(
                                     blockedChoice,
                                     { result ->
                                         submittingOption = null
-                                        settledResult = result
-                                        if (result == OverviewDecisionAnswerResult.Taken) answeredLabel = blockedChoice
+                                        if (result == OverviewDecisionAnswerResult.RecordedRefused) {
+                                            refusedChoice = blockedChoice
+                                            settledResult = result
+                                        } else {
+                                            refusedChoice = null
+                                            settledResult = result
+                                            if (result == OverviewDecisionAnswerResult.Taken) answeredLabel = blockedChoice
+                                        }
                                     },
                                     { message ->
                                         submittingOption = null
@@ -261,9 +272,15 @@ fun OverviewDecisionCard(
                                     option.label,
                                     { result ->
                                         submittingOption = null
-                                        settledResult = result
-                                        if (result == OverviewDecisionAnswerResult.Taken) {
-                                            answeredLabel = option.label
+                                        if (result == OverviewDecisionAnswerResult.RecordedRefused) {
+                                            refusedChoice = option.label
+                                            settledResult = result
+                                        } else {
+                                            refusedChoice = null
+                                            settledResult = result
+                                            if (result == OverviewDecisionAnswerResult.Taken) {
+                                                answeredLabel = option.label
+                                            }
                                         }
                                     },
                                     { message ->

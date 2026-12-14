@@ -40,6 +40,7 @@ import persona.core.domain.tasks.OverviewInboxSource
 import persona.core.domain.tasks.buildOverviewSnapshot
 import persona.core.hub.HttpNavigationApi
 import persona.core.hub.OkHttpHubConnection
+import persona.core.domain.tasks.isRecordedDeliveryRefusal
 import persona.core.navigation.AgentsRoute
 import persona.core.navigation.AppTab
 import persona.core.navigation.ChatRoute
@@ -253,7 +254,13 @@ private fun ShellOverviewPage(
                     tasksStore.answerTaskWithDelivery(
                         todo = todo,
                         answer = AskAnswer.Option(optionLabel),
-                        onError = { err -> onError(operationFeedback(err).text.resolve(context.resources)) },
+                        onError = { err ->
+                            if (isRecordedDeliveryRefusal(err)) {
+                                onDone(OverviewDecisionAnswerResult.RecordedRefused)
+                            } else {
+                                onError(operationFeedback(err).text.resolve(context.resources))
+                            }
+                        },
                         onChanged = { onDone(OverviewDecisionAnswerResult.AlreadyHandled) },
                         onDone = { taken, delivery ->
                             onDone(
@@ -272,7 +279,13 @@ private fun ShellOverviewPage(
                 { todo, onDone, onError ->
                     tasksStore.declineBlockedAsk(
                         todo = todo,
-                        onError = { err -> onError(operationFeedback(err).text.resolve(context.resources)) },
+                        onError = { err ->
+                            if (isRecordedDeliveryRefusal(err)) {
+                                onDone(OverviewDecisionAnswerResult.RecordedRefused)
+                            } else {
+                                onError(operationFeedback(err).text.resolve(context.resources))
+                            }
+                        },
                         onChanged = { onDone(OverviewDecisionAnswerResult.AlreadyHandled) },
                         onDone = { taken, _ ->
                             onDone(

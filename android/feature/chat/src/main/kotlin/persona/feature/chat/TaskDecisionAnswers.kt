@@ -29,6 +29,8 @@ import persona.core.contracts.Todo
 import persona.core.contracts.TodoAsk
 import persona.core.contracts.api.AskAnswer
 import persona.core.contracts.api.TaskAnswerDelivery
+import persona.core.contracts.api.TodoAnswerDeliveryRecord
+import persona.core.contracts.api.TodoAnswerDeliveryStatus
 import persona.core.contracts.api.hubCodedFailure
 import persona.core.designsystem.*
 import persona.core.domain.tasks.AskDefault
@@ -42,6 +44,7 @@ import persona.core.domain.tasks.decisionOptions
 import persona.core.domain.tasks.fallback
 import persona.core.domain.tasks.fixedResponses
 import persona.core.domain.tasks.isRecordedDeliveryRefusal
+import persona.core.domain.tasks.recordedDeliveryRefusalReason
 
 /** What the row says once its round was answered from here. */
 private sealed interface DecisionAnswered {
@@ -57,6 +60,7 @@ private sealed interface DecisionAnswered {
 private data class BlockedRefusalState(
     val choice: String,
     val dialog: String? = null,
+    val reason: String? = null,
     val terminal: SessionKey? = null,
 )
 
@@ -80,6 +84,8 @@ internal fun TaskDecisionAnswers(
 ) {
     val options = ask.decisionOptions
     val busy by host.tasks.busy.collectAsStateWithLifecycle()
+    val answerDeliveries by host.tasks.todoAnswerDeliveries.collectAsStateWithLifecycle()
+    val trackedDelivery = answerDeliveries[TodoAnswerDeliveryRecord.roundKeyOf(todo.id, ask.askedAt)]
     val sending = "accept:${todo.id}" in busy
     val resources = LocalResources.current
     val locale = LocalizedFormats.locale(LocalContext.current)
@@ -96,10 +102,38 @@ internal fun TaskDecisionAnswers(
     var waitsOverflow by remember(todo.id, ask.askedAt, ask.costOfWaiting, ask.fallback) { mutableStateOf(false) }
     val optionOverflow = remember(todo.id, ask.askedAt, options) { mutableStateMapOf<Int, Boolean>() }
     val hasOverflow = questionOverflow || backgroundOverflow || waitsOverflow || optionOverflow.values.any { it }
-    val kept = ask.blockedChoice ?: todo.blockedDecisionChoice() ?: refusal?.choice
+    val kept = ask.blockedChoice
+        ?: todo.blockedDecisionChoice()
+        ?: refusal?.choice
+        ?: trackedDelivery?.takeIf { it.status == TodoAnswerDeliveryStatus.RecordedRefused }?.chosen
     val terminalTarget = refusal?.terminal
+        ?: trackedDelivery?.terminal
         ?: todo.blockedDecisionTerminal()
         ?: host.tasks.lead(todo, host.sessions)?.key
+    LaunchedEffect(trackedDelivery?.status, trackedDelivery?.updatedAt) {
+        val settled = trackedDelivery ?: return@LaunchedEffect
+        if (answered == DecisionAnswered.Pending) {
+            when (settled.status) {
+                TodoAnswerDeliveryStatus.Delivered -> {
+                    answered = settled.chosen?.takeIf(String::isNotBlank)?.let(DecisionAnswered::Chosen)
+                        ?: DecisionAnswered.Responded
+                }
+                TodoAnswerDeliveryStatus.RecordedForSupervisor -> {
+                    answered = DecisionAnswered.RecordedForSupervisor
+                }
+                TodoAnswerDeliveryStatus.RecordedRefused -> {
+                    answered = null
+                    refusal = BlockedRefusalState(
+                        choice = settled.chosen.orEmpty(),
+                        dialog = settled.dialog,
+                        reason = settled.reason,
+                        terminal = settled.terminal,
+                    )
+                }
+                TodoAnswerDeliveryStatus.Pending -> Unit
+            }
+        }
+    }
     val latestOnExpandedChange by rememberUpdatedState(onExpandedChange)
     LaunchedEffect(expanded) { latestOnExpandedChange?.invoke(expanded) }
     DisposableEffect(todo.id, ask.askedAt) { onDispose { latestOnExpandedChange?.invoke(false) } }
@@ -126,7 +160,12 @@ internal fun TaskDecisionAnswers(
                     val term = if (!coded?.machineId.isNullOrBlank() && !coded?.sessionId.isNullOrBlank()) {
                         SessionKey(coded!!.machineId!!, coded.sessionId!!)
                     } else null
-                    refusal = BlockedRefusalState(choice = answer.label, dialog = coded?.dialog, terminal = term)
+                    refusal = BlockedRefusalState(
+                        choice = answer.label,
+                        dialog = coded?.dialog,
+                        reason = recordedDeliveryRefusalReason(err),
+                        terminal = term,
+                    )
                     armed = null
                 } else {
                     failure = operationFeedback(err).text.resolve(resources)
@@ -300,7 +339,8 @@ internal fun TaskDecisionAnswers(
                     if (kept != null) {
                         BlockedRoundSection(
                             chosen = kept,
-                            dialog = refusal?.dialog,
+                            dialog = refusal?.dialog ?: trackedDelivery?.dialog,
+                            reason = refusal?.reason ?: trackedDelivery?.reason,
                             enabled = enabled,
                             sendingAgain = sending && !declining,
                             declining = sending && declining,
