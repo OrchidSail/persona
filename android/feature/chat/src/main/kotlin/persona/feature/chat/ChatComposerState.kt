@@ -178,23 +178,21 @@ class ChatComposerState(initial: ChatComposerDraft = ChatComposerDraft()) {
 
     /** Fills an empty composer with a stored draft: the composer is drawn before the draft is read (#4045). */
     internal fun load(draft: ChatComposerDraft) {
-        val tagged = !draft.hasPickedSavedPrompt && (
-            parseAttachedFiles(draft.text).first.any { it.kind == "file" || it.kind == "video" } ||
-                splitSkillDraft(draft.text).skills.isNotEmpty()
-            )
+        val skillSplit = splitSkillDraft(draft.text)
+        val bodyText = if (skillSplit.skills.isNotEmpty()) skillSplit.text else draft.text
+        val tagged = !draft.hasPickedSavedPrompt && parseAttachedFiles(bodyText).first.any { it.kind == "file" || it.kind == "video" }
         if (tagged) {
-            // Drafts written by an older build can still carry tags as words; bring their files and skills back as chips/rows.
-            editMessage(draft.text)
+            // Drafts written by an older build can still carry tags as words; bring their files back as ready rows.
+            editMessage(bodyText)
             val restored = attachments
             attachments = restored + draft.attachments.filter { item ->
                 restored.none { it.path == item.path && it.image == item.image && it.video == item.video }
             }
-            skills = draft.skills.fold(skills, ::addSkillContext)
         } else {
-            value = TextFieldValue(draft.text, TextRange(draft.text.length))
+            value = TextFieldValue(bodyText, TextRange(bodyText.length))
             attachments = draft.attachments
-            skills = draft.skills
         }
+        skills = (skillSplit.skills + draft.skills).fold(emptyList(), ::addSkillContext)
         hasPickedSavedPrompt = draft.hasPickedSavedPrompt
         sessionVersion = draft.sessionVersion
         draftLoaded = true

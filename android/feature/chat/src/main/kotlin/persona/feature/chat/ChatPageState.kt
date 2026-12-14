@@ -179,7 +179,8 @@ internal fun rememberChatPageLinks(key: SessionKey, chrome: ChatChromeBindings, 
     scope: kotlinx.coroutines.CoroutineScope, snapshot: persona.core.contracts.api.ChatSnapshot, sessionList: List<Session>,
     machines: List<Machine>, readOnly: Boolean, session: Session?, canSend: Boolean, machine: Machine?,
     tasks: persona.core.domain.tasks.TasksStore?, taskTodos: List<persona.core.contracts.Todo>,
-    taskAgentSessions: Map<SessionKey, Session>, glass: Boolean, taskHost: AssistantTaskHost?): ChatPageLinks {
+    taskAgentSessions: Map<SessionKey, Session>, glass: Boolean, taskHost: AssistantTaskHost?,
+    conversationLauncher: String? = null): ChatPageLinks {
     val portPresence = remember(chrome.ports, key.machineId) {
         chrome.ports?.let { opener -> PortPresence(scope, { port -> opener.probe(key.machineId, port).let { it.listening to it.title } }) }
     }
@@ -212,7 +213,7 @@ internal fun rememberChatPageLinks(key: SessionKey, chrome: ChatChromeBindings, 
     val skillApi = chrome.skillCatalog?.takeIf { key.machineId.isNotBlank() }
     val skillAssistant = renderStyle == ChatRenderStyle.Assistant || session?.assistant == true
     val skillManager = session?.manager?.takeIf(String::isNotBlank) ?: chrome.handoffManager.takeIf(String::isNotBlank)
-    val skillLauncher = session?.launcher?.takeIf(String::isNotBlank)
+    val skillLauncher = resolveSkillLauncher(conversationLauncher, session?.launcher)
     val skillAgent = session?.agent?.takeIf(String::isNotBlank)
     val skillCwd = session?.cwd.orEmpty()
     val skillEnvKey = skillCatalogEnvironmentKey(

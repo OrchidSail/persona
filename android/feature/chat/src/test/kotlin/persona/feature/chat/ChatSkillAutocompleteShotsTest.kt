@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
@@ -21,7 +22,10 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -30,6 +34,8 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
+import persona.core.contracts.api.ChatSnapshot
+import persona.core.contracts.api.SkillCatalogApi
 import persona.core.contracts.api.SkillCatalogEntry
 import persona.core.contracts.api.SkillCatalogResponse
 import persona.core.designsystem.AppStyle
@@ -261,6 +267,140 @@ class ChatSkillAutocompleteShotsTest {
         type("Check @Main")
         rule.onNodeWithText("Main.kt").assertIsDisplayed()
         rule.onNodeWithTag("chat-skill-catalog-status").assertDoesNotExist()
+    }
+
+    @Test fun loadRestoresSkillChipsWithoutLeakingXmlWhenHasPickedSavedPromptIsTrue() {
+        val original = ChatComposerState()
+        val pickedSkill = skillContext(sampleSkills[0])
+        original.addSkill(pickedSkill)
+        original.fillSavedPrompt("Summarize this sprint cleanly")
+        assertTrue(original.hasPickedSavedPrompt)
+
+        // ChatDraftEditor persists skill chips ahead of draft.text via skillDraft(...).
+        val persistedText = skillDraft(original.draft.skills, original.draft.text)
+        val reloaded = ChatComposerState()
+        reloaded.load(
+            ChatComposerDraft(
+                text = persistedText,
+                hasPickedSavedPrompt = true,
+            ),
+        )
+
+        assertEquals("Summarize this sprint cleanly", reloaded.value.text)
+        assertEquals(listOf(pickedSkill), reloaded.skills)
+        assertTrue(reloaded.hasPickedSavedPrompt)
+
+        // Also deduplicates when draft.skills already carries the same skill id.
+        val dedupReloaded = ChatComposerState()
+        dedupReloaded.load(
+            ChatComposerDraft(
+                text = persistedText,
+                hasPickedSavedPrompt = true,
+                skills = listOf(pickedSkill),
+            ),
+        )
+        assertEquals("Summarize this sprint cleanly", dedupReloaded.value.text)
+        assertEquals(listOf(pickedSkill), dedupReloaded.skills)
+    }
+
+    @Test fun reopeningPickerAfterErrorTransitionsToLoadingBeforeRecovering() {
+        var reads = 0
+        val retryResponse = CompletableDeferred<SkillCatalogResponse?>()
+        val source = MentionSkills("env-retry") {
+            reads++
+            if (reads == 1) throw IllegalStateException("temporary hub error")
+            retryResponse.await()
+        }
+        rule.setContent { ComposerHost(source) }
+
+        // First open fails and displays the quiet error line.
+        type("/co")
+        rule.onNodeWithText("Skills unavailable here. Ordinary chat and other references still work.").assertIsDisplayed()
+        assertEquals(1, reads)
+
+        // Close picker, then reopen: retry must immediately show Loading (never stale Error).
+        type("plain text")
+        type("/co")
+        rule.onNodeWithText("Loading skills for this environment…").assertIsDisplayed()
+        rule.onNodeWithText("Skills unavailable here. Ordinary chat and other references still work.").assertDoesNotExist()
+        assertEquals(2, reads)
+
+        // Once retry succeeds, skills appear and the status line clears.
+        retryResponse.complete(SkillCatalogResponse(1, sampleSkills, complete = true))
+        rule.waitForIdle()
+        rule.onNodeWithText("compact-notes").assertIsDisplayed()
+        rule.onNodeWithTag("chat-skill-catalog-status").assertDoesNotExist()
+        assertEquals(2, reads)
+    }
+
+    @Test fun conversationLauncherOverridesSessionLauncherAndUpdatesSkillEnvKey() {
+        assertEquals("codex", resolveSkillLauncher("codex", "claude"))
+        assertEquals("claude", resolveSkillLauncher("  ", "claude"))
+        assertEquals("claude", resolveSkillLauncher(null, "claude"))
+        assertNull(resolveSkillLauncher(null, ""))
+
+        val claudeKey = skillCatalogEnvironmentKey("hub-1", "mac", "/app", "assistant", "s1", "claude", "claude", true)
+        val codexKey = skillCatalogEnvironmentKey("hub-1", "mac", "/app", "assistant", "s1", "codex", "claude", true)
+        assertNotEquals(claudeKey, codexKey)
+
+        val seenLaunchers = mutableListOf<String?>()
+        val fakeApi = object : SkillCatalogApi {
+            override suspend fun assistantSkills(
+                machineId: String,
+                sessionId: String?,
+                launcher: String?,
+                manager: String?,
+            ): SkillCatalogResponse {
+                seenLaunchers += launcher
+                return SkillCatalogResponse(1, sampleSkills, complete = true)
+            }
+        }
+        val assistantSession = Session(
+            sessionId = "main",
+            machineId = "mac-studio",
+            title = "Persona",
+            cwd = "/workspace/app",
+            assistant = true,
+            launcher = "claude",
+            manager = "assistant",
+        )
+        val overrideLauncher = mutableStateOf<String?>(null)
+        var capturedSkills: MentionSkills? = null
+        rule.setContent {
+            val scope = rememberCoroutineScope()
+            val links = rememberChatPageLinks(
+                key = assistantSession.key,
+                chrome = ChatChromeBindings(skillCatalog = fakeApi, hubScope = "hub-1"),
+                renderStyle = ChatRenderStyle.Assistant,
+                scope = scope,
+                snapshot = ChatSnapshot(),
+                sessionList = listOf(assistantSession),
+                machines = emptyList(),
+                readOnly = false,
+                session = assistantSession,
+                canSend = true,
+                machine = null,
+                tasks = null,
+                taskTodos = emptyList(),
+                taskAgentSessions = emptyMap(),
+                glass = true,
+                taskHost = null,
+                conversationLauncher = overrideLauncher.value,
+            )
+            capturedSkills = links.mentions?.skills
+        }
+        rule.waitForIdle()
+
+        val initialSkills = requireNotNull(capturedSkills)
+        runBlocking { initialSkills.load() }
+        assertEquals(listOf<String?>("claude"), seenLaunchers)
+
+        rule.runOnUiThread { overrideLauncher.value = "codex" }
+        rule.waitForIdle()
+        val switchedSkills = requireNotNull(capturedSkills)
+        assertNotEquals(initialSkills.environmentKey, switchedSkills.environmentKey)
+        runBlocking { switchedSkills.load() }
+        assertEquals(listOf<String?>("claude", "codex"), seenLaunchers)
     }
 
     @Test fun shotSlashSkillsLight360dp() {

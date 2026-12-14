@@ -17,7 +17,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -51,6 +50,11 @@ data class MentionSkills(
     val environmentKey: String,
     val load: suspend () -> SkillCatalogResponse?,
 )
+
+/** Prefer a per-conversation launcher override (PersonaModelPill) over the persisted session launcher. */
+internal fun resolveSkillLauncher(conversationLauncher: String?, sessionLauncher: String?): String? =
+    conversationLauncher?.trim()?.takeIf(String::isNotEmpty)
+        ?: sessionLauncher?.trim()?.takeIf(String::isNotEmpty)
 
 /** Build the cache key matching Web `useSkillCatalog` (owner/hub, machine, cwd, manager, session, launcher, agent, kind). */
 internal fun skillCatalogEnvironmentKey(
@@ -108,21 +112,14 @@ internal fun rememberSkillCatalogState(
     val activeKey = source?.environmentKey
     val currentActiveKey by rememberUpdatedState(activeKey)
     var settled by remember { mutableStateOf<SkillCatalogSnapshot?>(null) }
-    var wasEnabled by remember { mutableStateOf(false) }
-    var retryNonce by remember { mutableIntStateOf(0) }
 
-    if (enabled != wasEnabled) {
-        if (enabled && settled?.environmentKey == activeKey && settled?.status == SkillCatalogStatus.Error) {
-            retryNonce++
-        }
-        wasEnabled = enabled
-    }
-
-    LaunchedEffect(source, activeKey, enabled, retryNonce) {
+    LaunchedEffect(source, activeKey, enabled) {
         if (!enabled || source == null || activeKey == null) return@LaunchedEffect
         val existing = settled
-        if (existing != null && existing.environmentKey == activeKey && existing.status != SkillCatalogStatus.Error) {
-            return@LaunchedEffect
+        if (existing != null && existing.environmentKey == activeKey) {
+            if (existing.status != SkillCatalogStatus.Error) return@LaunchedEffect
+            // Clear the previous failure before retrying on reopen so the UI immediately shows Loading.
+            settled = null
         }
         val requestKey = activeKey
         val next = try {
