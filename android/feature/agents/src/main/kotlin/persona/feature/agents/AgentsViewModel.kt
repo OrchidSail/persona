@@ -209,6 +209,36 @@ internal class AgentsViewModel(
     /** Every manager's sessions and computers as the hub lists them: a card opened from a notification may be another assistant's. */
     val everySession: StateFlow<List<Session>> get() = repository.sessions
     val everyMachine: StateFlow<List<Machine>> get() = repository.machines
+    /** Hub-ranked archived Agent search hits (`include_archived=1`) for non-blank queries in the Agents search box. */
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    val archivedSearchHits: StateFlow<List<Session>> = combine(
+        settings.map { Triple(it.query.trim(), it.machineFilter, it.quick) }.distinctUntilChanged(),
+        groupFilter,
+        assistant,
+    ) { (query, machine, quick), group, currentAssistant ->
+        ArchivedSearchInput(query, machine, quick, group, currentAssistant)
+    }.flatMapLatest { input ->
+        if (input.query.isEmpty() || input.quick != AgentQuickFilter.All) flowOf(emptyList())
+        else flow {
+            emit(emptyList())
+            if (listContext != kotlin.coroutines.EmptyCoroutineContext) kotlinx.coroutines.delay(200)
+            val result = try {
+                repository.searchAgentSessions(input.query, limit = 50, includeArchived = true)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
+            val activeKeys = repository.sessions.value.mapTo(mutableSetOf()) { it.key }
+            val hits = result?.sessions.orEmpty().filter { session ->
+                session.isArchivedAgent && !session.isSubagent && session.key !in activeKeys &&
+                    (input.machine.isEmpty() || session.machineId == input.machine) &&
+                    (input.group == null || input.group.admits(session.machineId)) &&
+                    (input.assistant == null || input.assistant.ownsOn(session.machineId, session.manager))
+            }.distinctBy { it.key }
+            emit(hits)
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     /** The hub group the list shows; null is every group (AgentGroups.kt). */
     val group = groupFilter.asStateFlow()
     // Written while building [page] (on listContext) and reset from the main thread.
@@ -1287,6 +1317,14 @@ internal class AgentsViewModel(
         }
     }
 }
+
+private data class ArchivedSearchInput(
+    val query: String,
+    val machine: String,
+    val quick: AgentQuickFilter,
+    val group: GroupFilter?,
+    val assistant: persona.core.contracts.api.CurrentAssistant?,
+)
 
 /** As iOS AppModel.resolve: a changed dialog nudges, one already answered elsewhere plays nothing, the rest is an error. */
 internal fun answerFailureHaptic(error: Exception): Haptic? = when (error) {

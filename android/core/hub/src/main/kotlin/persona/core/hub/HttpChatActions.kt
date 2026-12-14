@@ -25,11 +25,13 @@ class HttpChatActions internal constructor(
     private val crossMachineHierarchy: () -> Boolean = { false },
     /** Normal lane with custom headers (e.g. `X-Persona-Op-Id` on idempotent edit sends); falls back to [request]. */
     private val requestWithHeaders: (suspend (String, String, RequestBody?, Map<String, String>) -> Response)? = null,
+    private val sessionsLookup: () -> Boolean = { true },
+    private val agentSessionArchives: () -> Boolean = { false },
 ) : ChatActions {
     internal constructor(
         slowRequest: (suspend (String, String, RequestBody?) -> Response)? = null,
         request: suspend (String, String, RequestBody?) -> Response,
-    ) : this(slowRequest, request, null, { false }, null)
+    ) : this(slowRequest, request, null, { false }, null, { true }, { false })
 
     constructor(connection: OkHttpHubConnection) : this(
         slowRequest = { path, method, body -> connection.request(path, method, body, readTimeoutSeconds = REWIND_READ_TIMEOUT_SECONDS) },
@@ -41,6 +43,8 @@ class HttpChatActions internal constructor(
         requestWithHeaders = { path, method, body, headers ->
             connection.request(path, method, body, headers = headers)
         },
+        sessionsLookup = { "sessions_lookup" in connection.serverFeatures.value },
+        agentSessionArchives = { AgentArchives.FEATURE in connection.serverFeatures.value },
     )
 
     private val slow get() = slowRequest ?: request
@@ -320,16 +324,54 @@ class HttpChatActions internal constructor(
             JsonCodec.decodeFromString<SessionInfo>(it.body!!.string())
         }
 
-    override suspend fun completeRow(session: Session): Session? {
-        val url = HttpUrl.Builder().scheme("https").host("example.com").addPathSegments("api/v1/sessions")
-            .addQueryParameter("summary", "0").addQueryParameter("limit", "1")
-            .addQueryParameter("machine_id", session.machineId).addQueryParameter("session_id", session.sessionId).build()
-        return request(url.encodedPath + "?" + url.encodedQuery, "GET", null).use {
-            if (!it.isSuccessful) throw HubFailure.from(it)
-            JsonCodec.decodeFromString<SessionsResponse>(it.body!!.string()).sessions
-                .firstOrNull { row -> row.sessionId == session.sessionId &&
-                    (row.machineId.isEmpty() || row.machineId == session.machineId) }?.copy(machineId = session.machineId)
+    override suspend fun completeRow(session: Session): Session? = completeRow(session, includeArchived = false)
+
+    override suspend fun completeRow(session: Session, includeArchived: Boolean): Session? {
+        if (sessionsLookup()) {
+            val url = HttpUrl.Builder().scheme("https").host("example.com").addPathSegments("api/v1/sessions")
+                .addQueryParameter("summary", "0").addQueryParameter("limit", "1")
+                .addQueryParameter("machine_id", session.machineId).addQueryParameter("session_id", session.sessionId)
+                .apply {
+                    if (includeArchived && agentSessionArchives()) addQueryParameter("include_archived", "1")
+                }.build()
+            val row = try {
+                request(url.encodedPath + "?" + url.encodedQuery, "GET", null).use {
+                    if (!it.isSuccessful) throw HubFailure.from(it)
+                    JsonCodec.decodeFromString<SessionsResponse>(it.body!!.string()).sessions
+                        .firstOrNull { candidate ->
+                            candidate.sessionId == session.sessionId &&
+                                (candidate.machineId.isEmpty() || candidate.machineId == session.machineId)
+                        }?.copy(machineId = session.machineId)
+                }
+            } catch (failure: HubFailure) {
+                if (!includeArchived || !isLookupUnsupported(failure)) throw failure
+                null
+            }
+            if (row != null) return row
         }
+        if (!includeArchived) return null
+        return archivedSessionInfo(session)
+    }
+
+    private fun isLookupUnsupported(failure: HubFailure): Boolean =
+        failure.status in setOf(404, 405, 501) ||
+            failure.code in setOf("unsupported", "unsupported_feature", "not_supported")
+
+    private suspend fun archivedSessionInfo(session: Session): Session? = try {
+        request(api("sessions", session.machineId, session.sessionId, "info"), "GET", null).use { response ->
+            if (!response.isSuccessful) throw HubFailure.from(response)
+            val row = JsonCodec.decodeFromString<Session>(response.body!!.string())
+            if (row.isArchivedAgent &&
+                (row.sessionId.isEmpty() || row.sessionId == session.sessionId) &&
+                (row.machineId.isEmpty() || row.machineId == session.machineId)
+            ) {
+                row.copy(machineId = session.machineId, sessionId = session.sessionId)
+            } else {
+                null
+            }
+        }
+    } catch (failure: HubFailure) {
+        if (failure.status in setOf(404, 405, 501)) null else throw failure
     }
 
     override suspend fun childRows(session: Session): List<Session> = childPage(session).sessions

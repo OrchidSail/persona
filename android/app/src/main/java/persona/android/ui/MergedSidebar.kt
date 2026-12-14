@@ -65,5 +65,16 @@ internal fun mergedSidebar(
         showKnowledge = session.knowledge != null &&
             persona.core.moduleapi.LocalModulePlaces.current.serves(persona.core.navigation.KnowledgeRoute::class),
         herdrTabNameHubs = preferences.herdrTabNameHubs,
+        searchAgentSessions = { query, limit ->
+            session.sessions.searchAgentSessions(query, limit, includeArchived = true)
+        },
+        onSearchAgentSession = { picked ->
+            val known = knownAgents.firstOrNull { it.key == picked.key }
+            if (picked.isArchivedAgent || known == null) {
+                navigator.navigate(persona.core.navigation.ChatRoute(picked.machineId, picked.sessionId))
+            } else {
+                searchPick = known
+            }
+        },
     )
 }
