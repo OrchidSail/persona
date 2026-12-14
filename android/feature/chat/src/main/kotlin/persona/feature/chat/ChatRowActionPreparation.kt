@@ -164,11 +164,10 @@ internal fun rememberChatRowActionPreparation(
     val imageDescription = stringResource(R.string.chat_content_image)
     val replyImages = remember(key, repository) { (repository as? ChatLocalStorage)?.replyImages(key) }
         ?.collectAsStateWithLifecycle(initialValue = null)?.value
+    val localHubFeatures = LocalHubFeatures.current
     val replyImageFeatures = replyImages?.features?.collectAsStateWithLifecycle()?.value.orEmpty()
-    val effectiveFeatures = when {
-        replyImageFeatures.isNotEmpty() -> replyImageFeatures
-        chrome.connection?.lastHello != null -> chrome.connection.lastHello?.features.orEmpty()
-        else -> hubFeatures
+    val effectiveFeatures = replyImageFeatures.ifEmpty {
+        localHubFeatures.ifEmpty { chrome.connection?.lastHello?.features.orEmpty() }
     }
     val supportsFileThumb = FILE_THUMB_FEATURE in effectiveFeatures
     val currentViewer by rememberUpdatedState(viewer)

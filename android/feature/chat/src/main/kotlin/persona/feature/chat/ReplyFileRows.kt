@@ -17,9 +17,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -210,13 +212,15 @@ internal fun ReplyFileRows(
                 verticalArrangement = Arrangement.spacedBy(Tokens.Space.s),
             ) {
                 split.pictures.forEach { path ->
-                    ReplyPictureThumb(
-                        path = path,
-                        thumbnail = actions?.thumbnails?.invoke(path),
-                        onClick = { openPicture(path) },
-                        onLongClick = { inspecting = path },
-                        onFail = { failed = failed + path },
-                    )
+                    key(path) {
+                        ReplyPictureThumb(
+                            path = path,
+                            thumbnail = actions?.thumbnails?.invoke(path),
+                            onClick = { openPicture(path) },
+                            onLongClick = { inspecting = path },
+                            onFail = { failed = failed + path },
+                        )
+                    }
                 }
             }
         }
@@ -285,6 +289,7 @@ private fun ReplyPictureThumb(
     val viewLabel = stringResource(R.string.chat_viewed_view)
     val actionsLabel = stringResource(R.string.chat_reply_picture_actions)
 
+    val currentOnFail by rememberUpdatedState(onFail)
     val initial: ReplyThumbLoad = when {
         thumbnail == null -> ReplyThumbLoad.Failed
         else -> FileThumbnails.cached(thumbnail.first)?.let { ReplyThumbLoad.Ready(it) } ?: ReplyThumbLoad.Loading
@@ -292,6 +297,7 @@ private fun ReplyPictureThumb(
     val state by produceState<ReplyThumbLoad>(initial, thumbnail?.first, thumbnail != null) {
         if (thumbnail == null) {
             value = ReplyThumbLoad.Failed
+            currentOnFail()
             return@produceState
         }
         val cached = FileThumbnails.cached(thumbnail.first)
@@ -301,12 +307,14 @@ private fun ReplyPictureThumb(
         }
         value = ReplyThumbLoad.Loading
         val loaded = FileThumbnails.picture(thumbnail.first, REPLY_PICTURE_THUMB_PIXELS, thumbnail.second)
-        value = if (loaded != null) ReplyThumbLoad.Ready(loaded) else ReplyThumbLoad.Failed
+        if (loaded != null) {
+            value = ReplyThumbLoad.Ready(loaded)
+        } else {
+            value = ReplyThumbLoad.Failed
+            currentOnFail()
+        }
     }
 
-    LaunchedEffect(state, path) {
-        if (state is ReplyThumbLoad.Failed) onFail()
-    }
     if (state is ReplyThumbLoad.Failed) return
 
     val ready = (state as? ReplyThumbLoad.Ready)?.image

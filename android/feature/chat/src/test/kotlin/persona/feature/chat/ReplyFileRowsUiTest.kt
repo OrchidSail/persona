@@ -332,6 +332,55 @@ class ReplyFileRowsUiTest {
         rule.onNodeWithText("broken.png").assertExists()
     }
 
+    @Test fun firstAndMiddleFailedPicturesDegradeWithoutCascadingToSubsequentPictures() {
+        val paths = listOf(
+            "/Users/me/code/weather/shots/broken-first.png",
+            "/Users/me/code/weather/shots/good-1.png",
+            "/Users/me/code/weather/shots/broken-middle.png",
+            "/Users/me/code/weather/shots/good-2.png",
+            "/Users/me/code/weather/shots/good-3.png",
+        )
+        val presence = presenceFor(paths)
+        val opened = mutableListOf<String>()
+        val actions = actionsWith(presence, opened) { path ->
+            "mac\n$path" to { _: Int ->
+                if ("broken-" in path) byteArrayOf(0x01, 0x02, 0x03)
+                else screenPng(0xFF2E9E6B.toInt(), dark = false)
+            }
+        }
+        val reply = "五张图：\n\n```\n${paths.joinToString("\n")}\n```"
+
+        rule.setContent {
+            PersonaTheme(style = AppStyle.Glass, darkTheme = false, reduceMotion = true) {
+                CompositionLocalProvider(LocalChatRowActions provides actions) {
+                    Column(Modifier.width(360.dp).background(PersonaTheme.palette.background).padding(Tokens.Space.page)) {
+                        MessageContent(Item("a-cascade", role = "assistant", kind = "text", text = reply), user = false)
+                    }
+                }
+            }
+        }
+        rule.waitUntil(5_000) {
+            rule.onAllNodesWithTag("reply-files-fold").fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.waitForIdle()
+
+        // First and middle failed pictures degrade and fold under "2 个文件"; all three healthy pictures stay thumbnails.
+        rule.onNodeWithTag("reply-picture-${paths[0]}").assertDoesNotExist()
+        rule.onNodeWithTag("reply-picture-${paths[2]}").assertDoesNotExist()
+        rule.onNodeWithTag("reply-picture-${paths[1]}").assertExists()
+        rule.onNodeWithTag("reply-picture-${paths[3]}").assertExists()
+        rule.onNodeWithTag("reply-picture-${paths[4]}").assertExists()
+        rule.onNodeWithText("2 个文件").assertExists()
+
+        rule.onNodeWithTag("reply-files-fold").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("broken-first.png").assertExists()
+        rule.onNodeWithText("broken-middle.png").assertExists()
+        rule.onNodeWithText("good-1.png").assertDoesNotExist()
+        rule.onNodeWithText("good-2.png").assertDoesNotExist()
+        rule.onNodeWithText("good-3.png").assertDoesNotExist()
+    }
+
     @Test fun withoutFileThumbCapabilityPicturesDegradeToChipsWithZeroThumbRequests() {
         val shots = listOf(
             "/Users/me/code/weather/shots/home-dark.png",
