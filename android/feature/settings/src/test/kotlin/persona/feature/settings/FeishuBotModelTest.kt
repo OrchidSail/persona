@@ -32,6 +32,7 @@ private class FakeBot(var status: FeishuBotStatus) : FeishuBotSettings {
     var tokenTests = 0
     var refuse: String? = null
     var refuseTokenSource: String? = null
+    var tokenSourceFailure: Exception? = null
     var beforeUpdate: (suspend () -> Unit)? = null
     var read: (suspend () -> FeishuBotStatus)? = null
     override suspend fun status() = read?.invoke() ?: status
@@ -57,6 +58,7 @@ private class FakeBot(var status: FeishuBotStatus) : FeishuBotSettings {
 
     override suspend fun setTokenSource(provider: String, appId: String?, domain: String?): FeishuBotStatus {
         tokenSwitches += TokenSwitchCall(provider, appId, domain)
+        tokenSourceFailure?.let { throw it }
         refuseTokenSource?.let {
             status = status.copy(tokenStatus = FeishuTokenStatus(at = 1_765_000_005L, ok = false, call = "test", error = it))
             throw HubFailure(HubError.Server, it, status = 502)
@@ -529,6 +531,7 @@ class FeishuBotModelTest {
 
     @Test fun failedSwitchShowsHubErrorAndLeavesSavedSourceUnchanged() = runBlocking {
         val provider = FeishuTokenProvider("example-tokens/lark", "Example tokens", "example-tokens")
+        val hubWords = "The extension couldn't get a working token for this app, so nothing was changed: app not configured"
         val bot = FakeBot(
             FeishuBotStatus(
                 enabled = true,
@@ -539,7 +542,7 @@ class FeishuBotModelTest {
                 tokenSource = FeishuTokenSource.Secret,
                 tokenProviders = listOf(provider),
             ),
-        ).apply { refuseTokenSource = "the extension refused: app not configured" }
+        ).apply { refuseTokenSource = hubWords }
         val model = FeishuBotModel(bot)
         model.load()
         model.selectTokenSource(FeishuTokenSource.Extension)
@@ -547,8 +550,16 @@ class FeishuBotModelTest {
         val after = model.state.value
         assertFalse(after.usesExtension)
         assertEquals(FeishuTokenSource.Extension, after.tokenSource)
-        assertEquals(listOf<Any>(UiText.Plain("the extension refused: app not configured")), after.tokenError!!.args)
+        // Hub's localized error sentence is shown directly without double-prefixing.
+        assertEquals(UiText.Plain(hubWords), after.tokenError)
         assertTrue(bot.updates.isEmpty())
+
+        // Transport failures without hub words still carry the token-test context wrapper.
+        bot.refuseTokenSource = null
+        bot.tokenSourceFailure = HubFailure(HubError.Unreachable)
+        assertEquals(TokenSourceResult.None, model.submitTokenSource())
+        val transportError = model.state.value.tokenError as UiText.Res
+        assertEquals(R.string.settings_feishu_bot_token_test_failed_with, transportError.id)
     }
 
     @Test fun extensionModeTestsAgainSwitchesProvidersAndRequiresSecretToSwitchBack() = runBlocking {
@@ -581,11 +592,11 @@ class FeishuBotModelTest {
         assertEquals(1, bot.tokenTests)
         assertTrue(bot.tokenSwitches.isEmpty())
 
-        // Choosing another provider turns the button back into "Test and switch".
+        // Choosing another provider while already in extension mode keeps app_id/domain omitted on the request.
         model.selectTokenProvider(p2.id)
         assertFalse(model.state.value.isTestingActiveProvider)
         assertEquals(TokenSourceResult.Switched, model.submitTokenSource())
-        assertEquals(listOf(TokenSwitchCall(p2.id, "cli_saved", "feishu")), bot.tokenSwitches)
+        assertEquals(listOf(TokenSwitchCall(p2.id, null, null)), bot.tokenSwitches)
         assertEquals(p2.id, model.state.value.status?.activeTokenProvider)
 
         // Switching back to App Secret unlocks the form and requires a secret because secretStored is false.
@@ -601,6 +612,54 @@ class FeishuBotModelTest {
         assertEquals(FeishuBotUpdate(appId = "cli_saved", appSecret = "restored-secret", domain = "feishu"), bot.updates.single())
         assertFalse(model.state.value.usesExtension)
         assertEquals(FeishuTokenSource.Secret, model.state.value.tokenSource)
+    }
+
+    @Test fun cancellingSecretSwitchInExtensionModeRestoresLockedAppAndDoesNotLeakDraft() = runBlocking {
+        val p1 = FeishuTokenProvider("ext/one", "Provider One", "ext")
+        val p2 = FeishuTokenProvider("ext/two", "Provider Two", "ext")
+        val bot = FakeBot(
+            FeishuBotStatus(
+                enabled = true,
+                appId = "cli_saved",
+                domain = "https://open.feishu.cn",
+                hasSecret = true,
+                configured = true,
+                secretStored = false,
+                tokenSource = FeishuTokenSource.Extension,
+                tokenProvider = p1.id,
+                tokenProviderName = p1.name,
+                tokenProviders = listOf(p1, p2),
+                owner = FeishuBotOwner("示例用户", 1),
+            ),
+        )
+        val model = FeishuBotModel(bot)
+        model.load()
+        assertTrue(model.state.value.appLocked)
+
+        // Temporarily switch to App Secret and edit App ID, platform, and secret without saving.
+        model.selectTokenSource(FeishuTokenSource.Secret)
+        assertFalse(model.state.value.appLocked)
+        model.edit(appId = "cli_dirty_draft", domain = "lark", appSecret = "unsaved-secret")
+        assertTrue(model.state.value.changed)
+        assertTrue(model.state.value.formDirty)
+
+        // Cancel by switching back to extension mode: locked App ID & platform restore to the hub's saved app.
+        model.selectTokenSource(FeishuTokenSource.Extension)
+        val restored = model.state.value
+        assertTrue(restored.appLocked)
+        assertEquals("cli_saved", restored.appId)
+        assertEquals("feishu", restored.domain)
+        assertEquals("", restored.appSecret)
+        assertFalse(restored.changed)
+        assertFalse(restored.formDirty)
+        assertFalse(restored.unpairs)
+
+        // Switching to the second provider must not send the discarded draft App ID / platform.
+        model.selectTokenProvider(p2.id)
+        assertEquals(TokenSourceResult.Switched, model.submitTokenSource())
+        assertEquals(listOf(TokenSwitchCall(p2.id, null, null)), bot.tokenSwitches)
+        assertEquals("cli_saved", model.state.value.status?.appId)
+        assertEquals("https://open.feishu.cn", model.state.value.status?.domain)
     }
 
     @Test fun extensionModeCountsAsConfiguredWithoutStoredSecretAndKeepsRemovedProviderVisible() = runBlocking {

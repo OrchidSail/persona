@@ -9,6 +9,7 @@ import persona.core.contracts.api.FeishuBotStatus
 import persona.core.contracts.api.FeishuBotUpdate
 import persona.core.contracts.api.FeishuTokenProvider
 import persona.core.contracts.api.FeishuTokenSource
+import persona.core.designsystem.UiText
 import persona.core.designsystem.failureReasonText
 
 /** Outcome of "Test and switch" or "Test again" in extension token mode. */
@@ -21,7 +22,7 @@ internal data class FeishuBotState(
     val saving: Boolean = false,
     val testingTokenSource: Boolean = false,
     val error: ResText? = null,
-    val tokenError: ResText? = null,
+    val tokenError: UiText? = null,
     val appId: String = "",
     /** Never filled from the hub (it doesn't say it): what the user typed, cleared once saved. */
     val appSecret: String = "",
@@ -158,7 +159,16 @@ internal class FeishuBotModel(private val api: FeishuBotSettings) {
             id.isNotEmpty() && cur.tokenProviderOptions.any { it.id == id }
         } ?: cur.status?.activeTokenProvider?.takeIf { it.isNotEmpty() }
             ?: cur.tokenProviderOptions.firstOrNull()?.id.orEmpty()
-        cur.copy(tokenSource = target, tokenProvider = provider, tokenError = null)
+        val restoreLockedApp = target == FeishuTokenSource.Extension && cur.usesExtension
+        val savedStatus = cur.status
+        cur.copy(
+            tokenSource = target,
+            tokenProvider = provider,
+            tokenError = null,
+            appId = if (restoreLockedApp && savedStatus != null) savedStatus.appId else cur.appId,
+            domain = if (restoreLockedApp && savedStatus != null) FeishuBotState.domainChoice(savedStatus.domain) else cur.domain,
+            appSecret = if (restoreLockedApp) "" else cur.appSecret,
+        )
     }
 
     fun selectTokenProvider(providerId: String) = mutable.update { cur ->
@@ -190,6 +200,9 @@ internal class FeishuBotModel(private val api: FeishuBotSettings) {
         return try {
             val updated = if (testingAgain) {
                 api.testTokenSource()
+            } else if (now.appLocked) {
+                // Already in extension mode: switching to another provider keeps the hub's current app and platform.
+                api.setTokenSource(provider = now.tokenProvider, appId = null, domain = null)
             } else {
                 api.setTokenSource(
                     provider = now.tokenProvider,
@@ -202,7 +215,13 @@ internal class FeishuBotModel(private val api: FeishuBotSettings) {
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            mutable.update { it.copy(tokenError = ResText.of(R.string.settings_feishu_bot_token_test_failed_with, failureReasonText(error))) }
+            val reason = failureReasonText(error)
+            // Hub token-source failures already arrive as complete localized sentences; wrap only transport/local reasons.
+            val tokenFailure = when (reason) {
+                is UiText.Plain -> reason
+                else -> UiText.of(R.string.settings_feishu_bot_token_test_failed_with, reason)
+            }
+            mutable.update { it.copy(tokenError = tokenFailure) }
             // Refresh status quietly so the hub's recorded failed token_status appears without dropping the form draft or error.
             try {
                 val refreshed = api.status()

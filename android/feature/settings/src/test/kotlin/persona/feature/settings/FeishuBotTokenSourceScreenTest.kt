@@ -191,9 +191,10 @@ class FeishuBotTokenSourceScreenTest {
 
     @Test fun switchingToExtensionHandlesFailureAndSuccess() {
         var shouldFail = true
+        val hubError = "扩展没能为这个应用拿到可用的令牌，设置未改动：app not allowed"
         val bot = StubBot(baseStatus()).apply {
             onSwitch = { _, _, _ ->
-                if (shouldFail) throw HubFailure(HubError.Server, "extension refused: app not allowed", status = 502)
+                if (shouldFail) throw HubFailure(HubError.Server, hubError, status = 502)
                 extensionStatus()
             }
         }
@@ -206,7 +207,10 @@ class FeishuBotTokenSourceScreenTest {
         rule.onAllNodes(hasText("验证并保存")).assertCountEquals(0)
         rule.onNodeWithText("Example Tokens").assertIsDisplayed()
         rule.onNodeWithText("测试并切换").assertIsDisplayed().assertIsEnabled().performClick()
-        rule.waitUntil(5_000) { rule.onAllNodes(hasText("extension refused: app not allowed", substring = true)).fetchSemanticsNodes().isNotEmpty() }
+        rule.waitUntil(5_000) { rule.onAllNodes(hasText(hubError)).fetchSemanticsNodes().isNotEmpty() }
+        // Exact hub error sentence is displayed directly without a duplicate client prefix.
+        rule.onNodeWithText(hubError).assertIsDisplayed()
+        rule.onAllNodes(hasText("没能从扩展拿到令牌：", substring = true)).assertCountEquals(0)
         assertEquals(1, bot.switches.size)
         // Still on App Secret on the hub: no "Last check" row yet.
         rule.onAllNodes(hasText("上次检查")).assertCountEquals(0)
