@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -276,5 +277,132 @@ class AssistantMenuTest {
         rule.onNodeWithText("Connection details").performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("connection-details").assertExists()
+    }
+
+    private class FakeAssistantShares : AgentShares {
+        override val targetKind: ShareTargetKind = ShareTargetKind.Assistant
+        override val connectedHubUrl: String = "https://persona.example.com"
+        override fun requireCurrent() = Unit
+        override suspend fun site() = SharingSite(
+            origin = "https://persona.example.com",
+            defaultOrigin = "https://persona.example.com",
+            source = SharingSite.SOURCE_DEFAULT,
+            ready = true,
+            http = false,
+            canEdit = true,
+        )
+        override suspend fun setSite(origin: String) = site()
+        override suspend fun claimConfirm() = ShareOwnershipClaim()
+        override suspend fun catalog(snapshotId: String?, cursor: String?) = ShareCatalog(
+            canShare = true,
+            snapshotId = "snap-asst",
+            snapshotVersion = "v1",
+            expiresAt = "2099-01-01T00:00:00Z",
+            complete = true,
+            totalMessages = 2,
+            canIncludeFuture = true,
+            messages = listOf(
+                ShareCatalogMessage("m1", "user", "Plan the trip in ~/dir", true),
+                ShareCatalogMessage("m2", "assistant", "Checked `render_markdown`.", true),
+            ),
+        )
+        override suspend fun preview(request: SharePreviewRequest) = error("unused")
+        override suspend fun previewPage(previewId: String, cursor: String) = error("unused")
+        override suspend fun create(request: ShareCreateRequest) = error("unused")
+        override suspend fun list() = ShareList(emptyList())
+        override suspend fun get(shareId: String) = error("unused")
+        override suspend fun issueLink(shareId: String) = error("unused")
+        override suspend fun messages(shareId: String, cursor: String?) = error("unused")
+        override suspend fun update(shareId: String, request: ShareUpdateRequest) = error("unused")
+        override suspend fun revoke(shareId: String, expectedRevision: Long) = error("unused")
+    }
+
+    @Test fun titleMenuShowsShareFirstAndOpensAgentShareSheetWithoutStandaloneTopBarButton() {
+        val hub = Hub()
+        val openedCalls = mutableListOf<Triple<SessionKey, String, ShareTargetKind>>()
+        val sharesProvider = object : AgentSharesProvider {
+            override fun forSession(session: SessionKey, manager: String): AgentShares =
+                forSession(session, manager, ShareTargetKind.Agent)
+
+            override fun forSession(session: SessionKey, manager: String, kind: ShareTargetKind): AgentShares {
+                openedCalls += Triple(session, manager, kind)
+                return FakeAssistantShares()
+            }
+        }
+        rule.setContent {
+            PersonaTheme(reduceMotion = true) {
+                CompositionLocalProvider(LocalManagerRoster provides ManagerRoster(listOf(
+                    HubManager("assistant", "Helper", online = true, isDefault = true),
+                ), "assistant")) {
+                    AssistantScreen(
+                        navigator, hub, hub, hub::start,
+                        mainConversationSender = hub,
+                        requestedSession = side,
+                        connection = ConnectionState.Online,
+                        machines = listOf(Machine("mac", name = "MacBook", online = true)),
+                        agentShares = sharesProvider,
+                        chatContent = { Text("chat:${it.sessionId}") },
+                    )
+                }
+            }
+        }
+        rule.waitForIdle()
+        // Core UI Governance (#31232): no standalone Share button in the Persona top bar.
+        rule.onNodeWithContentDescription("Share conversation").assertDoesNotExist()
+        rule.onNodeWithContentDescription("Share").assertDoesNotExist()
+
+        // Persona title menu lists Share conversation first, above Details, and tapping it opens AgentShareSheet.
+        rule.onNodeWithText("Persona").performClick()
+        rule.waitForIdle()
+        val shareTop = rule.onNodeWithText("Share conversation").assertExists().assertIsEnabled().getUnclippedBoundsInRoot().top
+        val detailsTop = rule.onNodeWithText("Details").assertExists().getUnclippedBoundsInRoot().top
+        assertTrue("Share conversation ($shareTop) must appear above Details ($detailsTop)", shareTop < detailsTop)
+
+        rule.onNodeWithText("Share conversation").performClick()
+        rule.waitForIdle()
+        assertEquals(listOf(Triple(side, "assistant", ShareTargetKind.Assistant)), openedCalls)
+        rule.onNodeWithTag("agent-share-sheet").assertExists()
+        rule.onNodeWithTag("agent-share-form").assertExists()
+        rule.onNodeWithText("Include work details").assertExists()
+    }
+
+    @Test fun titleMenuShareDisablesWhenOfflineAndHandlesAuthorityFailure() {
+        val hub = Hub()
+        val failingProvider = object : AgentSharesProvider {
+            override fun forSession(session: SessionKey, manager: String): AgentShares =
+                forSession(session, manager, ShareTargetKind.Agent)
+
+            override fun forSession(session: SessionKey, manager: String, kind: ShareTargetKind): AgentShares =
+                throw AgentShareFailure("authority_changed")
+        }
+        val online = androidx.compose.runtime.mutableStateOf(false)
+        rule.setContent {
+            PersonaTheme(reduceMotion = true) {
+                CompositionLocalProvider(LocalManagerRoster provides ManagerRoster(listOf(
+                    HubManager("assistant", "Helper", online = true, isDefault = true),
+                ), "assistant")) {
+                    AssistantScreen(
+                        navigator, hub, hub, hub::start,
+                        hubOnline = online.value,
+                        mainConversationSender = hub,
+                        requestedSession = side,
+                        connection = if (online.value) ConnectionState.Online else ConnectionState.WaitingForNetwork,
+                        machines = listOf(Machine("mac", name = "MacBook", online = true)),
+                        agentShares = failingProvider,
+                        chatContent = { Text("chat:${it.sessionId}") },
+                    )
+                }
+            }
+        }
+        rule.waitForIdle()
+        rule.onNodeWithText("Persona").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("Share conversation").assertExists().assertIsNotEnabled()
+
+        online.value = true
+        rule.waitForIdle()
+        rule.onNodeWithText("Share conversation").assertIsEnabled().performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("agent-share-sheet").assertDoesNotExist()
     }
 }
