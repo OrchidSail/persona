@@ -22,7 +22,7 @@ class PairingInputTest {
     private fun enc(value: String): String = URLEncoder.encode(value, StandardCharsets.UTF_8.name())
 
     private fun baseLink(
-        url: String = "http://192.168.1.5:18660",
+        url: String = "http://hub.local:18660",
         hub: String? = "center-hub",
         fp: String? = primaryFp,
         tls: Int? = 18662,
@@ -147,8 +147,8 @@ class PairingInputTest {
     }
 
     @Test fun legacyLinksWithoutViaOrHubRemainUnchanged() {
-        val legacy = PairingInput.parse("persona://pair?url=${enc("http://192.168.1.5:18660")}&token=legacy-tok")
-        assertEquals("http://192.168.1.5:18660", legacy.url)
+        val legacy = PairingInput.parse("persona://pair?url=${enc("http://hub.local:18660")}&token=legacy-tok")
+        assertEquals("http://hub.local:18660", legacy.url)
         assertEquals("legacy-tok", legacy.token)
         assertEquals(null, legacy.hub)
         assertTrue(legacy.via.isEmpty())
