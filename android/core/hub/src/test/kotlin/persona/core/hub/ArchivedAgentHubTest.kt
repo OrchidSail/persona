@@ -126,6 +126,42 @@ class ArchivedAgentHubTest {
         }
     }
 
+    @Test fun archivedInfoFallbackDegradesSafelyWhenSessionIdIsMissingOrPayloadIsLegacy() = runBlocking<Unit> {
+        MockWebServer().use { server ->
+            val api = actions(server, sessionsLookup = false, agentSessionArchives = false)
+
+            // Non-archived legacy /info response omitting session_id must return null instead of throwing SerializationException.
+            server.enqueue(MockResponse().setBody("""{"cwd":"/tmp/work","model":"claude-sonnet"}"""))
+            assertNull(api.completeRow(Session("box-1", "live-legacy"), includeArchived = true))
+            assertEquals("/api/v1/sessions/box-1/live-legacy/info", server.takeRequest().path)
+
+            // Archived /info response omitting session_id fills the requested session ID safely.
+            server.enqueue(
+                MockResponse().setBody(
+                    """{
+                      "archived":true,
+                      "title":"Archived without session_id",
+                      "archive_source":{"kind":"user","client":"web"}
+                    }""".trimIndent(),
+                ),
+            )
+            val recovered = api.completeRow(Session("box-1", "arch-no-id"), includeArchived = true)
+            assertEquals("/api/v1/sessions/box-1/arch-no-id/info", server.takeRequest().path)
+            assertEquals(SessionKey("box-1", "arch-no-id"), recovered?.key)
+            assertTrue(recovered?.isArchivedAgent == true)
+            assertEquals("user", recovered?.archiveSource?.kind)
+
+            // Malformed or unexpected field types in /info degrade cleanly to null.
+            server.enqueue(MockResponse().setBody("""{"archived":"not-a-boolean"}"""))
+            assertNull(api.completeRow(Session("box-1", "bad-bool"), includeArchived = true))
+            server.takeRequest()
+
+            server.enqueue(MockResponse().setBody("""not-json"""))
+            assertNull(api.completeRow(Session("box-1", "bad-json"), includeArchived = true))
+            server.takeRequest()
+        }
+    }
+
     @Test fun archivedListPassesMachineFilterAndDecodesArchiveSource() = runBlocking {
         MockWebServer().use { server ->
             val archives = HttpAgentArchives(

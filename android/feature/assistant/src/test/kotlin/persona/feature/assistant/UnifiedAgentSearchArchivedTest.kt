@@ -125,6 +125,61 @@ class UnifiedAgentSearchArchivedTest {
         assertEquals(archived.key, openedSession?.key)
     }
 
+    @Test fun recompositionWithFreshAgentSearchLambdaDoesNotRetriggerSearch() {
+        val active = Session("mac-1", "live-1", title = "Quarterly rollout", cwd = "/code/persona", updatedAt = "2026-12-01T10:00:00Z")
+        val archived = Session(
+            machineId = "mac-1",
+            sessionId = "arch-1",
+            title = "Quarterly release retro",
+            cwd = "/code/persona",
+            archived = true,
+            archiveSource = ArchiveSource(kind = "user"),
+            updatedAt = "2026-11-28T09:00:00Z",
+        )
+        var recomposeTick by mutableStateOf(0)
+        var searchCalls = 0
+        rule.setContent {
+            val tick = recomposeTick
+            // Intentionally allocate a brand-new lambda on every recomposition to verify LaunchedEffect stability.
+            val freshSearch: suspend (String, Int) -> AgentSearchResult? = { _, _ ->
+                searchCalls += 1 + (tick - tick)
+                AgentSearchResult(listOf(active, archived), setOf(null))
+            }
+            PersonaTheme(darkTheme = false, style = AppStyle.Glass) {
+                Box(Modifier.width(360.dp).height(640.dp)) {
+                    AssistantFullSearch(
+                        chats = emptyList(),
+                        known = emptyList(),
+                        searchOn = false,
+                        management = null,
+                        hubKey = "stable-hub",
+                        words = ConversationWords("Chat", "Hand to Persona", "Hand to Persona: %1\$s"),
+                        onOpen = {},
+                        onDismiss = {},
+                        initialQuery = "Quarterly",
+                        overlay = false,
+                        agents = listOf(active),
+                        agentMachines = mapOf("mac-1" to "MacBook Pro"),
+                        agentsFirst = true,
+                        agentSearch = freshSearch,
+                        onOpenAgentSession = {},
+                    )
+                }
+            }
+        }
+        rule.mainClock.advanceTimeBy(300)
+        rule.waitForIdle()
+        assertEquals(1, searchCalls)
+        rule.onNodeWithText("Quarterly release retro").assertIsDisplayed()
+
+        repeat(3) {
+            rule.runOnIdle { recomposeTick += 1 }
+            rule.mainClock.advanceTimeBy(300)
+            rule.waitForIdle()
+        }
+        assertEquals(1, searchCalls)
+    }
+
     @Test
     @Config(sdk = [35], qualifiers = "zh-rCN-w360dp-h780dp-xhdpi")
     fun zhCnUnifiedAgentSearchDisplaysArchivedChipAndOrigin() {

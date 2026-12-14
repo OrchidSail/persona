@@ -8,6 +8,7 @@ import persona.core.domain.sort.ownQueued
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.*
 import okhttp3.HttpUrl
@@ -360,18 +361,33 @@ class HttpChatActions internal constructor(
     private suspend fun archivedSessionInfo(session: Session): Session? = try {
         request(api("sessions", session.machineId, session.sessionId, "info"), "GET", null).use { response ->
             if (!response.isSuccessful) throw HubFailure.from(response)
-            val row = JsonCodec.decodeFromString<Session>(response.body!!.string())
-            if (row.isArchivedAgent &&
-                (row.sessionId.isEmpty() || row.sessionId == session.sessionId) &&
-                (row.machineId.isEmpty() || row.machineId == session.machineId)
-            ) {
-                row.copy(machineId = session.machineId, sessionId = session.sessionId)
-            } else {
-                null
-            }
+            decodeArchivedSessionInfo(response.body!!.string(), session)
         }
     } catch (failure: HubFailure) {
         if (failure.status in setOf(404, 405, 501)) null else throw failure
+    }
+
+    private fun decodeArchivedSessionInfo(body: String, session: Session): Session? = try {
+        val obj = JsonCodec.parseToJsonElement(body) as? JsonObject ?: return null
+        if (obj["archived"]?.jsonPrimitive?.booleanOrNull != true) return null
+        val normalized = if (obj["session_id"]?.jsonPrimitive?.contentOrNull.isNullOrBlank()) {
+            JsonObject(obj + ("session_id" to JsonPrimitive(session.sessionId)))
+        } else {
+            obj
+        }
+        val row = JsonCodec.decodeFromJsonElement<Session>(normalized)
+        if (row.isArchivedAgent &&
+            (row.sessionId.isEmpty() || row.sessionId == session.sessionId) &&
+            (row.machineId.isEmpty() || row.machineId == session.machineId)
+        ) {
+            row.copy(machineId = session.machineId, sessionId = session.sessionId)
+        } else {
+            null
+        }
+    } catch (_: SerializationException) {
+        null
+    } catch (_: IllegalArgumentException) {
+        null
     }
 
     override suspend fun childRows(session: Session): List<Session> = childPage(session).sessions

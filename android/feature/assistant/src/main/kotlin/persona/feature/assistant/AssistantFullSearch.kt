@@ -23,6 +23,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -203,15 +204,16 @@ internal fun AssistantFullSearch(
     val search = rememberAssistantSearch(query, searchOn && !searchingAgents, management, hubKey)
     val answer = search.current(query).takeUnless { searchingAgents }
     val trimmedAgentQuery = if (searchingAgents) query.trim() else ""
+    val currentAgentSearch by rememberUpdatedState(agentSearch)
     var rankedAgents by remember(hubKey) { mutableStateOf<Pair<String, AgentSearchResult>?>(null) }
-    LaunchedEffect(searchingAgents, trimmedAgentQuery, hubKey, agentSearch) {
-        if (!searchingAgents || trimmedAgentQuery.isEmpty() || agentSearch == null) {
+    LaunchedEffect(searchingAgents, trimmedAgentQuery, hubKey, agentSearch != null) {
+        if (!searchingAgents || trimmedAgentQuery.isEmpty() || currentAgentSearch == null) {
             rankedAgents = null
             return@LaunchedEffect
         }
         delay(200)
         val result = try {
-            agentSearch(trimmedAgentQuery, 50)
+            currentAgentSearch?.invoke(trimmedAgentQuery, 50)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {

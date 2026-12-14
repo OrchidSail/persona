@@ -37,6 +37,7 @@ import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import persona.core.contracts.ArchiveSource
+import persona.core.contracts.GroupKeys
 import persona.core.contracts.Hello
 import persona.core.contracts.Interaction
 import persona.core.contracts.Machine
@@ -46,6 +47,10 @@ import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
 import persona.core.contracts.api.AgentArchives
 import persona.core.contracts.api.AgentSearchResult
+import persona.core.contracts.api.AgentDisplayApi
+import persona.core.contracts.api.AgentsDisplayHub
+import persona.core.contracts.api.AgentsDisplayHubs
+import persona.core.contracts.api.AgentsDisplaySettings
 import persona.core.contracts.api.ConnectionState
 import persona.core.contracts.api.HubConnection
 import persona.core.contracts.api.HubPreferences
@@ -54,6 +59,7 @@ import persona.core.contracts.api.InteractionCenter
 import persona.core.contracts.api.MessageSender
 import persona.core.contracts.api.OutboxMessage
 import persona.core.contracts.api.SessionsRepository
+import persona.core.contracts.api.SocketHello
 import persona.core.designsystem.AppStyle
 import persona.core.designsystem.PersonaTheme
 import persona.core.navigation.AppTab
@@ -213,6 +219,96 @@ class ArchivedAgentsParityTest {
         assertEquals(ChatRoute(archived.machineId, archived.sessionId), navKeys.lastOrNull())
     }
 
+    @Test fun archivedSearchHitsExcludesHiddenBotmuxSessions() {
+        val visibleArchived = archivedRows[0]
+        val hiddenPrimaryBotmux = Session(
+            machineId = "mac-1",
+            sessionId = "bot-hidden",
+            title = "Quarterly botmux primary",
+            paneId = "botmux:room-1",
+            archived = true,
+            updatedAt = "2026-12-01T10:00:00Z",
+        )
+        val secondaryMachine = GroupKeys.machine("mac-2", "g1a2b3c4d")
+        val visibleSecondaryBotmux = Session(
+            machineId = secondaryMachine,
+            sessionId = "bot-visible",
+            title = "Quarterly botmux work",
+            paneId = "botmux:room-2",
+            archived = true,
+            updatedAt = "2026-12-01T09:00:00Z",
+        )
+        val repo = object : SessionsRepository {
+            override val sessions = MutableStateFlow(emptyList<Session>())
+            override val machines = MutableStateFlow(
+                listOf(
+                    Machine("mac-1", "MacBook Pro", online = true, engine = "herdr"),
+                    Machine(secondaryMachine, "Work Mac", online = true, engine = "herdr"),
+                ),
+            )
+            override suspend fun refresh() = Unit
+            override suspend fun searchAgentSessions(query: String, limit: Int, includeArchived: Boolean) =
+                AgentSearchResult(listOf(visibleArchived, hiddenPrimaryBotmux, visibleSecondaryBotmux), setOf(null, "g1a2b3c4d"))
+        }
+        val socket = MutableStateFlow<SocketHello?>(SocketHello(1, Hello(protocol = 1, serverVersion = "1.0.0")))
+        val hiddenPrimaryApi = object : AgentDisplayApi {
+            override suspend fun read() = AgentsDisplaySettings(showBotmux = false, configured = true)
+            override suspend fun migrateHidden() = AgentsDisplaySettings(showBotmux = false, configured = true)
+        }
+        val visibleSecondaryApi = object : AgentDisplayApi {
+            override suspend fun read() = AgentsDisplaySettings(showBotmux = true, configured = true)
+            override suspend fun migrateHidden() = AgentsDisplaySettings(showBotmux = true, configured = true)
+        }
+        val displayHubs = AgentsDisplayHubs {
+            MutableStateFlow(
+                listOf(
+                    AgentsDisplayHub("primary", null, true, socket, hiddenPrimaryApi),
+                    AgentsDisplayHub("work", "g1a2b3c4d", false, socket, visibleSecondaryApi),
+                ),
+            )
+        }
+        val model = AgentsViewModel(
+            repository = repo,
+            interactions = object : InteractionCenter {
+                override val pending = MutableStateFlow(emptyList<Interaction>())
+                override suspend fun refresh() = Unit
+                override suspend fun resolve(id: String, resolution: Resolution) = Unit
+            },
+            connection = object : HubConnection {
+                override val state = MutableStateFlow(ConnectionState.Online)
+                override val events = MutableSharedFlow<ServerEvent>()
+                override val lastHello = Hello(serverVersion = "1.0.0", protocol = 1, features = listOf("sessions_search", "agent_session_archives"))
+                override fun reconnect() = Unit
+                override fun send(message: JsonObject) = true
+            },
+            sender = object : MessageSender {
+                override val outbox = MutableStateFlow(emptyList<OutboxMessage>())
+                override suspend fun send(session: SessionKey, text: String, clientMessageId: String, clearDraft: String?) = Unit
+            },
+            preferences = testPreferences(displayHubs),
+        )
+        val navigator = object : Navigator {
+            override fun navigate(key: NavKey) = Unit
+            override fun back() = Unit
+            override fun selectTab(tab: AppTab) = Unit
+        }
+        model.query("Quarterly")
+        rule.setContent {
+            PersonaTheme(darkTheme = false, style = AppStyle.Glass) {
+                Box(Modifier.width(360.dp).height(700.dp)) {
+                    AgentsScreen(model = model, navigator = navigator, metadata = AgentsMetadata())
+                }
+            }
+        }
+        rule.waitUntil(2_000L) {
+            model.archivedSearchHits.value.map { it.key } == listOf(visibleArchived.key, visibleSecondaryBotmux.key)
+        }
+        assertEquals(
+            listOf(visibleArchived.key, visibleSecondaryBotmux.key),
+            model.archivedSearchHits.value.map { it.key },
+        )
+    }
+
     @Test
     @Config(sdk = [35], qualifiers = "zh-rCN-w360dp-h780dp-xhdpi")
     fun zhCnAgentArchivesScreenRendersLocalizedProvenanceCleanly() {
@@ -248,7 +344,7 @@ class ArchivedAgentsParityTest {
         saveShot("agent-archives-zh-dark")
     }
 
-    private fun testPreferences(): AgentsPreferences {
+    private fun testPreferences(displayHubs: AgentsDisplayHubs? = null): AgentsPreferences {
         val store = object : DataStore<Preferences> {
             override val data = MutableStateFlow(emptyPreferences())
             override suspend fun updateData(transform: suspend (Preferences) -> Preferences) =
@@ -261,7 +357,7 @@ class ArchivedAgentsParityTest {
             override suspend fun toggleMute(path: String, space: Boolean) = Unit
             override suspend fun markSeen(session: SessionKey, version: String) = Unit
         }
-        return AgentsPreferences(store, hub)
+        return if (displayHubs == null) AgentsPreferences(store, hub) else AgentsPreferences(store, hub, displayHubs)
     }
 
     private fun saveShot(name: String) {
