@@ -69,6 +69,26 @@ func TestSelectPairViaAlignmentAndCaps(t *testing.T) {
 		}
 	})
 
+	t.Run("missing tlsPort never pins public hostnames but still pins IP literals", func(t *testing.T) {
+		// Public hostname only with tlsPort <= 0 and stale fp -> via_fp omitted entirely.
+		viaHost, viaFPHost := SelectPairVia([]PairViaMember{
+			NewPairViaMember([]string{"https://proxy.example.com:443"}, 0, fpA),
+		}, 2, 4)
+		if !slices.Equal(viaHost, []string{"https://proxy.example.com:443"}) || viaFPHost != nil {
+			t.Fatalf("hostname with tlsPort=0: via=%v via_fp=%v, want proxy URL / nil", viaHost, viaFPHost)
+		}
+
+		// Mixed public hostname + IP literal with tlsPort=0 and fpA -> empty slot for hostname, fpA for IP literal.
+		viaMixed, viaFPMixed := SelectPairVia([]PairViaMember{
+			NewPairViaMember([]string{"https://proxy.example.com:443", "https://[2001:db8::a1]:18662"}, 0, fpA),
+		}, 2, 4)
+		wantVia := []string{"https://proxy.example.com:443", "https://[2001:db8::a1]:18662"}
+		wantViaFP := []string{"", fpA}
+		if !slices.Equal(viaMixed, wantVia) || !slices.Equal(viaFPMixed, wantViaFP) {
+			t.Fatalf("mixed with tlsPort=0: via=%v via_fp=%v, want %v / %v", viaMixed, viaFPMixed, wantVia, wantViaFP)
+		}
+	})
+
 	t.Run("empty members omit both via and via_fp", func(t *testing.T) {
 		via, viaFP := SelectPairVia(nil, 2, 4)
 		if via != nil || viaFP != nil {

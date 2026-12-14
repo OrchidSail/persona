@@ -542,6 +542,288 @@ class HubPairingViaTest {
         }
     }
 
+    @Test fun reverseProxiedViaMemberWithSelfSignedFpInHelloMeshReconnectsAndPinsDirectPort() = runBlocking {
+        val primaryCert = heldCert("center.example.com")
+        val proxyMemberCert = heldCert("proxy-member.example.com")
+        val memberDirectCert = heldCert("member-direct.example.com")
+        val wrongDirectCert = heldCert("member-direct.example.com")
+        val primaryFp = spkiFingerprint(primaryCert.certificate)
+        val memberDirectFp = spkiFingerprint(memberDirectCert.certificate)
+        val systemTrust = { HandshakeCertificates.Builder().addTrustedCertificate(proxyMemberCert.certificate).build().trustManager }
+        val centerId = "center-mixed-member"
+        val memberId = "member-mixed"
+
+        // Start a direct-TLS server with the member's real self-signed cert, plus a reverse-proxy server with CA cert.
+        startTlsServer(memberDirectCert, object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path!!.substringBefore('?')) {
+                "/api/v1/health" -> MockResponse().setBody(
+                    """{"ok":true,"hub_id":"$memberId","hub_name":"Mixed Member","tls_port":18662,"center":{"hub_id":"$centerId"}}""",
+                )
+                "/api/v1/ws" -> wsHelloResponse("""{"type":"hello","hub_id":"$centerId","hub_name":"Office","client_id":"c-direct","features":[]}""")
+                else -> MockResponse().setResponseCode(404)
+            }
+        }).use { directServer ->
+            val directMemberUrl = "https://member-direct.example.com:${directServer.port}"
+            val proxyDispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse = when (request.path!!.substringBefore('?')) {
+                    "/api/v1/health" -> MockResponse().setBody(
+                        """{"ok":true,"hub_id":"$memberId","hub_name":"Mixed Member","center":{"hub_id":"$centerId"}}""",
+                    )
+                    "/api/v1/auth/tokens" -> MockResponse().setBody("""{"id":"dev_mixed","token":"jd_mixed","role":"full"}""")
+                    "/api/v1/ws" -> wsHelloResponse(
+                        """{"type":"hello","hub_id":"$centerId","hub_name":"Office","client_id":"c-proxy","features":[],"mesh":{"hubs":[{"hub_id":"$centerId","name":"Office","online":true,"self":true,"center":true},{"hub_id":"$memberId","name":"Mixed Member","online":true,"center":false,"fp":"$memberDirectFp","tls_port":${directServer.port},"endpoints":["$directMemberUrl"]}]}}""",
+                    )
+                    "/api/v1/machines" -> MockResponse().setBody("""{"machines":[]}""")
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+
+            startTlsServer(proxyMemberCert, proxyDispatcher).use { proxyServer ->
+                val proxyMemberUrl = "https://proxy-member.example.com:${proxyServer.port}"
+                val req = HubPairingLink.parse(
+                    "persona://pair?url=https://127.0.0.1:1&token=jp_mixed&hub=$centerId&fp=$primaryFp&tls=18662" +
+                        "&via=$proxyMemberUrl",
+                )
+                val paired = HubPairingClient(
+                    expectedHubId = req.hub,
+                    fingerprint = req.fp,
+                    addresses = HubPairingClient.addresses(req),
+                    version = "test",
+                    systemTrust = systemTrust,
+                    dns = loopbackDns,
+                    viaCandidates = HubPairingClient.viaCandidates(req),
+                    centerGraceMillis = 200L,
+                ).use { it.pair(req.token, "Pixel") {} }
+
+                val savedMember = requireNotNull(paired.mesh).single { it.hubId == memberId }
+                // hello.mesh recorded the member's self-signed fp AND merged both direct + proxied endpoints.
+                assertEquals(memberDirectFp, savedMember.fp)
+                assertEquals(setOf(tlsKey("proxy-member.example.com", proxyServer.port)), paired.systemOrigins)
+
+                // (a1) Cold start when only the reverse-proxied member URL is reachable: syncPins & probe exempt systemOrigins.
+                val proxyOnlyMember = HubMember(
+                    hubId = savedMember.hubId,
+                    fingerprint = savedMember.fp,
+                    token = null,
+                    endpoints = listOf(Endpoint(proxyMemberUrl, "name")),
+                    center = false,
+                )
+                OkHttpHubConnection(
+                    config = HubConnectionConfig(
+                        hubId = paired.hubId,
+                        fingerprint = paired.fingerprint,
+                        token = paired.token,
+                        endpoints = paired.candidates.map { Endpoint(it, endpointKind(it)) },
+                        version = "test",
+                        systemOrigins = paired.systemOrigins,
+                        members = listOf(proxyOnlyMember),
+                        center = true,
+                        centerHubId = paired.hubId,
+                    ),
+                    initialNetwork = HubNetwork("cellular", available = true, transport = HubNetworkTransport.Cellular),
+                    http = HubHttpClient(
+                        hubId = paired.hubId,
+                        fingerprint = paired.fingerprint,
+                        version = "test",
+                        dns = loopbackDns,
+                        pins = setOfNotNull(savedMember.fp),
+                        systemTrust = systemTrust,
+                        systemOrigins = paired.systemOrigins,
+                    ),
+                    dispatcher = Dispatchers.IO,
+                ).use { conn ->
+                    withTimeout(10_000L) {
+                        conn.state.first { it == ConnectionState.Online }
+                    }
+                    assertEquals(proxyMemberUrl, conn.route.value?.endpoint?.url?.trimEnd('/'))
+                }
+
+                // (a2) Direct-TLS port of the same member stays strictly pinned to memberDirectFp (accepts memberDirectCert).
+                val directMember = HubMember(
+                    hubId = savedMember.hubId,
+                    fingerprint = savedMember.fp,
+                    token = null,
+                    endpoints = listOf(Endpoint(directMemberUrl, "name")),
+                    center = false,
+                )
+                OkHttpHubConnection(
+                    config = HubConnectionConfig(
+                        hubId = paired.hubId,
+                        fingerprint = paired.fingerprint,
+                        token = paired.token,
+                        endpoints = paired.candidates.map { Endpoint(it, endpointKind(it)) },
+                        version = "test",
+                        systemOrigins = paired.systemOrigins,
+                        members = listOf(directMember),
+                        center = true,
+                        centerHubId = paired.hubId,
+                    ),
+                    initialNetwork = HubNetwork("cellular", available = true, transport = HubNetworkTransport.Cellular),
+                    http = HubHttpClient(
+                        hubId = paired.hubId,
+                        fingerprint = paired.fingerprint,
+                        version = "test",
+                        dns = loopbackDns,
+                        pins = setOfNotNull(savedMember.fp),
+                        systemTrust = systemTrust,
+                        systemOrigins = paired.systemOrigins,
+                    ),
+                    dispatcher = Dispatchers.IO,
+                ).use { conn ->
+                    withTimeout(10_000L) {
+                        conn.state.first { it == ConnectionState.Online }
+                    }
+                    assertEquals(directMemberUrl, conn.route.value?.endpoint?.url?.trimEnd('/'))
+                }
+
+                // (a3) Direct-TLS port presenting a wrong cert (even if CA-trusted) is still rejected with CertificateMismatch.
+                startTlsServer(wrongDirectCert, object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse =
+                        MockResponse().setBody("""{"ok":true,"hub_id":"$memberId","center":{"hub_id":"$centerId"}}""")
+                }).use { rogueDirectServer ->
+                    val rogueDirectUrl = "https://member-direct.example.com:${rogueDirectServer.port}"
+                    val trustWrongCa = {
+                        HandshakeCertificates.Builder()
+                            .addTrustedCertificate(proxyMemberCert.certificate)
+                            .addTrustedCertificate(wrongDirectCert.certificate)
+                            .build().trustManager
+                    }
+                    val rogueMember = HubMember(
+                        hubId = savedMember.hubId,
+                        fingerprint = savedMember.fp,
+                        token = null,
+                        endpoints = listOf(Endpoint(rogueDirectUrl, "name")),
+                        center = false,
+                    )
+                    val http = HubHttpClient(
+                        hubId = paired.hubId,
+                        fingerprint = paired.fingerprint,
+                        version = "test",
+                        dns = loopbackDns,
+                        pins = setOfNotNull(savedMember.fp),
+                        systemTrust = trustWrongCa,
+                        systemOrigins = paired.systemOrigins,
+                    )
+                    OkHttpHubConnection(
+                        config = HubConnectionConfig(
+                            hubId = paired.hubId,
+                            fingerprint = paired.fingerprint,
+                            token = paired.token,
+                            endpoints = listOf(Endpoint("https://127.0.0.1:1", "ipv4")),
+                            version = "test",
+                            systemOrigins = paired.systemOrigins,
+                            members = listOf(rogueMember),
+                            center = true,
+                            centerHubId = paired.hubId,
+                        ),
+                        initialNetwork = HubNetwork("cellular", available = true, transport = HubNetworkTransport.Cellular),
+                        http = http,
+                        dispatcher = Dispatchers.IO,
+                    ).use { conn ->
+                        val failure = withTimeout(10_000L) {
+                            conn.failure.first { it != null }
+                        }
+                        assertEquals(HubError.CertificateMismatch, failure!!.kind)
+                        assertEquals(0, rogueDirectServer.requestCount)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test fun proxiedPrimaryWithFingerprintAndMeshMembersConnectsThroughPrimaryProxy() = runBlocking {
+        val primarySelfCert = heldCert("center.example.com")
+        val primaryProxyCert = heldCert("proxy-center.example.com")
+        val memberCert = heldCert("member.example.com")
+        val primaryFp = spkiFingerprint(primarySelfCert.certificate)
+        val memberFp = spkiFingerprint(memberCert.certificate)
+        val systemTrust = { HandshakeCertificates.Builder().addTrustedCertificate(primaryProxyCert.certificate).build().trustManager }
+        val centerId = "center-proxied-group"
+        val memberId = "member-offline"
+
+        startTlsServer(primaryProxyCert, object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path!!.substringBefore('?')) {
+                "/api/v1/health" -> MockResponse().setBody("""{"ok":true,"hub_id":"$centerId","hub_name":"Proxied Center"}""")
+                "/api/v1/ws" -> wsHelloResponse("""{"type":"hello","hub_id":"$centerId","hub_name":"Proxied Center","client_id":"c1","features":[]}""")
+                else -> MockResponse().setResponseCode(404)
+            }
+        }).use { proxyCenterServer ->
+            val proxyCenterUrl = "https://proxy-center.example.com:${proxyCenterServer.port}"
+            val systemOrigins = setOf(tlsKey("proxy-center.example.com", proxyCenterServer.port))
+            val offlineMember = HubMember(
+                hubId = memberId,
+                fingerprint = memberFp,
+                token = null,
+                endpoints = listOf(Endpoint("https://member.example.com:1", "name")),
+                center = false,
+            )
+            OkHttpHubConnection(
+                config = HubConnectionConfig(
+                    hubId = centerId,
+                    fingerprint = primaryFp,
+                    token = "jd_center",
+                    endpoints = listOf(Endpoint(proxyCenterUrl, "name")),
+                    version = "test",
+                    systemOrigins = systemOrigins,
+                    members = listOf(offlineMember),
+                    center = true,
+                    centerHubId = centerId,
+                ),
+                initialNetwork = HubNetwork("wifi", available = true, transport = HubNetworkTransport.Wifi),
+                http = HubHttpClient(
+                    hubId = centerId,
+                    fingerprint = primaryFp,
+                    version = "test",
+                    dns = loopbackDns,
+                    pins = setOf(memberFp),
+                    systemTrust = systemTrust,
+                    systemOrigins = systemOrigins,
+                ),
+                dispatcher = Dispatchers.IO,
+            ).use { conn ->
+                withTimeout(10_000L) {
+                    conn.state.first { it == ConnectionState.Online }
+                }
+                assertEquals(proxyCenterUrl, conn.route.value?.endpoint?.url?.trimEnd('/'))
+            }
+        }
+    }
+
+    @Test fun systemTrustedPrimaryWithMemberPinsRejectsReplayedMemberSelfSignedCert() = runBlocking {
+        val memberCert = heldCert("member.example.com")
+        val memberFp = spkiFingerprint(memberCert.certificate)
+        val unrelatedCa = { HandshakeCertificates.Builder().addTrustedCertificate(heldCert("public.ca").certificate).build().trustManager }
+        val centerId = "center-no-fp"
+        val tokenCalls = AtomicInteger(0)
+
+        // Attacker replays member's self-signed cert on the primary hub's HTTPS hostname while primary has fingerprint == null
+        // (systemTrusted == true) and via_fp populated pins with memberFp.
+        startTlsServer(memberCert, object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (request.path!!.startsWith("/api/v1/auth/tokens")) tokenCalls.incrementAndGet()
+                return MockResponse().setBody("""{"ok":true,"hub_id":"$centerId"}""")
+            }
+        }).use { mitmPrimaryServer ->
+            val primaryUrl = "https://center.example.com:${mitmPrimaryServer.port}"
+            HubPairingClient(
+                expectedHubId = centerId,
+                fingerprint = null, // systemTrusted == true
+                addresses = listOf(primaryUrl),
+                version = "test",
+                systemTrust = unrelatedCa,
+                dns = loopbackDns,
+                viaCandidates = listOf(PairingViaCandidate("https://member.example.com:1", memberFp)),
+                centerGraceMillis = 100L,
+            ).use { client ->
+                val error = runCatching { client.pair("jp_secret", "Pixel") {} }.exceptionOrNull() as? HubFailure
+                assertNotNull(error)
+                assertEquals(HubError.CertificateMismatch, error!!.kind)
+            }
+            assertEquals(0, tokenCalls.get())
+            assertEquals(0, mitmPrimaryServer.requestCount)
+        }
+    }
+
     @Test fun legacyLinkWithoutHubIgnoresViaAndKeepsLegacyBehavior() = runBlocking {
         val cert = heldCert("legacy.example.com")
         val fp = spkiFingerprint(cert.certificate)

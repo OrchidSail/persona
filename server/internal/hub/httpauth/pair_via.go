@@ -144,8 +144,8 @@ func PublicHTTPSVia(raw string) (string, int, bool) {
 	return u.String(), rank, true
 }
 
-// MemberViaPin returns the member's SPKI pin for direct-TLS endpoints and IP literals, or "" when rawURL is a
-// reverse-proxied public hostname on a different port than the member's TLS listener (matching Android's
+// MemberViaPin returns the member's SPKI pin for IP literals and hostnames on the member's direct TLS port,
+// or "" when rawURL is a reverse-proxied public hostname (off tlsPort or when tlsPort <= 0, matching Android's
 // HubPairingClient.systemTrustedOrigin, where system CA validation applies instead of member self-signed pinning).
 func MemberViaPin(rawURL string, tlsPort int, fp string) string {
 	fp = strings.TrimSpace(fp)
@@ -156,16 +156,22 @@ func MemberViaPin(rawURL string, tlsPort int, fp string) string {
 	if err != nil {
 		return ""
 	}
+	if _, err := netip.ParseAddr(u.Hostname()); err == nil {
+		return fp
+	}
+	if tlsPort <= 0 {
+		return ""
+	}
 	port := 443
 	if rawPort := u.Port(); rawPort != "" {
-		if p, err := strconv.Atoi(rawPort); err == nil {
-			port = p
-		}
-	}
-	if tlsPort > 0 && port != tlsPort {
-		if _, err := netip.ParseAddr(u.Hostname()); err != nil {
+		p, err := strconv.Atoi(rawPort)
+		if err != nil {
 			return ""
 		}
+		port = p
+	}
+	if port != tlsPort {
+		return ""
 	}
 	return fp
 }

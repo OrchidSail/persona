@@ -1770,9 +1770,14 @@ class OkHttpHubConnection(
     private fun syncPins() {
         if (members.isEmpty()) return http.expectPins(emptyMap())
         val pins = LinkedHashMap<HttpUrl, String>()
+        val seenOrigins = HashSet<String>()
         fun add(endpoints: List<Endpoint>, pin: String?) = endpoints.forEach { endpoint ->
             val url = runCatching { endpoint.baseUrl() }.getOrNull() ?: return@forEach
-            if (pin != null && url !in pins) pins[url] = pin
+            if (!url.isHttps) return@forEach
+            val key = tlsKey(url.host, url.port)
+            // Reverse-proxied origins use public CA trust rather than a hub's self-signed SPKI pin (#2622, #22445).
+            if (key in http.systemOrigins) return@forEach
+            if (pin != null && seenOrigins.add(key)) pins[url] = pin
         }
         add(candidates(), config.fingerprint)
         members.forEach { add(memberCandidates(it), it.fingerprint) }
@@ -1799,12 +1804,14 @@ class OkHttpHubConnection(
         if (members.isEmpty()) return http.health(endpoint, fresh = isolatedPool)
         val owner = ownerFor(endpoint)
         val baseUrl = endpoint.baseUrl()
+        val systemOrigin = baseUrl.isHttps && tlsKey(baseUrl.host, baseUrl.port) in http.systemOrigins
         // HTTPS without a pin is only checked against the system CAs when the group's own pairing had no fingerprint
         // or the endpoint's origin was explicitly persisted as a reverse-proxied system origin (#2622, #22445).
         if (baseUrl.isHttps && owner.fingerprint == null && !http.systemTrusts(baseUrl)) {
             throw HubFailure(HubError.CertificateMismatch, retryable = false)
         }
-        return http.health(endpoint, fresh = isolatedPool, expectedHubId = owner.hubId, expectedPin = owner.fingerprint)
+        val expectedPin = if (systemOrigin) null else owner.fingerprint
+        return http.health(endpoint, fresh = isolatedPool, expectedHubId = owner.hubId, expectedPin = expectedPin)
     }
 
     /** The hub behind a route: id, pin, the credential to send and whether it is that hub's own. */
