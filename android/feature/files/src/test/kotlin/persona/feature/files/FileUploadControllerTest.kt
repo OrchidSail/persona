@@ -11,10 +11,12 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -257,6 +259,82 @@ class FileUploadControllerTest {
         assertNull(controller.uploadProgress.value)
         assertNull(controller.uploadConflict.value)
         assertEquals(listOf(FileEdit.UploadCancelled), reports)
+    }
+
+    @Test fun cancellingSlowUploadAndStartingNewUploadDoesNotClobberNewUploadState() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val firstGate = CompletableDeferred<Unit>()
+        val firstCleanupGate = CompletableDeferred<Unit>()
+        val secondGate = CompletableDeferred<Unit>()
+        var lateFirstProgress: ((Long, Long) -> Unit)? = null
+        val machine = FakeUploadMachine { directory, name, size, _, _, onProgress ->
+            if (name == "slow-old.bin") {
+                lateFirstProgress = onProgress
+                onProgress(100L, size)
+                try {
+                    firstGate.await()
+                    SessionUploadedFile(path = "$directory/$name", name = name, size = size)
+                } finally {
+                    // Simulate slow IO teardown that finishes after the user already started a new upload
+                    withContext(NonCancellable) {
+                        firstCleanupGate.await()
+                    }
+                }
+            } else {
+                onProgress(200L, size)
+                secondGate.await()
+                onProgress(size, size)
+                SessionUploadedFile(path = "$directory/$name", name = name, size = size)
+            }
+        }
+        val controller = FilesController(machine, "mac", "/Users/me/proj", this, computeDispatcher = dispatcher, ioDispatcher = dispatcher)
+        val reports = mutableListOf<FileEdit>()
+
+        // 1. Start old upload and cancel while its teardown is still suspended
+        controller.uploadFiles(
+            directory = "/Users/me/proj",
+            sources = listOf(localSource("slow-old.bin", "1234567890", declaredSize = 1_000L)),
+            report = { reports += it },
+        )
+        advanceUntilIdle()
+        assertEquals("slow-old.bin", controller.uploadProgress.value?.fileName)
+
+        controller.cancelUpload(report = { reports += it })
+        assertNull(controller.uploadProgress.value)
+
+        // 2. Immediately start a new upload before the old upload's finally finishes
+        controller.uploadFiles(
+            directory = "/Users/me/proj",
+            sources = listOf(localSource("fresh-new.bin", "abcdef", declaredSize = 2_000L)),
+            report = { reports += it },
+        )
+        advanceUntilIdle()
+        assertEquals("fresh-new.bin", controller.uploadProgress.value?.fileName)
+        assertEquals(200L, controller.uploadProgress.value?.uploadedBytes)
+
+        // 3. Emit a late onProgress from the old upload and let its finally complete
+        lateFirstProgress?.invoke(999L, 1_000L)
+        firstCleanupGate.complete(Unit)
+        advanceUntilIdle()
+
+        // New upload's progress must remain completely intact and unaffected
+        val activeProgress = controller.uploadProgress.value
+        assertNotNull("new upload progress must not be cleared by old finally", activeProgress)
+        assertEquals("fresh-new.bin", activeProgress!!.fileName)
+        assertEquals(200L, activeProgress.uploadedBytes)
+        assertEquals(2_000L, activeProgress.totalBytes)
+
+        // 4. Finish new upload cleanly and verify final report
+        secondGate.complete(Unit)
+        advanceUntilIdle()
+        assertNull(controller.uploadProgress.value)
+        assertEquals(
+            listOf(
+                FileEdit.UploadCancelled,
+                FileEdit.Uploaded(name = "fresh-new.bin", count = 1, skipped = 0),
+            ),
+            reports,
+        )
     }
 
     @Test fun preflightTooLargeAndServerErrorsMapToStructuredRefusals() = runTest {

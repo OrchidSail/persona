@@ -26,6 +26,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
@@ -233,7 +234,7 @@ internal fun rememberFileUploadPicker(
     val scope = rememberCoroutineScope()
     val testPicker = LocalUploadFilePicker.current
     val currentOnPicked by rememberUpdatedState(onPicked)
-    var pendingDirectory by remember { mutableStateOf<String?>(null) }
+    var pendingDirectory by rememberSaveable { mutableStateOf<String?>(null) }
 
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         val targetDir = pendingDirectory

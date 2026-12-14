@@ -21,6 +21,7 @@ import persona.core.hub.HubFailure
 import java.io.File
 import java.io.InputStream
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.coroutineContext
 
 enum class FilesPane { Files, Git }
@@ -896,6 +897,7 @@ class FilesController(
     private var remotePollJob: Job? = null
     private var uploadJob: Job? = null
     private var uploadConflictAnswer: CompletableDeferred<UploadConflictAnswer>? = null
+    private val uploadSeq = AtomicLong(0L)
 
     /** The picker browses on the same machine without changing the folder behind it. */
     internal fun destinationBrowser(scope: CoroutineScope) = FilesController(api, machineId, cwd, scope, describe)
@@ -1185,6 +1187,7 @@ class FilesController(
         if (!uploadsFiles || sources.isEmpty() || mutableUploadProgress.value != null ||
             mutableRemoteOperation.value != null || mutableMove.value != null
         ) return
+        val mine = uploadSeq.incrementAndGet()
         uploadJob?.cancel()
         uploadConflictAnswer?.cancel()
         uploadConflictAnswer = null
@@ -1199,7 +1202,7 @@ class FilesController(
             currentIndex = 1,
             totalFiles = totalFiles,
         )
-        uploadJob = scope.launch {
+        val job = scope.launch {
             var uploadedCount = 0
             var lastUploadedName = ""
             var skippedCount = 0
@@ -1210,16 +1213,19 @@ class FilesController(
             try {
                 for ((index, source) in sources.withIndex()) {
                     coroutineContext.ensureActive()
+                    if (uploadSeq.get() != mine) throw CancellationException("Upload superseded")
                     val itemIndex = index + 1
                     val remainingAfter = totalFiles - itemIndex
-                    mutableUploadProgress.value = FileUploadProgress(
-                        directory = directory,
-                        fileName = source.name,
-                        uploadedBytes = 0L,
-                        totalBytes = source.size.coerceAtLeast(0L),
-                        currentIndex = itemIndex,
-                        totalFiles = totalFiles,
-                    )
+                    if (uploadSeq.get() == mine) {
+                        mutableUploadProgress.value = FileUploadProgress(
+                            directory = directory,
+                            fileName = source.name,
+                            uploadedBytes = 0L,
+                            totalBytes = source.size.coerceAtLeast(0L),
+                            currentIndex = itemIndex,
+                            totalFiles = totalFiles,
+                        )
+                    }
                     var spooledTemp: File? = null
                     try {
                         val effectiveSize: Long
@@ -1237,10 +1243,12 @@ class FilesController(
                             spooledTemp = temp
                             effectiveSize = temp.length()
                             effectiveOpen = { temp.inputStream() }
-                            mutableUploadProgress.update { current ->
-                                if (current != null && current.currentIndex == itemIndex) {
-                                    current.copy(totalBytes = effectiveSize)
-                                } else current
+                            if (uploadSeq.get() == mine) {
+                                mutableUploadProgress.update { current ->
+                                    if (current != null && current.currentIndex == itemIndex) {
+                                        current.copy(totalBytes = effectiveSize)
+                                    } else current
+                                }
                             }
                         }
 
@@ -1252,6 +1260,7 @@ class FilesController(
                         var finishedItem = false
                         while (!finishedItem) {
                             coroutineContext.ensureActive()
+                            if (uploadSeq.get() != mine) throw CancellationException("Upload superseded")
                             try {
                                 val uploaded = api.upload(
                                     machineId = machineId,
@@ -1262,14 +1271,16 @@ class FilesController(
                                     openInput = effectiveOpen,
                                     conflict = policy,
                                     onProgress = { sent, total ->
-                                        mutableUploadProgress.update { current ->
-                                            if (current != null && current.currentIndex == itemIndex) {
-                                                current.copy(
-                                                    uploadedBytes = sent.coerceAtLeast(0L),
-                                                    totalBytes = if (total > 0L) total else current.totalBytes,
-                                                    waitingConflict = false,
-                                                )
-                                            } else current
+                                        if (uploadSeq.get() == mine) {
+                                            mutableUploadProgress.update { current ->
+                                                if (uploadSeq.get() == mine && current != null && current.currentIndex == itemIndex) {
+                                                    current.copy(
+                                                        uploadedBytes = sent.coerceAtLeast(0L),
+                                                        totalBytes = if (total > 0L) total else current.totalBytes,
+                                                        waitingConflict = false,
+                                                    )
+                                                } else current
+                                            }
                                         }
                                     },
                                 )
@@ -1288,9 +1299,12 @@ class FilesController(
                                         finishedItem = true
                                     } else {
                                         val conflictName = refusal.name.ifBlank { source.name }
-                                        mutableUploadProgress.update { current -> current?.copy(waitingConflict = true) }
+                                        if (uploadSeq.get() == mine) {
+                                            mutableUploadProgress.update { current -> current?.copy(waitingConflict = true) }
+                                        }
                                         val answer = awaitUploadConflict(
-                                            UploadConflictState(
+                                            mine = mine,
+                                            conflict = UploadConflictState(
                                                 fileName = conflictName,
                                                 directory = directory,
                                                 remainingCount = remainingAfter,
@@ -1300,15 +1314,19 @@ class FilesController(
                                             UploadConflictChoice.Replace -> {
                                                 if (answer.applyToRemaining) rememberedChoice = UploadConflictChoice.Replace
                                                 policy = SessionMoveConflictPolicy.Replace
-                                                mutableUploadProgress.update { current ->
-                                                    current?.copy(uploadedBytes = 0L, waitingConflict = false)
+                                                if (uploadSeq.get() == mine) {
+                                                    mutableUploadProgress.update { current ->
+                                                        current?.copy(uploadedBytes = 0L, waitingConflict = false)
+                                                    }
                                                 }
                                             }
                                             UploadConflictChoice.KeepBoth -> {
                                                 if (answer.applyToRemaining) rememberedChoice = UploadConflictChoice.KeepBoth
                                                 policy = SessionMoveConflictPolicy.KeepBoth
-                                                mutableUploadProgress.update { current ->
-                                                    current?.copy(uploadedBytes = 0L, waitingConflict = false)
+                                                if (uploadSeq.get() == mine) {
+                                                    mutableUploadProgress.update { current ->
+                                                        current?.copy(uploadedBytes = 0L, waitingConflict = false)
+                                                    }
                                                 }
                                             }
                                             UploadConflictChoice.Skip -> {
@@ -1353,11 +1371,13 @@ class FilesController(
                 }
                 throw cancelled
             } finally {
-                uploadConflictAnswer?.cancel()
-                uploadConflictAnswer = null
-                mutableUploadConflict.value = null
-                mutableUploadProgress.value = null
-                uploadJob = null
+                if (uploadSeq.get() == mine) {
+                    uploadConflictAnswer?.cancel()
+                    uploadConflictAnswer = null
+                    mutableUploadConflict.value = null
+                    mutableUploadProgress.value = null
+                    uploadJob = null
+                }
             }
             if (uploadedCount > 0) {
                 listings.remove(directory)
@@ -1365,6 +1385,7 @@ class FilesController(
                 directory()
                 refreshGit()
             }
+            if (uploadSeq.get() != mine) return@launch
             when {
                 batchCancelled -> report(FileEdit.UploadCancelled)
                 failedCount == 0 && uploadedCount > 0 -> report(
@@ -1385,17 +1406,23 @@ class FilesController(
                 firstFailure != null -> report(FileEdit.Failed(firstFailure))
             }
         }
+        if (uploadSeq.get() == mine && job.isActive) {
+            uploadJob = job
+        }
     }
 
-    private suspend fun awaitUploadConflict(conflict: UploadConflictState): UploadConflictAnswer {
+    private suspend fun awaitUploadConflict(mine: Long, conflict: UploadConflictState): UploadConflictAnswer {
+        if (uploadSeq.get() != mine) throw CancellationException("Upload superseded")
         val deferred = CompletableDeferred<UploadConflictAnswer>()
         uploadConflictAnswer = deferred
         mutableUploadConflict.value = conflict
         return try {
             deferred.await()
         } finally {
-            if (uploadConflictAnswer === deferred) uploadConflictAnswer = null
-            if (mutableUploadConflict.value === conflict) mutableUploadConflict.value = null
+            if (uploadSeq.get() == mine) {
+                if (uploadConflictAnswer === deferred) uploadConflictAnswer = null
+                if (mutableUploadConflict.value === conflict) mutableUploadConflict.value = null
+            }
         }
     }
 
@@ -1414,6 +1441,7 @@ class FilesController(
     /** Cancels the active upload, aborts its in-flight HTTP stream, and clears all remaining queued items. */
     internal fun cancelUpload(report: ((FileEdit) -> Unit)? = null) {
         val hadActive = uploadJob != null || mutableUploadProgress.value != null || mutableUploadConflict.value != null
+        val _ = uploadSeq.incrementAndGet()
         uploadConflictAnswer?.cancel()
         uploadConflictAnswer = null
         mutableUploadConflict.value = null
