@@ -54,26 +54,52 @@ class AssistantMenuTest {
     private val moduleAction = persona.core.moduleapi.ModuleMenuAction("example.chat", "Voice chat", PersonaIcons.voiceChannel) {}
 
     @Test fun theItemsComeInIosOrderAndSections() {
-        assertEquals(listOf(listOf(ConnectionDetails, Knowledge, Details, ModuleItem(moduleAction), BackToMain),
-            listOf(CopyDirectory, CopyInfo, CopySessionId, CopyDiagnostics), listOf(SessionInfo, Interrupt)),
-            assistantMenu(offline = true, modules = listOf(moduleAction), main = main, active = side, compact = false, newMain = false, working = true))
+        // Share comes first when available; developer-only items fold into one Developer submenu.
+        assertEquals(
+            listOf(
+                listOf(Share, ConnectionDetails, Knowledge, Details, ModuleItem(moduleAction), BackToMain),
+                listOf(Interrupt),
+                listOf(Developer),
+            ),
+            assistantMenu(
+                offline = true, modules = listOf(moduleAction), main = main, active = side,
+                compact = false, newMain = false, working = true, share = true,
+            ),
+        )
         // The main conversation: no way back to it, its own actions, nothing to interrupt while it rests.
-        assertEquals(listOf(listOf(Knowledge, Details), listOf(CopyDirectory, CopyInfo, CopySessionId, CopyDiagnostics),
-            listOf(Compact, NewMain), listOf(SessionInfo)),
-            assistantMenu(offline = false, modules = emptyList(), main = main, active = main, compact = true, newMain = true, working = false))
-        // Clear context (#5100) between them, as the web's menu has it; alone when the hub offers only it.
-        assertEquals(listOf(Compact, ClearContext, NewMain),
-            assistantMenu(offline = false, modules = emptyList(), main = main, active = main, compact = true, newMain = true, working = false, clear = true)[2])
-        assertEquals(listOf(ClearContext),
-            assistantMenu(offline = false, modules = emptyList(), main = main, active = main, compact = false, newMain = false, working = false, clear = true)[2])
-        // A blank page copies what a new conversation would use, and has no session to show or stop.
-        assertEquals(listOf(listOf(Knowledge, Details, BackToMain), listOf(CopyDirectory, CopyInfo)),
-            assistantMenu(offline = false, modules = emptyList(), main = main, active = null, compact = false, newMain = false, working = true, delete = true))
+        assertEquals(
+            listOf(listOf(Knowledge, Details), listOf(NewMain), listOf(Developer)),
+            assistantMenu(offline = false, modules = emptyList(), main = main, active = main, compact = true, newMain = true, working = false),
+        )
+        // Clear context (#5100) precedes New main chat; Compact context lives in Developer.
+        assertEquals(
+            listOf(ClearContext, NewMain),
+            assistantMenu(offline = false, modules = emptyList(), main = main, active = main, compact = true, newMain = true, working = false, clear = true)[1],
+        )
+        assertEquals(
+            listOf(ClearContext),
+            assistantMenu(offline = false, modules = emptyList(), main = main, active = main, compact = false, newMain = false, working = false, clear = true)[1],
+        )
+        // Developer submenu holds Session info, Compact context, Copy directory, Copy info, Copy session ID, Copy diagnostics.
+        assertEquals(
+            listOf(SessionInfo, Compact, CopyDirectory, CopyInfo, CopySessionId, CopyDiagnostics),
+            assistantDeveloperMenu(active = main, compact = true, sessionInfo = true),
+        )
+        // A blank page has no Share or session-only items in Developer.
+        assertEquals(
+            listOf(listOf(Knowledge, Details, BackToMain), listOf(Developer)),
+            assistantMenu(offline = false, modules = emptyList(), main = main, active = null, compact = false, newMain = false, working = true, delete = true, share = true),
+        )
+        assertEquals(listOf(CopyDirectory, CopyInfo), assistantDeveloperMenu(active = null, compact = false))
         // Permanent delete appears only in its own final section for an eligible non-main conversation, never on main.
-        assertEquals(listOf(Delete),
-            assistantMenu(offline = false, modules = emptyList(), main = main, active = side, compact = false, newMain = false, working = false, delete = true).last())
-        assertEquals(listOf(SessionInfo),
-            assistantMenu(offline = false, modules = emptyList(), main = main, active = main, compact = false, newMain = false, working = false, delete = true).last())
+        assertEquals(
+            listOf(Delete),
+            assistantMenu(offline = false, modules = emptyList(), main = main, active = side, compact = false, newMain = false, working = false, delete = true).last(),
+        )
+        assertEquals(
+            listOf(Developer),
+            assistantMenu(offline = false, modules = emptyList(), main = main, active = main, compact = false, newMain = false, working = false, delete = true).last(),
+        )
     }
 
     @Test fun copyInfoSaysWhichConversationWhereAndHowToGoOn() {
@@ -162,6 +188,7 @@ class AssistantMenuTest {
         // iOS `AssistantTopBar.menuItems`: Theme.Icon.offline / knowledge / person / home / folder / copy / id / diagnostics /
         // compactContext / newConversation / info / interrupt. A module's action brings its own icon.
         val expected = mapOf(
+            Share to PersonaIcons.share,
             ConnectionDetails to PersonaIcons.offline, Knowledge to PersonaIcons.knowledge, Details to PersonaIcons.person,
             BackToMain to PersonaIcons.home, CopyDirectory to PersonaIcons.folder,
             CopyInfo to PersonaIcons.copy, CopySessionId to PersonaIcons.id, CopyDiagnostics to PersonaIcons.diagnostics,
@@ -169,6 +196,7 @@ class AssistantMenuTest {
             // Clear context: the web's mark for it; the icon set has no meaning of iOS's eraser (only its pane /clear has one).
             ClearContext to PersonaIcons.retry,
             Interrupt to PersonaIcons.interrupt,
+            Developer to PersonaIcons.agents,
             Delete to PersonaIcons.delete,
         )
         assertEquals(AssistantMenuItem.entries.toSet(), expected.keys)
@@ -217,14 +245,24 @@ class AssistantMenuTest {
         menu()
         // iOS's heading: the conversation's title and the launcher it runs on
         rule.onNodeWithText("Trip plan · claude").assertExists()
-        for (item in listOf("Connection details", "Knowledge", "Details", "Back to main chat", "Copy directory", "Copy info",
-            "Copy session ID", "Copy diagnostics", "Session info", "Interrupt")) rule.onNodeWithText(item).assertExists()
+        for (item in listOf("Connection details", "Knowledge", "Details", "Back to main chat", "Interrupt", "Developer")) {
+            rule.onNodeWithText(item).assertExists()
+        }
         rule.onAllNodesWithText("Assistant settings").assertCountEquals(0)
+        // Developer items live inside the single Developer submenu.
+        rule.onNodeWithText("Copy directory").assertDoesNotExist()
+        rule.onNodeWithText("Developer").performClick()
+        rule.waitForIdle()
+        for (item in listOf("Session info", "Copy directory", "Copy info", "Copy session ID", "Copy diagnostics")) {
+            rule.onNodeWithText(item).assertExists()
+        }
         rule.onNodeWithText("Copy directory").performClick()
         rule.waitForIdle()
         val clipboard = rule.activity.getSystemService(ClipboardManager::class.java)
         assertEquals("~/trips", clipboard.primaryClip?.getItemAt(0)?.text?.toString())
         menu()
+        rule.onNodeWithText("Developer").performClick()
+        rule.waitForIdle()
         rule.onNodeWithText("Copy info").performClick()
         rule.waitForIdle()
         val info = clipboard.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
