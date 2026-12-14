@@ -416,4 +416,72 @@ class AssistantRunningServerTrayTest {
         rule.waitForIdle()
         rule.onNodeWithTag("assistant-row-step-t-child").assertIsDisplayed()
     }
+
+    @Test
+    fun notStartedParentRowTogglesChevronBetweenCollapsedAndExpanded() {
+        val parent = Todo(id = "t-garden", title = "Tidy the garden", origin = "main", createdAt = nowIso, updatedAt = nowIso)
+        val child = Todo(
+            id = "t-seeds",
+            title = "Buy seeds",
+            partOf = "t-garden",
+            origin = "main",
+            createdAt = nowIso,
+            updatedAt = nowIso,
+        )
+        val tray = serverTray(
+            n = 0,
+            rev = 1,
+            rows = listOf(
+                row("task:t-garden", uncounted = true),
+                row("task:t-seeds", root = "task:t-garden", uncounted = true),
+            ),
+        )
+        val harness = harnessFor(
+            todos = listOf(parent, child),
+            sessions = emptyList(),
+            initialTray = tray,
+        )
+        val store = AppStyleStore(rule.activity)
+        val trayState = AssistantTrayState().apply { expanded = AssistantTray.Running }
+
+        rule.setContent {
+            CompositionLocalProvider(LocalAppStyleStore provides store) {
+                PersonaTheme(darkTheme = false, reduceMotion = true, style = AppStyle.Glass) {
+                    AssistantTrays(
+                        host = harness.host,
+                        state = trayState,
+                        requests = emptyList(),
+                        inbox = emptyList(),
+                        maximumHeight = { 560.dp },
+                        busy = false,
+                        enabled = true,
+                        onApprove = {},
+                        onReview = {},
+                        onSend = {},
+                    )
+                }
+            }
+        }
+        rule.waitForIdle()
+
+        // Open Not started section -> parent starts collapsed with disclosure chevron.
+        rule.onNodeWithTag("assistant-running-not-started-toggle").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("assistant-not-started-t-garden").assertIsDisplayed()
+        rule.onNodeWithTag("assistant-not-started-chevron-collapsed-t-garden", useUnmergedTree = true).assertIsDisplayed()
+        assertTrue(rule.onAllNodesWithTag("assistant-row-steps-t-garden").fetchSemanticsNodes().isEmpty())
+
+        // Tap parent -> expands subtasks and switches chevron to PersonaIcons.expand.
+        rule.onNodeWithTag("assistant-not-started-t-garden").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("assistant-not-started-chevron-expanded-t-garden", useUnmergedTree = true).assertIsDisplayed()
+        rule.onNodeWithTag("assistant-row-steps-t-garden").assertIsDisplayed()
+        rule.onNodeWithTag("assistant-row-step-t-seeds").assertIsDisplayed()
+
+        // Tap parent again -> collapses subtasks and switches chevron back to PersonaIcons.disclosure.
+        rule.onNodeWithTag("assistant-not-started-t-garden").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("assistant-not-started-chevron-collapsed-t-garden", useUnmergedTree = true).assertIsDisplayed()
+        assertTrue(rule.onAllNodesWithTag("assistant-row-steps-t-garden").fetchSemanticsNodes().isEmpty())
+    }
 }

@@ -1,5 +1,6 @@
 package persona.core.domain.tasks
 
+import persona.core.contracts.GroupKeys
 import persona.core.contracts.Todo
 import persona.core.contracts.generated.ConversationTray
 import persona.core.contracts.generated.ConversationTrayRow
@@ -69,12 +70,23 @@ fun trayTaskRoots(
     return roots
 }
 
+private fun RunningEntry.rawTrayKey(): String = when (this) {
+    is RunningEntry.Agent -> "agent:${GroupKeys.raw(session.machineId)}/${session.sessionId}"
+    is RunningEntry.Task -> key
+}
+
+private fun NeedsYouEntry.rawTrayKey(): String = when (this) {
+    is NeedsYouEntry.Agent -> "agent:${GroupKeys.raw(session.machineId)}/${session.sessionId}"
+    else -> key
+}
+
 /**
  * Applies the hub's `tray.entries.running` ordering, root grouping, shelved list, and count onto
  * locally projected [entries] (matching Web `withTrayRunning` in `web/src/lib/conversation-tray.ts`):
  *
- * - Each server row is resolved against the local item with the same key across `running`, `shelved`,
- *   and `parked` (unknown keys are omitted until the local store receives them).
+ * - Each server row is resolved against the local item with the same raw tray key across `running`, `shelved`,
+ *   and `parked` (stripping any multi-hub `GroupKeys` machine namespace on standalone Agent rows so linked-group
+ *   agents match hub `agent:<raw-machine>/<session>` keys; unknown keys are omitted until the local store receives them).
  * - Freshness rule 1: any row locally filed under `Needs you` (which includes `To verify` / `user_check`
  *   on Android) stays in `needsYou`, because a newly received card is fresher than an older tray snapshot.
  * - Freshness rule 2: any row locally in `entries.running` that the hub tray does not list stays
@@ -89,11 +101,11 @@ fun withTrayRunning(
 ): ConversationTrayRunning {
     val hub = tray?.entries?.running ?: return ConversationTrayRunning(entries = entries, runningCount = null)
     val items = LinkedHashMap<String, RunningEntry>()
-    for (item in entries.running) items[item.key] = item
-    for (item in entries.shelved) items.putIfAbsent(item.key, item)
-    for (item in entries.parked) items.putIfAbsent(item.key, item)
+    for (item in entries.running) items[item.rawTrayKey()] = item
+    for (item in entries.shelved) items.putIfAbsent(item.rawTrayKey(), item)
+    for (item in entries.parked) items.putIfAbsent(item.rawTrayKey(), item)
 
-    val owners = entries.needsYou.mapTo(HashSet()) { it.key }
+    val owners = entries.needsYou.mapTo(HashSet()) { it.rawTrayKey() }
     val listed = HashSet<String>()
     for (row in hub.rows.orEmpty()) listed += row.key.raw
     for (row in hub.shelved.orEmpty()) listed += row.key.raw
@@ -116,7 +128,7 @@ fun withTrayRunning(
                 }
                 roots[item.todo.id] = rootId
             }
-            if (row.uncounted == true) uncounted += key
+            if (row.uncounted == true) uncounted += item.key
             out += item
         }
         return out
@@ -126,7 +138,7 @@ fun withTrayRunning(
     val shelved = pick(hub.shelved)
 
     for (item in entries.running) {
-        if (item.key in listed) continue
+        if (item.rawTrayKey() in listed) continue
         running += item
         if (item is RunningEntry.Task) {
             roots[item.todo.id] = entries.runningRoots[item.todo.id] ?: item.todo.id

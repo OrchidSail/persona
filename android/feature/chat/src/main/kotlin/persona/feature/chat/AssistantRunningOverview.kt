@@ -28,6 +28,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -1205,12 +1206,18 @@ internal fun LazyListScope.runningNotStartedItems(
             val palette = PersonaTheme.palette
             val steps = rowStepsByTodo[entry.todo.id]?.takeIf { it.steps.isNotEmpty() }
             val rowOpen = steps != null && entry.todo.id in expandedRowIds
+            val expandState = stringResource(
+                if (rowOpen) persona.core.designsystem.R.string.designsystem_expanded
+                else persona.core.designsystem.R.string.designsystem_collapsed,
+            )
             Column(Modifier.fillMaxWidth()) {
                 JRow(
                     title = entry.todo.title,
                     subtitle = steps?.count?.let { formatRowStepCount(it) },
                     onClick = if (steps != null) ({ onToggleRow(entry.todo.id) }) else ({ openTask(host, entry.todo) }),
-                    modifier = Modifier.testTag("assistant-not-started-${entry.todo.id}"),
+                    modifier = Modifier
+                        .testTag("assistant-not-started-${entry.todo.id}")
+                        .then(if (steps != null) Modifier.semantics { stateDescription = expandState } else Modifier),
                     chevron = false,
                     trailing = {
                         Row(
@@ -1224,10 +1231,21 @@ internal fun LazyListScope.runningNotStartedItems(
                                 maxLines = 1,
                             )
                             JIcon(
-                                icon = if (steps != null) PersonaIcons.disclosure else PersonaIcons.forward,
+                                icon = when {
+                                    steps == null -> PersonaIcons.forward
+                                    rowOpen -> PersonaIcons.expand
+                                    else -> PersonaIcons.disclosure
+                                },
                                 contentDescription = null,
                                 size = Tokens.Size.markS,
                                 tint = palette.ink3,
+                                modifier = Modifier.testTag(
+                                    when {
+                                        steps == null -> "assistant-not-started-forward-${entry.todo.id}"
+                                        rowOpen -> "assistant-not-started-chevron-expanded-${entry.todo.id}"
+                                        else -> "assistant-not-started-chevron-collapsed-${entry.todo.id}"
+                                    },
+                                ),
                                 decorative = true,
                             )
                         }

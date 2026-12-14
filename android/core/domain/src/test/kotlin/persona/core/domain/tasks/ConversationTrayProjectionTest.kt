@@ -169,6 +169,68 @@ class ConversationTrayProjectionTest {
         assertEquals("answered", got.entries.runningRoots["answered"])
     }
 
+    @Test fun withTrayRunningMatchesNamespacedGroupAgentsByRawKeyForOrderNeedsYouAndUncounted() {
+        val taskA = task("a")
+        val runningAgent = RunningEntry.Agent(
+            Session(
+                machineId = "mac~g0a1b2c3d",
+                sessionId = "s1",
+                title = "Grouped worker",
+                state = "working",
+                status = "working",
+                updatedAt = at,
+            ),
+        )
+        val uncountedAgent = RunningEntry.Agent(
+            Session(
+                machineId = "mac~g0a1b2c3d",
+                sessionId = "s2",
+                title = "Uncounted grouped worker",
+                state = "working",
+                status = "working",
+                updatedAt = at,
+            ),
+        )
+        val askingAgentSession = Session(
+            machineId = "mac~g0a1b2c3d",
+            sessionId = "s-ask",
+            title = "Asking grouped worker",
+            state = "needs_you",
+            status = "blocked",
+            updatedAt = at,
+        )
+        val own = AssistantEntries(
+            needsYou = listOf(NeedsYouEntry.Agent(askingAgentSession, emptyList())),
+            running = listOf(taskA, uncountedAgent, runningAgent),
+            shelved = emptyList(),
+            runningCount = 3,
+        )
+        val got = withTrayRunning(
+            own,
+            tray(
+                ConversationTrayEntry(
+                    n = 2,
+                    rows = listOf(
+                        row("agent:mac/s1"),
+                        row("task:a"),
+                        row("agent:mac/s-ask"),
+                        row("agent:mac/s2", uncounted = true),
+                    ),
+                ),
+            ),
+        )
+        assertEquals(2, got.runningCount)
+        // Namespaced agents match raw hub keys in exact server order without duplicating at foot;
+        // asking agent stays protected in needsYou (not pulled into running).
+        assertEquals(
+            listOf("agent:mac~g0a1b2c3d/s1", "task:a", "agent:mac~g0a1b2c3d/s2"),
+            got.entries.running.map { it.key },
+        )
+        assertEquals(listOf("agent:mac~g0a1b2c3d/s-ask"), got.entries.needsYou.map { it.key })
+        // uncountedKeys stores the matched local key so UI lookups by entry.key succeed.
+        assertEquals(setOf("agent:mac~g0a1b2c3d/s2"), got.uncountedKeys)
+    }
+
     @Test fun tasksStoreKeepsPerConversationTraysMonotonicallyAcrossFeedPagesAndEvents() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         try {
