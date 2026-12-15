@@ -103,12 +103,20 @@ class CoreTasksController(
         return settled
     }
 
-    /** Latest tracked delivery state for [taskId], preferring [round] when given. */
+    /**
+     * Tracked delivery state for [taskId].
+     * When [round] is provided, performs an exact-round lookup only (never crossing into an older round);
+     * when [round] is null, returns the latest tracked delivery for [taskId].
+     */
     fun deliveryFor(taskId: TaskID, round: String? = null): TodoAnswerDeliveryRecord? {
         val entries = todoAnswerDeliveries.value
-        val trimmedRound = round?.trim()?.takeIf(String::isNotEmpty)
-        if (trimmedRound != null) {
-            entries[TodoAnswerDeliveryRecord.roundKeyOf(taskId.raw, trimmedRound)]?.let { return it }
+        if (round != null) {
+            val trimmedRound = round.trim()
+            return if (trimmedRound.isNotEmpty()) {
+                entries[TodoAnswerDeliveryRecord.roundKeyOf(taskId.raw, trimmedRound)]
+            } else {
+                null
+            }
         }
         return entries.values.lastOrNull { it.todoId == taskId.raw }
     }
@@ -132,15 +140,17 @@ class CoreTasksController(
         }
     }
 
-    /** Resolves the live post-write delivery state, accounting for early WS `todo_send_state` settlement. */
-    fun effectiveDeliveryFor(taskId: TaskID, round: String, fallback: TaskAnswerDelivery): TaskAnswerDelivery =
-        when (deliveryFor(taskId, round)?.status) {
+    /** Resolves the live post-write delivery state for exact [round], accounting for early WS `todo_send_state` settlement. */
+    fun effectiveDeliveryFor(taskId: TaskID, round: String, fallback: TaskAnswerDelivery): TaskAnswerDelivery {
+        if (round.isBlank()) return fallback
+        return when (deliveryFor(taskId, round)?.status) {
             TodoAnswerDeliveryStatus.Delivered -> TaskAnswerDelivery.Delivered
             TodoAnswerDeliveryStatus.RecordedForSupervisor -> TaskAnswerDelivery.RecordedForSupervisor
             TodoAnswerDeliveryStatus.RecordedRefused -> TaskAnswerDelivery.RecordedRefused
             TodoAnswerDeliveryStatus.Pending -> TaskAnswerDelivery.Pending
             null -> fallback
         }
+    }
     private val mutableFilter = MutableStateFlow(CoreTaskFilter.Active)
     val filter = mutableFilter.asStateFlow()
 
@@ -298,7 +308,7 @@ class CoreTasksController(
         guardedWrite {
             val effectiveRound = round?.trim()?.takeIf(String::isNotEmpty) ?: askId.substringAfter('@', "").trim()
             val choice = input.option?.takeIf(String::isNotBlank) ?: input.text?.trim()?.takeIf(String::isNotEmpty)
-            if (effectiveRound.isNotEmpty() && input.outcome != persona.core.contracts.generated.TodoAskAnswerOutcome.DECLINE) {
+            if (effectiveRound.isNotEmpty() && input.outcome.isNullOrBlank()) {
                 retryPayloads[TodoAnswerDeliveryRecord.roundKeyOf(address.id.raw, effectiveRound)] =
                     RetryPayload.AnswerAsk(askId = askId, input = input, round = effectiveRound)
             }
@@ -336,6 +346,7 @@ class CoreTasksController(
         delivery: TaskAnswerDelivery,
         deliveryRef: String?,
     ) {
+        if (round.isBlank()) return
         when (delivery) {
             TaskAnswerDelivery.Pending -> {
                 val record = answerDeliveryTracker.trackPending(
@@ -385,6 +396,7 @@ class CoreTasksController(
         chosen: String?,
         error: Throwable,
     ) {
+        if (round.isBlank()) return
         val coded = hubCodedFailure(error)
         val machineId = coded?.machineId?.takeIf(String::isNotBlank)
         val sessionId = coded?.sessionId?.takeIf(String::isNotBlank)

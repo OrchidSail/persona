@@ -498,6 +498,90 @@ class TodoAnswerDeliveryOutcomesTest {
         assertEquals(TodoAnswerDeliveryStatus.RecordedRefused, store.answerDeliveryFor("todo-race-2", askedAt)?.status)
     }
 
+    @Test fun sendRoutedUsesPlainRouteForNonDecideAskAndPendingZeroFeedItemDoesNotPolluteFeeds() {
+        val scope = TestScope()
+        val events = MutableSharedFlow<ServerEvent>(extraBufferCapacity = 8)
+        val connection = object : HubConnection {
+            override val state = MutableStateFlow<ConnectionState>(ConnectionState.Online)
+            override val currentHello = MutableStateFlow<SocketHello?>(SocketHello(1L, Hello(hubId = "hub", todoSendState = 1)))
+            override val events = events
+            override fun reconnect() = Unit
+            override fun send(message: JsonObject) = true
+        }
+        val verifyTodo = Todo(
+            id = "todo-verify",
+            title = "Verify PR",
+            ask = TodoAsk(
+                outcome = "verify",
+                verdict = "Ready to verify?",
+                askedAt = "2026-12-10T09:00:00Z",
+            ),
+        )
+        val decideTodo = Todo(
+            id = "todo-decide-empty-item",
+            title = "Pick cluster",
+            ask = TodoAsk(
+                outcome = "decide",
+                verdict = "Which cluster?",
+                askedAt = "2026-12-10T09:05:00Z",
+            ),
+        )
+        val plainRouted = mutableListOf<Triple<String, String, String>>()
+        val decisionRouted = mutableListOf<Triple<String, String?, String?>>()
+        val api = object : TasksApi {
+            override suspend fun todos() = listOf(verifyTodo, decideTodo)
+            override suspend fun feed(conversation: String, since: String?) = FeedResponse(emptyList())
+            override suspend fun route(conversation: String, todoId: String, text: String): FeedItem {
+                plainRouted += Triple(conversation, todoId, text)
+                return FeedItem("f-plain", conversation, "2026-12-10T09:00:01Z", "routed", todoId, body = JsonObject(emptyMap()))
+            }
+            override suspend fun routeWithDelivery(
+                conversation: String,
+                todoId: String,
+                text: String,
+                askedAt: String?,
+                operationId: String?,
+            ): RoutedAnswerResult {
+                decisionRouted += Triple(todoId, askedAt, operationId)
+                // Mirror server tasks.go:1775-1776 returning a zero-value FeedItem{} when delivered == "pending".
+                return RoutedAnswerResult(
+                    item = FeedItem(id = "", conversation = "", at = "", kind = "", ref = ""),
+                    delivery = TaskAnswerDelivery.Pending,
+                    deliveryRef = "ref-empty-item",
+                )
+            }
+            override suspend fun startPlan(id: String, remember: Boolean): TaskPlan = error("unused")
+            override suspend fun dismissPlan(id: String): TaskPlan = error("unused")
+            override suspend fun retryTask(todoId: String): Todo = error("unused")
+            override suspend fun removeTask(todoId: String) = Unit
+            override suspend fun today(conversation: String): FeedItem = error("unused")
+            override suspend fun mainConversation(): String? = null
+            override suspend fun inboxReply(itemId: String, text: String, card: String?) = Unit
+        }
+
+        val store = TasksStore(api, connection, scope, clock = fixedClock)
+        store.reloadTodos()
+        scope.advanceUntilIdle()
+
+        // 1. Non-decide ask (outcome = "verify") must use plain api.route without asked_at.
+        store.setRoute("conv-verify", "todo-verify")
+        val sentVerify = kotlinx.coroutines.runBlocking { store.sendRouted("conv-verify", "Looks good") }
+        assertTrue(sentVerify)
+        assertEquals(listOf(Triple("conv-verify", "todo-verify", "Looks good")), plainRouted)
+        assertTrue(decisionRouted.isEmpty())
+        assertEquals(listOf("f-plain"), store.feeds.value["conv-verify"]?.map { it.id })
+
+        // 2. Decision route returning delivered:"pending" with zero-value FeedItem{} must NOT pollute feeds[""].
+        store.setRoute("conv-decide", "todo-decide-empty-item")
+        val sentDecide = kotlinx.coroutines.runBlocking { store.sendRouted("conv-decide", "Use staging") }
+        assertTrue(sentDecide)
+        assertEquals(1, decisionRouted.size)
+        assertEquals("2026-12-10T09:05:00Z", decisionRouted.single().second)
+        assertFalse(store.feeds.value.containsKey(""))
+        assertFalse(store.feeds.value.containsKey("conv-decide"))
+        assertEquals(TodoAnswerDeliveryStatus.Pending, store.answerDeliveryFor("todo-decide-empty-item", "2026-12-10T09:05:00Z")?.status)
+    }
+
     private fun findOutcomesFixture(): File {
         var dir: File? = File(System.getProperty("user.dir") ?: ".").absoluteFile
         repeat(6) {

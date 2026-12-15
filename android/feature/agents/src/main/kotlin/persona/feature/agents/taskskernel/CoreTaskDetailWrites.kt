@@ -151,11 +151,11 @@ internal fun CoreTaskAskCardHost(
             ?.takeIf { it.machineId.raw.isNotBlank() && it.sessionId.raw.isNotBlank() }
             ?.let { SessionKey(it.machineId.raw, it.sessionId.raw) }
         ?: agents.firstOrNull { it.releasedAt.isNullOrBlank() && it.dismissedAt.isNullOrBlank() }?.key
-    fun captureRefusal(err: Throwable, submittedChoice: String?): Boolean {
+    fun captureRefusal(err: Throwable, submittedChoice: String?, fallbackToRecommend: Boolean = false): Boolean {
         if (!isRecordedDeliveryRefusal(err)) return false
         val choice = submittedChoice?.takeIf(String::isNotBlank)
             ?: effectiveAsk.blockedChoice
-            ?: ask.recommend?.takeIf(String::isNotBlank)
+            ?: ask.recommend?.takeIf { fallbackToRecommend && it.isNotBlank() }
             ?: ""
         val coded = hubCodedFailure(err)
         val term = if (!coded?.machineId.isNullOrBlank() && !coded?.sessionId.isNullOrBlank()) {
@@ -188,7 +188,7 @@ internal fun CoreTaskAskCardHost(
                         TaskAnswerDelivery.Delivered -> feedback?.notice(acceptedToast, FeedbackStyle.Success)
                     }
                 }.onFailure { err ->
-                    if (!captureRefusal(err, chosenLabel)) {
+                    if (!captureRefusal(err, chosenLabel, fallbackToRecommend = true)) {
                         onActionError(err.message?.takeIf(String::isNotBlank) ?: fallbackError)
                     }
                 }
@@ -223,6 +223,27 @@ internal fun CoreTaskAskCardHost(
         onDismissDecision = onDismissDecision,
         onOpenTerminal = if (terminalTarget != null && onOpenTerminal != null) {
             { onOpenTerminal(terminalTarget) }
+        } else null,
+        onResendRecorded = if (canWrite && controller.canResendRecordedDelivery(address.id, ask.askedAt)) {
+            {
+                onActionError(null)
+                scope.launch {
+                    val result = controller.resendRecordedDelivery(address, ask.askedAt) ?: return@launch
+                    result.onSuccess { delivery ->
+                        overlays.blockedRefusal = null
+                        when (delivery) {
+                            TaskAnswerDelivery.Pending -> feedback?.notice(pendingToast, FeedbackStyle.Info)
+                            TaskAnswerDelivery.RecordedForSupervisor -> feedback?.notice(supervisorToast, FeedbackStyle.Info)
+                            TaskAnswerDelivery.RecordedRefused -> feedback?.notice(refusedToast, FeedbackStyle.Info)
+                            TaskAnswerDelivery.Delivered -> feedback?.notice(acceptedToast, FeedbackStyle.Success)
+                        }
+                    }.onFailure { err ->
+                        if (!captureRefusal(err, deliveryRecord?.chosen ?: refusal?.choice)) {
+                            onActionError(err.message?.takeIf(String::isNotBlank) ?: fallbackError)
+                        }
+                    }
+                }
+            }
         } else null,
         blockedDialog = refusal?.dialog ?: deliveryRecord?.dialog,
         blockedReason = refusal?.reason ?: deliveryRecord?.reason,
@@ -345,6 +366,7 @@ internal fun CoreTaskAskCard(
     onAnswerAskText: suspend (String, String) -> Boolean,
     onDismissDecision: () -> Unit,
     onOpenTerminal: (() -> Unit)? = null,
+    onResendRecorded: (() -> Unit)? = null,
     blockedDialog: String? = null,
     blockedReason: String? = null,
     deliveryRecord: TodoAnswerDeliveryRecord? = null,
@@ -398,7 +420,9 @@ internal fun CoreTaskAskCard(
                     onSendAgain = if (canWrite) {
                         {
                             blockedAction = CoreTaskBlockedAction.Resending
-                            if (isDecisionAsk && decisionAskId != null && chosenValue.isNotBlank()) {
+                            if (onResendRecorded != null) {
+                                onResendRecorded()
+                            } else if (isDecisionAsk && decisionAskId != null && chosenValue.isNotBlank()) {
                                 val answer = if (matchesOption || ask.options.isNullOrEmpty()) {
                                     TodoAskAnswer(option = chosenValue)
                                 } else {

@@ -388,6 +388,69 @@ class RecordedAnswerDeliveryUiTest {
         }
     }
 
+    @Test fun effectiveDeliveryForNeverCrossReadsOlderRoundOrEmptyRoundAndUndoDoesNotOverwriteRetry() {
+        val manager = TaskManagerID("assistant")
+        val taskId = TaskID("todo-rounds")
+        val address = TaskAddress(manager, taskId)
+        val round1 = "2026-12-10T09:00:00Z"
+        val round2 = "2026-12-10T10:00:00Z"
+        val recordedCalls = mutableListOf<Pair<String, TodoAskAnswer>>()
+        val api = FakeCoreApi(
+            address = address,
+            askProvider = { null },
+            onAnswerAsk = { _, askId, input, _ ->
+                recordedCalls += askId to input
+                if (askId == "todo:decision@$round1" && recordedCalls.size == 1) {
+                    throw CodedRefusal(
+                        message = "Dialog open",
+                        status = 423,
+                        code = "dialog_open",
+                        delivered = "none",
+                        recorded = true,
+                        dialog = "Trust?",
+                    )
+                }
+                TodoAskAnswered(ask = askId, outcome = TodoAskOutcome.ANSWERED, delivered = "agent")
+            },
+        )
+        val controller = CoreTasksController(manager, api, canWrite = true)
+
+        // Round 1 fails with 423 recorded:true -> RecordedRefused stored under round1.
+        val firstErr = kotlinx.coroutines.runBlocking {
+            controller.answerAsk(address, "todo:decision@$round1", TodoAskAnswer(response = "decide_yourself"), round = round1)
+        }.exceptionOrNull()
+        assertTrue(firstErr is CodedRefusal)
+        assertEquals(TodoAnswerDeliveryStatus.RecordedRefused, controller.deliveryFor(taskId, round1)?.status)
+
+        // Round 2 (not tracked yet) and empty round "" must NEVER read round 1's RecordedRefused!
+        assertEquals(null, controller.deliveryFor(taskId, round2))
+        assertEquals(null, controller.deliveryFor(taskId, ""))
+        assertEquals(
+            persona.core.contracts.api.TaskAnswerDelivery.Delivered,
+            controller.effectiveDeliveryFor(taskId, round2, persona.core.contracts.api.TaskAnswerDelivery.Delivered),
+        )
+        assertEquals(
+            persona.core.contracts.api.TaskAnswerDelivery.Delivered,
+            controller.effectiveDeliveryFor(taskId, "", persona.core.contracts.api.TaskAnswerDelivery.Delivered),
+        )
+        // Null round explicitly requests latest record for the task.
+        assertEquals(TodoAnswerDeliveryStatus.RecordedRefused, controller.deliveryFor(taskId, null)?.status)
+
+        // An UNDO call on round1 must NOT overwrite the stored retry payload ("decide_yourself").
+        val resentDelivery = kotlinx.coroutines.runBlocking {
+            val _ = controller.answerAsk(
+                address,
+                "todo:decision@$round1",
+                TodoAskAnswer(outcome = persona.core.contracts.generated.TodoAskAnswerOutcome.UNDO, receipt = "r1"),
+                round = round1,
+            ).getOrThrow()
+            controller.resendRecordedDelivery(address, round1)!!.getOrThrow()
+        }
+        assertEquals(persona.core.contracts.api.TaskAnswerDelivery.Delivered, resentDelivery)
+        assertEquals("decide_yourself", recordedCalls.last().second.response)
+        assertEquals(null, recordedCalls.last().second.outcome)
+    }
+
     @Test
     @Config(sdk = [35], qualifiers = "en-w360dp-h800dp-xhdpi")
     fun capture360dpLightAndDarkEnShots() = captureLocaleShots("en")

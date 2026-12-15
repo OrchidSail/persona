@@ -149,15 +149,15 @@ fun OverviewDecisionCard(
     val trackedDelivery = if (round.isNotEmpty()) {
         deliveries[TodoAnswerDeliveryRecord.roundKeyOf(decision.todo.id, round)]
     } else null
-    var submittingOption by remember(decision.todo.id, decision.askedAt) { mutableStateOf<String?>(null) }
-    var decliningBlocked by remember(decision.todo.id, decision.askedAt) { mutableStateOf(false) }
-    var lastSubmittedOption by remember(decision.todo.id, decision.askedAt) { mutableStateOf<String?>(null) }
-    var answeredLabel by remember(decision.todo.id, decision.askedAt) { mutableStateOf<String?>(null) }
-    var refusedChoice by remember(decision.todo.id, decision.askedAt) { mutableStateOf<String?>(null) }
-    var refusalDetails by remember(decision.todo.id, decision.askedAt) {
+    var submittingOption by remember(decision.todo.id, round) { mutableStateOf<String?>(null) }
+    var decliningBlocked by remember(decision.todo.id, round) { mutableStateOf(false) }
+    var lastSubmittedOption by remember(decision.todo.id, round) { mutableStateOf<String?>(null) }
+    var answeredLabel by remember(decision.todo.id, round) { mutableStateOf<String?>(null) }
+    var refusedChoice by remember(decision.todo.id, round) { mutableStateOf<String?>(null) }
+    var refusalDetails by remember(decision.todo.id, round) {
         mutableStateOf<OverviewDecisionAnswerResult.RecordedRefused?>(null)
     }
-    var settledResult by remember(decision.todo.id, decision.askedAt) { mutableStateOf<OverviewDecisionAnswerResult?>(null) }
+    var settledResult by remember(decision.todo.id, round) { mutableStateOf<OverviewDecisionAnswerResult?>(null) }
 
     LaunchedEffect(trackedDelivery?.status, trackedDelivery?.updatedAt, settledResult) {
         val settled = trackedDelivery ?: return@LaunchedEffect
@@ -268,31 +268,32 @@ fun OverviewDecisionCard(
                 Text(confirmation, style = type.caption, color = color)
             } else if (blockedChoice != null || refusalDetails != null || trackedDelivery?.status == TodoAnswerDeliveryStatus.RecordedRefused) {
                 val chosenText = blockedChoice.orEmpty()
+                val resendOption = chosenText.takeIf(String::isNotBlank) ?: decision.recommend?.takeIf(String::isNotBlank)
                 BlockedRoundSection(
                     chosen = chosenText,
                     dialog = blockedDialog,
                     reason = blockedReason,
                     sendingAgain = submittingOption != null,
                     declining = decliningBlocked,
-                    onSendAgain = onSubmitOption?.let { submit ->
+                    onSendAgain = if (onSubmitOption != null && resendOption != null) {
                         {
                             if (submittingOption == null && !decliningBlocked) {
-                                submittingOption = chosenText
-                                lastSubmittedOption = chosenText.takeIf(String::isNotBlank)
-                                submit(
+                                submittingOption = resendOption
+                                lastSubmittedOption = resendOption
+                                onSubmitOption(
                                     decision.todo,
-                                    chosenText,
+                                    resendOption,
                                     { result ->
                                         submittingOption = null
                                         if (result is OverviewDecisionAnswerResult.RecordedRefused) {
-                                            refusedChoice = chosenText
+                                            refusedChoice = resendOption
                                             refusalDetails = result
                                             settledResult = result
                                         } else {
                                             refusedChoice = null
                                             refusalDetails = null
                                             settledResult = result
-                                            if (result == OverviewDecisionAnswerResult.Taken) answeredLabel = chosenText
+                                            if (result == OverviewDecisionAnswerResult.Taken) answeredLabel = resendOption
                                         }
                                     },
                                     { message ->
@@ -305,7 +306,7 @@ fun OverviewDecisionCard(
                                 )
                             }
                         }
-                    },
+                    } else null,
                     onOpenTerminal = if (terminalTarget != null && onOpenTerminal != null) {
                         { onOpenTerminal(terminalTarget) }
                     } else null,
