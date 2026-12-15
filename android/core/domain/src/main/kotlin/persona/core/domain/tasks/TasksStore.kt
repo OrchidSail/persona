@@ -1539,8 +1539,13 @@ class TasksStore(
     }
 
     /**
-     * Accepts the owner's displayed round (`POST /api/v1/todos/{id}/accept`) and reports its delivery state
-     * (`Delivered`, `Pending` on `202 delivered: "pending"`, or `RecordedForSupervisor` on `200 delivered: "none"`).
+     * Accepts the owner's displayed round and reports its delivery state
+     * (`Delivered`, `Pending` on `200`/`202 delivered: "pending"`, or `RecordedForSupervisor` on `200 delivered: "none"`).
+     *
+     * For a decision ask with a recommendation on hubs advertising `todo_asks`, routes through
+     * `POST /api/v1/todos/{id}/asks/todo:decision@{askedAt}/answer` with `X-Persona-Op-Id` so `todo_send_state`
+     * settles `delivered: "pending"` live while the task stays open; falls back to `POST /api/v1/todos/{id}/accept`
+     * on 404/405 or non-decision / older-hub asks.
      */
     fun acceptTaskWithDelivery(
         todo: Todo,
@@ -1550,10 +1555,37 @@ class TasksStore(
     ) {
         val ask = todo.ask ?: return
         if (ask.askedAt.isBlank()) return
+        val chosenOption = ask.blockedChoice ?: ask.recommend?.trim()?.takeIf(String::isNotEmpty)
+        val useAskRoute = ask.outcome == "decide" &&
+            chosenOption != null &&
+            api.features?.value?.contains("todo_asks") == true
+        val opId = java.util.UUID.randomUUID().toString()
         act("accept:${todo.id}", onError) {
             if (_todos.value.firstOrNull { it.id == todo.id }?.ask != ask) { onChanged(); return@act }
+            var usedAskRoute = false
             val outcome = try {
-                withManager(todo.manager) { api.acceptTaskWithDelivery(todo.id, ask.askedAt) }
+                withManager(todo.manager) {
+                    if (useAskRoute) {
+                        try {
+                            usedAskRoute = true
+                            val res = api.answerAsk(
+                                todoId = todo.id,
+                                askId = "todo:decision@${ask.askedAt}",
+                                answer = persona.core.contracts.generated.TodoAskAnswer(option = chosenOption),
+                                operationId = opId,
+                            )
+                            TaskAnswerOutcome(TaskAnswerDelivery.fromWire(res.delivered), res.deliveryRef)
+                        } catch (err: Throwable) {
+                            if (err is CancellationException || !isAskRouteMissing(err)) {
+                                throw err
+                            }
+                            usedAskRoute = false
+                            api.acceptTaskWithDelivery(todo.id, ask.askedAt)
+                        }
+                    } else {
+                        api.acceptTaskWithDelivery(todo.id, ask.askedAt)
+                    }
+                }
             } catch (error: Throwable) {
                 val coded = hubCodedFailure(error)
                 if (coded?.status == 422 && coded.code == "todo_accept_delivery_changed") {
@@ -1562,13 +1594,19 @@ class TasksStore(
                     return@act
                 }
                 if (isRecordedDeliveryRefusal(error)) {
-                    recordRefusalOutcome(todo.id, ask.askedAt, "", ask.recommend, error)
+                    recordRefusalOutcome(todo.id, ask.askedAt, if (usedAskRoute) opId else "", chosenOption, error)
                     reloadTodos()
                 }
                 throw error
             }
             _awaitingAcceptanceRecheck.update { it - todo.id }
-            val delivery = recordDeliveryOutcome(todo.id, ask.askedAt, "", ask.recommend, outcome)
+            val delivery = recordDeliveryOutcome(
+                todoId = todo.id,
+                round = ask.askedAt,
+                operationId = if (usedAskRoute) opId else "",
+                chosen = chosenOption,
+                outcome = outcome,
+            )
             onDone(delivery)
             synchronized(todosLock) {
                 if (delivery != TaskAnswerDelivery.Pending && delivery != TaskAnswerDelivery.RecordedRefused) {

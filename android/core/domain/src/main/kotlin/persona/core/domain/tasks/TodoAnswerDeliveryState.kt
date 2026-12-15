@@ -217,21 +217,23 @@ class TodoAnswerDeliveryTracker(
      * Reconciles currently tracked [TodoAnswerDeliveryStatus.Pending] records against an authoritative server
      * `todos` snapshot from `GET /api/v1/todos`.
      *
-     * - Records without an `operationId` (e.g. `POST /api/v1/todos/{id}/accept`, which does not emit
-     *   `todo_send_state`) or on hubs without `todo_send_state: 1` settle to
-     *   [TodoAnswerDeliveryStatus.RecordedRefused] when the snapshot marks the same round blocked, keep
-     *   [TodoAnswerDeliveryStatus.Pending] while the same non-blocked round is still waiting, and settle to
-     *   [TodoAnswerDeliveryStatus.Delivered] once the task is closed, gone, or the round is no longer waiting.
-     * - Records with a non-blank `operationId` on hubs advertising `todo_send_state: 1` keep waiting for
-     *   `todo_send_state` while the round is open or unconfirmed, settling from the snapshot only when the
-     *   server explicitly marks the round blocked, closes the task, or advances to a newer ask round.
+     * Because the server records `AcceptedAt` as soon as an answer enters `delivery: "pending"`, `GET /api/v1/todos`
+     * omits `todo.ask` (`ask == null`) throughout the pending window and only re-exposes the round if delivery fails
+     * (`delivery: "blocked"`). Therefore, an open task (`!isDone && cancelledAt == null`) with `ask == null` or the
+     * same non-blocked round MUST stay [TodoAnswerDeliveryStatus.Pending] regardless of `operationId` or
+     * [hasTodoSendState]:
+     * - If the snapshot marks the same round `blocked` on `todo.ask` or `todo.view.asks`, settles to
+     *   [TodoAnswerDeliveryStatus.RecordedRefused] (enriching `chosen` and `terminal` from the blocked ask).
+     * - If the task is gone from the snapshot (`todo == null`), closed (`isDone || cancelledAt != null`), or has
+     *   advanced to a different non-empty own ask round, settles to [TodoAnswerDeliveryStatus.Delivered].
+     * - Otherwise keeps [TodoAnswerDeliveryStatus.Pending].
      *
      * Returns the newly settled records in map iteration order.
      */
     @Synchronized
     fun reconcileWithTodos(
         todos: List<Todo>,
-        hasTodoSendState: Boolean,
+        @Suppress("UNUSED_PARAMETER") hasTodoSendState: Boolean = true,
     ): List<TodoAnswerDeliveryRecord> {
         if (byRound.isEmpty()) return emptyList()
         val todosById = todos.associateBy { it.id }
@@ -249,24 +251,13 @@ class TodoAnswerDeliveryTracker(
                 it.delivery == ASK_DELIVERY_BLOCKED && it.round?.trim() == round
             }
             val isRoundBlocked = todo != null && (blockedTopAsk != null || blockedViewAsk != null)
+            val isClosed = todo != null && (todo.isDone || todo.cancelledAt != null)
+            val hasDifferentRound = todo != null && hasDifferentOwnAskRound(todo, round)
 
             val targetStatus: TodoAnswerDeliveryStatus? = when {
                 isRoundBlocked -> TodoAnswerDeliveryStatus.RecordedRefused
-                record.operationId.isBlank() || !hasTodoSendState -> {
-                    val stillWaiting = todo != null &&
-                        !todo.isDone &&
-                        todo.cancelledAt == null &&
-                        isRoundStillWaiting(todo, round)
-                    if (stillWaiting) null else TodoAnswerDeliveryStatus.Delivered
-                }
-                else -> {
-                    val closed = todo != null && (todo.isDone || todo.cancelledAt != null)
-                    val supersededByNewerAsk = todo != null &&
-                        todo.ask != null &&
-                        todo.ask!!.askedAt.trim().isNotEmpty() &&
-                        todo.ask!!.askedAt.trim() != round
-                    if (closed || supersededByNewerAsk) TodoAnswerDeliveryStatus.Delivered else null
-                }
+                todo == null || isClosed || hasDifferentRound -> TodoAnswerDeliveryStatus.Delivered
+                else -> null
             }
 
             if (targetStatus == null) continue
@@ -310,13 +301,12 @@ class TodoAnswerDeliveryTracker(
         return settled
     }
 
-    private fun isRoundStillWaiting(todo: Todo, round: String): Boolean {
-        val topWaiting = todo.ask?.let {
-            it.askedAt.trim() == round && it.delivery != ASK_DELIVERY_BLOCKED
-        } == true
-        if (topWaiting) return true
-        return todo.view?.asks?.any {
-            it.round?.trim() == round && it.delivery != ASK_DELIVERY_BLOCKED
+    private fun hasDifferentOwnAskRound(todo: Todo, round: String): Boolean {
+        val topRound = todo.ask?.askedAt?.trim().orEmpty()
+        if (topRound.isNotEmpty() && topRound != round) return true
+        return todo.view?.asks?.any { ask ->
+            !ask.id.trim().startsWith("step:") &&
+                ask.round?.trim()?.let { it.isNotEmpty() && it != round } == true
         } == true
     }
 

@@ -221,12 +221,12 @@ class TodoAnswerDeliveryOutcomesTest {
         val todoBrief1 = Todo(
             id = "todo-brief-1",
             title = "Approve brief recommendation",
-            ask = TodoAsk(
-                outcome = "decide",
-                verdict = "Approve?",
-                askedAt = askedAt,
-                recommend = "Yes",
-            ),
+            ask = null, // Mirror real server: GET /todos omits todo.ask while delivery == "pending".
+        )
+        val todoRoute1 = Todo(
+            id = "todo-route-1",
+            title = "Routed task",
+            ask = null,
         )
         val recordedOpIds = mutableListOf<String>()
         var acceptOutcome: () -> TaskAnswerOutcome = { TaskAnswerOutcome(TaskAnswerDelivery.Pending, "ref-brief") }
@@ -239,7 +239,7 @@ class TodoAnswerDeliveryOutcomesTest {
         }
         val api = object : TasksApi {
             override val features = MutableStateFlow(setOf("todo_asks"))
-            override suspend fun todos() = listOf(todo, todoBrief1)
+            override suspend fun todos() = listOf(todo, todoBrief1, todoRoute1)
             override suspend fun acceptTaskWithDelivery(todoId: String, askedAt: String) = acceptOutcome()
             override suspend fun answerAsk(
                 todoId: String,
@@ -611,6 +611,7 @@ class TodoAnswerDeliveryOutcomesTest {
             override fun send(message: JsonObject) = true
         }
         val askedAt = "2026-12-10T09:00:00Z"
+        val nextAskedAt = "2026-12-10T09:15:00Z"
         val acceptTodo = Todo(
             id = "todo-accept",
             title = "Accept recommendation",
@@ -621,9 +622,9 @@ class TodoAnswerDeliveryOutcomesTest {
                 recommend = "Proceed",
             ),
         )
-        val briefDeliverTodo = Todo(
-            id = "todo-brief-deliver",
-            title = "Brief deliver",
+        val briefCloseTodo = Todo(
+            id = "todo-brief-close",
+            title = "Brief close",
             ask = TodoAsk(
                 outcome = "decide",
                 verdict = "Ship?",
@@ -641,15 +642,19 @@ class TodoAnswerDeliveryOutcomesTest {
                 recommend = "Ryokan Hanami",
             ),
         )
-        var currentTodos = listOf(acceptTodo, briefDeliverTodo, briefBlockTodo)
+        var currentTodos = listOf(acceptTodo, briefCloseTodo, briefBlockTodo)
         var todosCallCount = 0
         val api = object : TasksApi {
+            // No todo_asks feature -> exercises /accept path (empty opId) + snapshot reconciliation.
             override suspend fun todos(): List<Todo> {
                 todosCallCount++
                 return currentTodos
             }
-            override suspend fun acceptTaskWithDelivery(todoId: String, askedAt: String) =
-                TaskAnswerOutcome(TaskAnswerDelivery.Pending, "ref-$todoId")
+            override suspend fun acceptTaskWithDelivery(todoId: String, askedAt: String): TaskAnswerOutcome {
+                // Mirror real server (saveAnsweredDecision + acceptanceRoundsOf): GET /todos omits todo.ask while pending.
+                currentTodos = currentTodos.map { if (it.id == todoId) it.copy(ask = null) else it }
+                return TaskAnswerOutcome(TaskAnswerDelivery.Pending, "ref-$todoId")
+            }
             override suspend fun feed(conversation: String, since: String?) = FeedResponse(emptyList())
             override suspend fun startPlan(id: String, remember: Boolean): TaskPlan = error("unused")
             override suspend fun dismissPlan(id: String): TaskPlan = error("unused")
@@ -664,7 +669,8 @@ class TodoAnswerDeliveryOutcomesTest {
         val store = TasksStore(api, connection, scope, clock = fixedClock)
         scope.advanceUntilIdle()
 
-        // 1. acceptTaskWithDelivery returns 202 pending -> stays Pending while same round is still waiting in snapshot.
+        // 1. acceptTaskWithDelivery returns 202 pending -> immediate reloadTodos() sees open todo with ask == null:
+        //    MUST stay Pending (never prematurely settle to Delivered!).
         var acceptDelivery: TaskAnswerDelivery? = null
         store.acceptTaskWithDelivery(
             todo = acceptTodo,
@@ -676,29 +682,36 @@ class TodoAnswerDeliveryOutcomesTest {
         assertEquals(TaskAnswerDelivery.Pending, acceptDelivery)
         assertEquals(TodoAnswerDeliveryStatus.Pending, store.answerDeliveryFor("todo-accept", askedAt)?.status)
 
-        // Authoritative refresh removes todo-accept's ask -> settles to Delivered with exactly one todos() call (no loop).
-        val callsBeforeAcceptReconcile = todosCallCount
-        currentTodos = listOf(acceptTodo.copy(ask = null), briefDeliverTodo, briefBlockTodo)
+        // Authoritative refresh advances todo-accept to a newer ask round -> settles to Delivered with exactly 1 todos() call (no loop).
+        val callsBeforeAcceptNewRound = todosCallCount
+        currentTodos = currentTodos.map {
+            if (it.id == "todo-accept") it.copy(ask = TodoAsk(outcome = "decide", verdict = "Next?", askedAt = nextAskedAt))
+            else it
+        }
         store.reloadTodos()
         scope.advanceUntilIdle()
-        assertEquals(callsBeforeAcceptReconcile + 1, todosCallCount)
+        assertEquals(callsBeforeAcceptNewRound + 1, todosCallCount)
         assertEquals(TodoAnswerDeliveryStatus.Delivered, store.answerDeliveryFor("todo-accept", askedAt)?.status)
 
-        // 2. acceptBrief returns 202 pending -> stays Pending while waiting -> settles to Delivered & BriefOutcome.Taken when ask clears.
-        store.acceptBrief("todo-brief-deliver", askedAt, onError = { fail("Unexpected error: $it") })
+        // 2. acceptBrief returns 202 pending -> immediate reloadTodos() returns open todo with ask == null -> stays Pending!
+        store.acceptBrief("todo-brief-close", askedAt, onError = { fail("Unexpected error: $it") })
         scope.advanceUntilIdle()
-        assertEquals(TodoAnswerDeliveryStatus.Pending, store.answerDeliveryFor("todo-brief-deliver", askedAt)?.status)
-        assertEquals(BriefOutcome.Pending, store.briefOutcomes.value[briefAcceptOutcomeKey("todo-brief-deliver", askedAt)])
+        assertEquals(TodoAnswerDeliveryStatus.Pending, store.answerDeliveryFor("todo-brief-close", askedAt)?.status)
+        assertEquals(BriefOutcome.Pending, store.briefOutcomes.value[briefAcceptOutcomeKey("todo-brief-close", askedAt)])
 
-        val callsBeforeBriefDeliver = todosCallCount
-        currentTodos = listOf(acceptTodo.copy(ask = null), briefDeliverTodo.copy(ask = null), briefBlockTodo)
+        // Authoritative refresh closes todo-brief-close -> settles to Delivered & BriefOutcome.Taken with 1 todos() call.
+        val callsBeforeBriefClose = todosCallCount
+        currentTodos = currentTodos.map {
+            if (it.id == "todo-brief-close") it.copy(doneAt = "2026-12-10T09:05:00Z") else it
+        }
         store.reloadTodos()
         scope.advanceUntilIdle()
-        assertEquals(callsBeforeBriefDeliver + 1, todosCallCount)
-        assertEquals(TodoAnswerDeliveryStatus.Delivered, store.answerDeliveryFor("todo-brief-deliver", askedAt)?.status)
-        assertEquals(BriefOutcome.Taken, store.briefOutcomes.value[briefAcceptOutcomeKey("todo-brief-deliver", askedAt)])
+        assertEquals(callsBeforeBriefClose + 1, todosCallCount)
+        assertEquals(TodoAnswerDeliveryStatus.Delivered, store.answerDeliveryFor("todo-brief-close", askedAt)?.status)
+        assertEquals(BriefOutcome.Taken, store.briefOutcomes.value[briefAcceptOutcomeKey("todo-brief-close", askedAt)])
 
-        // 3. acceptBrief returns 202 pending -> settles to RecordedRefused & BriefOutcome.RecordedRefused when snapshot turns round blocked.
+        // 3. acceptBrief returns 202 pending -> open todo with ask == null stays Pending ->
+        //    later server refusal re-exposes the round as blocked -> settles to RecordedRefused & BriefOutcome.RecordedRefused!
         store.acceptBrief("todo-brief-block", askedAt, onError = { fail("Unexpected error: $it") })
         scope.advanceUntilIdle()
         assertEquals(TodoAnswerDeliveryStatus.Pending, store.answerDeliveryFor("todo-brief-block", askedAt)?.status)
@@ -721,7 +734,7 @@ class TodoAnswerDeliveryOutcomesTest {
                 ),
             ),
         )
-        currentTodos = listOf(acceptTodo.copy(ask = null), briefDeliverTodo.copy(ask = null), blockedBriefTodo)
+        currentTodos = currentTodos.map { if (it.id == "todo-brief-block") blockedBriefTodo else it }
         store.reloadTodos()
         scope.advanceUntilIdle()
         assertEquals(callsBeforeBriefBlock + 1, todosCallCount)
@@ -733,48 +746,204 @@ class TodoAnswerDeliveryOutcomesTest {
         assertEquals(BriefOutcome.RecordedRefused, store.briefOutcomes.value[briefAcceptOutcomeKey("todo-brief-block", askedAt)])
     }
 
-    @Test fun reconcileWithTodosRespectsHasTodoSendStateAndBlockedOrClosedBoundaries() {
+    @Test fun modernHubOneClickAcceptUsesAnswerAskForTodoSendStateAndFallsBackToAcceptOn405() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = TestScope(dispatcher)
+        val events = MutableSharedFlow<ServerEvent>(extraBufferCapacity = 16)
+        val hello = MutableStateFlow<SocketHello?>(SocketHello(1L, Hello(hubId = "hub", todoSendState = 1)))
+        val connection = object : HubConnection {
+            override val state = MutableStateFlow<ConnectionState>(ConnectionState.Online)
+            override val currentHello = hello
+            override val events = events
+            override fun reconnect() = Unit
+            override fun send(message: JsonObject) = true
+        }
+        val askedAt = "2026-12-10T09:00:00Z"
+        val modernTodo = Todo(
+            id = "todo-1click-modern",
+            title = "Approve rollout",
+            ask = TodoAsk(
+                outcome = "decide",
+                verdict = "Approve?",
+                askedAt = askedAt,
+                recommend = "Roll out now",
+            ),
+        )
+        val fallbackTodo = Todo(
+            id = "todo-1click-fallback",
+            title = "Legacy manager task",
+            ask = TodoAsk(
+                outcome = "decide",
+                verdict = "Proceed?",
+                askedAt = askedAt,
+                recommend = "Proceed",
+            ),
+        )
+        var currentTodos = listOf(modernTodo, fallbackTodo)
+        val askCalls = mutableListOf<Triple<String, TodoAskAnswer, String>>()
+        val acceptFallbackCalls = mutableListOf<Pair<String, String>>()
+        var failAskWith405 = false
+
+        val api = object : TasksApi {
+            override val features = MutableStateFlow(setOf("todo_asks"))
+            override suspend fun todos() = currentTodos
+            override suspend fun answerAsk(
+                todoId: String,
+                askId: String,
+                answer: TodoAskAnswer,
+                operationId: String?,
+            ): TodoAskAnswered {
+                askCalls += Triple(askId, answer, operationId.orEmpty())
+                if (failAskWith405) {
+                    throw CodedError("Method not allowed", status = 405, code = null)
+                }
+                currentTodos = currentTodos.map { if (it.id == todoId) it.copy(ask = null) else it }
+                return TodoAskAnswered(ask = askId, outcome = TodoAskOutcome.ANSWERED, delivered = "pending", deliveryRef = "ref-1click")
+            }
+            override suspend fun acceptTaskWithDelivery(todoId: String, askedAt: String): TaskAnswerOutcome {
+                acceptFallbackCalls += todoId to askedAt
+                currentTodos = currentTodos.map { if (it.id == todoId) it.copy(ask = null) else it }
+                return TaskAnswerOutcome(TaskAnswerDelivery.Pending, "ref-fallback")
+            }
+            override suspend fun feed(conversation: String, since: String?) = FeedResponse(emptyList())
+            override suspend fun startPlan(id: String, remember: Boolean): TaskPlan = error("unused")
+            override suspend fun dismissPlan(id: String): TaskPlan = error("unused")
+            override suspend fun retryTask(todoId: String): Todo = error("unused")
+            override suspend fun removeTask(todoId: String) = Unit
+            override suspend fun route(conversation: String, todoId: String, text: String): FeedItem = error("unused")
+            override suspend fun today(conversation: String): FeedItem = error("unused")
+            override suspend fun mainConversation(): String? = null
+            override suspend fun inboxReply(itemId: String, text: String, card: String?) = Unit
+        }
+
+        val store = TasksStore(api, connection, scope, clock = fixedClock)
+        scope.advanceUntilIdle()
+
+        // 1. Modern hub 1-click accept uses /asks/todo:decision@{askedAt}/answer with option=recommend and X-Persona-Op-Id.
+        var modernDelivery: TaskAnswerDelivery? = null
+        store.acceptTaskWithDelivery(
+            todo = modernTodo,
+            onError = { fail("Unexpected error: $it") },
+            onChanged = { fail("Unexpected changed") },
+            onDone = { modernDelivery = it },
+        )
+        scope.advanceUntilIdle()
+        assertEquals(TaskAnswerDelivery.Pending, modernDelivery)
+        assertTrue(acceptFallbackCalls.isEmpty())
+        assertEquals(1, askCalls.size)
+        assertEquals("todo:decision@$askedAt", askCalls.single().first)
+        assertEquals("Roll out now", askCalls.single().second.option)
+        val opId = askCalls.single().third
+        assertTrue(opId.isNotBlank())
+        // Even though reloadTodos() returned open todo with ask == null, stays Pending until todo_send_state settles it.
+        assertEquals(TodoAnswerDeliveryStatus.Pending, store.answerDeliveryFor(modernTodo.id, askedAt)?.status)
+
+        events.tryEmit(TodoSendStateEvent(modernTodo.id, opId.lowercase(), "delivered", "2026-12-10T09:00:05Z", socketGeneration = 1L))
+        scope.advanceUntilIdle()
+        assertEquals(TodoAnswerDeliveryStatus.Delivered, store.answerDeliveryFor(modernTodo.id, askedAt)?.status)
+
+        // 2. When /asks/.../answer returns 405, falls back to /accept with empty opId, stays Pending while open ask == null,
+        //    and settles to RecordedRefused if authoritative snapshot later marks the round blocked.
+        failAskWith405 = true
+        var fallbackDelivery: TaskAnswerDelivery? = null
+        store.acceptTaskWithDelivery(
+            todo = fallbackTodo,
+            onError = { fail("Unexpected error: $it") },
+            onChanged = { fail("Unexpected changed") },
+            onDone = { fallbackDelivery = it },
+        )
+        scope.advanceUntilIdle()
+        assertEquals(TaskAnswerDelivery.Pending, fallbackDelivery)
+        assertEquals(listOf(fallbackTodo.id to askedAt), acceptFallbackCalls)
+        assertEquals("", store.answerDeliveryFor(fallbackTodo.id, askedAt)?.operationId)
+        assertEquals(TodoAnswerDeliveryStatus.Pending, store.answerDeliveryFor(fallbackTodo.id, askedAt)?.status)
+
+        currentTodos = currentTodos.map {
+            if (it.id == fallbackTodo.id) it.copy(ask = fallbackTodo.ask!!.copy(delivery = ASK_DELIVERY_BLOCKED, chosen = "Proceed"))
+            else it
+        }
+        store.reloadTodos()
+        scope.advanceUntilIdle()
+        assertEquals(TodoAnswerDeliveryStatus.RecordedRefused, store.answerDeliveryFor(fallbackTodo.id, askedAt)?.status)
+    }
+
+    @Test fun reconcileWithTodosRespectsRealServerPendingNullAskAndAllSettlementBoundaries() {
         val tracker = TodoAnswerDeliveryTracker(clock = fixedClock)
         val round = "2026-12-10T09:00:00Z"
         val nextRound = "2026-12-10T09:10:00Z"
 
-        // 1. Modern hub (hasTodoSendState = true) with non-blank opId keeps Pending when ask is null or still waiting.
-        tracker.trackPending("todo-modern", round, operationId = "op-modern", chosen = "Hanami", deliveryRef = "ref-m")
-        val modernWaiting = Todo("todo-modern", ask = TodoAsk(outcome = "decide", askedAt = round))
-        assertTrue(tracker.reconcileWithTodos(listOf(modernWaiting), hasTodoSendState = true).isEmpty())
-        assertEquals(TodoAnswerDeliveryStatus.Pending, tracker.deliveryFor("todo-modern", round)?.status)
+        // 1. Open task with ask == null (real server pending state) MUST stay Pending for BOTH empty opId and non-empty opId,
+        //    and for BOTH hasTodoSendState = true and hasTodoSendState = false.
+        tracker.trackPending("todo-empty-op", round, operationId = "", chosen = "Hanami", deliveryRef = "ref-e")
+        tracker.trackPending("todo-legacy-op", round, operationId = "op-legacy", chosen = "Kaede")
+        tracker.trackPending("todo-modern-op", round, operationId = "op-modern", chosen = "Hanami")
 
-        // GET /todos omits todo.ask while server delivery is still pending; modern hub must keep waiting for todo_send_state.
-        val modernAskCleared = Todo("todo-modern", ask = null)
-        assertTrue(tracker.reconcileWithTodos(listOf(modernAskCleared), hasTodoSendState = true).isEmpty())
-        assertEquals(TodoAnswerDeliveryStatus.Pending, tracker.deliveryFor("todo-modern", round)?.status)
-
-        // Authoritative blocked snapshot settles even a modern tracked op to RecordedRefused.
-        val modernBlocked = Todo(
-            id = "todo-modern",
-            ask = TodoAsk(outcome = "decide", askedAt = round, delivery = ASK_DELIVERY_BLOCKED, chosen = "Hanami"),
+        val openNullAsks = listOf(
+            Todo("todo-empty-op", ask = null),
+            Todo("todo-legacy-op", ask = null),
+            Todo("todo-modern-op", ask = null),
         )
-        val settledModernBlocked = tracker.reconcileWithTodos(listOf(modernBlocked), hasTodoSendState = true)
-        assertEquals(1, settledModernBlocked.size)
-        assertEquals(TodoAnswerDeliveryStatus.RecordedRefused, settledModernBlocked.single().status)
+        assertTrue(tracker.reconcileWithTodos(openNullAsks, hasTodoSendState = false).isEmpty())
+        assertTrue(tracker.reconcileWithTodos(openNullAsks, hasTodoSendState = true).isEmpty())
+        assertEquals(TodoAnswerDeliveryStatus.Pending, tracker.deliveryFor("todo-empty-op", round)?.status)
+        assertEquals(TodoAnswerDeliveryStatus.Pending, tracker.deliveryFor("todo-legacy-op", round)?.status)
+        assertEquals(TodoAnswerDeliveryStatus.Pending, tracker.deliveryFor("todo-modern-op", round)?.status)
 
-        // Authoritative newer round or closed todo settles modern op to Delivered.
-        tracker.trackPending("todo-modern-next", round, operationId = "op-next", chosen = "Kaede")
-        val movedOn = Todo("todo-modern-next", ask = TodoAsk(outcome = "decide", askedAt = nextRound))
+        // 2. Child step ask in view.asks with another round must NOT settle parent's open pending round.
+        val withChildStepAsk = Todo(
+            id = "todo-empty-op",
+            ask = null,
+            view = TodoSummary(
+                asks = listOf(
+                    OwnerAsk(
+                        id = "step:sub-1/todo:decision@$nextRound",
+                        kind = "decision",
+                        home = "step",
+                        round = nextRound,
+                    ),
+                ),
+            ),
+        )
+        assertTrue(tracker.reconcileWithTodos(listOf(withChildStepAsk, Todo("todo-legacy-op"), Todo("todo-modern-op")), hasTodoSendState = false).isEmpty())
+        assertEquals(TodoAnswerDeliveryStatus.Pending, tracker.deliveryFor("todo-empty-op", round)?.status)
+
+        // 3. Authoritative blocked round -> RecordedRefused; closed todo -> Delivered; removed todo (absent) -> Delivered.
+        val settled = tracker.reconcileWithTodos(
+            todos = listOf(
+                Todo(
+                    id = "todo-empty-op",
+                    ask = TodoAsk(outcome = "decide", askedAt = round, delivery = ASK_DELIVERY_BLOCKED, chosen = "Hanami"),
+                ),
+                Todo(id = "todo-legacy-op", doneAt = "2026-12-10T09:05:00Z"),
+                // todo-modern-op omitted (removed / slid out of window)
+            ),
+            hasTodoSendState = false,
+        )
+        assertEquals(3, settled.size)
+        assertEquals(TodoAnswerDeliveryStatus.RecordedRefused, tracker.deliveryFor("todo-empty-op", round)?.status)
+        assertEquals(TodoAnswerDeliveryStatus.Delivered, tracker.deliveryFor("todo-legacy-op", round)?.status)
+        assertEquals(TodoAnswerDeliveryStatus.Delivered, tracker.deliveryFor("todo-modern-op", round)?.status)
+
+        // 4. Own newer view ask round (non-step) settles Pending -> Delivered.
+        tracker.trackPending("todo-view-next", round, operationId = "", chosen = "Ship")
+        val ownNewerViewAsk = Todo(
+            id = "todo-view-next",
+            ask = null,
+            view = TodoSummary(
+                asks = listOf(
+                    OwnerAsk(
+                        id = "todo:decision@$nextRound",
+                        kind = "decision",
+                        home = "todo",
+                        round = nextRound,
+                    ),
+                ),
+            ),
+        )
         assertEquals(
             TodoAnswerDeliveryStatus.Delivered,
-            tracker.reconcileWithTodos(listOf(movedOn), hasTodoSendState = true).single().status,
+            tracker.reconcileWithTodos(listOf(ownNewerViewAsk), hasTodoSendState = false).single().status,
         )
-
-        // 2. Legacy hub (hasTodoSendState = false) settles non-blank opId once round clears or task disappears.
-        tracker.trackPending("todo-legacy", round, operationId = "op-legacy", chosen = "Kaede")
-        val legacyWaiting = Todo("todo-legacy", ask = TodoAsk(outcome = "decide", askedAt = round))
-        assertTrue(tracker.reconcileWithTodos(listOf(legacyWaiting), hasTodoSendState = false).isEmpty())
-        assertEquals(TodoAnswerDeliveryStatus.Pending, tracker.deliveryFor("todo-legacy", round)?.status)
-
-        val settledLegacy = tracker.reconcileWithTodos(listOf(Todo("todo-legacy", ask = null)), hasTodoSendState = false)
-        assertEquals(1, settledLegacy.size)
-        assertEquals(TodoAnswerDeliveryStatus.Delivered, settledLegacy.single().status)
     }
 
     private fun findOutcomesFixture(): File {
