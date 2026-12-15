@@ -246,12 +246,12 @@ class HttpHealthApiTest {
             assertEquals("DELETE", rmReq.method)
             assertEquals("/api/v1/machines/mac-1/health/reports/2026-annual.pdf", rmReq.path)
 
-            // Submit workout report: verifies strict UUID normalization and exact Title-Case "Strength training" wire string!
+            // Submit workout report: verifies strict UUID normalization, blank title fallback to "Workout report", and exact Title-Case "Strength training" wire string!
             server.enqueue(MockResponse().setBody("""{"accepted":true}"""))
             val accepted = api.submitWorkoutReport(
                 HealthWorkoutUpload(
                     id = "hc-strength-workout-42",
-                    title = "Upper Body Strength",
+                    title = "   ",
                     activity = HealthWorkoutActivity.STRENGTH_TRAINING,
                     source = "health_connect",
                     start = "2026-12-15T06:00:00Z",
@@ -269,6 +269,7 @@ class HttpHealthApiTest {
             assertEquals("/api/v1/assistant/health/workouts", workoutReq.path)
             val workoutJson = Json.parseToJsonElement(workoutReq.body.readUtf8()).jsonObject
             assertEquals(HealthDomain.normalizeWorkoutUuid("hc-strength-workout-42"), workoutJson["id"]?.jsonPrimitive?.content)
+            assertEquals("Workout report", workoutJson["title"]?.jsonPrimitive?.content)
             assertEquals("Strength training", workoutJson["activity"]?.jsonPrimitive?.content)
 
             // Memory list & delete
@@ -316,6 +317,42 @@ class HttpHealthApiTest {
                 api.items()
                 fail("Expected CancellationException")
             } catch (_: CancellationException) {
+            }
+            assertEquals(0, server.requestCount)
+        }
+    }
+
+    @Test
+    fun logIntakeRejectsOver4096ByteOrNulNoteWithoutSendingRequest() = runBlocking {
+        MockWebServer().use { server ->
+            val api = HttpHealthApi(server.url("/").toString(), "token", OkHttpClient())
+            try {
+                api.logIntake(
+                    HealthIntakeDraft(
+                        id = "00000000-0000-0000-0000-000000000002",
+                        kind = HealthIntakeKind.PROTEIN,
+                        amount = 30.0,
+                        note = "蛋".repeat(1366), // 4098 UTF-8 bytes
+                    ),
+                )
+                fail("Expected HubFailure for oversized note")
+            } catch (failure: HubFailure) {
+                assertEquals(HubError.Protocol, failure.kind)
+                assertEquals(false, failure.retryable)
+            }
+            try {
+                api.logIntake(
+                    HealthIntakeDraft(
+                        id = "00000000-0000-0000-0000-000000000003",
+                        kind = HealthIntakeKind.PROTEIN,
+                        amount = 30.0,
+                        note = "abc\u0000def",
+                    ),
+                )
+                fail("Expected HubFailure for NUL note")
+            } catch (failure: HubFailure) {
+                assertEquals(HubError.Protocol, failure.kind)
+                assertEquals(false, failure.retryable)
             }
             assertEquals(0, server.requestCount)
         }

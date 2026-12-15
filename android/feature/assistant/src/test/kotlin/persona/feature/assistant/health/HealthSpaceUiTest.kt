@@ -7,12 +7,16 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.unit.Density
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Assert.assertTrue
@@ -290,6 +294,68 @@ class HealthSpaceUiTest {
         rule.onNodeWithText("Loading report…").assertIsDisplayed()
         rule.onNodeWithTag("health-trends-section").assertDoesNotExist()
         rule.onNodeWithText("Couldn't read the selected file.").assertExists()
+    }
+
+    @Test
+    fun customProteinDialogBlocksOver4096ByteMultibyteNoteAndStripsNul() {
+        var submittedNote: String? = null
+        val dialogState = syntheticPopulatedHealthState().copy(customIntakeKind = HealthIntakeKind.PROTEIN)
+        rule.setContent {
+            val layers = androidx.compose.runtime.remember { persona.core.designsystem.InWindowLayers() }
+            PersonaTheme(darkTheme = false, reduceMotion = true, style = AppStyle.Glass) {
+                CompositionLocalProvider(persona.core.designsystem.LocalInWindowLayers provides layers) {
+                    androidx.compose.foundation.layout.Box {
+                        HealthSpaceContent(
+                            state = dialogState,
+                            history = emptyList(),
+                            showFullSpace = true,
+                            contentPadding = PaddingValues(),
+                            onOpenChat = {},
+                            onCopyChat = {},
+                            onQuickPrompt = {},
+                            onRefresh = {},
+                            onDrankWater = {},
+                            onOpenCustomIntake = {},
+                            onDismissCustomIntake = {},
+                            onSubmitCustomIntake = { _, _, note -> submittedNote = note },
+                            onUndoIntake = {},
+                            onRetryIntake = {},
+                            onDismissFeedback = {},
+                            onOpenItemsEditor = {},
+                            onToggleItemRow = { _, _ -> },
+                            onMoveItemRow = { _, _ -> },
+                            onSaveItems = {},
+                            onDismissItemsEditor = {},
+                            onUploadReport = {},
+                            onOpenReport = {},
+                            onDeleteOpenReport = {},
+                            onDismissReport = {},
+                            onSubmitWorkout = {},
+                            onSelectTrendDays = {},
+                            onRequestPermissions = {},
+                            onOpenHealthConnectInstall = {},
+                            onOpenMemory = {},
+                            onDeleteOpenMemory = {},
+                            onDismissMemory = {},
+                        )
+                        persona.core.designsystem.InWindowLayerHost(layers)
+                    }
+                }
+            }
+        }
+        fun field(tag: String) =
+            rule.onNode(hasSetTextAction() and hasAnyAncestor(hasTestTag(tag)), useUnmergedTree = true)
+
+        field("health-intake-amount-input").performTextReplacement("30")
+        // 1366 Chinese characters = 4098 UTF-8 bytes -> shows error and disables Confirm.
+        field("health-intake-note-input").performTextReplacement("蛋".repeat(1366))
+        rule.onNodeWithText("Note is too long (maximum 4,096 bytes).").assertIsDisplayed()
+        rule.onNodeWithText("Log").assertIsNotEnabled()
+
+        // Valid note containing a NUL character has NUL stripped and submits cleanly.
+        field("health-intake-note-input").performTextReplacement("chicken\u0000salad")
+        rule.onNodeWithText("Log").performClick()
+        org.junit.Assert.assertEquals("chickensalad", submittedNote)
     }
 }
 

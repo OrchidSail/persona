@@ -55,6 +55,26 @@ class HealthTrendsMapperTest {
             HealthTrendsMapper.accessForPermissions(HealthTrendsMapper.coreTrendPermissions),
         )
         assertTrue(HealthTrendsMapper.missingMetrics(HealthTrendsMapper.coreTrendPermissions).isEmpty())
+
+        // Granting ONLY restingHeartRatePermission must NOT return PERMISSION_REQUIRED (consistent with missingMetrics).
+        val restingOnly = setOf(HealthTrendsMapper.restingHeartRatePermission)
+        assertEquals(
+            HealthTrendsAccessState.PARTIAL_PERMISSION,
+            HealthTrendsMapper.accessForPermissions(restingOnly),
+        )
+        assertTrue(HealthTrendMetricKind.HEART_RATE !in HealthTrendsMapper.missingMetrics(restingOnly))
+        assertEquals(4, HealthTrendsMapper.missingMetrics(restingOnly).size)
+
+        // All other 4 core metrics + restingHeartRatePermission (without heartRatePermission) satisfies all 5 metrics.
+        val allWithResting = setOf(
+            HealthTrendsMapper.stepsPermission,
+            HealthTrendsMapper.restingHeartRatePermission,
+            HealthTrendsMapper.sleepPermission,
+            HealthTrendsMapper.weightPermission,
+            HealthTrendsMapper.exercisePermission,
+        )
+        assertEquals(HealthTrendsAccessState.AVAILABLE, HealthTrendsMapper.accessForPermissions(allWithResting))
+        assertTrue(HealthTrendsMapper.missingMetrics(allWithResting).isEmpty())
     }
 
     @Test
@@ -124,8 +144,14 @@ class HealthTrendsMapperTest {
         val upload = HealthTrendsMapper.buildWorkoutUpload(deviceWorkout)
         assertNotNull(upload)
         assertEquals("Strength training", upload!!.activity.wireName)
+        assertEquals("Strength session", upload.title)
         assertTrue(Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$").matches(upload.id))
         assertNull(upload.elevationGainMeters)
+
+        // Blank Health Connect session title falls back to "Workout report".
+        val blankTitleUpload = HealthTrendsMapper.buildWorkoutUpload(deviceWorkout.copy(title = ""))
+        assertNotNull(blankTitleUpload)
+        assertEquals("Workout report", blankTitleUpload!!.title)
 
         // Too short (< 600s) returns null
         assertNull(HealthTrendsMapper.buildWorkoutUpload(deviceWorkout.copy(durationSeconds = 300.0)))

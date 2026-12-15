@@ -108,6 +108,16 @@ class HealthApiContractTest {
         assertNull(HealthDomain.sanitizeWorkoutUpload(base.copy(durationSeconds = 599.0)))
         assertNull(HealthDomain.sanitizeWorkoutUpload(base.copy(end = "2026-12-15T06:00:00Z")))
         assertNull(HealthDomain.sanitizeWorkoutUpload(base.copy(end = "2026-12-25T06:00:00Z")))
+
+        // Blank or whitespace-only Health Connect workout title falls back to "Workout report" (matches iOS WorkoutTool.swift).
+        assertEquals(
+            HealthDomain.WORKOUT_DEFAULT_TITLE,
+            HealthDomain.sanitizeWorkoutUpload(base.copy(title = "   "))!!.title,
+        )
+        assertEquals(
+            HealthDomain.WORKOUT_DEFAULT_TITLE,
+            HealthDomain.sanitizeWorkoutUpload(base.copy(title = ""))!!.title,
+        )
     }
 
     @Test
@@ -224,8 +234,21 @@ class HealthApiContractTest {
     }
 
     @Test
-    fun quoteUploadedPathQuotesPathsWithSpaces() {
-        assertEquals("reports/checkup.pdf", HealthDomain.quoteUploadedPath("reports/checkup.pdf"))
-        assertEquals("`reports/annual checkup.pdf`", HealthDomain.quoteUploadedPath("reports/annual checkup.pdf"))
+    fun intakeNoteValidationEnforces4096Utf8BytesAndNoNul() {
+        assertTrue(HealthDomain.isValidIntakeNote("a".repeat(4096)))
+        assertFalse(HealthDomain.isValidIntakeNote("a".repeat(4097)))
+
+        // Multi-byte CJK (3 bytes/char): 1365 chars = 4095 bytes (valid), 1366 chars = 4098 bytes (invalid).
+        assertTrue(HealthDomain.isValidIntakeNote("水".repeat(1365)))
+        assertFalse(HealthDomain.isValidIntakeNote("水".repeat(1366)))
+
+        // 4-byte emoji: 1024 = 4096 bytes (valid), 1025 = 4100 bytes (invalid).
+        assertTrue(HealthDomain.isValidIntakeNote("\uD83D\uDCA7".repeat(1024)))
+        assertFalse(HealthDomain.isValidIntakeNote("\uD83D\uDCA7".repeat(1025)))
+
+        // NUL byte rejected directly and stripped cleanly by sanitizeIntakeNote.
+        assertFalse(HealthDomain.isValidIntakeNote("whey\u0000shake"))
+        assertEquals("wheyshake", HealthDomain.sanitizeIntakeNote("  whey\u0000shake  "))
+        assertTrue(HealthDomain.isValidIntakeNote(HealthDomain.sanitizeIntakeNote("whey\u0000shake")))
     }
 }

@@ -434,7 +434,7 @@ class HealthSpaceStoreTest {
         assertEquals(listOf("checkup-2026.pdf"), api.deletedReports)
         assertNull(store.state.value.openReport)
 
-        // Upload report quotes path with spaces in prompt.
+        // Upload report quotes special shell paths (spaces, backticks, single quotes, $, ;) via ComposerMessage.quotePath.
         var promptSent: String? = null
         store.uploadReport(
             fileName = "annual checkup.pdf",
@@ -445,7 +445,23 @@ class HealthSpaceStoreTest {
             expectedGeneration = gen,
         )
         storeScope.advanceUntilIdle()
-        assertEquals("Review `reports/annual checkup.pdf`", promptSent)
+        assertEquals("Review 'reports/annual checkup.pdf'", promptSent)
+
+        api.uploadResult = HealthUploadedFile(
+            path = "reports/lab`a`'b'\$c;d.pdf",
+            name = "lab.pdf",
+            size = 512L,
+        )
+        store.uploadReport(
+            fileName = "lab.pdf",
+            bytes = byteArrayOf(1, 2, 3),
+            contentType = "application/pdf",
+            buildPrompt = { quoted -> "Review $quoted" },
+            onUploadedPrompt = { promptSent = it },
+            expectedGeneration = gen,
+        )
+        storeScope.advanceUntilIdle()
+        assertEquals("Review 'reports/lab`a`'\\''b'\\''\$c;d.pdf'", promptSent)
 
         // Submit workout report marks it submitted.
         store.submitWorkout(trends.snapshot.workouts.first())
@@ -459,6 +475,30 @@ class HealthSpaceStoreTest {
         storeScope.advanceUntilIdle()
         assertEquals(listOf("goals.md"), api.deletedMemories)
         assertTrue(store.state.value.memory.orEmpty().isEmpty())
+    }
+
+    @Test
+    fun customIntakeStripsNulAndBlocksOver4096ByteNotesWithoutCreatingRetry() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val storeScope = TestScope(dispatcher)
+        val api = FakeHealthApi()
+        val store = HealthSpaceStore(scope = storeScope, trendsSource = null, uuidGenerator = { "uuid-note-1" })
+
+        store.bindScope("hub-a", "assistant", api, setOf("health_items", "health_intake"), offline = false, fallbackMachineId = "mac-1")
+        storeScope.advanceUntilIdle()
+
+        // Oversized multi-byte CJK/Emoji note (> 4096 UTF-8 bytes) is blocked locally with no API call and no retry payload.
+        store.logCustomIntake(HealthIntakeKind.PROTEIN, 30.0, "蛋白".repeat(700) + "\uD83D\uDCAA")
+        storeScope.advanceUntilIdle()
+        assertTrue(api.loggedDrafts.isEmpty())
+        assertEquals(HealthFeedbackKind.INTAKE_NOTE_TOO_LONG, store.state.value.feedback?.kind)
+        assertNull(store.state.value.feedback?.retry)
+
+        // Note with NUL bytes gets NUL stripped before submission and succeeds cleanly.
+        store.logCustomIntake(HealthIntakeKind.PROTEIN, 25.0, "  whey\u0000shake  ")
+        storeScope.advanceUntilIdle()
+        assertEquals(1, api.loggedDrafts.size)
+        assertEquals("wheyshake", api.loggedDrafts.single().note)
     }
 
     @Test

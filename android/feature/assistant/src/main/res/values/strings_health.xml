@@ -28,6 +28,7 @@
     <string name="assistant_health_today_amount_label">Amount (%1$s)</string>
     <string name="assistant_health_today_amount_hint">Enter %1$s–%2$s %3$s (up to one decimal)</string>
     <string name="assistant_health_today_note_label">Note (optional)</string>
+    <string name="assistant_health_today_note_too_long">Note is too long (maximum 4,096 bytes).</string>
     <string name="assistant_health_today_log">Log</string>
     <string name="assistant_health_today_undo">Undo</string>
     <string name="assistant_health_today_retry">Retry</string>

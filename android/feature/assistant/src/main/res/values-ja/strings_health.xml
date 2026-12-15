@@ -28,6 +28,7 @@
     <string name="assistant_health_today_amount_label">量（%1$s）</string>
     <string name="assistant_health_today_amount_hint">%1$s–%2$s %3$s を入力（小数第1位まで）</string>
     <string name="assistant_health_today_note_label">メモ（任意）</string>
+    <string name="assistant_health_today_note_too_long">メモが長すぎます（最大 4,096 バイト）。</string>
     <string name="assistant_health_today_log">記録</string>
     <string name="assistant_health_today_undo">元に戻す</string>
     <string name="assistant_health_today_retry">再試行</string>

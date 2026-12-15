@@ -112,6 +112,8 @@ internal fun formatHealthFeedbackText(feedback: HealthFeedback): String = when (
         stringResource(R.string.assistant_health_today_undone)
     HealthFeedbackKind.INTAKE_LOG_FAILED ->
         stringResource(R.string.assistant_health_today_log_failed, feedback.detail.orEmpty())
+    HealthFeedbackKind.INTAKE_NOTE_TOO_LONG ->
+        stringResource(R.string.assistant_health_today_note_too_long)
     HealthFeedbackKind.INTAKE_UNDO_FAILED ->
         stringResource(R.string.assistant_health_today_undo_failed, feedback.detail.orEmpty())
     HealthFeedbackKind.REPORT_DELETED ->

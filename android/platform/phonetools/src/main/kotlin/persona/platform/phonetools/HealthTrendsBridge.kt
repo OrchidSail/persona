@@ -272,11 +272,13 @@ internal object HealthTrendsMapper {
         else -> HealthTrendsAccessState.HEALTH_CONNECT_UNAVAILABLE
     }
 
+    private const val CORE_METRIC_COUNT = 5
+
     fun accessForPermissions(granted: Set<String>): HealthTrendsAccessState {
-        val coreGranted = coreTrendPermissions.count { it in granted }
+        val missing = missingMetrics(granted).size
         return when {
-            coreGranted == 0 -> HealthTrendsAccessState.PERMISSION_REQUIRED
-            coreGranted < coreTrendPermissions.size -> HealthTrendsAccessState.PARTIAL_PERMISSION
+            missing >= CORE_METRIC_COUNT -> HealthTrendsAccessState.PERMISSION_REQUIRED
+            missing > 0 -> HealthTrendsAccessState.PARTIAL_PERMISSION
             else -> HealthTrendsAccessState.AVAILABLE
         }
     }

@@ -28,6 +28,7 @@
     <string name="assistant_health_today_amount_label">摄入量（%1$s）</string>
     <string name="assistant_health_today_amount_hint">请输入 %1$s–%2$s %3$s（最多一位小数）</string>
     <string name="assistant_health_today_note_label">备注（可选）</string>
+    <string name="assistant_health_today_note_too_long">备注过长（最多 4,096 字节）。</string>
     <string name="assistant_health_today_log">记录</string>
     <string name="assistant_health_today_undo">撤销</string>
     <string name="assistant_health_today_retry">重试</string>

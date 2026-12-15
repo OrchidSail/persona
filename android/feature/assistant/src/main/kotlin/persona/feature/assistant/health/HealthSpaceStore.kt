@@ -210,14 +210,27 @@ class HealthSpaceStore(
         submitIntake(draft, optimisticDelta = 250.0)
     }
 
-    /** Logs a custom validated water or protein entry. */
+    /** Logs a custom validated water or protein entry, stripping NUL bytes and rejecting notes over 4,096 UTF-8 bytes locally. */
     fun logCustomIntake(kind: HealthIntakeKind, amount: Double, note: String = "") {
+        val cleanNote = HealthDomain.sanitizeIntakeNote(note)
+        if (!HealthDomain.isValidIntakeNote(cleanNote)) {
+            _state.update {
+                it.copy(
+                    customIntakeKind = null,
+                    feedback = HealthFeedback(
+                        tone = HealthFeedbackTone.Error,
+                        kind = HealthFeedbackKind.INTAKE_NOTE_TOO_LONG,
+                    ),
+                )
+            }
+            return
+        }
         val draft = HealthIntakeDraft(
             id = uuidGenerator(),
             kind = kind,
             amount = amount,
             at = nowIso(),
-            note = note.trim(),
+            note = cleanNote,
         )
         _state.update { it.copy(customIntakeKind = null) }
         submitIntake(draft, optimisticDelta = amount)
@@ -615,7 +628,7 @@ class HealthSpaceStore(
                     state.copy(uploadingReport = false)
                 }
                 loadReports(api, machineId, generation)
-                onUploadedPrompt(buildPrompt(HealthDomain.quoteUploadedPath(uploaded.path)))
+                onUploadedPrompt(buildPrompt(persona.core.domain.ComposerMessage.quotePath(uploaded.path)))
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (outdated: HealthNodeOutdatedException) {

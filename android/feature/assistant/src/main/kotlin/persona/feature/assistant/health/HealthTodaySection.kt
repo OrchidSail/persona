@@ -222,6 +222,9 @@ internal fun HealthCustomIntakeDialog(
     var note by remember(kind) { mutableStateOf("") }
     var invalid by remember(kind) { mutableStateOf(false) }
 
+    val cleanNote = HealthDomain.sanitizeIntakeNote(note)
+    val noteTooLong = kind == HealthIntakeKind.PROTEIN && !HealthDomain.isValidIntakeNote(cleanNote)
+
     val unit = healthIntakeUnit(kind)
     val minValue = if (kind == HealthIntakeKind.WATER) HealthDomain.WATER_MIN_ML else HealthDomain.PROTEIN_MIN_G
     val maxValue = if (kind == HealthIntakeKind.WATER) HealthDomain.WATER_MAX_ML else HealthDomain.PROTEIN_MAX_G
@@ -238,11 +241,12 @@ internal fun HealthCustomIntakeDialog(
             val parsed = HealthDomain.parseIntakeAmount(rawAmount, kind)
             if (parsed == null) {
                 invalid = true
-            } else {
-                onSubmit(parsed, note)
+            } else if (!noteTooLong) {
+                onSubmit(parsed, cleanNote)
             }
         },
         dismiss = stringResource(R.string.assistant_health_items_cancel) to onDismiss,
+        confirmEnabled = !noteTooLong,
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
             JTextField(
@@ -266,8 +270,10 @@ internal fun HealthCustomIntakeDialog(
             if (kind == HealthIntakeKind.PROTEIN) {
                 JTextField(
                     value = note,
-                    onValueChange = { note = it },
+                    onValueChange = { note = it.replace("\u0000", "") },
                     label = stringResource(R.string.assistant_health_today_note_label),
+                    supportingText = if (noteTooLong) stringResource(R.string.assistant_health_today_note_too_long) else null,
+                    isError = noteTooLong,
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("health-intake-note-input"),
                 )

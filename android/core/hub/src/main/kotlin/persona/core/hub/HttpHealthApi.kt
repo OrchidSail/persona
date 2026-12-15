@@ -212,6 +212,9 @@ class HttpHealthApi private constructor(
     override suspend fun logIntake(draft: HealthIntakeDraft): HealthIntakeMutation {
         require(draft.id.isNotBlank()) { "Intake draft requires a caller UUID" }
         require(draft.kind != HealthIntakeKind.UNKNOWN) { "Intake draft requires a known kind" }
+        if (!HealthDomain.isValidIntakeNote(draft.note)) {
+            throw HubFailure(HubError.Protocol, "Intake note exceeds 4096 bytes or contains NUL", retryable = false)
+        }
         val payload = buildJsonObject {
             put("id", draft.id.lowercase())
             put("kind", draft.kind.wireName)

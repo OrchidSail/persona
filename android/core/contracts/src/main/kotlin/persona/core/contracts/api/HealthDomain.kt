@@ -15,8 +15,10 @@ object HealthDomain {
     const val WATER_MAX_ML = 3000.0
     const val PROTEIN_MIN_G = 0.1
     const val PROTEIN_MAX_G = 200.0
+    const val INTAKE_NOTE_MAX_BYTES = 4096
     const val MAX_REPORT_UPLOAD_BYTES = 25L * 1024L * 1024L
 
+    const val WORKOUT_DEFAULT_TITLE = "Workout report"
     const val WORKOUT_MIN_DURATION_SECONDS = 600.0
     const val WORKOUT_MAX_SPAN_SECONDS = 7L * 24L * 3600L
     const val WORKOUT_MAX_TITLE_BYTES = 200
@@ -94,6 +96,16 @@ object HealthDomain {
     fun goalRatio(today: Double, goal: Int): Float =
         if (goal > 0 && today > 0.0) min(1.0, today / goal.toDouble()).toFloat() else 0f
 
+    /** Strips NUL bytes and trims surrounding whitespace from an intake note. */
+    fun sanitizeIntakeNote(raw: String): String = raw.replace("\u0000", "").trim()
+
+    /** UTF-8 byte count of a sanitized intake note (`server/internal/modules/health/health_intake.go` uses byte length). */
+    fun intakeNoteByteCount(raw: String): Int = sanitizeIntakeNote(raw).toByteArray(Charsets.UTF_8).size
+
+    /** True when [raw] contains no NUL byte and fits within [INTAKE_NOTE_MAX_BYTES] UTF-8 bytes. */
+    fun isValidIntakeNote(raw: String): Boolean =
+        !raw.contains('\u0000') && raw.toByteArray(Charsets.UTF_8).size <= INTAKE_NOTE_MAX_BYTES
+
     /**
      * Parses raw memory files from `GET /api/v1/assistant/memory?space=health` into displayable entries,
      * omitting the `MEMORY.md` index file and stripping optional YAML frontmatter (mirrors Web `memoryEntries`).
@@ -136,10 +148,6 @@ object HealthDomain {
             updatedAt = updatedAt,
         )
     }
-
-    /** Shell-safe quoting of uploaded report paths for the initial Health conversation prompt. */
-    fun quoteUploadedPath(path: String): String =
-        if (path.any { it.isWhitespace() || it == '"' || it == '\'' }) "`$path`" else path
 
     /**
      * Normalizes a workout identifier to the strict 36-char lowercase UUID required by
@@ -204,7 +212,10 @@ object HealthDomain {
         } else {
             null
         }
-        val title = truncateUtf8(report.title, WORKOUT_MAX_TITLE_BYTES)
+        val title = truncateUtf8(
+            report.title.trim().ifEmpty { WORKOUT_DEFAULT_TITLE },
+            WORKOUT_MAX_TITLE_BYTES,
+        )
         val source = truncateUtf8(report.source, WORKOUT_MAX_SOURCE_BYTES)
 
         val distance = report.distanceMeters?.takeIf { it.isFinite() && it >= 0.0 }
