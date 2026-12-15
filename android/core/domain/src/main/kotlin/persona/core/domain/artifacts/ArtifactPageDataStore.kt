@@ -263,7 +263,7 @@ class ArtifactPageDataStore(
                 scope = scope,
                 key = item.key,
             )
-            if (gen != detailGen) return
+            if (gen != detailGen || mutableState.value.selectedItemKey != item.key) return
             detailCache[cacheKey] = loaded
             detailCache[cacheKey(scope, loaded.key, loaded.rev)] = loaded
             mutableState.update {
@@ -277,7 +277,7 @@ class ArtifactPageDataStore(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            if (gen != detailGen) return
+            if (gen != detailGen || mutableState.value.selectedItemKey != item.key) return
             mutableState.update {
                 it.copy(
                     detailLoading = false,

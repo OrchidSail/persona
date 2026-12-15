@@ -692,6 +692,7 @@ class ArtifactsDomainTest {
         val _ = gateA.complete(Unit)
         jobA.join()
         assertEquals("key/b", store.state.value.selectedItemKey)
+        assertEquals("key/b", store.state.value.selectedItemDetail?.key)
         assertEquals("{\"from\":\"B\"}", store.state.value.selectedItemDetail?.value.toString())
         assertFalse(store.state.value.detailLoading)
     }
