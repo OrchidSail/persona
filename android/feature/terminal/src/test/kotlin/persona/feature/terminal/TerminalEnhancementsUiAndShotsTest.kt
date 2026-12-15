@@ -236,7 +236,7 @@ class TerminalEnhancementsEnglish360dpTest {
         rule.onNodeWithTag("terminal-line-box-send").assertIsEnabled()
         writeShot("terminal-linebox-en-glass-light.png", rule.onNodeWithTag("shot").captureToImage().asAndroidBitmap())
 
-        // Switch to Password mode & capture dark Brief style.
+        // Switch to Password mode -> existing plain draft MUST be cleared immediately (Send disabled until fresh secret is typed).
         rule.runOnIdle {
             dark = true
             style = AppStyle.Brief
@@ -245,8 +245,10 @@ class TerminalEnhancementsEnglish360dpTest {
         rule.onNodeWithTag("terminal-line-box-password-toggle").performClick()
         settle()
         rule.onNodeWithText("Password input").assertIsDisplayed()
+        rule.onNodeWithTag("terminal-line-box-send").assertIsNotEnabled()
         rule.onNode(hasSetTextAction()).performTextInput("s3cret")
         settle()
+        rule.onNodeWithTag("terminal-line-box-send").assertIsEnabled()
         writeShot("terminal-password-en-brief-dark.png", rule.onNodeWithTag("shot").captureToImage().asAndroidBitmap())
 
         // Submit secret line -> sent with Enter, cleared & closed.
@@ -310,10 +312,47 @@ class TerminalEnhancementsEnglish360dpTest {
                 rule.onNode(isDialog()).captureToImage().asAndroidBitmap(),
             ),
         )
+        // Enter Edit mode and verify explicit Edit / Reorder / Delete actions + edit-mode copy on 360dp.
+        rule.onNodeWithTag("saved-commands-manage-toggle").performClick()
+        settle()
+        rule.onNodeWithText("Stored only on this device. Edit, reorder, delete commands, or reset defaults.").assertIsDisplayed()
+        rule.onAllNodesWithText("git status").onFirst().assertIsDisplayed()
+        writeShot(
+            "terminal-shortcuts-edit-en-board-light.png",
+            mergeDialogShot(
+                rule.onNodeWithTag("shot").captureToImage().asAndroidBitmap(),
+                rule.onNode(isDialog()).captureToImage().asAndroidBitmap(),
+            ),
+        )
+        // Leave Edit mode and run one command with Enter.
+        rule.onNodeWithTag("saved-commands-manage-toggle").performClick()
+        settle()
         transport.inputs.clear()
         rule.onNodeWithContentDescription("Run git status").performClick()
         settle()
         assertEquals(listOf("git status", "\r"), transport.inputs)
+    }
+
+    @Test
+    fun canvasDefersFindScrollUntilLayoutIsReady() {
+        val view = TerminalCanvasView(rule.activity, 0xffe6e3da.toInt(), 0xff0e0f12.toInt())
+        val manyLines = (0 until 60).joinToString("\n") { i -> if (i == 3) "TARGET_LINE_3" else "line $i" }
+        val rows = persona.core.terminal.TerminalGrid.rows(manyLines)
+        val uiState = TerminalUiState(lines = rows, cols = 40, rows = rows.size, loaded = true, online = true)
+        val match = TerminalFindMatch(row = 3, startCol = 0, endColExclusive = 13)
+        val highlights = TerminalFindHighlights(matches = listOf(match), activeIndex = 0, revision = 1)
+
+        // Before layout (height == 0), follow rests at the bottom of the 60-line buffer and pending find scroll must NOT be discarded.
+        view.render(uiState, wrap = true, fg = 0xffe6e3da.toInt(), bg = 0xff0e0f12.toInt(), highlights = highlights)
+        val preLayoutOffset = view.currentOffsetY
+        assertTrue("Expected pre-layout watching offset near bottom, was $preLayoutOffset", preLayoutOffset > 500f)
+
+        // Once measured & laid out with a 300px viewport, pending find scroll executes automatically to scroll up to row 3.
+        view.layout(0, 0, 400, 300)
+        assertTrue(
+            "Expected canvas to scroll up toward matched row 3 after layout, offsetY=${view.currentOffsetY} (preLayout=$preLayoutOffset)",
+            view.currentOffsetY < 200f,
+        )
     }
 }
 

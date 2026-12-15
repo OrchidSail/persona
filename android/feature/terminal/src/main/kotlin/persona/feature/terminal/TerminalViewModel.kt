@@ -83,14 +83,15 @@ data class TerminalUiState(
     val fitted: Boolean get() = control == TerminalControl.Fitted && online
 
     /**
-     * True when the terminal is offline, held by another program, or explicitly in read-only watching mode where
+     * True when the terminal is offline, held by another program, or in streaming read-only mode where
      * macro execution and line-box sending should stay disabled until the user takes control.
+     * Legacy non-streaming hubs (`streaming == false`) have no take-over control, so a stored `drive = false`
+     * preference never locks them out.
      */
     val isReadOnly: Boolean
         get() = !online ||
             control == TerminalControl.Busy ||
             note == TerminalNote.TakenOver ||
-            (!drive && !driving && !fitted) ||
             (streaming && !driving)
 }
 
@@ -341,6 +342,7 @@ class TerminalViewModel internal constructor(
 
     /**
      * Types a saved command macro into the terminal, optionally pressing Enter when [run] is true.
+     * Uses an unmodified Enter so sticky Ctrl/Alt/Shift modifiers never hijack or get consumed by macro execution.
      * Refuses while read-only or offline so watching panes cannot be accidentally driven.
      */
     fun sendSavedCommand(rawCommand: String, run: Boolean): Boolean {
@@ -348,13 +350,14 @@ class TerminalViewModel internal constructor(
         val sanitized = sanitizeCommandForTerminalPaste(rawCommand, multiline = false)
         if (sanitized.isEmpty()) return false
         val typed = pasteCommandWithoutEnter(sanitized, multiline = false)
-        if (typed && run) press("enter")
+        if (typed && run) sendRawEnter()
         return typed
     }
 
     /**
      * Sends a prepared [TerminalLineBoxPayload] (single-line, multi-line, or masked secret) to the terminal.
-     * Respects read-only protection, wraps multi-line payloads atomically when driving, and never logs secret text.
+     * Respects read-only protection, wraps multi-line payloads atomically when driving, uses an unmodified Enter
+     * so sticky modifiers never interfere, and never logs secret text.
      */
     internal fun sendLineBox(payload: TerminalLineBoxPayload): Boolean {
         if (_state.value.isReadOnly || !canType() || payload.text.isEmpty()) return false
@@ -374,9 +377,15 @@ class TerminalViewModel internal constructor(
             pasteCommandWithoutEnter(payload.text, multiline = false)
         }
         if (typed && payload.sendEnter) {
-            press("enter")
+            sendRawEnter()
         }
         return typed
+    }
+
+    /** Sends a plain Enter key without applying or consuming active sticky key-bar modifiers. */
+    private fun sendRawEnter() {
+        if (!canType()) return
+        emit(TerminalInputEvent.Key("enter"))
     }
     fun modifier(key: TerminalModifiers.Key, action: String, quick: Boolean = false) {
         when (action) { "tap" -> modifiers.tap(key, quick); "hold" -> modifiers.hold(key); "release" -> modifiers.release(key) }

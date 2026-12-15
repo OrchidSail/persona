@@ -67,6 +67,7 @@ internal class TerminalCanvasView(context: Context, terminalText: Int, terminalB
     private var state = TerminalUiState()
     private var display = emptyList<DisplayLine>()
     private var perLine = 1
+    internal val currentOffsetY: Float get() = offsetY
     private var offsetY = 0f
     private var offsetX = 0f
     /** At the live end: the view moves with the content (the latest line watching, the screen's top driving). */
@@ -164,10 +165,7 @@ internal class TerminalCanvasView(context: Context, terminalText: Int, terminalB
             matchesByRow = indexMatchesByRow(highlights)
         }
         if (layoutChanged) layout()
-        if (highlights.revision != lastFindRevision) {
-            lastFindRevision = highlights.revision
-            highlights.activeMatch?.let(::scrollToMatch)
-        }
+        applyPendingFindScroll()
         if (layoutChanged || blinkConfigChanged) updateCursorBlink(resetVisible = true)
         invalidate()
     }
@@ -207,12 +205,26 @@ internal class TerminalCanvasView(context: Context, terminalText: Int, terminalB
         return grouped
     }
 
-    private fun scrollToMatch(match: TerminalFindMatch) {
-        if (display.isEmpty() || height <= 0) return
+    private fun applyPendingFindScroll(): Boolean {
+        if (findHighlights.revision == lastFindRevision) return false
+        val active = findHighlights.activeMatch
+        if (active == null) {
+            lastFindRevision = findHighlights.revision
+            return false
+        }
+        if (scrollToMatch(active)) {
+            lastFindRevision = findHighlights.revision
+            return true
+        }
+        return false
+    }
+
+    private fun scrollToMatch(match: TerminalFindMatch): Boolean {
+        if (display.isEmpty() || height <= 0) return false
         val displayIdx = display.indexOfFirst { line ->
             line.row == match.row && match.startCol < line.to && match.endColExclusive > line.from
         }.takeIf { it >= 0 } ?: display.indexOfFirst { it.row == match.row }
-        if (displayIdx < 0) return
+        if (displayIdx < 0) return false
         scroller.forceFinished(true)
         follow = false
         val targetTop = displayIdx * cellHeight
@@ -225,6 +237,7 @@ internal class TerminalCanvasView(context: Context, terminalText: Int, terminalB
             }
         }
         clampOffsets()
+        return true
     }
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) = grid()
 
@@ -235,8 +248,10 @@ internal class TerminalCanvasView(context: Context, terminalText: Int, terminalB
     }
     private fun layout() {
         display = TerminalWrap.lines(state.lines, state.cursor, perLine, wrap && !driving)
-        if (follow || wheelDrags) offsetY = liveOffset()
-        clampOffsets()
+        if (!applyPendingFindScroll()) {
+            if (follow || wheelDrags) offsetY = liveOffset()
+            clampOffsets()
+        }
     }
     /**
      * Where the view rests at the live end. Driving, the screen's first row is at the top (a screen taller than the
@@ -287,10 +302,18 @@ internal class TerminalCanvasView(context: Context, terminalText: Int, terminalB
                 if (cell.width == 0) continue
                 val left = (col - line.from + line.indent) * cellWidth - offsetX
                 val right = left + cell.width * cellWidth
-                var fg = color(cell.style.fg, foreground)
                 var bg = color(cell.style.bg, background)
-                if (cell.style.inverse) { val swap = fg; fg = bg; bg = swap }
                 val inFindMatch = rowMatches != null && rowMatches.any { (m, _) -> col in m.startCol until m.endColExclusive }
+                val fg = resolveCellForegroundColor(
+                    styleFg = cell.style.fg,
+                    styleBg = cell.style.bg,
+                    inverse = cell.style.inverse,
+                    inFindMatch = inFindMatch,
+                    defaultFg = foreground,
+                    defaultBg = background,
+                    resolveColor = ::color,
+                )
+                if (cell.style.inverse) bg = color(cell.style.fg, foreground)
                 if (bg != background && !inFindMatch) {
                     paint.color = bg; paint.style = Paint.Style.FILL; paint.alpha = 255
                     canvas.drawRect(left, top, right, top + cellHeight, paint)
@@ -574,5 +597,23 @@ internal class TerminalCanvasView(context: Context, terminalText: Int, terminalB
         private val lightPalette = intArrayOf(0xff1f2328.toInt(), 0xffcf222e.toInt(), 0xff1a7f37.toInt(), 0xff9a6700.toInt(),
             0xff0969da.toInt(), 0xff8250df.toInt(), 0xff1b7c83.toInt(), 0xff6e7781.toInt(), 0xff57606a.toInt(),
             0xffa40e26.toInt(), 0xff116329.toInt(), 0xff7d4e00.toInt(), 0xff0550ae.toInt(), 0xff6639ba.toInt(), 0xff136066.toInt(), 0xff24292f.toInt())
+
+        /**
+         * Resolves the glyph foreground color for a cell. When a cell is inside a Find highlight and styled inverse
+         * (e.g. tmux/vim status bars), its inverted background fill is suppressed in favor of the find highlight, so
+         * using [defaultFg] prevents the text from turning nearly invisible against the canvas background.
+         */
+        internal fun resolveCellForegroundColor(
+            styleFg: TermColor,
+            styleBg: TermColor,
+            inverse: Boolean,
+            inFindMatch: Boolean,
+            defaultFg: Int,
+            defaultBg: Int,
+            resolveColor: (TermColor, Int) -> Int,
+        ): Int {
+            if (inFindMatch && inverse) return defaultFg
+            return if (inverse) resolveColor(styleBg, defaultBg) else resolveColor(styleFg, defaultFg)
+        }
     }
 }

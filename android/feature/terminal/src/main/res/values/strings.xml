@@ -143,6 +143,7 @@
     <string name="terminal_saved_commands_run">Run %1$s</string>
     <string name="terminal_saved_commands_move_up">Move up</string>
     <string name="terminal_saved_commands_move_down">Move down</string>
+    <string name="terminal_saved_commands_edit_note">Stored only on this device. Edit, reorder, delete commands, or reset defaults.</string>
     <string name="terminal_saved_commands_readonly_note">Read-only mode: take over the terminal to send commands. You can still manage your local list.</string>
     <string name="terminal_line_box_toggle">Line input</string>
     <string name="terminal_line_box_title">Line input</string>

@@ -188,13 +188,13 @@ internal fun TerminalLineBox(
                 icon = PersonaIcons.locked,
                 role = Role.Switch,
                 onClick = {
+                    // Always clear draft when entering or leaving password mode so plain drafts never leak into a secret prompt and secrets never leak back to plain text.
+                    text = ""
+                    revealSecret = false
                     if (secretMode) {
-                        text = ""
-                        revealSecret = false
                         secretMode = false
                     } else {
                         multiline = false
-                        revealSecret = false
                         secretMode = true
                     }
                 },

@@ -20,7 +20,10 @@ import persona.core.contracts.TerminalControlEvent
 import persona.core.contracts.api.ConnectionState
 import persona.core.contracts.api.TerminalCellPosition
 import persona.core.contracts.api.TerminalSize
+import persona.core.terminal.ModifierState
+import persona.core.terminal.TermColor
 import persona.core.terminal.TerminalGrid
+import persona.core.terminal.TerminalModifiers
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class TerminalEnhancementsLogicTest {
@@ -256,5 +259,169 @@ class TerminalEnhancementsLogicTest {
         } finally {
             Dispatchers.resetMain()
         }
+    }
+
+    @Test
+    fun stickyModifiersDoNotHijackOrGetConsumedByMacrosAndLineBoxEnter() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        try {
+            val transport = FakeTerminal()
+            val model = TerminalViewModel(SessionKey("m1", "s1"), transport, dispatcher)
+            val runJob = launch { model.run() }
+            runCurrent()
+            model.grid(TerminalSize(80, 24))
+            advanceTimeBy(250)
+            runCurrent()
+            transport.events.emit(TerminalControlEvent("m1", "s1", "active"))
+            runCurrent()
+
+            // Arm Ctrl (ONCE) and Alt (LOCKED) sticky modifiers.
+            model.modifier(TerminalModifiers.Key.CTRL, "tap", quick = false)
+            model.modifier(TerminalModifiers.Key.ALT, "tap", quick = false)
+            model.modifier(TerminalModifiers.Key.ALT, "tap", quick = true)
+            assertEquals(ModifierState.ONCE, model.state.value.modifiers[TerminalModifiers.Key.CTRL])
+            assertEquals(ModifierState.LOCKED, model.state.value.modifiers[TerminalModifiers.Key.ALT])
+
+            // Running a saved command sends plain Enter ("\r"), not ctrl+alt+enter, and leaves modifiers untouched.
+            assertTrue(model.sendSavedCommand("git status", run = true))
+            assertEquals(listOf("git status", "\r"), transport.inputs.map { it.text })
+            assertEquals(ModifierState.ONCE, model.state.value.modifiers[TerminalModifiers.Key.CTRL])
+            assertEquals(ModifierState.LOCKED, model.state.value.modifiers[TerminalModifiers.Key.ALT])
+            transport.inputs.clear()
+
+            // Submitting normal and secret LineBox payloads also sends plain Enter without consuming modifiers.
+            val normalPayload = prepareLineBoxSubmission("echo ok", secretMode = false, multiline = false)!!
+            assertTrue(model.sendLineBox(normalPayload))
+            assertEquals(listOf("echo ok", "\r"), transport.inputs.map { it.text })
+            assertEquals(ModifierState.ONCE, model.state.value.modifiers[TerminalModifiers.Key.CTRL])
+            assertEquals(ModifierState.LOCKED, model.state.value.modifiers[TerminalModifiers.Key.ALT])
+            transport.inputs.clear()
+
+            val secretPayload = prepareLineBoxSubmission("pw123", secretMode = true, multiline = false)!!
+            assertTrue(model.sendLineBox(secretPayload))
+            assertEquals(listOf("pw123", "\r"), transport.inputs.map { it.text })
+            assertEquals(ModifierState.ONCE, model.state.value.modifiers[TerminalModifiers.Key.CTRL])
+            assertEquals(ModifierState.LOCKED, model.state.value.modifiers[TerminalModifiers.Key.ALT])
+
+            runJob.cancel()
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun legacyNonStreamingHubWithDriveFalseRemainsWritableWhileStreamingWatchingBusyTakenOverOfflineBlock() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        try {
+            // 1. Legacy non-streaming Hub (`streaming == false`) with stored `drive = false` must NOT lock out macros or single-line LineBox.
+            val legacyTransport = FakeTerminal()
+            legacyTransport.features.value = emptySet()
+            val legacyModel = TerminalViewModel(
+                SessionKey("m-old", "s-old"),
+                legacyTransport,
+                dispatcher,
+                MemoryTerminalPreferences(drive = false),
+            )
+            val legacyJob = launch { legacyModel.run() }
+            runCurrent()
+            advanceTimeBy(250)
+            runCurrent()
+            assertFalse(legacyModel.state.value.streaming)
+            assertFalse(legacyModel.state.value.drive)
+            assertFalse(legacyModel.state.value.isReadOnly)
+
+            assertTrue(legacyModel.sendSavedCommand("ls -la", run = true))
+            val singleLine = prepareLineBoxSubmission("pwd", secretMode = false, multiline = false)!!
+            assertTrue(legacyModel.sendLineBox(singleLine))
+            runCurrent()
+            assertTrue(legacyTransport.keys.any { it.text == "ls -la" || "enter" in it.keys })
+            assertTrue(legacyTransport.keys.any { it.text == "pwd" || "enter" in it.keys })
+            legacyJob.cancel()
+
+            // 2. Streaming Hub: Watching, Busy, TakenOver, and Offline must all stay strictly read-only.
+            val streamTransport = FakeTerminal()
+            val streamModel = TerminalViewModel(
+                SessionKey("m-new", "s-new"),
+                streamTransport,
+                dispatcher,
+                MemoryTerminalPreferences(drive = false),
+            )
+            val streamJob = launch { streamModel.run() }
+            runCurrent()
+            streamModel.grid(TerminalSize(80, 24))
+            advanceTimeBy(250)
+            runCurrent()
+            assertTrue(streamModel.state.value.streaming)
+            assertTrue(streamModel.state.value.isReadOnly)
+            assertFalse(streamModel.sendSavedCommand("ls", run = true))
+            assertFalse(streamModel.sendLineBox(singleLine))
+
+            // Busy blocks.
+            streamModel.takeOver()
+            runCurrent()
+            streamTransport.events.emit(TerminalControlEvent("m-new", "s-new", "busy"))
+            runCurrent()
+            assertTrue(streamModel.state.value.isReadOnly)
+            assertFalse(streamModel.sendLineBox(singleLine))
+
+            // TakenOver blocks.
+            streamModel.takeOver(force = true)
+            runCurrent()
+            streamTransport.events.emit(TerminalControlEvent("m-new", "s-new", "taken"))
+            runCurrent()
+            assertTrue(streamModel.state.value.isReadOnly)
+            assertFalse(streamModel.sendSavedCommand("ls", run = false))
+
+            // Offline blocks.
+            streamTransport.connection.value = ConnectionState.Connecting
+            runCurrent()
+            assertTrue(streamModel.state.value.isReadOnly)
+            assertFalse(streamModel.sendLineBox(singleLine))
+
+            streamJob.cancel()
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun inverseCellInsideFindMatchUsesReadableDefaultForeground() {
+        val defaultFg = 0xffe6e3da.toInt()
+        val defaultBg = 0xff0e0f12.toInt()
+        val resolve: (TermColor, Int) -> Int = { color, standard ->
+            when (color) {
+                TermColor.Standard -> standard
+                is TermColor.Rgb -> (0xff shl 24) or (color.red shl 16) or (color.green shl 8) or color.blue
+                is TermColor.Indexed -> standard
+            }
+        }
+        // Outside find match, inverse swaps fg to bg as usual.
+        assertEquals(
+            defaultBg,
+            TerminalCanvasView.resolveCellForegroundColor(
+                styleFg = TermColor.Standard,
+                styleBg = TermColor.Standard,
+                inverse = true,
+                inFindMatch = false,
+                defaultFg = defaultFg,
+                defaultBg = defaultBg,
+                resolveColor = resolve,
+            ),
+        )
+        // Inside find match, inverse cell keeps readable defaultFg instead of invisible background color.
+        assertEquals(
+            defaultFg,
+            TerminalCanvasView.resolveCellForegroundColor(
+                styleFg = TermColor.Standard,
+                styleBg = TermColor.Standard,
+                inverse = true,
+                inFindMatch = true,
+                defaultFg = defaultFg,
+                defaultBg = defaultBg,
+                resolveColor = resolve,
+            ),
+        )
     }
 }

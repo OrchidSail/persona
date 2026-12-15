@@ -137,6 +137,7 @@
     <string name="terminal_saved_commands_run">运行 %1$s</string>
     <string name="terminal_saved_commands_move_up">上移</string>
     <string name="terminal_saved_commands_move_down">下移</string>
+    <string name="terminal_saved_commands_edit_note">仅保存在本机。可编辑、调整顺序、删除命令，或恢复默认列表。</string>
     <string name="terminal_saved_commands_readonly_note">只读模式：接管终端后才能发送命令，仍可管理本地命令列表。</string>
     <string name="terminal_line_box_toggle">行输入</string>
     <string name="terminal_line_box_title">行输入</string>

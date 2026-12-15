@@ -199,9 +199,15 @@ internal fun SavedCommandsSheet(
         modifier = Modifier.testTag("saved-commands-sheet"),
     ) {
         Text(
-            text = stringResource(if (canType) R.string.terminal_saved_commands_note else R.string.terminal_saved_commands_readonly_note),
+            text = stringResource(
+                when {
+                    editing -> R.string.terminal_saved_commands_edit_note
+                    canType -> R.string.terminal_saved_commands_note
+                    else -> R.string.terminal_saved_commands_readonly_note
+                },
+            ),
             style = PersonaTheme.type.caption,
-            color = if (canType) PersonaTheme.palette.ink2 else PersonaTheme.palette.cautionText,
+            color = if (canType || editing) PersonaTheme.palette.ink2 else PersonaTheme.palette.cautionText,
         )
         Spacer(Modifier.height(Tokens.Space.m))
         Row(
@@ -224,6 +230,7 @@ internal fun SavedCommandsSheet(
                 JTextButton(
                     text = stringResource(if (editing) R.string.terminal_saved_commands_done else R.string.terminal_saved_commands_manage),
                     onClick = { editing = !editing },
+                    modifier = Modifier.testTag("saved-commands-manage-toggle"),
                 )
             }
         }
@@ -250,18 +257,25 @@ internal fun SavedCommandsSheet(
                                     onDismiss()
                                 }
                             },
-                            leading = {
-                                JIcon(
-                                    PersonaIcons.terminal,
-                                    contentDescription = null,
-                                    size = Tokens.Space.l,
-                                    tint = PersonaTheme.palette.ink2,
-                                    decorative = true,
-                                )
+                            leading = if (editing) null else {
+                                {
+                                    JIcon(
+                                        PersonaIcons.terminal,
+                                        contentDescription = null,
+                                        size = Tokens.Space.l,
+                                        tint = PersonaTheme.palette.ink2,
+                                        decorative = true,
+                                    )
+                                }
                             },
                             trailing = if (editing) {
                                 {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
+                                        JIconButton(
+                                            icon = PersonaIcons.edit,
+                                            contentDescription = stringResource(R.string.terminal_saved_commands_edit),
+                                            onClick = { editorTarget = SavedCommandEditTarget(index = index, initial = command) },
+                                        )
                                         if (onMove != null) {
                                             JIconButton(
                                                 icon = PersonaIcons.collapse,
@@ -274,12 +288,6 @@ internal fun SavedCommandsSheet(
                                                 contentDescription = stringResource(R.string.terminal_saved_commands_move_down),
                                                 enabled = index < commands.lastIndex,
                                                 onClick = { onMove(index, 1) },
-                                            )
-                                        } else {
-                                            JIconButton(
-                                                icon = PersonaIcons.edit,
-                                                contentDescription = stringResource(R.string.terminal_saved_commands_edit),
-                                                onClick = { editorTarget = SavedCommandEditTarget(index = index, initial = command) },
                                             )
                                         }
                                         JIconButton(

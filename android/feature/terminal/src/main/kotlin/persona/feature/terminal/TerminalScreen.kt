@@ -180,8 +180,8 @@ internal fun TerminalPage(
     LaunchedEffect(model, feedback, resources) {
         model.resumeFailures.collect { feedback?.notice(it ?: resources.getString(R.string.terminal_resume_failed)) }
     }
-    LaunchedEffect(state.lines, findState.open, findState.query, findState.caseSensitive) {
-        if (findState.open) {
+    LaunchedEffect(state.lines) {
+        if (findState.open && findState.hasQuery) {
             findState = findState.refreshed(state.lines)
         }
     }

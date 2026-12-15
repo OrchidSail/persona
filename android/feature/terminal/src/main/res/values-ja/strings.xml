@@ -137,6 +137,7 @@
     <string name="terminal_saved_commands_run">%1$s を実行</string>
     <string name="terminal_saved_commands_move_up">上へ移動</string>
     <string name="terminal_saved_commands_move_down">下へ移動</string>
+    <string name="terminal_saved_commands_edit_note">このデバイスのみに保存されます。コマンドの編集・並べ替え・削除や初期値への復元ができます。</string>
     <string name="terminal_saved_commands_readonly_note">閲覧モード：コマンドを送信するにはターミナルを引き継いでください。ローカル一覧の編集は引き続き行えます。</string>
     <string name="terminal_line_box_toggle">行入力</string>
     <string name="terminal_line_box_title">行入力</string>
