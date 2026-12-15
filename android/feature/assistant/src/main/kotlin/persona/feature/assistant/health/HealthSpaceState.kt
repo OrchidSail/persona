@@ -13,10 +13,13 @@ import persona.core.contracts.api.HealthMemoryEntry
 import persona.core.contracts.api.HealthReport
 import persona.core.contracts.api.HealthTrendsSnapshot
 
-/** Scope identity for all remote Health requests: switching either hub or assistant manager resets all remote state. */
+/**
+ * Scope identity for all remote Health requests: the Health space always belongs to the hub's default manager,
+ * so switching hubs or changing the hub's default manager resets all remote state (`HealthManagerFence.test.tsx`).
+ */
 data class HealthSpaceScope(
     val hubId: String = "",
-    val managerId: String? = null,
+    val defaultManagerId: String = "",
 )
 
 /** One toggleable + reorderable row inside the Health items editor dialog. */
@@ -47,6 +50,7 @@ enum class HealthFeedbackKind {
     INTAKE_UNDO_FAILED,
     REPORT_DELETED,
     REPORT_UPLOAD_FAILED,
+    REPORT_READ_FAILED,
     REPORT_TOO_LARGE,
     WORKOUT_SUBMITTED,
     WORKOUT_SUBMIT_FAILED,
@@ -122,13 +126,20 @@ data class HealthSpaceState(
     val customIntakeKind: HealthIntakeKind? = null,
     val feedback: HealthFeedback? = null,
 ) {
-    /** Kinds editable and renderable on Android. Hidden/unknown server IDs are preserved automatically on save. */
+    /**
+     * Kinds editable and rendered on Android. Hidden/platform-only items (`strength`, `activity`)
+     * and unknown future server IDs are excluded from the editor and preserved losslessly on save via `HealthDomain.mergeItems`.
+     */
     val supportedItemKinds: Set<HealthItemKind>
-        get() = buildSet {
-            add(HealthItemKind.WATER)
-            add(HealthItemKind.PROTEIN)
-            add(HealthItemKind.TRENDS)
-            if (strengthFeatureEnabled) add(HealthItemKind.STRENGTH)
+        get() = setOf(HealthItemKind.WATER, HealthItemKind.PROTEIN, HealthItemKind.TRENDS)
+
+    /** Whether the on-device Trends section should be visible based on the owner's Health items preference. */
+    val showTrendsSection: Boolean
+        get() {
+            if (!itemsFeatureEnabled) return true
+            val loaded = itemsState ?: return true
+            return persona.core.contracts.api.HealthDomain.shownItems(loaded, supportedItemKinds)
+                .any { it.kind == HealthItemKind.TRENDS }
         }
 
     /** True when the server lacks Health intake/items routes or features so the UI can show a gentle upgrade hint. */
@@ -138,4 +149,32 @@ data class HealthSpaceState(
     /** Recent device workouts from Health Connect, if available. */
     val deviceWorkouts: List<HealthDeviceWorkout>
         get() = trends?.workouts.orEmpty()
+}
+
+/**
+ * Resolves the hub's default manager ID for Health-space fencing (`HealthManagerFence.test.tsx`).
+ * Never uses the sidebar's selected secondary manager.
+ */
+internal fun resolveHealthDefaultManagerId(
+    roster: persona.core.contracts.api.ManagerRoster?,
+    choiceDefaultId: String,
+): String = roster?.defaultId?.takeIf(String::isNotBlank)
+    ?: choiceDefaultId.takeIf(String::isNotBlank)
+    ?: persona.core.contracts.api.ManagerRoster.ASSISTANT_MANAGER
+
+/**
+ * Determines whether the Health space is offline.
+ * Because Health always belongs to the hub's default manager, an offline secondary manager
+ * never marks the Health space offline; only hub disconnect or default-manager offline does.
+ */
+internal fun isHealthSpaceOffline(
+    hubOnline: Boolean,
+    connection: persona.core.contracts.api.ConnectionState?,
+    roster: persona.core.contracts.api.ManagerRoster?,
+    defaultManagerId: String,
+): Boolean {
+    if (!hubOnline) return true
+    if (connection != null && connection != persona.core.contracts.api.ConnectionState.Online) return true
+    val defaultOffline = roster?.let { r -> r.isMulti && r.manager(defaultManagerId)?.online == false } == true
+    return defaultOffline
 }

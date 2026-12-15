@@ -347,7 +347,7 @@ internal fun HealthReportDetailDialog(
                 }
                 state.openReportLoading -> {
                     Text(
-                        text = stringResource(R.string.assistant_health_reports_uploading),
+                        text = stringResource(R.string.assistant_health_reports_loading_record),
                         style = PersonaTheme.type.callout,
                         color = PersonaTheme.palette.ink2,
                     )

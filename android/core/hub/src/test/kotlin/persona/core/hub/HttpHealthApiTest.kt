@@ -8,6 +8,8 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
+import okhttp3.tls.HandshakeCertificates
+import okhttp3.tls.HeldCertificate
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -15,6 +17,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 import persona.core.contracts.api.AssistantManagerChoice
+import persona.core.contracts.api.HealthDomain
 import persona.core.contracts.api.HealthIntakeDraft
 import persona.core.contracts.api.HealthIntakeKind
 import persona.core.contracts.api.HealthItemId
@@ -28,6 +31,9 @@ import persona.core.contracts.api.HealthWorkoutActivity
 import persona.core.contracts.api.HealthWorkoutHeartRatePoint
 import persona.core.contracts.api.HealthWorkoutSplit
 import persona.core.contracts.api.HealthWorkoutUpload
+import java.net.InetAddress
+import java.security.MessageDigest
+import java.util.Base64
 import persona.core.hub.ProtocolCompatibilityMockServer as MockWebServer
 
 class HttpHealthApiTest {
@@ -36,52 +42,87 @@ class HttpHealthApiTest {
     fun cleanup() = AssistantManagerChoice.reset()
 
     @Test
-    fun routesSendExplicitManagerHeaderAndOmitForDefaultEvenWhenAmbientDiffers() = runBlocking {
+    fun allHealthRoutesNeverSendSecondaryManagerHeaderEvenThroughHubHttpClient() = runBlocking {
+        val certificate = HeldCertificate.Builder().commonName("example.com").build()
+        val tls = HandshakeCertificates.Builder().heldCertificate(certificate).build()
         MockWebServer().use { server ->
-            AssistantManagerChoice.choose("hub-a", "ambient-other", "assistant")
-            val baseApi = HttpHealthApi(server.url("/").toString(), "secret-token", OkHttpClient())
+            server.useHttps(tls.sslSocketFactory(), false)
+            server.start(InetAddress.getLoopbackAddress(), 0)
+            val pin = Base64.getUrlEncoder().withoutPadding()
+                .encodeToString(MessageDigest.getInstance("SHA-256").digest(certificate.certificate.publicKey.encoded))
+            val baseUrl = server.url("/").newBuilder().host(InetAddress.getLoopbackAddress().hostAddress!!).build().toString()
 
-            // Explicit non-default manager sends X-Persona-Manager.
-            server.enqueue(
-                MockResponse().setBody(
-                    """{"machine_id":"mac-1","conversations":[{"machine_id":"mac-1","session_id":"h-1","title":"Checkup","assistant":true,"space":"health"}]}""",
-                ),
-            )
-            val scoped = baseApi.forManager("coach").spaceConversations()
-            assertEquals("mac-1", scoped.machineId)
-            assertEquals(1, scoped.conversations.size)
-            val req1 = server.takeRequest()
-            assertEquals("/api/v1/assistant?space=health", req1.path)
-            assertEquals("coach", req1.getHeader(ManagerHeader))
-            assertEquals("Bearer secret-token", req1.getHeader("Authorization"))
+            // Select a secondary manager in the ambient switcher: Health routes MUST still omit X-Persona-Manager.
+            AssistantManagerChoice.choose("test-hub", "m-2", "assistant")
+            HubHttpClient("test-hub", pin, "test").use { hub ->
+                val api = HttpHealthApi(baseUrl, "secret-token", hub.client)
 
-            // Explicit default manager omits X-Persona-Manager despite ambient selection.
-            server.enqueue(
-                MockResponse().setBody(
-                    """{"catalog":[{"id":"water","source":"intake"},{"id":"future_x","source":"future_src"}],"items":["water","future_x"],"revision":3,"saved":true}""",
-                ),
-            )
-            val items = baseApi.forManager(null).items()
-            assertEquals(3L, items.revision)
-            assertEquals(HealthItemSource.UNKNOWN, items.catalog[1].source)
-            assertEquals(HealthItemKind.UNKNOWN, items.items[1].kind)
-            assertEquals("future_x", items.items[1].wireValue)
-            val req2 = server.takeRequest()
-            assertEquals("/api/v1/assistant/health/items?space=health", req2.path)
-            assertNull(req2.getHeader(ManagerHeader))
-            assertNull(req2.requestUrl?.queryParameter(ManagerQuery))
+                server.enqueue(
+                    MockResponse().setBody(
+                        """{"machine_id":"mac-1","conversations":[{"machine_id":"mac-1","session_id":"h-1","title":"Checkup","assistant":true,"space":"health"}]}""",
+                    ),
+                )
+                val space = api.spaceConversations()
+                assertEquals("mac-1", space.machineId)
+                assertEquals(1, space.conversations.size)
+
+                server.enqueue(
+                    MockResponse().setBody(
+                        """{"catalog":[{"id":"water","source":"persona"},{"id":"future_x","source":"future_src"}],"items":["water","future_x"],"revision":3,"saved":true}""",
+                    ),
+                )
+                val items = api.items()
+                assertEquals(3L, items.revision)
+                assertEquals(HealthItemSource.UNKNOWN, items.catalog[1].source)
+                assertEquals(HealthItemKind.UNKNOWN, items.items[1].kind)
+                assertEquals("future_x", items.items[1].wireValue)
+
+                server.enqueue(
+                    MockResponse().setBody(
+                        """{"items":["water"],"water":{"today":250,"goal":2000},"protein":{"today":0,"goal":60}}""",
+                    ),
+                )
+                api.intake(days = 7)
+
+                server.enqueue(MockResponse().setBody("""{"accepted":true}"""))
+                api.submitWorkoutReport(
+                    HealthWorkoutUpload(
+                        id = "hc-strength-1",
+                        title = "Upper body",
+                        activity = HealthWorkoutActivity.STRENGTH_TRAINING,
+                        source = "Health Connect",
+                        start = "2026-12-15T06:00:00Z",
+                        end = "2026-12-15T06:45:00Z",
+                        enabledAt = "2026-12-15T06:00:00Z",
+                        durationSeconds = 2700.0,
+                    ),
+                )
+
+                server.enqueue(MockResponse().setBody("""{"files":[]}"""))
+                api.memory()
+
+                server.enqueue(MockResponse().setBody("""{"reports":[]}"""))
+                api.reports("mac-1")
+
+                repeat(6) {
+                    val req = server.takeRequest()
+                    assertNull("Health route ${req.path} must not send X-Persona-Manager", req.getHeader(ManagerHeader))
+                    assertNull("Health route ${req.path} must not send ?manager=", req.requestUrl?.queryParameter(ManagerQuery))
+                    assertEquals("Bearer secret-token", req.getHeader("Authorization"))
+                }
+            }
         }
     }
 
     @Test
     fun saveItemsHandlesSuccessAnd409OptimisticLockConflict() = runBlocking {
         MockWebServer().use { server ->
-            val api = HttpHealthApi(server.url("/").toString(), "token", OkHttpClient()).forManager("m2")
+            val api = HttpHealthApi(server.url("/").toString(), "token", OkHttpClient())
 
             // Success round-trip sends revision and preserves unknown IDs.
             server.enqueue(
                 MockResponse().setBody(
-                    """{"catalog":[{"id":"water","source":"intake"},{"id":"protein","source":"intake"}],"items":["protein","future_id","water"],"revision":5,"saved":true}""",
+                    """{"catalog":[{"id":"water","source":"persona"},{"id":"protein","source":"persona"}],"items":["protein","future_id","water"],"revision":5,"saved":true}""",
                 ),
             )
             val saved = api.saveItems(
@@ -92,7 +133,7 @@ class HttpHealthApiTest {
             val putReq = server.takeRequest()
             assertEquals("PUT", putReq.method)
             assertEquals("/api/v1/assistant/health/items?space=health", putReq.path)
-            assertEquals("m2", putReq.getHeader(ManagerHeader))
+            assertNull(putReq.getHeader(ManagerHeader))
             val sentBody = Json.parseToJsonElement(putReq.body.readUtf8()).jsonObject
             assertEquals(4L, sentBody["revision"]?.jsonPrimitive?.content?.toLong())
             assertEquals(
@@ -205,17 +246,17 @@ class HttpHealthApiTest {
             assertEquals("DELETE", rmReq.method)
             assertEquals("/api/v1/machines/mac-1/health/reports/2026-annual.pdf", rmReq.path)
 
-            // Submit workout report
+            // Submit workout report: verifies strict UUID normalization and exact Title-Case "Strength training" wire string!
             server.enqueue(MockResponse().setBody("""{"accepted":true}"""))
             val accepted = api.submitWorkoutReport(
                 HealthWorkoutUpload(
-                    id = "w-1",
-                    title = "Morning Run",
-                    activity = HealthWorkoutActivity.RUNNING,
+                    id = "hc-strength-workout-42",
+                    title = "Upper Body Strength",
+                    activity = HealthWorkoutActivity.STRENGTH_TRAINING,
                     source = "health_connect",
                     start = "2026-12-15T06:00:00Z",
                     end = "2026-12-15T06:35:00Z",
-                    enabledAt = "2026-12-15T00:00:00Z",
+                    enabledAt = "2026-12-15T06:00:00Z",
                     durationSeconds = 2100.0,
                     distanceMeters = 5200.0,
                     heartRate = listOf(HealthWorkoutHeartRatePoint(minute = 5, bpm = 148.0)),
@@ -226,6 +267,9 @@ class HttpHealthApiTest {
             val workoutReq = server.takeRequest()
             assertEquals("POST", workoutReq.method)
             assertEquals("/api/v1/assistant/health/workouts", workoutReq.path)
+            val workoutJson = Json.parseToJsonElement(workoutReq.body.readUtf8()).jsonObject
+            assertEquals(HealthDomain.normalizeWorkoutUuid("hc-strength-workout-42"), workoutJson["id"]?.jsonPrimitive?.content)
+            assertEquals("Strength training", workoutJson["activity"]?.jsonPrimitive?.content)
 
             // Memory list & delete
             server.enqueue(

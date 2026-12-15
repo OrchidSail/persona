@@ -52,7 +52,6 @@ import persona.core.contracts.api.HealthSpaceConversations
 import persona.core.contracts.api.HealthUploadedFile
 import persona.core.contracts.api.HealthWorkoutActivity
 import persona.core.contracts.api.HealthWorkoutUpload
-import persona.core.contracts.api.ManagerRoster
 import persona.core.contracts.api.MemoryFile
 import persona.core.contracts.api.RequestManager
 
@@ -73,7 +72,6 @@ class HttpHealthApi private constructor(
         writeTimeoutSeconds: Long?,
     ) -> Response,
     private val isCurrent: () -> Boolean,
-    private val pinnedManager: String?,
 ) : HealthApi {
 
     constructor(
@@ -91,7 +89,6 @@ class HttpHealthApi private constructor(
             )
         },
         isCurrent = isCurrent,
-        pinnedManager = null,
     )
 
     constructor(
@@ -102,21 +99,14 @@ class HttpHealthApi private constructor(
     ) : this(
         execute = directExecutor(baseUrl, token, client),
         isCurrent = isCurrent,
-        pinnedManager = null,
-    )
-
-    override fun forManager(manager: String?): HealthApi = HttpHealthApi(
-        execute = execute,
-        isCurrent = isCurrent,
-        pinnedManager = normalizeManager(manager),
     )
 
     private fun checkScope() {
         if (!isCurrent()) throw CancellationException("Pairing changed")
     }
 
-    private fun scopedHeaders(): Map<String, String> =
-        pinnedManager?.let { mapOf(ManagerHeader to it) } ?: emptyMap()
+    /** Health space always belongs to the hub's default manager: never attach a secondary X-Persona-Manager header. */
+    private fun scopedHeaders(): Map<String, String> = emptyMap()
 
     private suspend fun sendJson(
         path: String,
@@ -348,28 +338,30 @@ class HttpHealthApi private constructor(
     }
 
     override suspend fun submitWorkoutReport(report: HealthWorkoutUpload): Boolean {
-        val activityWire = if (report.activity == HealthWorkoutActivity.UNKNOWN) {
-            report.rawActivity?.takeIf(String::isNotBlank) ?: HealthWorkoutActivity.UNKNOWN.wireName
+        val clean = HealthDomain.sanitizeWorkoutUpload(report)
+            ?: throw HubFailure(HubError.Protocol, "Invalid workout report payload", retryable = false)
+        val activityWire = if (clean.activity == HealthWorkoutActivity.UNKNOWN) {
+            clean.rawActivity?.takeIf(String::isNotBlank) ?: HealthWorkoutActivity.UNKNOWN.wireName
         } else {
-            report.activity.wireName
+            clean.activity.wireName
         }
         val payload = buildJsonObject {
-            put("id", report.id.lowercase())
-            put("title", report.title)
+            put("id", clean.id)
+            put("title", clean.title)
             put("activity", activityWire)
-            put("source", report.source)
-            put("start", report.start)
-            put("end", report.end)
-            put("enabled_at", report.enabledAt)
-            put("duration", report.durationSeconds)
-            report.distanceMeters?.let { put("distance", it) }
-            report.energyKcal?.let { put("energy", it) }
-            report.elevationGainMeters?.let { put("elevation_gain", it) }
-            report.heartRateAvg?.let { put("heart_rate_avg", it) }
-            report.heartRateMax?.let { put("heart_rate_max", it) }
-            if (report.heartRate.isNotEmpty()) {
+            put("source", clean.source)
+            put("start", clean.start)
+            put("end", clean.end)
+            put("enabled_at", clean.enabledAt)
+            put("duration", clean.durationSeconds)
+            clean.distanceMeters?.let { put("distance", it) }
+            clean.energyKcal?.let { put("energy", it) }
+            clean.elevationGainMeters?.let { put("elevation_gain", it) }
+            clean.heartRateAvg?.let { put("heart_rate_avg", it) }
+            clean.heartRateMax?.let { put("heart_rate_max", it) }
+            if (clean.heartRate.isNotEmpty()) {
                 put("heart_rate", buildJsonArray {
-                    report.heartRate.forEach { pt ->
+                    clean.heartRate.forEach { pt ->
                         add(buildJsonObject {
                             put("minute", pt.minute)
                             put("bpm", pt.bpm)
@@ -377,9 +369,9 @@ class HttpHealthApi private constructor(
                     }
                 })
             }
-            if (report.splits.isNotEmpty()) {
+            if (clean.splits.isNotEmpty()) {
                 put("splits", buildJsonArray {
-                    report.splits.forEach { sp ->
+                    clean.splits.forEach { sp ->
                         add(buildJsonObject {
                             put("km", sp.km)
                             put("seconds", sp.seconds)
@@ -453,9 +445,6 @@ class HttpHealthApi private constructor(
         private val JsonMediaType = "application/json".toMediaType()
         private val OctetStreamMediaType = "application/octet-stream".toMediaType()
         private val DummyBase = "https://persona.local/".toHttpUrl()
-
-        private fun normalizeManager(manager: String?): String? =
-            manager?.trim()?.takeIf { it.isNotEmpty() && it != ManagerRoster.ASSISTANT_MANAGER }
 
         private fun isUnsupported(failure: HubFailure): Boolean =
             failure.status == 404 || failure.status == 405 || failure.status == 501

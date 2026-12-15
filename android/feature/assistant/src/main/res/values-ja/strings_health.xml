@@ -52,6 +52,7 @@
     <string name="assistant_health_reports_title">健診レポート</string>
     <string name="assistant_health_reports_upload">健診レポートをアップロード</string>
     <string name="assistant_health_reports_uploading">アップロード中…</string>
+    <string name="assistant_health_reports_loading_record">レポートを読み込み中…</string>
     <string name="assistant_health_reports_empty">健診レポートはまだありません。PDF や画像をアップロードすると原本を保管し主要指標を整理します。</string>
     <string name="assistant_health_reports_recorded">整理済みレコードあり</string>
     <string name="assistant_health_reports_unrecorded">原本アップロード済み</string>
@@ -59,6 +60,7 @@
     <string name="assistant_health_reports_load_failed">健診レポートを読み込めませんでした：%1$s</string>
     <string name="assistant_health_reports_outdated">健診レポートを表示・アップロードするにはパソコンの Persona Link を更新してください。</string>
     <string name="assistant_health_reports_upload_failed">アップロードに失敗しました：%1$s</string>
+    <string name="assistant_health_reports_read_failed">選択したファイルを読み込めませんでした。</string>
     <string name="assistant_health_reports_file_too_large">ファイルが 25 MB の上限を超えています。</string>
     <string name="assistant_health_reports_delete">削除</string>
     <string name="assistant_health_reports_delete_confirm">完全に削除</string>

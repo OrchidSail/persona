@@ -1,5 +1,8 @@
 package persona.core.contracts.api
 
+import java.time.Duration
+import java.time.Instant
+import java.util.UUID
 import kotlin.math.min
 
 /**
@@ -14,8 +17,19 @@ object HealthDomain {
     const val PROTEIN_MAX_G = 200.0
     const val MAX_REPORT_UPLOAD_BYTES = 25L * 1024L * 1024L
 
+    const val WORKOUT_MIN_DURATION_SECONDS = 600.0
+    const val WORKOUT_MAX_SPAN_SECONDS = 7L * 24L * 3600L
+    const val WORKOUT_MAX_TITLE_BYTES = 200
+    const val WORKOUT_MAX_SOURCE_BYTES = 256
+    const val WORKOUT_MAX_ACTIVITY_BYTES = 80
+    const val WORKOUT_MAX_ELEVATION_METERS = 20000.0
+    const val WORKOUT_MAX_HEART_RATE_BPM = 300.0
+    const val WORKOUT_MAX_HEART_RATE_POINTS = 10080
+    const val WORKOUT_MAX_SPLITS = 1000
+
     private val DECIMAL_ONE_PLACE = Regex("^\\d+(\\.\\d)?$")
     private val FRONTMATTER = Regex("^---\\r?\\n([\\s\\S]*?)\\r?\\n---\\r?\\n?")
+    private val WORKOUT_UUID_REGEX = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 
     /** Items from [state] that this client can display and that exist in the catalog, in stored order. */
     fun shownItems(
@@ -126,4 +140,130 @@ object HealthDomain {
     /** Shell-safe quoting of uploaded report paths for the initial Health conversation prompt. */
     fun quoteUploadedPath(path: String): String =
         if (path.any { it.isWhitespace() || it == '"' || it == '\'' }) "`$path`" else path
+
+    /**
+     * Normalizes a workout identifier to the strict 36-char lowercase UUID required by
+     * `server/internal/assistant/workouts/workouts.go` (`workoutUUID`). Non-UUID Health Connect
+     * record IDs are deterministically mapped via UUIDv3 so server-side deduplication receipts remain stable.
+     */
+    fun normalizeWorkoutUuid(rawId: String): String? {
+        val trimmed = rawId.trim()
+        if (trimmed.isEmpty()) return null
+        if (WORKOUT_UUID_REGEX.matches(trimmed)) return trimmed.lowercase()
+        return UUID.nameUUIDFromBytes("persona-health-workout:$trimmed".toByteArray(Charsets.UTF_8)).toString()
+    }
+
+    /** Truncates [text] cleanly on UTF-16 code-point boundaries so its UTF-8 byte length is at most [maxBytes]. */
+    fun truncateUtf8(text: String, maxBytes: Int): String {
+        if (maxBytes <= 0 || text.isEmpty()) return ""
+        val trimmed = text.trim()
+        if (trimmed.toByteArray(Charsets.UTF_8).size <= maxBytes) return trimmed
+        val out = StringBuilder(trimmed.length)
+        var used = 0
+        var i = 0
+        while (i < trimmed.length) {
+            val cp = trimmed.codePointAt(i)
+            val charCount = Character.charCount(cp)
+            val cpBytes = when {
+                cp <= 0x7F -> 1
+                cp <= 0x7FF -> 2
+                cp <= 0xFFFF -> 3
+                else -> 4
+            }
+            if (used + cpBytes > maxBytes) break
+            out.appendCodePoint(cp)
+            used += cpBytes
+            i += charCount
+        }
+        return out.toString()
+    }
+
+    /**
+     * Validates and sanitizes [report] against every invariant in `server/internal/assistant/workouts/workouts.go`
+     * (`validate()`): strict UUID `id`, Title-Case `activity` (`"Strength training"` etc.), UTF-8 length caps,
+     * `end > start`, `end - start <= 7d`, `duration in [600, span + 1]`, `enabledAt <= start`, finite/bounded
+     * elevation (`<= 20000`), heart rate (`0 < bpm <= 300`, `avg <= max`), HR series, and splits.
+     * Returns `null` when core invariants (ID, timestamps, minimum duration) cannot be met.
+     */
+    fun sanitizeWorkoutUpload(report: HealthWorkoutUpload): HealthWorkoutUpload? {
+        val normalizedId = normalizeWorkoutUuid(report.id) ?: return null
+        val startInstant = parseInstantOrNull(report.start) ?: return null
+        val endInstant = parseInstantOrNull(report.end) ?: return null
+        if (!endInstant.isAfter(startInstant)) return null
+        val spanSeconds = Duration.between(startInstant, endInstant).toMillis() / 1000.0
+        if (spanSeconds > WORKOUT_MAX_SPAN_SECONDS.toDouble()) return null
+        if (!report.durationSeconds.isFinite() || report.durationSeconds < WORKOUT_MIN_DURATION_SECONDS) return null
+        val boundedDuration = min(report.durationSeconds, spanSeconds + 1.0)
+        if (boundedDuration < WORKOUT_MIN_DURATION_SECONDS) return null
+
+        val parsedEnabled = parseInstantOrNull(report.enabledAt)
+        val effectiveEnabled = if (parsedEnabled == null || startInstant.isBefore(parsedEnabled)) startInstant else parsedEnabled
+
+        val rawActivity = if (report.activity == HealthWorkoutActivity.UNKNOWN) {
+            truncateUtf8(report.rawActivity?.takeIf(String::isNotBlank) ?: HealthWorkoutActivity.UNKNOWN.wireName, WORKOUT_MAX_ACTIVITY_BYTES)
+        } else {
+            null
+        }
+        val title = truncateUtf8(report.title, WORKOUT_MAX_TITLE_BYTES)
+        val source = truncateUtf8(report.source, WORKOUT_MAX_SOURCE_BYTES)
+
+        val distance = report.distanceMeters?.takeIf { it.isFinite() && it >= 0.0 }
+        val energy = report.energyKcal?.takeIf { it.isFinite() && it >= 0.0 }
+        val elevation = report.elevationGainMeters?.takeIf { it.isFinite() && it in 0.0..WORKOUT_MAX_ELEVATION_METERS }
+
+        var hrAvg = report.heartRateAvg?.takeIf { it.isFinite() && it > 0.0 && it <= WORKOUT_MAX_HEART_RATE_BPM }
+        val hrMax = report.heartRateMax?.takeIf { it.isFinite() && it > 0.0 && it <= WORKOUT_MAX_HEART_RATE_BPM }
+        if (hrAvg != null && hrMax != null && hrAvg > hrMax) {
+            hrAvg = null
+        }
+
+        val maxMinute = (spanSeconds / 60.0).toInt()
+        val cleanHeartRate = buildList {
+            var lastMinute = -1
+            for (pt in report.heartRate.sortedBy { it.minute }) {
+                if (size >= WORKOUT_MAX_HEART_RATE_POINTS) break
+                if (pt.minute <= lastMinute || pt.minute < 0 || pt.minute > maxMinute) continue
+                if (!pt.bpm.isFinite() || pt.bpm <= 0.0 || pt.bpm > WORKOUT_MAX_HEART_RATE_BPM) continue
+                add(pt)
+                lastMinute = pt.minute
+            }
+        }
+
+        val cleanSplits = buildList {
+            var totalSplitSeconds = 0.0
+            for (sp in report.splits) {
+                if (size >= WORKOUT_MAX_SPLITS) break
+                val expectedKm = size + 1
+                if (sp.km != expectedKm) break
+                if (!sp.seconds.isFinite() || sp.seconds <= 0.0) break
+                if (totalSplitSeconds + sp.seconds > spanSeconds + 1.0) break
+                add(sp)
+                totalSplitSeconds += sp.seconds
+            }
+        }
+
+        return report.copy(
+            id = normalizedId,
+            title = title,
+            rawActivity = rawActivity,
+            source = source,
+            start = startInstant.toString(),
+            end = endInstant.toString(),
+            enabledAt = effectiveEnabled.toString(),
+            durationSeconds = boundedDuration,
+            distanceMeters = distance,
+            energyKcal = energy,
+            elevationGainMeters = elevation,
+            heartRateAvg = hrAvg,
+            heartRateMax = hrMax,
+            heartRate = cleanHeartRate,
+            splits = cleanSplits,
+        )
+    }
+
+    private fun parseInstantOrNull(raw: String): Instant? = try {
+        Instant.parse(raw.trim())
+    } catch (_: Exception) {
+        null
+    }
 }

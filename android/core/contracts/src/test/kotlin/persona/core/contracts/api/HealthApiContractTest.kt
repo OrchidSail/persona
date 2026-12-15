@@ -48,6 +48,66 @@ class HealthApiContractTest {
 
         assertEquals(HealthWorkoutActivity.UNKNOWN, HealthWorkoutActivity.fromWire("rowing"))
         assertEquals(HealthWorkoutActivity.RUNNING, HealthWorkoutActivity.fromWire("running"))
+        assertEquals(HealthWorkoutActivity.STRENGTH_TRAINING, HealthWorkoutActivity.fromWire("Strength training"))
+        assertEquals(HealthWorkoutActivity.STRENGTH_TRAINING, HealthWorkoutActivity.fromWire("strength_training"))
+        assertEquals("Strength training", HealthWorkoutActivity.STRENGTH_TRAINING.wireName)
+        assertEquals("Running", HealthWorkoutActivity.RUNNING.wireName)
+        assertEquals("Interval training", HealthWorkoutActivity.INTERVAL_TRAINING.wireName)
+    }
+
+    @Test
+    fun workoutSanitizationNormalizesIdsAndEnforcesServerBounds() {
+        // Strict UUID preserved lowercased; non-UUID Health Connect IDs map deterministically to valid UUIDs.
+        val validUuid = "ABCDEF01-2345-6789-ABCD-EF0123456789"
+        assertEquals(validUuid.lowercase(), HealthDomain.normalizeWorkoutUuid(validUuid))
+        val hcUuid1 = HealthDomain.normalizeWorkoutUuid("hc-session-42")
+        val hcUuid2 = HealthDomain.normalizeWorkoutUuid("hc-session-42")
+        assertEquals(hcUuid1, hcUuid2)
+        assertTrue(Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$").matches(hcUuid1!!))
+        assertNull(HealthDomain.normalizeWorkoutUuid("   "))
+
+        // Reject workouts shorter than 600s or with end <= start or > 7 days span.
+        val base = HealthWorkoutUpload(
+            id = "hc-strength-99",
+            title = "A".repeat(260),
+            activity = HealthWorkoutActivity.STRENGTH_TRAINING,
+            source = "S".repeat(300),
+            start = "2026-12-15T06:00:00Z",
+            end = "2026-12-15T06:45:00Z",
+            enabledAt = "2026-12-15T07:00:00Z", // later than start -> must clamp to start
+            durationSeconds = 2700.0,
+            distanceMeters = 5000.0,
+            energyKcal = 350.0,
+            elevationGainMeters = 25000.0, // exceeds 20000m cap -> must drop
+            heartRateAvg = 190.0,
+            heartRateMax = 175.0, // avg > max -> avg dropped
+            heartRate = listOf(
+                HealthWorkoutHeartRatePoint(minute = 10, bpm = 150.0),
+                HealthWorkoutHeartRatePoint(minute = 5, bpm = 140.0),
+                HealthWorkoutHeartRatePoint(minute = 5, bpm = 141.0), // duplicate minute -> dropped
+                HealthWorkoutHeartRatePoint(minute = 999, bpm = 120.0), // beyond span -> dropped
+                HealthWorkoutHeartRatePoint(minute = 12, bpm = 350.0), // > 300 bpm -> dropped
+            ),
+            splits = listOf(
+                HealthWorkoutSplit(km = 1, seconds = 360.0),
+                HealthWorkoutSplit(km = 2, seconds = 355.0),
+                HealthWorkoutSplit(km = 4, seconds = 340.0), // gap in km -> stops here
+            ),
+        )
+        val clean = HealthDomain.sanitizeWorkoutUpload(base)!!
+        assertEquals(HealthDomain.normalizeWorkoutUuid("hc-strength-99"), clean.id)
+        assertEquals(200, clean.title.toByteArray(Charsets.UTF_8).size)
+        assertEquals(256, clean.source.toByteArray(Charsets.UTF_8).size)
+        assertEquals("2026-12-15T06:00:00Z", clean.enabledAt)
+        assertNull(clean.elevationGainMeters)
+        assertNull(clean.heartRateAvg)
+        assertEquals(175.0, clean.heartRateMax!!, 0.01)
+        assertEquals(listOf(5, 10), clean.heartRate.map { it.minute })
+        assertEquals(listOf(1, 2), clean.splits.map { it.km })
+
+        assertNull(HealthDomain.sanitizeWorkoutUpload(base.copy(durationSeconds = 599.0)))
+        assertNull(HealthDomain.sanitizeWorkoutUpload(base.copy(end = "2026-12-15T06:00:00Z")))
+        assertNull(HealthDomain.sanitizeWorkoutUpload(base.copy(end = "2026-12-25T06:00:00Z")))
     }
 
     @Test

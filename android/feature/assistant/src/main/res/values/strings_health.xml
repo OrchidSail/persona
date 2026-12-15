@@ -52,6 +52,7 @@
     <string name="assistant_health_reports_title">Checkup reports</string>
     <string name="assistant_health_reports_upload">Upload checkup report</string>
     <string name="assistant_health_reports_uploading">Uploading…</string>
+    <string name="assistant_health_reports_loading_record">Loading report…</string>
     <string name="assistant_health_reports_empty">No checkup reports yet. Upload a PDF or photo to keep the original and extract key metrics.</string>
     <string name="assistant_health_reports_recorded">Structured record ready</string>
     <string name="assistant_health_reports_unrecorded">Original uploaded</string>
@@ -59,6 +60,7 @@
     <string name="assistant_health_reports_load_failed">Couldn\'t load checkup reports: %1$s</string>
     <string name="assistant_health_reports_outdated">Update Persona Link on your computer to view or upload checkup reports.</string>
     <string name="assistant_health_reports_upload_failed">Couldn\'t upload report: %1$s</string>
+    <string name="assistant_health_reports_read_failed">Couldn\'t read the selected file.</string>
     <string name="assistant_health_reports_file_too_large">File is larger than the 25 MB upload limit.</string>
     <string name="assistant_health_reports_delete">Delete</string>
     <string name="assistant_health_reports_delete_confirm">Delete permanently</string>

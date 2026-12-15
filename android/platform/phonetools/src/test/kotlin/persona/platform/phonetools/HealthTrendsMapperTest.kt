@@ -108,4 +108,26 @@ class HealthTrendsMapperTest {
             HealthTrendsMapper.activityForExerciseType(-999),
         )
     }
+
+    @Test
+    fun buildWorkoutUploadNormalizesNonUuidAndEnforcesServerConstraints() {
+        val deviceWorkout = persona.core.contracts.api.HealthDeviceWorkout(
+            id = "hc-strength-001",
+            title = "Strength session",
+            activity = HealthWorkoutActivity.STRENGTH_TRAINING,
+            source = "Health Connect",
+            start = "2026-12-15T06:00:00Z",
+            end = "2026-12-15T06:40:00Z",
+            durationSeconds = 2400.0,
+            elevationGainMeters = 25000.0,
+        )
+        val upload = HealthTrendsMapper.buildWorkoutUpload(deviceWorkout)
+        assertNotNull(upload)
+        assertEquals("Strength training", upload!!.activity.wireName)
+        assertTrue(Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$").matches(upload.id))
+        assertNull(upload.elevationGainMeters)
+
+        // Too short (< 600s) returns null
+        assertNull(HealthTrendsMapper.buildWorkoutUpload(deviceWorkout.copy(durationSeconds = 300.0)))
+    }
 }

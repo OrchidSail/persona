@@ -73,7 +73,7 @@ import persona.feature.assistant.R
 internal fun HealthSpaceHome(
     chats: List<Session>?,
     hubId: String,
-    managerId: String?,
+    defaultManagerId: String,
     hubFeatures: Set<String>,
     offline: Boolean,
     fallbackMachineId: String?,
@@ -92,10 +92,10 @@ internal fun HealthSpaceHome(
     val store = remember(trendsSource) { HealthSpaceStore(scope = scope, trendsSource = trendsSource) }
     DisposableEffect(store) { onDispose { store.clear() } }
 
-    LaunchedEffect(hubId, managerId, healthApi, hubFeatures, offline, fallbackMachineId) {
+    LaunchedEffect(hubId, defaultManagerId, healthApi, hubFeatures, offline, fallbackMachineId) {
         store.bindScope(
             hubId = hubId,
-            managerId = managerId,
+            defaultManagerId = defaultManagerId,
             api = healthApi,
             features = hubFeatures,
             offline = offline,
@@ -117,18 +117,22 @@ internal fun HealthSpaceHome(
 
     val state by store.state.collectAsState()
     val requestPermissions = permissionRequester?.invoke { store.refreshTrends(state.trendsDays) } ?: {}
-    val uploadPromptTemplate = stringResource(R.string.assistant_health_reports_prompt)
     val documentPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
+        val generation = store.state.value.scopeGeneration
         scope.launch {
-            val picked = readPickedReport(context, uri) ?: return@launch
-            store.uploadReport(
-                fileName = picked.name,
-                bytes = picked.bytes,
-                contentType = picked.mimeType,
-                buildPrompt = { quotedPath -> String.format(uploadPromptTemplate, quotedPath) },
-                onUploadedPrompt = onQuickPrompt,
-            )
+            when (val picked = readPickedReport(context, uri)) {
+                is PickedReportResult.Ready -> store.uploadReport(
+                    fileName = picked.name,
+                    bytes = picked.bytes,
+                    contentType = picked.mimeType,
+                    buildPrompt = { quotedPath -> context.getString(R.string.assistant_health_reports_prompt, quotedPath) },
+                    onUploadedPrompt = onQuickPrompt,
+                    expectedGeneration = generation,
+                )
+                PickedReportResult.TooLarge -> store.reportFileTooLarge(expectedGeneration = generation)
+                PickedReportResult.ReadFailed -> store.reportFileReadFailed(expectedGeneration = generation)
+            }
         }
     }
 
@@ -296,7 +300,7 @@ internal fun HealthSpaceContent(
             }
         }
 
-        if (showFullSpace && state.trends != null) {
+        if (showFullSpace && state.trends != null && state.showTrendsSection) {
             item(key = "health-trends") {
                 HealthTrendsSection(
                     state = state,
@@ -487,41 +491,62 @@ private fun HealthFeedbackBanner(
     )
 }
 
-private data class PickedReportFile(
-    val name: String,
-    val bytes: ByteArray,
-    val mimeType: String,
-)
+internal sealed interface PickedReportResult {
+    data class Ready(
+        val name: String,
+        val bytes: ByteArray,
+        val mimeType: String,
+    ) : PickedReportResult
 
-private suspend fun readPickedReport(context: Context, uri: Uri): PickedReportFile? = withContext(Dispatchers.IO) {
+    data object TooLarge : PickedReportResult
+    data object ReadFailed : PickedReportResult
+}
+
+internal fun fallbackReportFileName(mimeType: String): String = when (mimeType.lowercase()) {
+    "image/png" -> "checkup-report.png"
+    "image/jpeg", "image/jpg" -> "checkup-report.jpg"
+    "image/webp" -> "checkup-report.webp"
+    else -> "checkup-report.pdf"
+}
+
+private suspend fun readPickedReport(context: Context, uri: Uri): PickedReportResult = withContext(Dispatchers.IO) {
     try {
         val resolver = context.contentResolver
         val mime = resolver.getType(uri)?.takeIf(String::isNotBlank) ?: "application/octet-stream"
-        var displayName = "checkup-report.pdf"
-        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+        var displayName = fallbackReportFileName(mime)
+        var declaredSize: Long? = null
+        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { cursor ->
             if (cursor.moveToFirst()) {
-                val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                if (idx >= 0) cursor.getString(idx)?.takeIf(String::isNotBlank)?.let { displayName = it }
+                val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (nameIdx >= 0) cursor.getString(nameIdx)?.takeIf(String::isNotBlank)?.let { displayName = it }
+                val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                    declaredSize = cursor.getLong(sizeIdx)
+                }
             }
         }
+        if (declaredSize != null && declaredSize!! > HealthDomain.MAX_REPORT_UPLOAD_BYTES) {
+            return@withContext PickedReportResult.TooLarge
+        }
+        val maxBytes = HealthDomain.MAX_REPORT_UPLOAD_BYTES
         val bytes = resolver.openInputStream(uri)?.use { stream ->
-            val max = (HealthDomain.MAX_REPORT_UPLOAD_BYTES + 1L).toInt()
             val out = java.io.ByteArrayOutputStream()
             val buf = ByteArray(8192)
-            var total = 0
+            var total = 0L
             while (true) {
                 val read = stream.read(buf)
                 if (read <= 0) break
                 total += read
+                if (total > maxBytes) return@withContext PickedReportResult.TooLarge
                 out.write(buf, 0, read)
-                if (total >= max) break
             }
             out.toByteArray()
-        } ?: return@withContext null
-        PickedReportFile(name = displayName, bytes = bytes, mimeType = mime)
+        } ?: return@withContext PickedReportResult.ReadFailed
+        if (bytes.isEmpty()) return@withContext PickedReportResult.ReadFailed
+        PickedReportResult.Ready(name = displayName, bytes = bytes, mimeType = mime)
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (_: Exception) {
-        null
+        PickedReportResult.ReadFailed
     }
 }

@@ -102,24 +102,8 @@ class AndroidHealthTrendsSource(
         )
     }
 
-    override suspend fun buildWorkoutUpload(workout: HealthDeviceWorkout): HealthWorkoutUpload? {
-        if (workout.durationSeconds < 600.0) return null
-        return HealthWorkoutUpload(
-            id = workout.id,
-            title = workout.title,
-            activity = workout.activity,
-            source = workout.source,
-            start = workout.start,
-            end = workout.end,
-            enabledAt = workout.start,
-            durationSeconds = workout.durationSeconds,
-            distanceMeters = workout.distanceMeters,
-            energyKcal = workout.energyKcal,
-            elevationGainMeters = workout.elevationGainMeters,
-            heartRateAvg = workout.heartRateAvg,
-            heartRateMax = workout.heartRateMax,
-        )
-    }
+    override suspend fun buildWorkoutUpload(workout: HealthDeviceWorkout): HealthWorkoutUpload? =
+        HealthTrendsMapper.buildWorkoutUpload(workout)
 
     private suspend fun readQuantitySeries(
         client: HealthConnectClient,
@@ -338,6 +322,25 @@ internal object HealthTrendsMapper {
             averageValue = avg,
         )
     }
+
+    fun buildWorkoutUpload(workout: HealthDeviceWorkout): HealthWorkoutUpload? =
+        persona.core.contracts.api.HealthDomain.sanitizeWorkoutUpload(
+            HealthWorkoutUpload(
+                id = workout.id,
+                title = workout.title,
+                activity = workout.activity,
+                source = workout.source,
+                start = workout.start,
+                end = workout.end,
+                enabledAt = workout.start,
+                durationSeconds = workout.durationSeconds,
+                distanceMeters = workout.distanceMeters,
+                energyKcal = workout.energyKcal,
+                elevationGainMeters = workout.elevationGainMeters,
+                heartRateAvg = workout.heartRateAvg,
+                heartRateMax = workout.heartRateMax,
+            ),
+        )
 
     fun activityForExerciseType(type: Int): HealthWorkoutActivity = when (type) {
         ExerciseSessionRecord.EXERCISE_TYPE_RUNNING,

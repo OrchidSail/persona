@@ -194,18 +194,22 @@ enum class HealthStrengthStatus(val wireName: String) {
     }
 }
 
-/** Closed set of workout activities recognized by `POST /api/v1/assistant/health/workouts`, with [UNKNOWN] fallback. */
+/**
+ * Closed set of workout activities recognized by `POST /api/v1/assistant/health/workouts`, with [UNKNOWN] fallback.
+ * Wire names match `server/internal/assistantwire/health_strength.go` (`WorkoutActivityStrength = "Strength training"`)
+ * and `android/platform/phonetools/Workouts.kt` / iOS `WorkoutReader.activityName`.
+ */
 @Serializable
 enum class HealthWorkoutActivity(val wireName: String) {
-    RUNNING("running"),
-    WALKING("walking"),
-    CYCLING("cycling"),
-    SWIMMING("swimming"),
-    HIKING("hiking"),
-    YOGA("yoga"),
-    STRENGTH_TRAINING("strength_training"),
-    INTERVAL_TRAINING("interval_training"),
-    UNKNOWN("unknown");
+    RUNNING("Running"),
+    WALKING("Walking"),
+    CYCLING("Cycling"),
+    SWIMMING("Swimming"),
+    HIKING("Hiking"),
+    YOGA("Yoga"),
+    STRENGTH_TRAINING("Strength training"),
+    INTERVAL_TRAINING("Interval training"),
+    UNKNOWN("Workout");
 
     companion object {
         fun fromWire(raw: String?): HealthWorkoutActivity = when (raw?.trim()?.lowercase()?.replace(' ', '_')) {
@@ -427,12 +431,10 @@ class HealthNodeOutdatedException(
 
 /**
  * Hub HTTP contract for the Android Health space (`#4052`).
- * Every call respects explicit [forManager] scoping and pairing-change cancellation.
+ * The Health space always belongs to the hub's default manager (`docs/assistant/health.md`):
+ * requests never carry a secondary `X-Persona-Manager` header and always respect pairing-change cancellation.
  */
 interface HealthApi {
-    /** Returns a handle pinned to [manager] (null or default manager omits `X-Persona-Manager`). */
-    fun forManager(manager: String?): HealthApi = this
-
     /** `GET /api/v1/assistant?space=health` returning both the machine ID and Health conversations. */
     suspend fun spaceConversations(): HealthSpaceConversations
 

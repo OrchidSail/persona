@@ -190,8 +190,6 @@ internal fun HealthApi.inGroup(names: GroupNames): HealthApi {
     if (names.plain) return this
     val source = this
     return object : HealthApi {
-        override fun forManager(manager: String?): HealthApi = source.forManager(manager).inGroup(names)
-
         override suspend fun spaceConversations(): HealthSpaceConversations {
             val res = source.spaceConversations()
             return res.copy(

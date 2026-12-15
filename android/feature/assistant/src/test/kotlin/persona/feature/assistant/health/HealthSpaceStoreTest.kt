@@ -25,6 +25,7 @@ import persona.core.contracts.api.HealthIntakeMutation
 import persona.core.contracts.api.HealthIntakeSnapshot
 import persona.core.contracts.api.HealthIntakeTotals
 import persona.core.contracts.api.HealthItemId
+import persona.core.contracts.api.HealthItemKind
 import persona.core.contracts.api.HealthItemSource
 import persona.core.contracts.api.HealthItemsStaleException
 import persona.core.contracts.api.HealthItemsState
@@ -44,12 +45,8 @@ import persona.core.contracts.api.HealthWorkoutUpload
 @OptIn(ExperimentalCoroutinesApi::class)
 class HealthSpaceStoreTest {
 
-    private class FakeHealthApi(
-        val managerTag: String? = null,
-        private val root: FakeHealthApi? = null,
-    ) : HealthApi {
-        private val target: FakeHealthApi get() = root ?: this
-        val callsByManager = mutableListOf<Pair<String?, String>>()
+    private class FakeHealthApi : HealthApi {
+        val calls = mutableListOf<String>()
         val loggedDrafts = mutableListOf<HealthIntakeDraft>()
         val undoneIds = mutableListOf<String>()
         val savedItemCalls = mutableListOf<Pair<List<HealthItemId>, Long>>()
@@ -65,12 +62,16 @@ class HealthSpaceStoreTest {
             catalog = listOf(
                 HealthCatalogItem(HealthItemId.parse("water"), HealthItemSource.PERSONA),
                 HealthCatalogItem(HealthItemId.parse("protein"), HealthItemSource.PERSONA),
+                HealthCatalogItem(HealthItemId.parse("strength"), HealthItemSource.PERSONA),
+                HealthCatalogItem(HealthItemId.parse("trends"), HealthItemSource.APPLE_HEALTH),
                 HealthCatalogItem(HealthItemId.parse("activity"), HealthItemSource.APPLE_HEALTH),
             ),
             items = listOf(
                 HealthItemId.parse("water"),
+                HealthItemId.parse("strength"),
                 HealthItemId.parse("future_cgm"),
                 HealthItemId.parse("protein"),
+                HealthItemId.parse("trends"),
             ),
             revision = 2L,
             saved = true,
@@ -95,83 +96,79 @@ class HealthSpaceStoreTest {
         )
 
         var gateSpaceLoad: CompletableDeferred<Unit>? = null
-        var gateLogIntake: CompletableDeferred<Unit>? = null
         var failNextIntakeLog: Exception? = null
         var failItemsUnsupported: Boolean = false
         var failIntakeUnsupported: Boolean = false
         var staleItemsOnSave: HealthItemsState? = null
         var uploadResult = HealthUploadedFile(path = "reports/annual checkup.pdf", name = "annual checkup.pdf", size = 512L)
 
-        override fun forManager(manager: String?): HealthApi = FakeHealthApi(managerTag = manager, root = target)
-
         override suspend fun spaceConversations(): HealthSpaceConversations {
-            target.callsByManager += managerTag to "space"
-            target.gateSpaceLoad?.await()
-            return HealthSpaceConversations(machineId = target.machineId, conversations = target.chats)
+            calls += "space"
+            gateSpaceLoad?.await()
+            return HealthSpaceConversations(machineId = machineId, conversations = chats)
         }
 
         override suspend fun items(): HealthItemsState {
-            target.callsByManager += managerTag to "items"
-            if (target.failItemsUnsupported) throw HealthRouteUnsupportedException()
-            return target.itemsState
+            calls += "items"
+            if (failItemsUnsupported) throw HealthRouteUnsupportedException()
+            return itemsState
         }
 
         override suspend fun saveItems(items: List<HealthItemId>, revision: Long): HealthItemsState {
-            target.callsByManager += managerTag to "saveItems"
-            target.savedItemCalls += items to revision
-            target.staleItemsOnSave?.let { remote ->
-                target.staleItemsOnSave = null
+            calls += "saveItems"
+            savedItemCalls += items to revision
+            staleItemsOnSave?.let { remote ->
+                staleItemsOnSave = null
                 throw HealthItemsStaleException(remote)
             }
-            val next = target.itemsState.copy(items = items, revision = revision + 1, saved = true)
-            target.itemsState = next
+            val next = itemsState.copy(items = items, revision = revision + 1, saved = true)
+            itemsState = next
             return next
         }
 
         override suspend fun intake(days: Int): HealthIntakeSnapshot {
-            target.callsByManager += managerTag to "intake"
-            if (target.failIntakeUnsupported) throw HealthRouteUnsupportedException()
-            return target.intakeSnapshot
+            calls += "intake"
+            if (failIntakeUnsupported) throw HealthRouteUnsupportedException()
+            return intakeSnapshot
         }
 
         override suspend fun logIntake(draft: HealthIntakeDraft): HealthIntakeMutation {
-            target.callsByManager += managerTag to "logIntake"
-            target.loggedDrafts += draft
-            target.gateLogIntake?.await()
-            target.failNextIntakeLog?.let { err ->
-                target.failNextIntakeLog = null
+            calls += "logIntake"
+            loggedDrafts += draft
+            failNextIntakeLog?.let { err ->
+                failNextIntakeLog = null
                 throw err
             }
             val delta = draft.amount ?: 250.0
-            val water = target.intakeSnapshot.water.today + if (draft.kind == HealthIntakeKind.WATER) delta else 0.0
-            val protein = target.intakeSnapshot.protein.today + if (draft.kind == HealthIntakeKind.PROTEIN) delta else 0.0
+            val water = intakeSnapshot.water.today + if (draft.kind == HealthIntakeKind.WATER) delta else 0.0
+            val protein = intakeSnapshot.protein.today + if (draft.kind == HealthIntakeKind.PROTEIN) delta else 0.0
             val entry = HealthIntakeEntry(id = draft.id, kind = draft.kind, amount = delta, at = "2026-12-15T10:00:00Z", note = draft.note)
             return HealthIntakeMutation(entry = entry, today = HealthIntakeTotals(water = water, protein = protein))
         }
 
         override suspend fun undoIntake(id: String): HealthIntakeMutation {
-            target.callsByManager += managerTag to "undoIntake"
-            target.undoneIds += id
+            calls += "undoIntake"
+            undoneIds += id
             return HealthIntakeMutation(
                 entry = null,
-                today = HealthIntakeTotals(water = target.intakeSnapshot.water.today, protein = target.intakeSnapshot.protein.today),
+                today = HealthIntakeTotals(water = intakeSnapshot.water.today, protein = intakeSnapshot.protein.today),
             )
         }
 
         override suspend fun reports(machineId: String): List<HealthReport> {
-            target.callsByManager += managerTag to "reports"
-            return target.reportsList
+            calls += "reports"
+            return reportsList
         }
 
         override suspend fun reportRecord(machineId: String, recordPath: String): String {
-            target.callsByManager += managerTag to "record"
-            return target.reportRecordText
+            calls += "record"
+            return reportRecordText
         }
 
         override suspend fun deleteReport(machineId: String, name: String) {
-            target.callsByManager += managerTag to "deleteReport"
-            target.deletedReports += name
-            target.reportsList = target.reportsList.filterNot { it.name == name }
+            calls += "deleteReport"
+            deletedReports += name
+            reportsList = reportsList.filterNot { it.name == name }
         }
 
         override suspend fun uploadReport(
@@ -180,25 +177,25 @@ class HealthSpaceStoreTest {
             bytes: ByteArray,
             contentType: String,
         ): HealthUploadedFile {
-            target.callsByManager += managerTag to "upload"
-            return target.uploadResult
+            calls += "upload"
+            return uploadResult
         }
 
         override suspend fun submitWorkoutReport(report: HealthWorkoutUpload): Boolean {
-            target.callsByManager += managerTag to "workout"
-            target.submittedWorkouts += report
+            calls += "workout"
+            submittedWorkouts += report
             return true
         }
 
         override suspend fun memory(): List<HealthMemoryEntry> {
-            target.callsByManager += managerTag to "memory"
-            return target.memories
+            calls += "memory"
+            return memories
         }
 
         override suspend fun deleteMemory(name: String) {
-            target.callsByManager += managerTag to "deleteMemory"
-            target.deletedMemories += name
-            target.memories = target.memories.filterNot { it.name == name }
+            calls += "deleteMemory"
+            deletedMemories += name
+            memories = memories.filterNot { it.name == name }
         }
     }
 
@@ -216,7 +213,7 @@ class HealthSpaceStoreTest {
     }
 
     @Test
-    fun switchingManagerOrHubResetsRemoteStateCancelsLateResponsesAndFencesUndo() = runTest {
+    fun switchingDefaultManagerOrHubResetsRemoteStateCancelsLateResponsesAndFencesUndo() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val storeScope = TestScope(dispatcher)
         val api = FakeHealthApi()
@@ -224,66 +221,86 @@ class HealthSpaceStoreTest {
         val store = HealthSpaceStore(scope = storeScope, trendsSource = trends, uuidGenerator = { "uuid-1" })
 
         val fullFeatures = setOf("health_items", "health_intake")
-        store.bindScope("hub-a", "manager-1", api, fullFeatures, offline = false, fallbackMachineId = "mac-1")
+        store.bindScope("hub-a", "assistant-1", api, fullFeatures, offline = false, fallbackMachineId = "mac-1")
         storeScope.advanceUntilIdle()
 
-        assertEquals("manager-1", store.state.value.scope.managerId)
+        assertEquals("assistant-1", store.state.value.scope.defaultManagerId)
         assertEquals(500.0, store.state.value.intake!!.water.today, 0.01)
-        assertTrue(api.callsByManager.all { it.first == "manager-1" })
 
-        // Log water under manager-1 -> creates Undo action fenced to manager-1's generation.
+        // Log water under assistant-1 -> creates Undo action fenced to generation 1.
         store.logWaterCup()
         storeScope.advanceUntilIdle()
         val undoAction = store.state.value.feedback?.undo
         assertNotNull(undoAction)
         assertEquals(750.0, store.state.value.intake!!.water.today, 0.01)
 
-        // Start a slow space load on manager-1, then switch to manager-2 before it completes.
+        // Start a slow space load on assistant-1, then change the hub's default manager to assistant-2.
         val gate = CompletableDeferred<Unit>()
         api.gateSpaceLoad = gate
         store.refreshRemote()
-        store.bindScope("hub-a", "manager-2", api, fullFeatures, offline = false, fallbackMachineId = "mac-1")
-        // Remote state must be wiped immediately on switch.
+        store.bindScope("hub-a", "assistant-2", api, fullFeatures, offline = false, fallbackMachineId = "mac-1")
+        // Remote state must be wiped immediately on default-manager switch.
         assertNull(store.state.value.intake)
         assertNull(store.state.value.reports)
         assertNull(store.state.value.memory)
         assertNull(store.state.value.feedback)
 
-        // Old undo action from manager-1 MUST be ignored under manager-2!
+        // Old undo action from assistant-1 MUST be ignored under assistant-2!
         store.undoIntake(undoAction!!)
         assertTrue(api.undoneIds.isEmpty())
 
-        // Release gate and verify manager-2 data loads cleanly.
+        // Release gate and verify assistant-2 data loads cleanly.
         gate.complete(Unit)
         storeScope.advanceUntilIdle()
-        assertEquals("manager-2", store.state.value.scope.managerId)
+        assertEquals("assistant-2", store.state.value.scope.defaultManagerId)
         assertEquals(500.0, store.state.value.intake!!.water.today, 0.01)
 
         // Switch hub to hub-b -> clears again.
-        store.bindScope("hub-b", "manager-2", api, fullFeatures, offline = true, fallbackMachineId = null)
+        store.bindScope("hub-b", "assistant-2", api, fullFeatures, offline = true, fallbackMachineId = null)
         assertNull(store.state.value.intake)
         assertTrue(store.state.value.offline)
     }
 
     @Test
-    fun itemsEditorHandles409ConflictByAdoptingRemoteStateAndPreservingUnknownIds() = runTest {
+    fun itemsEditorExcludesStrengthTogglesTrendsVisibilityAndHandles409PreservingHiddenIds() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val storeScope = TestScope(dispatcher)
         val api = FakeHealthApi()
         val store = HealthSpaceStore(scope = storeScope, trendsSource = null)
 
-        store.bindScope("hub-a", null, api, setOf("health_items", "health_intake"), offline = false, fallbackMachineId = "mac-1")
+        // Even with health_strength feature enabled on hub, Android editor only offers WATER, PROTEIN, TRENDS.
+        store.bindScope(
+            "hub-a",
+            "assistant",
+            api,
+            setOf("health_items", "health_intake", "health_strength"),
+            offline = false,
+            fallbackMachineId = "mac-1",
+        )
         storeScope.advanceUntilIdle()
 
+        assertTrue(store.state.value.showTrendsSection)
         store.openItemsEditor()
         assertTrue(store.state.value.editingItems)
-        // Reorder protein above water.
+        assertEquals(
+            listOf(HealthItemKind.WATER, HealthItemKind.PROTEIN, HealthItemKind.TRENDS),
+            store.state.value.editorRows.map { it.id.kind },
+        )
+
+        // Toggle TRENDS off and reorder protein above water.
+        store.toggleEditorRow(2, enabled = false)
         store.moveEditorRow(1, -1)
 
-        // First save triggers 409 with remote revision 6 containing another unknown ID.
+        // First save triggers 409 with remote revision 6 containing strength + unknown ID.
         api.staleItemsOnSave = HealthItemsState(
             catalog = api.itemsState.catalog,
-            items = listOf(HealthItemId.parse("water"), HealthItemId.parse("future_remote_only"), HealthItemId.parse("protein")),
+            items = listOf(
+                HealthItemId.parse("water"),
+                HealthItemId.parse("strength"),
+                HealthItemId.parse("future_remote_only"),
+                HealthItemId.parse("protein"),
+                HealthItemId.parse("trends"),
+            ),
             revision = 6L,
             saved = true,
         )
@@ -296,15 +313,21 @@ class HealthSpaceStoreTest {
         assertEquals(6L, store.state.value.itemsState!!.revision)
         assertEquals(6L, store.state.value.editorBase!!.revision)
 
-        // Saving again uses revision 6 and preserves future_remote_only in exact order!
+        // Toggle TRENDS off and reorder protein above water on the refreshed rows, then save.
+        store.toggleEditorRow(2, enabled = false)
         store.moveEditorRow(1, -1)
         store.saveItemsEditor()
         storeScope.advanceUntilIdle()
 
         assertFalse(store.state.value.editingItems)
+        assertFalse(store.state.value.showTrendsSection)
         val lastSaved = api.savedItemCalls.last()
         assertEquals(6L, lastSaved.second)
-        assertEquals(listOf("protein", "future_remote_only", "water"), lastSaved.first.map { it.wireValue })
+        // strength and future_remote_only stay intact in exact original positions!
+        assertEquals(
+            listOf("protein", "strength", "future_remote_only", "water"),
+            lastSaved.first.map { it.wireValue },
+        )
     }
 
     @Test
@@ -315,20 +338,18 @@ class HealthSpaceStoreTest {
         var seq = 0
         val store = HealthSpaceStore(scope = storeScope, trendsSource = null, uuidGenerator = { "client-uuid-${++seq}" })
 
-        store.bindScope("hub-a", null, api, setOf("health_items", "health_intake"), offline = false, fallbackMachineId = "mac-1")
+        store.bindScope("hub-a", "assistant", api, setOf("health_items", "health_intake"), offline = false, fallbackMachineId = "mac-1")
         storeScope.advanceUntilIdle()
 
         api.failNextIntakeLog = RuntimeException("temporary timeout")
         store.logCustomIntake(HealthIntakeKind.PROTEIN, 25.0, "shake")
         storeScope.advanceUntilIdle()
 
-        // Rolled back to 30g and exposes retry with exact same UUID.
         assertEquals(30.0, store.state.value.intake!!.protein.today, 0.01)
         val retry = store.state.value.feedback?.retry
         assertNotNull(retry)
         assertEquals("client-uuid-1", retry!!.draft.id)
 
-        // Retry succeeds with identical UUID.
         store.retryIntake(retry)
         storeScope.advanceUntilIdle()
         assertEquals(55.0, store.state.value.intake!!.protein.today, 0.01)
@@ -346,7 +367,7 @@ class HealthSpaceStoreTest {
         val trends = FakeTrendsSource()
         val store = HealthSpaceStore(scope = storeScope, trendsSource = trends)
 
-        store.bindScope("hub-old", null, api, features = setOf("health_items", "health_intake"), offline = false, fallbackMachineId = "mac-1")
+        store.bindScope("hub-old", "assistant", api, features = setOf("health_items", "health_intake"), offline = false, fallbackMachineId = "mac-1")
         storeScope.advanceUntilIdle()
 
         assertFalse(store.state.value.itemsSupported)
@@ -357,12 +378,12 @@ class HealthSpaceStoreTest {
     }
 
     @Test
-    fun reportUploadReadDeleteWorkoutSubmitAndMemoryDeleteFlowCorrectly() = runTest {
+    fun reportReadFailureOversizeUploadWorkoutAndMemoryFlowCorrectly() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val storeScope = TestScope(dispatcher)
         val api = FakeHealthApi()
         val uploadPayload = HealthWorkoutUpload(
-            id = "w-1",
+            id = "00000000-0000-0000-0000-000000000001",
             title = "Morning Run",
             activity = HealthWorkoutActivity.RUNNING,
             source = "health_connect",
@@ -392,8 +413,17 @@ class HealthSpaceStoreTest {
         )
         val store = HealthSpaceStore(scope = storeScope, trendsSource = trends)
 
-        store.bindScope("hub-a", null, api, setOf("health_items", "health_intake"), offline = false, fallbackMachineId = "mac-1")
+        store.bindScope("hub-a", "assistant", api, setOf("health_items", "health_intake"), offline = false, fallbackMachineId = "mac-1")
         storeScope.advanceUntilIdle()
+
+        val gen = store.state.value.scopeGeneration
+        // File picker read failure & oversize produce immediate feedback banners; stale generation is ignored.
+        store.reportFileReadFailed(expectedGeneration = gen)
+        assertEquals(HealthFeedbackKind.REPORT_READ_FAILED, store.state.value.feedback?.kind)
+        store.reportFileTooLarge(expectedGeneration = gen)
+        assertEquals(HealthFeedbackKind.REPORT_TOO_LARGE, store.state.value.feedback?.kind)
+        store.reportFileReadFailed(expectedGeneration = gen - 1L)
+        assertEquals(HealthFeedbackKind.REPORT_TOO_LARGE, store.state.value.feedback?.kind)
 
         // Open and read report record, then delete it.
         store.openReport(api.reportsList.first())
@@ -412,6 +442,7 @@ class HealthSpaceStoreTest {
             contentType = "application/pdf",
             buildPrompt = { quoted -> "Review $quoted" },
             onUploadedPrompt = { promptSent = it },
+            expectedGeneration = gen,
         )
         storeScope.advanceUntilIdle()
         assertEquals("Review `reports/annual checkup.pdf`", promptSent)
@@ -428,5 +459,51 @@ class HealthSpaceStoreTest {
         storeScope.advanceUntilIdle()
         assertEquals(listOf("goals.md"), api.deletedMemories)
         assertTrue(store.state.value.memory.orEmpty().isEmpty())
+    }
+
+    @Test
+    fun offlineSecondaryManagerDoesNotMarkDefaultManagerHealthSpaceOffline() {
+        val roster = persona.core.contracts.api.ManagerRoster(
+            managers = listOf(
+                persona.core.contracts.api.HubManager(id = "assistant", name = "Main", online = true, isDefault = true),
+                persona.core.contracts.api.HubManager(id = "m-2", name = "Work", online = false, isDefault = false),
+            ),
+            defaultId = "assistant",
+        )
+        val defaultId = resolveHealthDefaultManagerId(roster, "assistant")
+        assertEquals("assistant", defaultId)
+        // Secondary manager m-2 is offline, but default manager + hub are online -> Health space stays online!
+        assertFalse(
+            isHealthSpaceOffline(
+                hubOnline = true,
+                connection = persona.core.contracts.api.ConnectionState.Online,
+                roster = roster,
+                defaultManagerId = defaultId,
+            ),
+        )
+        // Hub disconnected -> Health space is offline.
+        assertTrue(
+            isHealthSpaceOffline(
+                hubOnline = false,
+                connection = persona.core.contracts.api.ConnectionState.WaitingForNetwork,
+                roster = roster,
+                defaultManagerId = defaultId,
+            ),
+        )
+        // Default manager offline -> Health space is offline.
+        val defaultOfflineRoster = roster.copy(
+            managers = listOf(
+                persona.core.contracts.api.HubManager(id = "assistant", name = "Main", online = false, isDefault = true),
+                persona.core.contracts.api.HubManager(id = "m-2", name = "Work", online = true, isDefault = false),
+            ),
+        )
+        assertTrue(
+            isHealthSpaceOffline(
+                hubOnline = true,
+                connection = persona.core.contracts.api.ConnectionState.Online,
+                roster = defaultOfflineRoster,
+                defaultManagerId = defaultId,
+            ),
+        )
     }
 }

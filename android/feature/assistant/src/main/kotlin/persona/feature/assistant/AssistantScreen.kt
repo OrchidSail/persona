@@ -1733,12 +1733,18 @@ private fun AssistantMainBodyContent(
     } else if (ctx.healthPage) {
         val assistantHost = LocalAssistantHost.current
         val composer = ctx.composerState.composer
-        val healthOffline = ctx.managers.offline != null ||
-            (inputs.connection != null && inputs.connection != persona.core.contracts.api.ConnectionState.Online)
+        val roster = LocalManagerRoster.current
+        val defaultManagerId = persona.feature.assistant.health.resolveHealthDefaultManagerId(roster, ctx.managerChoice.defaultId)
+        val healthOffline = persona.feature.assistant.health.isHealthSpaceOffline(
+            hubOnline = inputs.hubOnline,
+            connection = inputs.connection,
+            roster = roster,
+            defaultManagerId = defaultManagerId,
+        )
         persona.feature.assistant.health.HealthSpaceHome(
             chats = view.healthChats.value,
             hubId = ctx.managerChoice.hubId.orEmpty(),
-            managerId = ctx.managerChoice.manager,
+            defaultManagerId = defaultManagerId,
             hubFeatures = ctx.hubFeatures,
             offline = healthOffline,
             fallbackMachineId = ctx.snapshot.mainSession?.machineId,

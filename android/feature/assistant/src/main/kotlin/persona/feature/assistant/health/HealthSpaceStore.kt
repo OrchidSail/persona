@@ -55,20 +55,21 @@ class HealthSpaceStore(
     private var trendsJob: Job? = null
 
     /**
-     * Binds or switches the active hub and assistant manager scope.
-     * Any hub or manager change immediately increments [HealthSpaceState.scopeGeneration],
-     * cancels every in-flight remote request, and clears all remote state so zero data crosses boundaries.
+     * Binds or switches the active hub and default manager scope (`HealthManagerFence.test.tsx`).
+     * The Health space always belongs to the hub's default manager: switching hubs or changing the hub's
+     * default manager immediately increments [HealthSpaceState.scopeGeneration], cancels every in-flight
+     * remote request, and clears all remote state so zero data crosses boundaries.
      */
     fun bindScope(
         hubId: String,
-        managerId: String?,
+        defaultManagerId: String,
         api: HealthApi?,
         features: Set<String>,
         offline: Boolean,
         fallbackMachineId: String? = null,
     ) {
-        val normalizedManager = managerId?.trim()?.takeIf(String::isNotEmpty)
-        val targetScope = HealthSpaceScope(hubId = hubId, managerId = normalizedManager)
+        val normalizedDefault = defaultManagerId.trim()
+        val targetScope = HealthSpaceScope(hubId = hubId, defaultManagerId = normalizedDefault)
         val current = _state.value
         val scopeChanged = current.scope != targetScope || rawApi !== api
         val featuresChanged = activeFeatures != features
@@ -82,7 +83,7 @@ class HealthSpaceStore(
 
         if (scopeChanged) {
             cancelRemoteJobs()
-            boundApi = api?.forManager(normalizedManager)
+            boundApi = api
             val nextGen = current.scopeGeneration + 1L
             _state.value = HealthSpaceState(
                 scope = targetScope,
@@ -557,26 +558,49 @@ class HealthSpaceStore(
         }
     }
 
+    fun reportFileTooLarge(expectedGeneration: Long? = null) {
+        if (expectedGeneration != null && !isCurrentGeneration(expectedGeneration)) return
+        _state.update {
+            it.copy(
+                feedback = HealthFeedback(
+                    tone = HealthFeedbackTone.Error,
+                    kind = HealthFeedbackKind.REPORT_TOO_LARGE,
+                ),
+            )
+        }
+    }
+
+    fun reportFileReadFailed(expectedGeneration: Long? = null) {
+        if (expectedGeneration != null && !isCurrentGeneration(expectedGeneration)) return
+        _state.update {
+            it.copy(
+                feedback = HealthFeedback(
+                    tone = HealthFeedbackTone.Error,
+                    kind = HealthFeedbackKind.REPORT_READ_FAILED,
+                ),
+            )
+        }
+    }
+
     fun uploadReport(
         fileName: String,
         bytes: ByteArray,
         contentType: String,
         buildPrompt: (String) -> String,
         onUploadedPrompt: (String) -> Unit,
+        expectedGeneration: Long? = null,
     ) {
+        if (expectedGeneration != null && !isCurrentGeneration(expectedGeneration)) return
         val api = boundApi ?: return
         val current = _state.value
         val machineId = current.machineId ?: return
         if (current.offline || current.uploadingReport) return
+        if (bytes.isEmpty()) {
+            reportFileReadFailed(expectedGeneration)
+            return
+        }
         if (bytes.size.toLong() > HealthDomain.MAX_REPORT_UPLOAD_BYTES) {
-            _state.update {
-                it.copy(
-                    feedback = HealthFeedback(
-                        tone = HealthFeedbackTone.Error,
-                        kind = HealthFeedbackKind.REPORT_TOO_LARGE,
-                    ),
-                )
-            }
+            reportFileTooLarge(expectedGeneration)
             return
         }
         val generation = current.scopeGeneration

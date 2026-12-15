@@ -52,6 +52,7 @@
     <string name="assistant_health_reports_title">体检报告</string>
     <string name="assistant_health_reports_upload">上传体检报告</string>
     <string name="assistant_health_reports_uploading">上传中…</string>
+    <string name="assistant_health_reports_loading_record">正在加载报告…</string>
     <string name="assistant_health_reports_empty">还没有体检报告。上传 PDF 或图片即可保存原件并整理结构化指标。</string>
     <string name="assistant_health_reports_recorded">已整理记录</string>
     <string name="assistant_health_reports_unrecorded">已上传原件</string>
@@ -59,6 +60,7 @@
     <string name="assistant_health_reports_load_failed">体检报告加载失败：%1$s</string>
     <string name="assistant_health_reports_outdated">请先更新电脑上的 Persona Link，再查看或上传体检报告。</string>
     <string name="assistant_health_reports_upload_failed">上传报告失败：%1$s</string>
+    <string name="assistant_health_reports_read_failed">无法读取所选文件。</string>
     <string name="assistant_health_reports_file_too_large">文件超过 25 MB 上传限制。</string>
     <string name="assistant_health_reports_delete">删除</string>
     <string name="assistant_health_reports_delete_confirm">永久删除</string>

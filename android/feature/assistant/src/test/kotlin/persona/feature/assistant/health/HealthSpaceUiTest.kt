@@ -222,6 +222,75 @@ class HealthSpaceUiTest {
         rule.onNodeWithTag("health-items-conflict").assertIsDisplayed()
         rule.onNodeWithText("Save").assertIsDisplayed()
     }
+
+    @Test
+    fun reportLoadingUsesDedicatedLoadingCopyAndTrendsFollowsItemsToggleAndReadFailureShowsNotice() {
+        val hiddenTrendsState = syntheticPopulatedHealthState().copy(
+            itemsState = HealthItemsState(
+                catalog = listOf(
+                    HealthCatalogItem(HealthItemId.parse("water"), HealthItemSource.PERSONA),
+                    HealthCatalogItem(HealthItemId.parse("protein"), HealthItemSource.PERSONA),
+                    HealthCatalogItem(HealthItemId.parse("trends"), HealthItemSource.APPLE_HEALTH),
+                ),
+                items = listOf(HealthItemId.parse("water"), HealthItemId.parse("protein")),
+                revision = 4L,
+                saved = true,
+            ),
+            openReport = HealthReport(
+                name = "2026-annual-checkup.pdf",
+                title = "2026 Annual Physical",
+                path = "reports/2026-annual-checkup.pdf",
+                recordPath = "records/2026-annual-checkup.md",
+                status = HealthReportStatus.RECORDED,
+            ),
+            openReportLoading = true,
+            feedback = HealthFeedback(
+                tone = HealthFeedbackTone.Error,
+                kind = HealthFeedbackKind.REPORT_READ_FAILED,
+            ),
+        )
+        rule.setContent {
+            PersonaTheme(darkTheme = false, reduceMotion = true, style = AppStyle.Glass) {
+                HealthSpaceContent(
+                    state = hiddenTrendsState,
+                    history = emptyList(),
+                    showFullSpace = true,
+                    contentPadding = PaddingValues(),
+                    onOpenChat = {},
+                    onCopyChat = {},
+                    onQuickPrompt = {},
+                    onRefresh = {},
+                    onDrankWater = {},
+                    onOpenCustomIntake = {},
+                    onDismissCustomIntake = {},
+                    onSubmitCustomIntake = { _, _, _ -> },
+                    onUndoIntake = {},
+                    onRetryIntake = {},
+                    onDismissFeedback = {},
+                    onOpenItemsEditor = {},
+                    onToggleItemRow = { _, _ -> },
+                    onMoveItemRow = { _, _ -> },
+                    onSaveItems = {},
+                    onDismissItemsEditor = {},
+                    onUploadReport = {},
+                    onOpenReport = {},
+                    onDeleteOpenReport = {},
+                    onDismissReport = {},
+                    onSubmitWorkout = {},
+                    onSelectTrendDays = {},
+                    onRequestPermissions = {},
+                    onOpenHealthConnectInstall = {},
+                    onOpenMemory = {},
+                    onDeleteOpenMemory = {},
+                    onDismissMemory = {},
+                )
+            }
+        }
+        // Dedicated report-loading copy (never "Uploading…"), Trends hidden when toggled off, read failure banner visible.
+        rule.onNodeWithText("Loading report…").assertIsDisplayed()
+        rule.onNodeWithTag("health-trends-section").assertDoesNotExist()
+        rule.onNodeWithText("Couldn't read the selected file.").assertExists()
+    }
 }
 
 internal fun syntheticHealthChats(): List<Session> = listOf(
@@ -244,7 +313,7 @@ internal fun syntheticHealthChats(): List<Session> = listOf(
 )
 
 internal fun syntheticPopulatedHealthState(): HealthSpaceState = HealthSpaceState(
-    scope = HealthSpaceScope(hubId = "hub-demo", managerId = null),
+    scope = HealthSpaceScope(hubId = "hub-demo", defaultManagerId = "assistant"),
     machineId = "mac-demo",
     itemsFeatureEnabled = true,
     intakeFeatureEnabled = true,
@@ -252,8 +321,13 @@ internal fun syntheticPopulatedHealthState(): HealthSpaceState = HealthSpaceStat
         catalog = listOf(
             HealthCatalogItem(HealthItemId.parse("water"), HealthItemSource.PERSONA),
             HealthCatalogItem(HealthItemId.parse("protein"), HealthItemSource.PERSONA),
+            HealthCatalogItem(HealthItemId.parse("trends"), HealthItemSource.APPLE_HEALTH),
         ),
-        items = listOf(HealthItemId.parse("water"), HealthItemId.parse("protein")),
+        items = listOf(
+            HealthItemId.parse("water"),
+            HealthItemId.parse("protein"),
+            HealthItemId.parse("trends"),
+        ),
         revision = 3L,
         saved = true,
     ),
