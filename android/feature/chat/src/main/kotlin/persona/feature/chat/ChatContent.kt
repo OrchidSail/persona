@@ -698,10 +698,8 @@ internal fun ChatLineContent(
                     imageOnly = true,
                 )
             }
-            PickableMessageColumn(imageTarget, Modifier.fillMaxWidth()) {
-                UserBubbleFrame(Modifier.messageMenu(imageTarget), footer = openingSource) {
-                    line.images.forEach { ChatPicture(session, it.item, loader, alignEnd = true) }
-                }
+            UserBubbleFrame(Modifier.messageMenu(imageTarget), footer = openingSource) {
+                line.images.forEach { ChatPicture(session, it.item, loader, alignEnd = true) }
             }
         }
         is ChatLine.Work -> Column(Modifier.fillMaxWidth()) {

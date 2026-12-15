@@ -415,4 +415,76 @@ class ChatExportUiAndShotsTest {
             if (index < 3) file.copyTo(File(shotsDir(), "multipage-page-${index + 1}.png"), overwrite = true)
         }
     }
+
+    @Test
+    fun photoOnlyUserBubbleOmitsDuplicatePlaceholderWhenPhotosLoadedAndFallsBackWhenEmpty() {
+        val loadedPhoto = Bitmap.createBitmap(160, 120, Bitmap.Config.ARGB_8888)
+        var showLoaded by mutableStateOf(true)
+        val photoOnlyMsg = ExportMessage(
+            id = "u-photo",
+            role = ForwardMessage.Role.User,
+            author = "我",
+            text = "",
+            photos = listOf("photos/a.jpg"),
+            hasImages = true,
+        )
+        try {
+            rule.setContent {
+                PersonaTheme(darkTheme = false, reduceMotion = true, style = AppStyle.Glass) {
+                    ExportUserBubbleBlock(
+                        message = photoOnlyMsg,
+                        photos = if (showLoaded) listOf(loadedPhoto) else emptyList(),
+                    )
+                }
+            }
+            rule.waitForIdle()
+            val placeholder = context.getString(R.string.chat_export_image_placeholder)
+            assertEquals(
+                "Loaded photo grid must not render a duplicate $placeholder bubble",
+                0,
+                rule.onAllNodesWithText(placeholder, useUnmergedTree = true).fetchSemanticsNodes().size,
+            )
+
+            showLoaded = false
+            rule.waitForIdle()
+            assertEquals(
+                "When photo loading fails, fallback $placeholder bubble should render",
+                1,
+                rule.onAllNodesWithText(placeholder, useUnmergedTree = true).fetchSemanticsNodes().size,
+            )
+        } finally {
+            loadedPhoto.recycle()
+        }
+    }
+
+    @Test
+    fun emptySanitizedUserMessageDoesNotStallExportPreview() {
+        var sharedFiles by mutableStateOf<List<File>>(emptyList())
+        val messages = listOf(
+            ExportMessage("u-empty", ForwardMessage.Role.User, "我", text = "", photos = emptyList(), hasImages = false),
+            ExportMessage("a1", ForwardMessage.Role.Agent, "Claude", text = "只保留非空回答也能顺利导出。"),
+        )
+        rule.setContent {
+            CompositionLocalProvider(LocalRippleConfiguration provides null) {
+                PersonaTheme(darkTheme = false, reduceMotion = true, style = AppStyle.Glass) {
+                    ChatExportContent(
+                        title = "空正文过滤验证",
+                        agent = "Claude",
+                        offersQuestions = false,
+                        includeQuestions = false,
+                        onToggleIncludeQuestions = { true },
+                        loadMessages = { messages },
+                        preferences = InMemoryChatExportPreferences(include = false, heading = false),
+                        onShareFiles = { files -> sharedFiles = files; true },
+                        onDismiss = {},
+                    )
+                }
+            }
+        }
+        awaitExportReady()
+        rule.onNodeWithTag("export-share-button", useUnmergedTree = true).performClick()
+        rule.waitForIdle()
+        assertEquals(1, sharedFiles.size)
+        assertTrue(sharedFiles.single().exists() && sharedFiles.single().length() > 500L)
+    }
 }

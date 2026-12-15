@@ -32,6 +32,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.layer.GraphicsLayer
@@ -52,6 +53,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
@@ -225,6 +227,11 @@ internal fun ChatExportContent(
                 showHeading = showHeading,
                 photosByMessageId = loadedPhotos,
             )
+            if (blocks.isEmpty()) {
+                pages = emptyList()
+                working = false
+                return@LaunchedEffect
+            }
             val markdownCache = ChatExportRenderer.prewarmMarkdown(blocks)
             stageLaidOutRun = 0
             footerLaidOutRun = 0
@@ -251,6 +258,7 @@ internal fun ChatExportContent(
             is ExportStageState.Phase1Blocks -> key(stage.runId) {
                 val blockLayers = List(stage.blocks.size) { rememberGraphicsLayer() }
                 val singleFooterLayer = rememberGraphicsLayer()
+                val emptyBlocks = remember(stage.runId) { HashSet<Int>() }
                 ExportBlockStage(
                     blocks = stage.blocks,
                     blockLayers = blockLayers,
@@ -260,6 +268,7 @@ internal fun ChatExportContent(
                     dark = dark,
                     style = style,
                     markdownCache = stage.markdownCache,
+                    emptyBlocks = emptyBlocks,
                     onColorsResolved = { resolvedColorsRef.value = it },
                     onAllRecorded = {
                         if (stageLaidOutRun != stage.runId) stageLaidOutRun = stage.runId
@@ -282,12 +291,19 @@ internal fun ChatExportContent(
                         )
                         val captured = ArrayList<CapturedExportBlock>(stage.blocks.size)
                         for (index in stage.blocks.indices) {
+                            if (index in emptyBlocks) continue
                             val block = stage.blocks[index]
                             val bmp = withContext(Dispatchers.Main) {
                                 blockLayers[index].toImageBitmap().asAndroidBitmap()
                             }
                             val gapPx = (block.gapBeforeDp * stage.scale).roundToInt()
                             captured += ChatExportRenderer.captureToPng(bmp, gapPx, roomPx)
+                        }
+                        if (captured.isEmpty()) {
+                            pages = emptyList()
+                            stageState = ExportStageState.Idle
+                            working = false
+                            return@LaunchedEffect
                         }
                         val plan = ChatExportRenderer.planPages(
                             capturedBlocks = captured,
@@ -465,41 +481,13 @@ internal fun ChatExportContent(
                         )
                     }
                 } else {
-                    Column(Modifier.fillMaxSize().stableAlpha(if (working) 0.45f else 1f)) {
-                        if (pages.size > 1) {
-                            LazyRow(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("export-page-strip")
-                                    .padding(top = Tokens.Space.s),
-                                contentPadding = PaddingValues(horizontal = Tokens.Space.page),
-                                horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
-                            ) {
-                                itemsIndexed(pages, key = { _, p -> "chip-${p.pageNumber}" }) { index, page ->
-                                    JChip(
-                                        text = "${page.pageNumber}/${page.totalPages}",
-                                        selected = listState.firstVisibleItemIndex == index,
-                                        onClick = { scope.launch { listState.animateScrollToItem(index) } },
-                                        modifier = Modifier.testTag("export-page-chip-${page.pageNumber}"),
-                                    )
-                                }
-                            }
-                        }
-                        LazyColumn(
-                            state = listState,
-                            modifier = Modifier.fillMaxSize().testTag("export-preview-list"),
-                            contentPadding = PaddingValues(
-                                horizontal = Tokens.Space.page,
-                                vertical = Tokens.Space.m,
-                            ),
-                            verticalArrangement = Arrangement.spacedBy(Tokens.Space.m),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            itemsIndexed(pages, key = { _, page -> "${renderRevision}-${page.pageNumber}" }) { _, page ->
-                                ExportPagePreviewCard(page = page, revision = renderRevision)
-                            }
-                        }
-                    }
+                    ExportPagesPreviewBody(
+                        pages = pages,
+                        revision = renderRevision,
+                        working = working,
+                        listState = listState,
+                        onJumpToIndex = { index -> scope.launch { listState.animateScrollToItem(index) } },
+                    )
                     if (working) {
                         Column(
                             Modifier.align(Alignment.Center).testTag("export-working"),
@@ -523,70 +511,213 @@ internal fun ChatExportContent(
     }
 }
 
-@Composable
-private fun ExportPagePreviewCard(page: ExportPageFile, revision: Int) {
-    val palette = PersonaTheme.palette
-    val type = PersonaTheme.type
-    val pageLabel = stringResource(R.string.chat_export_page_label, page.pageNumber)
-    var measuredWidthPx by remember { mutableIntStateOf(0) }
-    var bitmap by remember(page.file.absolutePath, revision) { mutableStateOf<Bitmap?>(null) }
+private sealed interface ExportPreviewRow {
+    val key: String
+    val pageIndex: Int
 
-    LaunchedEffect(page.file.absolutePath, revision, measuredWidthPx) {
-        if (measuredWidthPx <= 0) return@LaunchedEffect
-        val decoded = ChatExportRenderer.decodeThumbnail(page.file, measuredWidthPx)
-        bitmap = decoded
+    data class PageHeading(
+        override val key: String,
+        override val pageIndex: Int,
+        val page: ExportPageFile,
+    ) : ExportPreviewRow
+
+    data class PageTile(
+        override val key: String,
+        override val pageIndex: Int,
+        val tile: ExportPreviewTile,
+        val addTopGap: Boolean,
+    ) : ExportPreviewRow
+}
+
+@Composable
+private fun ExportPagesPreviewBody(
+    pages: List<ExportPageFile>,
+    revision: Int,
+    working: Boolean,
+    listState: androidx.compose.foundation.lazy.LazyListState,
+    onJumpToIndex: (Int) -> Unit,
+) {
+    val density = LocalDensity.current
+    val config = LocalConfiguration.current
+    val pageHorizontalPadPx = with(density) { (Tokens.Space.page * 2).roundToPx() }
+    val fallbackWidthPx = with(density) {
+        ((config.screenWidthDp.toFloat() - Tokens.Space.page.value * 2f) * density.density)
+            .roundToInt()
+            .coerceAtLeast(1)
     }
-    DisposableEffect(page.file.absolutePath, revision) {
+    var containerWidthPx by remember { mutableIntStateOf(0) }
+    val targetWidthPx = (containerWidthPx - pageHorizontalPadPx).takeIf { it > 0 } ?: fallbackWidthPx
+
+    val (rows, pageStartIndices) = remember(pages, revision, targetWidthPx) {
+        val outRows = mutableListOf<ExportPreviewRow>()
+        val starts = ArrayList<Int>(pages.size)
+        pages.forEachIndexed { pageIndex, page ->
+            starts += outRows.size
+            if (page.totalPages > 1) {
+                outRows += ExportPreviewRow.PageHeading(
+                    key = "$revision-head-${page.pageNumber}",
+                    pageIndex = pageIndex,
+                    page = page,
+                )
+            }
+            val tiles = ChatExportRenderer.previewTiles(page, targetWidthPx)
+            tiles.forEachIndexed { tileIdx, tile ->
+                outRows += ExportPreviewRow.PageTile(
+                    key = "$revision-p${page.pageNumber}-t$tileIdx",
+                    pageIndex = pageIndex,
+                    tile = tile,
+                    addTopGap = page.totalPages == 1 && pageIndex > 0 && tileIdx == 0,
+                )
+            }
+        }
+        outRows to starts
+    }
+
+    val visiblePageIndex = rows.getOrNull(listState.firstVisibleItemIndex)?.pageIndex ?: 0
+
+    Column(Modifier.fillMaxSize().stableAlpha(if (working) 0.45f else 1f)) {
+        if (pages.size > 1) {
+            LazyRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("export-page-strip")
+                    .padding(top = Tokens.Space.s),
+                contentPadding = PaddingValues(horizontal = Tokens.Space.page),
+                horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
+            ) {
+                itemsIndexed(pages, key = { _, p -> "chip-${p.pageNumber}" }) { index, page ->
+                    JChip(
+                        text = "${page.pageNumber}/${page.totalPages}",
+                        selected = visiblePageIndex == index,
+                        onClick = { onJumpToIndex(pageStartIndices.getOrElse(index) { 0 }) },
+                        modifier = Modifier.testTag("export-page-chip-${page.pageNumber}"),
+                    )
+                }
+            }
+        }
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .onSizeChanged { if (it.width > 0) containerWidthPx = it.width }
+                .testTag("export-preview-list"),
+            contentPadding = PaddingValues(
+                horizontal = Tokens.Space.page,
+                vertical = Tokens.Space.m,
+            ),
+            verticalArrangement = Arrangement.Top,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            itemsIndexed(rows, key = { _, row -> row.key }) { _, row ->
+                when (row) {
+                    is ExportPreviewRow.PageHeading -> Text(
+                        text = stringResource(R.string.chat_export_page_of, row.page.pageNumber, row.page.totalPages),
+                        style = PersonaTheme.type.caption,
+                        color = PersonaTheme.palette.ink2,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .padding(
+                                top = if (row.pageIndex > 0) Tokens.Space.m else Tokens.Space.flush,
+                                bottom = Tokens.Space.xs,
+                            )
+                            .testTag("export-page-heading-${row.page.pageNumber}"),
+                    )
+                    is ExportPreviewRow.PageTile -> ExportPageTileItem(
+                        tile = row.tile,
+                        revision = revision,
+                        targetWidthPx = targetWidthPx,
+                        addTopGap = row.addTopGap,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExportPageTileItem(
+    tile: ExportPreviewTile,
+    revision: Int,
+    targetWidthPx: Int,
+    addTopGap: Boolean,
+) {
+    val palette = PersonaTheme.palette
+    val page = tile.page
+    val pageLabel = stringResource(R.string.chat_export_page_label, page.pageNumber)
+    var bitmap by remember(page.file.absolutePath, tile.tileIndex, revision) { mutableStateOf<Bitmap?>(null) }
+
+    LaunchedEffect(page.file.absolutePath, tile.tileIndex, revision, targetWidthPx) {
+        if (targetWidthPx <= 0) return@LaunchedEffect
+        var decoded: Bitmap? = null
+        try {
+            decoded = ChatExportRenderer.decodePreviewTile(
+                file = page.file,
+                srcTopPx = tile.srcTopPx,
+                srcBottomPx = tile.srcBottomPx,
+                targetWidthPx = targetWidthPx,
+            )
+            if (!isActive) {
+                decoded?.let { if (!it.isRecycled) it.recycle() }
+                decoded = null
+                return@LaunchedEffect
+            }
+            val previous = bitmap
+            bitmap = decoded
+            decoded = null
+            if (previous != null && previous !== bitmap && !previous.isRecycled) {
+                previous.recycle()
+            }
+        } finally {
+            decoded?.let { if (!it.isRecycled) it.recycle() }
+        }
+    }
+    DisposableEffect(page.file.absolutePath, tile.tileIndex, revision) {
         onDispose {
             bitmap?.let { if (!it.isRecycled) it.recycle() }
             bitmap = null
         }
     }
 
-    val aspect = if (page.heightPx > 0) {
-        (page.widthPx.toFloat() / page.heightPx.toFloat()).coerceIn(0.05f, 4f)
-    } else 1f
+    val aspect = (page.widthPx.toFloat() / tile.heightPx.toFloat()).coerceIn(0.05f, 8f)
+    val radius = Tokens.Radius.card
+    val shape = when {
+        tile.totalTiles == 1 -> RoundedCornerShape(radius)
+        tile.tileIndex == 0 -> RoundedCornerShape(topStart = radius, topEnd = radius)
+        tile.tileIndex == tile.totalTiles - 1 -> RoundedCornerShape(bottomStart = radius, bottomEnd = radius)
+        else -> RectangleShape
+    }
+    val tileTag = when {
+        tile.tileIndex == 0 -> if (bitmap != null) "export-page-ready-${page.pageNumber}" else "export-page-loading-${page.pageNumber}"
+        else -> "export-page-${page.pageNumber}-tile-${tile.tileIndex}"
+    }
+    val imageTag = if (tile.tileIndex == 0) "export-page-${page.pageNumber}" else "export-page-${page.pageNumber}-tile-img-${tile.tileIndex}"
 
-    Column(
-        Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        if (page.totalPages > 1) {
-            Text(
-                text = stringResource(R.string.chat_export_page_of, page.pageNumber, page.totalPages),
-                style = type.caption,
-                color = palette.ink2,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.testTag("export-page-heading-${page.pageNumber}"),
-            )
-        }
-        val shape = RoundedCornerShape(Tokens.Radius.card)
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .aspectRatio(aspect)
-                .clip(shape)
-                .background(palette.surface)
-                .border(Tokens.Size.hairline, palette.line, shape)
-                .onSizeChanged { if (it.width > 0) measuredWidthPx = it.width }
-                .testTag(if (bitmap != null) "export-page-ready-${page.pageNumber}" else "export-page-loading-${page.pageNumber}")
-                .semantics {
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .padding(top = if (addTopGap) Tokens.Space.m else Tokens.Space.flush)
+            .aspectRatio(aspect)
+            .clip(shape)
+            .background(palette.surface)
+            .then(if (tile.totalTiles == 1) Modifier.border(Tokens.Size.hairline, palette.line, shape) else Modifier)
+            .testTag(tileTag)
+            .semantics {
+                if (tile.tileIndex == 0) {
                     contentDescription = pageLabel
                     role = Role.Image
-                },
-            contentAlignment = Alignment.Center,
-        ) {
-            val previewBitmap = bitmap
-            if (previewBitmap != null && !previewBitmap.isRecycled) {
-                Image(
-                    bitmap = previewBitmap.asImageBitmap(),
-                    contentDescription = null,
-                    contentScale = ContentScale.FillWidth,
-                    modifier = Modifier.fillMaxSize().testTag("export-page-${page.pageNumber}"),
-                )
-            }
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        val previewBitmap = bitmap
+        if (previewBitmap != null && !previewBitmap.isRecycled) {
+            Image(
+                bitmap = previewBitmap.asImageBitmap(),
+                contentDescription = null,
+                contentScale = ContentScale.FillWidth,
+                modifier = Modifier.fillMaxSize().testTag(imageTag),
+            )
         }
     }
 }

@@ -10,6 +10,11 @@ import android.graphics.Paint
 import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -218,7 +223,7 @@ class ChatExportTest {
         val model = messageModel(raw, user = true)
         assertEquals(listOf("Trip notes", "Custom note"), model.contexts.map { it.title })
 
-        val formatted = ExportText.formatBody(raw, machine = null, user = true, hasImages = false, resources = res)
+        val formatted = ExportText.formatBody(raw, machine = null, user = true, resources = res)
         assertFalse(formatted.contains("New recovery block"))
         assertFalse(formatted.contains("Legacy untitled recovery"))
         assertFalse(formatted.contains("Legacy EN recovery"))
@@ -235,7 +240,7 @@ class ChatExportTest {
         val zhRes = resourcesForLocale(Locale.SIMPLIFIED_CHINESE)
 
         val userRaw = "Check https://hub.example.com/file?path=a.txt&token=secret123&sig=abc\n\n\n\nThanks!"
-        val userBody = ExportText.formatBody(userRaw, machine = null, user = true, hasImages = false, resources = enRes)
+        val userBody = ExportText.formatBody(userRaw, machine = null, user = true, resources = enRes)
         assertFalse(userBody.contains("secret123"))
         assertFalse(userBody.contains("\n\n\n"))
 
@@ -451,6 +456,219 @@ class ChatExportTest {
         assertEquals(2, uris!!.size)
         assertTrue(uris[0].toString().contains("Persona-1.png"))
         assertTrue(uris[1].toString().contains("Persona-2.png"))
+    }
+
+    // --- Audit regression tests (#32263) ---
+
+    @Test
+    fun photoOnlyUserMessageKeepsTextEmptyForExportAndRejectsStandaloneEmptyRawImageItem() {
+        val enRes = resourcesForLocale(Locale.ENGLISH)
+        val photoRaw = "<attached_images>\n/tmp/hiking.jpg\n</attached_images>"
+        val photoItem = item(1, "user", photoRaw, kind = "text", id = "u-photo")
+        val target = messageTargetOf(photoItem, resources = enRes)
+        assertNotNull(target)
+        assertTrue(canPickTarget(target))
+
+        val exported = exportMessageOf(
+            target = target!!,
+            raw = photoItem.text.orEmpty(),
+            session = null,
+            machine = null,
+            style = ChatRenderStyle.Assistant,
+            resources = enRes,
+        )
+        assertEquals(listOf("/tmp/hiking.jpg"), exported.photos)
+        assertTrue(exported.hasImages)
+        assertEquals("Caption-less photo export must not bake [Image] into text", "", exported.text)
+        assertEquals("Me:\n[Image]", ExportText.copy(listOf(exported), enRes))
+
+        // Standalone kind="image" item with empty raw cannot carry content to Forward or Export.
+        val standaloneImage = item(2, "user", "", kind = "image", id = "u-standalone")
+        val reply = item(3, "assistant", "Nice photo!", kind = "text", id = "a-after")
+        assertNull(messageTargetOf(standaloneImage, resources = enRes))
+        assertFalse(
+            canPickTarget(
+                MessageTarget(
+                    id = standaloneImage.id,
+                    text = "",
+                    user = true,
+                    raw = "",
+                    hasImages = true,
+                    imageOnly = true,
+                ),
+            ),
+        )
+        val qMap = PickQuestions.mapFromItems(listOf(standaloneImage, reply))
+        assertNull("Standalone raw-less image item must not be brought as a question", qMap[reply.id])
+    }
+
+    @Test
+    fun buildBlocksSkipsEmptySanitizedUserMessage() {
+        val emptyUser = ExportMessage("u-empty", ForwardMessage.Role.User, "Me", text = "", photos = emptyList(), hasImages = false)
+        val reply = ExportMessage("a1", ForwardMessage.Role.Agent, "Claude", text = "Done.")
+
+        val blocks = ChatExportRenderer.buildBlocks(
+            messages = listOf(emptyUser, reply),
+            title = "Chat",
+            subtitle = "Today",
+            showHeading = false,
+        )
+        assertEquals(1, blocks.size)
+        assertTrue(blocks.single() is ExportRenderBlock.AssistantFirst)
+
+        val onlyEmpty = ChatExportRenderer.buildBlocks(
+            messages = listOf(emptyUser),
+            title = "Chat",
+            subtitle = "Today",
+            showHeading = false,
+        )
+        assertTrue(onlyEmpty.isEmpty())
+    }
+
+    @Test
+    fun selectAllWithIncludeQuestionsRespects30MessageEffectiveCap() {
+        // 31 messages: 15 Q/A pairs (u1..a15) + extra reply a15b; naive takeLast(30) starts at a1 which brings u1 = 31!
+        val items31 = buildList {
+            var seq = 1
+            for (t in 1..15) {
+                add(item(seq++, "user", "Question $t", id = "u$t"))
+                add(item(seq++, "assistant", "Answer $t", id = "a$t"))
+            }
+            add(item(seq, "assistant", "Follow-up answer", id = "a15b"))
+        }
+        val targets31 = PickQuestions.pickableTargets(items31, resources = res)
+        assertEquals(31, targets31.size)
+
+        val pick = ForwardPick()
+        pick.updateQuestions(PickQuestions.mapFromItems(items31))
+        pick.start(targets31.last(), InMemoryChatExportPreferences(include = true))
+        pick.selectAll(targets31)
+
+        assertTrue("Effective count ${pick.goingIds.size} must not exceed 30", pick.goingIds.size <= ForwardMessage.MOST)
+        assertEquals(29, pick.goingIds.size)
+        assertTrue(pick.refused)
+        assertTrue("Footer should flip to Clear once capped tail is selected", pick.isAllSelected(targets31))
+
+        // 32 messages: 16 Q/A pairs -> tail u2..a16 fits exactly 30 messages with zero overflow.
+        val items32 = buildList {
+            var seq = 1
+            for (t in 1..16) {
+                add(item(seq++, "user", "Question $t", id = "u$t"))
+                add(item(seq++, "assistant", "Answer $t", id = "a$t"))
+            }
+        }
+        val targets32 = PickQuestions.pickableTargets(items32, resources = res)
+        val pick32 = ForwardPick()
+        pick32.updateQuestions(PickQuestions.mapFromItems(items32))
+        pick32.start(targets32.last(), InMemoryChatExportPreferences(include = true))
+        pick32.selectAll(targets32)
+
+        assertEquals(ForwardMessage.MOST, pick32.goingIds.size)
+        assertEquals(ForwardMessage.MOST, pick32.selected?.size)
+        assertTrue(pick32.refused)
+        assertTrue(pick32.isAllSelected(targets32))
+    }
+
+    @Test
+    fun tallSinglePagePreviewUsesWidthMatchedCrispTilesInsteadOfOverDownsampling() = runBlocking {
+        assertEquals(1, ChatExportRenderer.previewSampleSize(imageWidthPx = 720, targetWidthPx = 680))
+        assertEquals(2, ChatExportRenderer.previewSampleSize(imageWidthPx = 1440, targetWidthPx = 680))
+
+        val folder = File(context.cacheDir, "chat-export-tile-test").apply { mkdirs() }
+        val tallFile = File(folder, "tall.png")
+        val src = Bitmap.createBitmap(720, 6000, Bitmap.Config.ARGB_8888)
+        try {
+            Canvas(src).drawColor(Color.WHITE)
+            tallFile.outputStream().use { assertTrue(src.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+        } finally {
+            src.recycle()
+        }
+
+        val page = ExportPageFile(pageNumber = 1, totalPages = 1, file = tallFile, widthPx = 720, heightPx = 6000)
+        val tiles = ChatExportRenderer.previewTiles(page, targetWidthPx = 680)
+        assertEquals(3, tiles.size)
+        assertEquals(0, tiles[0].srcTopPx)
+        assertEquals(2048, tiles[0].srcBottomPx)
+        assertEquals(2048, tiles[1].srcTopPx)
+        assertEquals(4096, tiles[1].srcBottomPx)
+        assertEquals(4096, tiles[2].srcTopPx)
+        assertEquals(6000, tiles[2].srcBottomPx)
+
+        val midTile = ChatExportRenderer.decodePreviewTile(tallFile, tiles[1].srcTopPx, tiles[1].srcBottomPx, targetWidthPx = 680)
+        assertNotNull(midTile)
+        try {
+            assertEquals("Tile must preserve full crisp width instead of blurring", 720, midTile!!.width)
+            assertEquals(2048, midTile.height)
+        } finally {
+            midTile?.recycle()
+            folder.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun encodeAndCaptureRecycleBitmapsEvenWhenCoroutineAlreadyCancelled() = runBlocking {
+        val footerBmp = Bitmap.createBitmap(200, 40, Bitmap.Config.ARGB_8888)
+        val blockBmp = Bitmap.createBitmap(200, 80, Bitmap.Config.ARGB_8888)
+
+        var footerCancelled = false
+        val footerJob = launch(start = CoroutineStart.UNDISPATCHED) {
+            cancel()
+            try {
+                ChatExportRenderer.encodeFooterPng(footerBmp)
+            } catch (cancelled: CancellationException) {
+                footerCancelled = true
+                throw cancelled
+            }
+        }
+        footerJob.join()
+        assertTrue(footerCancelled)
+        assertTrue("Footer bitmap must be recycled even if cancelled before dispatch", footerBmp.isRecycled)
+
+        var blockCancelled = false
+        val blockJob = launch(start = CoroutineStart.UNDISPATCHED) {
+            cancel()
+            try {
+                ChatExportRenderer.captureToPng(blockBmp, gapBeforePx = 0, roomPx = 1000)
+            } catch (cancelled: CancellationException) {
+                blockCancelled = true
+                throw cancelled
+            }
+        }
+        blockJob.join()
+        assertTrue(blockCancelled)
+        assertTrue("Block bitmap must be recycled even if cancelled before dispatch", blockBmp.isRecycled)
+    }
+
+    @Test
+    fun pruneStaleRunsPreservesRecentShareWindowAndDeletesExpiredOrExcessRuns() {
+        val root = File(context.cacheDir, "chat-export-prune-test").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+        try {
+            val now = 1_700_000_000_000L
+            val keep = File(root, "run-current").apply { mkdirs(); setLastModified(now) }
+            val recent = File(root, "run-recent").apply { mkdirs(); setLastModified(now - 5_000L) }
+            val expired = File(root, "run-expired").apply { mkdirs(); setLastModified(now - ChatExportRenderer.STALE_RUN_TTL_MS - 1_000L) }
+
+            ChatExportRenderer.pruneStaleRuns(root, keep = keep, nowMs = now)
+            assertTrue(keep.exists())
+            assertTrue("Recent run must stay alive while Share Sheet reads its FileProvider URI", recent.exists())
+            assertFalse("Expired run beyond TTL must be pruned", expired.exists())
+
+            // Exceeding MAX_RECENT_RUNS trims only the oldest runs beyond the cap.
+            val extras = (1..10).map { i ->
+                File(root, "run-extra-$i").apply { mkdirs(); setLastModified(now - i * 1_000L) }
+            }
+            ChatExportRenderer.pruneStaleRuns(root, keep = keep, nowMs = now, maxRecentRuns = 4)
+            assertTrue(keep.exists())
+            assertTrue(extras[0].exists())
+            assertTrue(extras[1].exists())
+            assertTrue(extras[2].exists())
+            assertFalse("Excess older runs beyond cap must be pruned", extras.last().exists())
+        } finally {
+            root.deleteRecursively()
+        }
     }
 
     private fun resourcesForLocale(locale: Locale) =

@@ -144,18 +144,48 @@ internal class ForwardPick {
         return true
     }
 
-    /** Selects all pickable messages in [candidates] up to [ForwardMessage.MOST]. */
+    /**
+     * Computes the maximum contiguous tail of pickable [candidates] whose effective selection
+     * (including brought questions when [includeQuestions] is enabled) stays within [ForwardMessage.MOST].
+     */
+    internal fun maxSelectableForAll(candidates: List<MessageTarget>): Pair<List<MessageTarget>, Boolean> {
+        val pickable = candidates.filter(::canPickTarget).distinctBy { it.id }
+        if (pickable.isEmpty()) return emptyList<MessageTarget>() to false
+        val allIds = pickable.map { it.id }.toSet()
+        if (PickQuestions.effectiveIds(allIds, questions, includeQuestions).size <= ForwardMessage.MOST) {
+            return pickable to false
+        }
+        val chosenIds = LinkedHashSet<String>()
+        for (target in pickable.asReversed()) {
+            val candidateIds = chosenIds + target.id
+            val effectiveCount = PickQuestions.effectiveIds(candidateIds, questions, includeQuestions).size
+            if (effectiveCount <= ForwardMessage.MOST) {
+                chosenIds += target.id
+            } else {
+                break
+            }
+        }
+        val ordered = pickable.filter { it.id in chosenIds }
+        return ordered to true
+    }
+
+    /** True when the current explicit selection already covers every target [selectAll] can pick. */
+    fun isAllSelected(candidates: List<MessageTarget>): Boolean {
+        val current = selected ?: return false
+        val (targetList, _) = maxSelectableForAll(candidates)
+        return targetList.isNotEmpty() && targetList.all { it.id in current }
+    }
+
+    /** Selects all pickable messages in [candidates] while keeping effective count within [ForwardMessage.MOST]. */
     fun selectAll(candidates: List<MessageTarget>) {
         if (selected == null) return
-        val pickable = candidates.filter(::canPickTarget)
-        if (pickable.isEmpty()) return
-        if (pickable.size <= ForwardMessage.MOST) {
-            selected = pickable.associateBy { it.id }
-            refused = false
-        } else {
-            selected = pickable.takeLast(ForwardMessage.MOST).associateBy { it.id }
-            refused = true
+        val (ordered, capped) = maxSelectableForAll(candidates)
+        if (ordered.isEmpty()) {
+            if (capped) refused = true
+            return
         }
+        selected = ordered.associateBy { it.id }
+        refused = capped
     }
 
     /** Clears all selected items while staying in selection mode. */
@@ -288,8 +318,7 @@ internal fun ForwardPickFooter(
     val allPickable = remember(timeline, textUpdates, canonicalIds, resources) {
         PickQuestions.pickableTargets(timeline, textUpdates, canonicalIds, resources)
     }
-    val allCap = minOf(allPickable.size, ForwardMessage.MOST)
-    val allSelected = allCap > 0 && count >= allCap
+    val allSelected = pick.isAllSelected(allPickable)
 
     BackHandler(enabled = pick.sheet == null && !pick.exportOpen, onBack = pick::end)
 
@@ -329,7 +358,7 @@ internal fun ForwardPickFooter(
             JTextButton(
                 text = stringResource(if (allSelected) R.string.chat_export_deselect_all else R.string.chat_export_select_all),
                 onClick = { if (allSelected) pick.clearSelection() else pick.selectAll(allPickable) },
-                enabled = allCap > 0,
+                enabled = allPickable.isNotEmpty(),
                 modifier = Modifier.testTag("pick-select-all"),
             )
         }

@@ -88,10 +88,18 @@ internal class InMemoryChatExportPreferences(
     override fun setShowHeading(enabled: Boolean) { heading = enabled }
 }
 
-/** Whether [target] can enter multi-select or be toggled while selecting. */
+private val forwardableContextKinds = setOf(ChatLinkContext.QUOTE, "context", "edit", ForwardMessage.KIND)
+
+/** Whether [target] carries real text, photo tags, attachments, or forwardable contexts and can enter multi-select. */
 internal fun canPickTarget(target: MessageTarget?): Boolean {
     if (target == null || target.pending != null) return false
-    return target.text.isNotBlank() || target.hasImages
+    if (target.text.isNotBlank()) return true
+    if (target.raw.isBlank()) return false
+    val model = messageModel(target.raw, target.from, user = target.user)
+    return model.plain.isNotBlank() ||
+        model.images.isNotEmpty() ||
+        model.attached.isNotEmpty() ||
+        model.contexts.any { it.kind in forwardableContextKinds }
 }
 
 /** Accessible one-line summary read by TalkBack for a pickable message row (up to 200 characters). */
@@ -125,26 +133,13 @@ internal fun messageTargetOf(
         val injected = item.injected ?: injectedOf(item)
         if (source == null && injected != null) return null
         if (raw.trimStart().startsWith("/loop")) return null
-        if (item.kind == "image" && item.toolUseId == null) {
-            return MessageTarget(
-                id = item.id,
-                text = "",
-                user = true,
-                editText = "",
-                time = item.ts,
-                raw = "",
-                starItem = item,
-                hasImages = true,
-                imageOnly = true,
-                canonicalId = canonicalId,
-            )
-        }
         if (item.kind != "text") return null
         val isRelayed = source != null
         val model = messageModel(raw, item.from, user = !isRelayed)
         val plain = model.plain
         val hasImages = model.images.isNotEmpty()
-        if (plain.isBlank() && !hasImages && model.attached.isEmpty() && model.contexts.isEmpty()) return null
+        val hasForwardableContext = model.contexts.any { it.kind in forwardableContextKinds }
+        if (plain.isBlank() && !hasImages && model.attached.isEmpty() && !hasForwardableContext) return null
         val fromLabel = when {
             source != null -> sourceFallbackTitle(source, resources)
             !item.from.isNullOrBlank() -> item.from
@@ -314,7 +309,6 @@ internal object PickQuestions {
     private fun questionId(row: ChatRow, hidden: Set<String>): String? {
         val item = row.item?.item ?: return null
         if (item.id in hidden || item.withdrawn || item.wake == true) return null
-        if (row.type == "image" && item.role == "user" && item.toolUseId == null) return item.id
         if (row.type != "user") return null
         val source = sourceOf(item)
         val injected = item.injected ?: injectedOf(item)
@@ -322,7 +316,10 @@ internal object PickQuestions {
         val raw = item.text.orEmpty()
         if (raw.trimStart().startsWith("/loop")) return null
         val model = messageModel(raw, item.from, user = source == null)
-        val hasContent = model.plain.isNotBlank() || model.images.isNotEmpty() || model.attached.isNotEmpty() || model.contexts.isNotEmpty()
+        val hasContent = model.plain.isNotBlank() ||
+            model.images.isNotEmpty() ||
+            model.attached.isNotEmpty() ||
+            model.contexts.any { it.kind in forwardableContextKinds }
         return if (hasContent) item.id else null
     }
 
@@ -348,23 +345,24 @@ internal object PickQuestions {
 internal object ExportText {
     private val excessBlankLines = Regex("\\n{3,}")
 
-    /** Cleans one message body for Copy or Export image, dropping compaction recovery and hub URL credentials. */
+    /**
+     * Cleans one message body for Copy or Export image, dropping compaction recovery and hub URL credentials.
+     * Returns an empty string for caption-less photo messages so image export renders only the photos without
+     * a duplicate placeholder bubble; [copy] and photo-load fallbacks supply `[Image]` where text is needed.
+     */
     fun formatBody(
         raw: String,
         machine: String?,
         user: Boolean,
-        hasImages: Boolean,
         resources: Resources,
         limit: Int = ForwardMessage.LIMIT,
     ): String {
         val rawBody = ForwardMessage.body(raw, machine, user, resources, limit = limit)
-        val sanitized = sanitizeMessageCopyOrShareText(rawBody)
+        return sanitizeMessageCopyOrShareText(rawBody)
             .replace("\r\n", "\n")
             .replace('\r', '\n')
             .replace(excessBlankLines, "\n\n")
             .trim()
-        if (sanitized.isNotEmpty()) return sanitized
-        return if (hasImages) resources.getString(R.string.chat_export_image_placeholder) else ""
     }
 
     /** Formats [messages] as `<author>:\n<body>` blocks separated by a blank line. */
@@ -409,7 +407,6 @@ internal fun exportMessageOf(
         raw = raw,
         machine = if (persona) null else machine?.displayName,
         user = role == ForwardMessage.Role.User,
-        hasImages = hasImages,
         resources = resources,
         limit = ForwardMessage.LIMIT,
     )

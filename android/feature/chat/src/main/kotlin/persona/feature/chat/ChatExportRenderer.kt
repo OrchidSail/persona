@@ -3,11 +3,13 @@ package persona.feature.chat
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.BitmapRegionDecoder
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
+import android.os.Build
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -43,6 +45,8 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import persona.core.designsystem.AppStyle
 import persona.core.designsystem.ContentTokens
@@ -61,6 +65,7 @@ import java.io.File
 import java.io.FileOutputStream
 import kotlin.math.ceil
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 /** One rendered PNG page of a multi-message image export. */
@@ -72,6 +77,18 @@ internal data class ExportPageFile(
     val widthPx: Int,
     val heightPx: Int,
 )
+
+/** One crisp vertical slice of an exported PNG page for memory-safe LazyColumn preview. */
+@Immutable
+internal data class ExportPreviewTile(
+    val page: ExportPageFile,
+    val tileIndex: Int,
+    val totalTiles: Int,
+    val srcTopPx: Int,
+    val srcBottomPx: Int,
+) {
+    val heightPx: Int get() = (srcBottomPx - srcTopPx).coerceAtLeast(1)
+}
 
 /** One discrete visual block rendered into its own bounded GraphicsLayer before pagination. */
 internal sealed interface ExportRenderBlock {
@@ -146,6 +163,9 @@ internal data class PlannedExportPages(
 internal object ChatExportRenderer {
     const val EXPORT_DIR = "shared/chat-export"
     const val MAX_PHOTOS_PER_MESSAGE = 4
+    const val MAX_PREVIEW_TILE_PX = 2_048
+    const val STALE_RUN_TTL_MS = 15L * 60L * 1_000L
+    const val MAX_RECENT_RUNS = 8
 
     fun outputFolder(context: Context): File = File(context.cacheDir, EXPORT_DIR)
 
@@ -167,10 +187,15 @@ internal object ChatExportRenderer {
         for ((mIndex, message) in messages.withIndex()) {
             val gap = if (blocks.isEmpty()) 0f else messageGap
             if (message.isUser) {
+                val resolvedPhotos = photosByMessageId[message.id].orEmpty().take(MAX_PHOTOS_PER_MESSAGE)
+                // Skip user messages whose sanitized body is empty and that carry no images so staging never sees a 0px block.
+                if (resolvedPhotos.isEmpty() && message.text.isBlank() && !message.hasImages) {
+                    continue
+                }
                 blocks += ExportRenderBlock.UserBubble(
                     key = "user-$mIndex-${message.id}",
                     message = message,
-                    photos = photosByMessageId[message.id].orEmpty().take(MAX_PHOTOS_PER_MESSAGE),
+                    photos = resolvedPhotos,
                     gapBeforeDp = gap,
                 )
                 continue
@@ -235,23 +260,36 @@ internal object ChatExportRenderer {
         val maxSide = max(columnWidthPx, 640)
         return withContext(Dispatchers.IO) {
             val out = LinkedHashMap<String, List<Bitmap>>()
-            for (message in messages) {
-                if (!message.isUser || message.photos.isEmpty()) continue
-                val loaded = mutableListOf<Bitmap>()
-                for (path in message.photos.take(MAX_PHOTOS_PER_MESSAGE)) {
-                    try {
-                        val rawBytes = photos.bytes(path)
-                        val decoded = decodeSampledBitmap(rawBytes, maxSide)
-                        if (decoded != null) loaded += decoded
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (_: Exception) {
-                        // Missing or unreadable photo does not block exporting the rest of the message.
+            var inProgress: MutableList<Bitmap>? = null
+            try {
+                for (message in messages) {
+                    ensureActive()
+                    if (!message.isUser || message.photos.isEmpty()) continue
+                    val loaded = mutableListOf<Bitmap>()
+                    inProgress = loaded
+                    for (path in message.photos.take(MAX_PHOTOS_PER_MESSAGE)) {
+                        ensureActive()
+                        try {
+                            val rawBytes = photos.bytes(path)
+                            val decoded = decodeSampledBitmap(rawBytes, maxSide)
+                            if (decoded != null) loaded += decoded
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            // Missing or unreadable photo does not block exporting the rest of the message.
+                        }
                     }
+                    inProgress = null
+                    if (loaded.isNotEmpty()) out[message.id] = loaded
                 }
-                if (loaded.isNotEmpty()) out[message.id] = loaded
+                ensureActive()
+                out
+            } catch (cancelled: CancellationException) {
+                inProgress?.forEach { if (!it.isRecycled) it.recycle() }
+                out.values.forEach { list -> list.forEach { if (!it.isRecycled) it.recycle() } }
+                out.clear()
+                throw cancelled
             }
-            out
         }
     }
 
@@ -276,43 +314,49 @@ internal object ChatExportRenderer {
         bitmap: Bitmap,
         gapBeforePx: Int,
         roomPx: Int,
-    ): CapturedExportBlock = withContext(Dispatchers.Default) {
-        val software = ensureSoftwareBitmap(bitmap)
-        try {
-            val w = software.width
-            val h = software.height
-            val blanks = if (h > roomPx) ExportSlicer.blankRows(software) else emptyList()
-            val bytes = ByteArrayOutputStream().use { stream ->
-                software.compress(Bitmap.CompressFormat.PNG, 100, stream)
-                stream.toByteArray()
+    ): CapturedExportBlock = try {
+        withContext(Dispatchers.Default) {
+            val software = ensureSoftwareBitmap(bitmap)
+            try {
+                val w = software.width
+                val h = software.height
+                val blanks = if (h > roomPx) ExportSlicer.blankRows(software) else emptyList()
+                val bytes = ByteArrayOutputStream().use { stream ->
+                    software.compress(Bitmap.CompressFormat.PNG, 100, stream)
+                    stream.toByteArray()
+                }
+                CapturedExportBlock(
+                    pngBytes = bytes,
+                    widthPx = w,
+                    heightPx = h,
+                    gapBeforePx = gapBeforePx,
+                    blankRows = blanks,
+                )
+            } finally {
+                if (software !== bitmap && !software.isRecycled) software.recycle()
             }
-            CapturedExportBlock(
-                pngBytes = bytes,
-                widthPx = w,
-                heightPx = h,
-                gapBeforePx = gapBeforePx,
-                blankRows = blanks,
-            )
-        } finally {
-            if (software !== bitmap) software.recycle()
-            if (!bitmap.isRecycled) bitmap.recycle()
         }
+    } finally {
+        if (!bitmap.isRecycled) bitmap.recycle()
     }
 
-    /** Encodes a footer bitmap to PNG bytes and recycles it immediately. */
-    suspend fun encodeFooterPng(bitmap: Bitmap): Pair<ByteArray, Int> = withContext(Dispatchers.Default) {
-        val software = ensureSoftwareBitmap(bitmap)
-        try {
-            val height = software.height
-            val bytes = ByteArrayOutputStream().use { stream ->
-                software.compress(Bitmap.CompressFormat.PNG, 100, stream)
-                stream.toByteArray()
+    /** Encodes a footer bitmap to PNG bytes and recycles it immediately, even if cancelled before dispatch. */
+    suspend fun encodeFooterPng(bitmap: Bitmap): Pair<ByteArray, Int> = try {
+        withContext(Dispatchers.Default) {
+            val software = ensureSoftwareBitmap(bitmap)
+            try {
+                val height = software.height
+                val bytes = ByteArrayOutputStream().use { stream ->
+                    software.compress(Bitmap.CompressFormat.PNG, 100, stream)
+                    stream.toByteArray()
+                }
+                bytes to height
+            } finally {
+                if (software !== bitmap && !software.isRecycled) software.recycle()
             }
-            bytes to height
-        } finally {
-            if (software !== bitmap) software.recycle()
-            if (!bitmap.isRecycled) bitmap.recycle()
         }
+    } finally {
+        if (!bitmap.isRecycled) bitmap.recycle()
     }
 
     /** Plans page slices from already-captured blocks. */
@@ -376,20 +420,24 @@ internal object ChatExportRenderer {
 
         val out = mutableListOf<ExportPageFile>()
         for ((pageIndex, slices) in plan.slicesByPage.withIndex()) {
+            ensureActive()
             val footerBytes = footerPngs.getOrElse(pageIndex) { footerPngs.last() }
-            val footerBitmap = BitmapFactory.decodeByteArray(footerBytes, 0, footerBytes.size)
-            val footerHeightPx = footerBitmap?.height ?: plan.footerProbeHeightPx
-
-            var contentHeightPx = 0
-            slices.forEachIndexed { idx, slice ->
-                if (idx > 0) contentHeightPx += plan.capturedBlocks[slice.block].gapBeforePx
-                contentHeightPx += slice.height
-            }
-            val cardHeightPx = plan.topPadPx + contentHeightPx + plan.footerGapPx + footerHeightPx + plan.bottomPadPx
-            val totalHeightPx = cardHeightPx + 2 * plan.cardInsetPx
-            val pageBitmap = Bitmap.createBitmap(plan.widthPx, totalHeightPx, Bitmap.Config.ARGB_8888)
+            var footerBitmap: Bitmap? = null
+            var pageBitmap: Bitmap? = null
             try {
-                val canvas = Canvas(pageBitmap)
+                footerBitmap = BitmapFactory.decodeByteArray(footerBytes, 0, footerBytes.size)
+                val footerHeightPx = footerBitmap?.height ?: plan.footerProbeHeightPx
+
+                var contentHeightPx = 0
+                slices.forEachIndexed { idx, slice ->
+                    if (idx > 0) contentHeightPx += plan.capturedBlocks[slice.block].gapBeforePx
+                    contentHeightPx += slice.height
+                }
+                val cardHeightPx = plan.topPadPx + contentHeightPx + plan.footerGapPx + footerHeightPx + plan.bottomPadPx
+                val totalHeightPx = cardHeightPx + 2 * plan.cardInsetPx
+                val createdPage = Bitmap.createBitmap(plan.widthPx, totalHeightPx, Bitmap.Config.ARGB_8888)
+                pageBitmap = createdPage
+                val canvas = Canvas(createdPage)
                 canvas.drawColor(plan.colors.backdropArgb)
 
                 val cardRect = RectF(
@@ -441,7 +489,7 @@ internal object ChatExportRenderer {
                         y += slice.height
                     }
                 } finally {
-                    decodedBitmap?.recycle()
+                    decodedBitmap?.let { if (!it.isRecycled) it.recycle() }
                 }
 
                 if (footerBitmap != null) {
@@ -461,7 +509,7 @@ internal object ChatExportRenderer {
                 withContext(Dispatchers.IO) {
                     val tmp = File(runFolder, ".Persona-${pageIndex + 1}.png.tmp")
                     FileOutputStream(tmp).use { stream ->
-                        check(pageBitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)) { "PNG compression failed" }
+                        check(createdPage.compress(Bitmap.CompressFormat.PNG, 100, stream)) { "PNG compression failed" }
                     }
                     if (file.exists()) file.delete()
                     if (!tmp.renameTo(file)) {
@@ -477,38 +525,144 @@ internal object ChatExportRenderer {
                     heightPx = totalHeightPx,
                 )
             } finally {
-                footerBitmap?.recycle()
-                pageBitmap.recycle()
+                footerBitmap?.let { if (!it.isRecycled) it.recycle() }
+                pageBitmap?.let { if (!it.isRecycled) it.recycle() }
             }
         }
-        // Prune older export runs after the new files are safely written.
+        // Keep recent runs alive while external Share Sheet targets read their FileProvider URIs; prune only stale/excess runs.
         withContext(Dispatchers.IO) {
-            folder.listFiles()?.forEach { entry ->
-                if (entry != runFolder) entry.deleteRecursively()
-            }
+            pruneStaleRuns(folder = folder, keep = runFolder)
         }
         out
     }
 
-    /** Decodes a memory-safe downsampled thumbnail of a saved PNG page for the preview list. */
-    suspend fun decodeThumbnail(file: File, targetWidthPx: Int): Bitmap? = withContext(Dispatchers.IO) {
-        if (!file.exists() || targetWidthPx <= 0) return@withContext null
+    /**
+     * Deletes export run directories older than [ttlMs] or exceeding [maxRecentRuns], leaving recent runs
+     * intact so external Share Sheet targets reading `FileProvider` URIs do not race with option toggles.
+     */
+    internal fun pruneStaleRuns(
+        folder: File,
+        keep: File,
+        nowMs: Long = System.currentTimeMillis(),
+        ttlMs: Long = STALE_RUN_TTL_MS,
+        maxRecentRuns: Int = MAX_RECENT_RUNS,
+    ) {
+        val entries = folder.listFiles()?.filter { it != keep } ?: return
+        val sorted = entries.sortedByDescending { it.lastModified() }
+        val keepOthers = (maxRecentRuns - 1).coerceAtLeast(0)
+        sorted.forEachIndexed { index, entry ->
+            val ageMs = nowMs - entry.lastModified()
+            if (ageMs >= ttlMs || index >= keepOthers) {
+                entry.deleteRecursively()
+            }
+        }
+    }
+
+    /** Computes a width-only `inSampleSize` so tall single-page previews stay crisp without horizontal blur. */
+    fun previewSampleSize(imageWidthPx: Int, targetWidthPx: Int): Int {
+        if (imageWidthPx <= 0 || targetWidthPx <= 0) return 1
+        var sample = 1
+        while (imageWidthPx / (sample * 2) >= targetWidthPx) {
+            sample *= 2
+        }
+        return sample
+    }
+
+    /** Splits a saved PNG page into crisp vertical preview tiles capped at [maxTileDecodedHeightPx] each. */
+    fun previewTiles(
+        page: ExportPageFile,
+        targetWidthPx: Int,
+        maxTileDecodedHeightPx: Int = MAX_PREVIEW_TILE_PX,
+    ): List<ExportPreviewTile> {
+        val height = page.heightPx
+        if (height <= 0) return emptyList()
+        val sample = previewSampleSize(page.widthPx, targetWidthPx)
+        val stepSrcPx = max(1, maxTileDecodedHeightPx * sample)
+        if (height <= stepSrcPx) {
+            return listOf(ExportPreviewTile(page, tileIndex = 0, totalTiles = 1, srcTopPx = 0, srcBottomPx = height))
+        }
+        val count = ceil(height.toDouble() / stepSrcPx.toDouble()).toInt()
+        return List(count) { idx ->
+            val top = idx * stepSrcPx
+            val bottom = min(height, top + stepSrcPx)
+            ExportPreviewTile(page, tileIndex = idx, totalTiles = count, srcTopPx = top, srcBottomPx = bottom)
+        }
+    }
+
+    /**
+     * Decodes a crisp vertical tile `[srcTopPx, srcBottomPx)` of a saved PNG page at width-matched resolution,
+     * recycling the decoded bitmap automatically if cancelled before handoff.
+     */
+    suspend fun decodePreviewTile(
+        file: File,
+        srcTopPx: Int,
+        srcBottomPx: Int,
+        targetWidthPx: Int,
+    ): Bitmap? = withContext(Dispatchers.IO) {
+        if (!file.exists() || targetWidthPx <= 0 || srcBottomPx <= srcTopPx) return@withContext null
+        ensureActive()
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.absolutePath, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext null
-        val maxPreviewHeight = 3200
-        var sample = 1
-        while (bounds.outWidth / (sample * 2) >= targetWidthPx && bounds.outHeight / (sample * 2) >= maxPreviewHeight) {
-            sample *= 2
-        }
-        while (bounds.outHeight / sample > maxPreviewHeight && sample < 16) {
-            sample *= 2
-        }
+        val safeTop = srcTopPx.coerceIn(0, bounds.outHeight)
+        val safeBottom = srcBottomPx.coerceIn(safeTop, bounds.outHeight)
+        if (safeBottom <= safeTop) return@withContext null
+        val sample = previewSampleSize(bounds.outWidth, targetWidthPx)
         val opts = BitmapFactory.Options().apply {
             inSampleSize = sample
             inPreferredConfig = Bitmap.Config.RGB_565
         }
-        BitmapFactory.decodeFile(file.absolutePath, opts)
+        val fullPage = safeTop == 0 && safeBottom == bounds.outHeight
+        var decoded: Bitmap? = null
+        try {
+            decoded = if (fullPage) {
+                BitmapFactory.decodeFile(file.absolutePath, opts)
+            } else {
+                decodeRegionOrCrop(file, Rect(0, safeTop, bounds.outWidth, safeBottom), opts, bounds.outHeight)
+            }
+            if (!coroutineContext.isActive) {
+                decoded?.let { if (!it.isRecycled) it.recycle() }
+                decoded = null
+                throw CancellationException()
+            }
+            val out = decoded
+            decoded = null
+            out
+        } finally {
+            decoded?.let { if (!it.isRecycled) it.recycle() }
+        }
+    }
+
+    private fun decodeRegionOrCrop(
+        file: File,
+        region: Rect,
+        opts: BitmapFactory.Options,
+        fullHeightPx: Int,
+    ): Bitmap? {
+        var decoder: BitmapRegionDecoder? = null
+        try {
+            decoder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                BitmapRegionDecoder.newInstance(file.absolutePath)
+            } else {
+                @Suppress("DEPRECATION")
+                BitmapRegionDecoder.newInstance(file.absolutePath, false)
+            }
+            val tile = decoder.decodeRegion(region, opts)
+            if (tile != null) return tile
+        } catch (_: Exception) {
+            // Fall through when BitmapRegionDecoder is unavailable (e.g. unit-test shadows).
+        } finally {
+            decoder?.recycle()
+        }
+        val full = BitmapFactory.decodeFile(file.absolutePath, opts) ?: return null
+        try {
+            val scaleY = full.height.toFloat() / fullHeightPx.toFloat()
+            val y0 = (region.top * scaleY).roundToInt().coerceIn(0, (full.height - 1).coerceAtLeast(0))
+            val y1 = (region.bottom * scaleY).roundToInt().coerceIn(y0 + 1, full.height)
+            return Bitmap.createBitmap(full, 0, y0, full.width, y1 - y0)
+        } finally {
+            if (!full.isRecycled) full.recycle()
+        }
     }
 
     private fun decodeSampledBitmap(bytes: ByteArray, maxSidePx: Int): Bitmap? {
@@ -542,6 +696,7 @@ internal fun ExportBlockStage(
     dark: Boolean,
     style: AppStyle,
     markdownCache: ChatMarkdownCache,
+    emptyBlocks: MutableSet<Int>,
     onColorsResolved: (ExportCanvasColors) -> Unit,
     onAllRecorded: () -> Unit,
 ) {
@@ -601,6 +756,13 @@ internal fun ExportBlockStage(
                 val blockCount = blocks.size
                 val placeables = measurables.mapIndexed { index, measurable ->
                     measurable.measure(if (index < blockCount) blockConstraints else footerConstraints)
+                }
+                // Defensively mark any 0-height block as empty so staging can never stall waiting for drawWithContent.
+                placeables.forEachIndexed { index, placeable ->
+                    if (index < blockCount && placeable.height <= 0) {
+                        emptyBlocks.add(index)
+                        if (recorded.add(index) && recorded.size >= expectedLayers) onAllRecorded()
+                    }
                 }
                 layout(1, 1) {
                     placeables.forEach { it.place(0, 0) }
@@ -758,6 +920,11 @@ internal fun ExportAuthorRow(message: ExportMessage) {
 internal fun ExportUserBubbleBlock(message: ExportMessage, photos: List<Bitmap>) {
     val palette = PersonaTheme.palette
     val type = PersonaTheme.type
+    val bubbleText = when {
+        message.text.isNotBlank() -> message.text
+        photos.isEmpty() && message.hasImages -> stringResource(R.string.chat_export_image_placeholder)
+        else -> ""
+    }
     Column(
         Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.End,
@@ -766,11 +933,11 @@ internal fun ExportUserBubbleBlock(message: ExportMessage, photos: List<Bitmap>)
         if (photos.isNotEmpty()) {
             ExportPhotoGrid(photos)
         }
-        if (message.text.isNotBlank()) {
+        if (bubbleText.isNotBlank()) {
             UserBubbleFrame(own = true) {
                 ReadingContent {
                     Text(
-                        text = message.text,
+                        text = bubbleText,
                         style = type.callout,
                         color = palette.userBubbleText ?: palette.ink,
                     )
