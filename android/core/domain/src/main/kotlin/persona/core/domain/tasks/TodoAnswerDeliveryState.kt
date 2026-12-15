@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import persona.core.contracts.SessionKey
+import persona.core.contracts.Todo
 import persona.core.contracts.TodoSendStateEvent
 import persona.core.contracts.api.SocketHello
 import persona.core.contracts.api.TodoAnswerDeliveryRecord
@@ -210,6 +211,113 @@ class TodoAnswerDeliveryTracker(
         byRound[roundKey] = settled
         trimAndPublish(now)
         return settled
+    }
+
+    /**
+     * Reconciles currently tracked [TodoAnswerDeliveryStatus.Pending] records against an authoritative server
+     * `todos` snapshot from `GET /api/v1/todos`.
+     *
+     * - Records without an `operationId` (e.g. `POST /api/v1/todos/{id}/accept`, which does not emit
+     *   `todo_send_state`) or on hubs without `todo_send_state: 1` settle to
+     *   [TodoAnswerDeliveryStatus.RecordedRefused] when the snapshot marks the same round blocked, keep
+     *   [TodoAnswerDeliveryStatus.Pending] while the same non-blocked round is still waiting, and settle to
+     *   [TodoAnswerDeliveryStatus.Delivered] once the task is closed, gone, or the round is no longer waiting.
+     * - Records with a non-blank `operationId` on hubs advertising `todo_send_state: 1` keep waiting for
+     *   `todo_send_state` while the round is open or unconfirmed, settling from the snapshot only when the
+     *   server explicitly marks the round blocked, closes the task, or advances to a newer ask round.
+     *
+     * Returns the newly settled records in map iteration order.
+     */
+    @Synchronized
+    fun reconcileWithTodos(
+        todos: List<Todo>,
+        hasTodoSendState: Boolean,
+    ): List<TodoAnswerDeliveryRecord> {
+        if (byRound.isEmpty()) return emptyList()
+        val todosById = todos.associateBy { it.id }
+        val now = clock.instant()
+        val settled = mutableListOf<TodoAnswerDeliveryRecord>()
+
+        for ((roundKey, record) in byRound.entries.toList()) {
+            if (record.status != TodoAnswerDeliveryStatus.Pending) continue
+            val round = record.round.trim()
+            val todo = todosById[record.todoId]
+            val blockedTopAsk = todo?.ask?.takeIf {
+                it.delivery == ASK_DELIVERY_BLOCKED && it.askedAt.trim() == round
+            }
+            val blockedViewAsk = todo?.view?.asks?.firstOrNull {
+                it.delivery == ASK_DELIVERY_BLOCKED && it.round?.trim() == round
+            }
+            val isRoundBlocked = todo != null && (blockedTopAsk != null || blockedViewAsk != null)
+
+            val targetStatus: TodoAnswerDeliveryStatus? = when {
+                isRoundBlocked -> TodoAnswerDeliveryStatus.RecordedRefused
+                record.operationId.isBlank() || !hasTodoSendState -> {
+                    val stillWaiting = todo != null &&
+                        !todo.isDone &&
+                        todo.cancelledAt == null &&
+                        isRoundStillWaiting(todo, round)
+                    if (stillWaiting) null else TodoAnswerDeliveryStatus.Delivered
+                }
+                else -> {
+                    val closed = todo != null && (todo.isDone || todo.cancelledAt != null)
+                    val supersededByNewerAsk = todo != null &&
+                        todo.ask != null &&
+                        todo.ask!!.askedAt.trim().isNotEmpty() &&
+                        todo.ask!!.askedAt.trim() != round
+                    if (closed || supersededByNewerAsk) TodoAnswerDeliveryStatus.Delivered else null
+                }
+            }
+
+            if (targetStatus == null) continue
+
+            detachPreviousOp(roundKey)
+            if (record.operationId.isNotEmpty()) {
+                settledOps += record.operationId
+                earlySettlements.remove(record.operationId)
+            }
+            val updated = if (targetStatus == TodoAnswerDeliveryStatus.RecordedRefused) {
+                val chosen = record.chosen?.takeIf(String::isNotBlank)
+                    ?: blockedTopAsk?.chosen?.takeIf(String::isNotBlank)
+                    ?: blockedViewAsk?.chosen?.takeIf(String::isNotBlank)
+                val terminal = record.terminal
+                    ?: blockedTopAsk?.resumeTerminal
+                        ?.takeIf { it.machineId.raw.isNotBlank() && it.sessionId.raw.isNotBlank() }
+                        ?.let { SessionKey(it.machineId.raw, it.sessionId.raw) }
+                    ?: blockedViewAsk?.run
+                        ?.takeIf { it.machineId.raw.isNotBlank() && it.sessionId.raw.isNotBlank() }
+                        ?.let { SessionKey(it.machineId.raw, it.sessionId.raw) }
+                    ?: todo?.blockedDecisionTerminal()
+                record.copy(
+                    status = TodoAnswerDeliveryStatus.RecordedRefused,
+                    chosen = chosen,
+                    terminal = terminal,
+                    updatedAt = now,
+                )
+            } else {
+                record.copy(
+                    status = targetStatus,
+                    updatedAt = now,
+                )
+            }
+            byRound[roundKey] = updated
+            settled += updated
+        }
+
+        if (settled.isNotEmpty()) {
+            trimAndPublish(now)
+        }
+        return settled
+    }
+
+    private fun isRoundStillWaiting(todo: Todo, round: String): Boolean {
+        val topWaiting = todo.ask?.let {
+            it.askedAt.trim() == round && it.delivery != ASK_DELIVERY_BLOCKED
+        } == true
+        if (topWaiting) return true
+        return todo.view?.asks?.any {
+            it.round?.trim() == round && it.delivery != ASK_DELIVERY_BLOCKED
+        } == true
     }
 
     @Synchronized

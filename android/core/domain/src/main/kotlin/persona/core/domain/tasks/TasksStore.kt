@@ -176,7 +176,7 @@ private const val todoHistoryPagesPerLoad = 3
 
 class TasksStore(
     private val api: TasksApi,
-    connection: HubConnection,
+    private val connection: HubConnection,
     private val scope: CoroutineScope,
     private val cache: TodoCache? = null,
     private val clock: Clock = Clock.systemDefaultZone(),
@@ -554,6 +554,14 @@ class TasksStore(
                     )
                     publishTodoHistory()
                     todosReady.value = true
+                }
+                val hasTodoSendState = connection.currentHello.value?.hello?.todoSendState == 1
+                val reconciled = answerDeliveryTracker.reconcileWithTodos(
+                    todos = snapshot.todos,
+                    hasTodoSendState = hasTodoSendState,
+                )
+                reconciled.forEach { settled ->
+                    applyAnswerDeliverySettlement(settled, triggerReload = false)
                 }
                 dropStaleRoutes()
                 remember()
@@ -1684,6 +1692,7 @@ class TasksStore(
             if (ask == null && blockedAskId != null && current != null && current.blockedDecisionAskId() != blockedAskId) {
                 onChanged(); return@act
             }
+            var usedAskRoute = false
             val (taken, outcome) = try {
                 val settled = withManager(todo.manager) {
                     if (useAskRoute) {
@@ -1694,6 +1703,7 @@ class TasksStore(
                                 is persona.core.contracts.api.AskAnswer.Response ->
                                     persona.core.contracts.generated.TodoAskAnswer(response = answer.code)
                             }
+                            usedAskRoute = true
                             val res = api.answerAsk(
                                 todoId = todo.id,
                                 askId = decisionAskId,
@@ -1705,6 +1715,7 @@ class TasksStore(
                             if (err is CancellationException || !isAskRouteMissing(err) || stepOrViewBlocked) {
                                 throw err
                             }
+                            usedAskRoute = false
                             api.answerTaskWithOutcome(todo.id, askedAt, answer)
                         }
                     } else {
@@ -1714,7 +1725,7 @@ class TasksStore(
                 true to settled
             } catch (error: Throwable) {
                 if (isRecordedDeliveryRefusal(error)) {
-                    recordRefusalOutcome(todo.id, askedAt, opId, chosenLabel, error)
+                    recordRefusalOutcome(todo.id, askedAt, if (usedAskRoute) opId else "", chosenLabel, error)
                     reloadTodos()
                     throw error
                 }
@@ -1722,7 +1733,14 @@ class TasksStore(
                 false to TaskAnswerOutcome(TaskAnswerDelivery.Delivered)
             }
             val delivery = if (taken) {
-                recordDeliveryOutcome(todo.id, askedAt, if (useAskRoute) opId else "", chosenLabel, outcome)
+                if (answer is persona.core.contracts.api.AskAnswer.Response && outcome.delivery == TaskAnswerDelivery.Delivered) {
+                    // Fixed responses ("explain_first", "decide_yourself", "not_what_i_asked") leave the decision
+                    // round open on the hub; clear any stale refusal without marking the round permanently delivered.
+                    answerDeliveryTracker.clearRound(todo.id, askedAt)
+                    outcome.delivery
+                } else {
+                    recordDeliveryOutcome(todo.id, askedAt, if (usedAskRoute) opId else "", chosenLabel, outcome)
+                }
             } else {
                 answerDeliveryTracker.clearRound(todo.id, askedAt)
                 outcome.delivery
@@ -2232,6 +2250,13 @@ class TasksStore(
     }
 
     private fun onAnswerDeliverySettled(settled: TodoAnswerDeliveryRecord) {
+        applyAnswerDeliverySettlement(settled, triggerReload = true)
+    }
+
+    private fun applyAnswerDeliverySettlement(
+        settled: TodoAnswerDeliveryRecord,
+        triggerReload: Boolean,
+    ) {
         val briefKey = briefAcceptOutcomeKey(settled.todoId, settled.round)
         _briefOutcomes.update { outcomes ->
             if (outcomes[briefKey] == BriefOutcome.Pending) {
@@ -2248,7 +2273,9 @@ class TasksStore(
                 acceptedAsks += settled.todoId to settled.round
             }
         }
-        reloadTodos()
+        if (triggerReload) {
+            reloadTodos()
+        }
     }
 
     init {
