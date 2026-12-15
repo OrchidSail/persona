@@ -34,10 +34,12 @@ data class ArtifactPageDataState(
     val loading: Boolean = true,
     val loadingMore: Boolean = false,
     val error: String? = null,
+    val loadError: Throwable? = null,
     val selectedItemKey: String? = null,
     val selectedItemDetail: ArtifactStateItem? = null,
     val detailLoading: Boolean = false,
     val detailError: String? = null,
+    val detailLoadError: Throwable? = null,
     val deletingKey: String? = null,
     val lockBusy: Boolean = false,
     val clearBusy: Boolean = false,
@@ -71,6 +73,7 @@ class ArtifactPageDataStore(
     initialArtifact: Artifact,
     private val onArtifactUpdated: (Artifact) -> Unit = {},
     private val onUsageChanged: (artifactId: String, stateBytes: Long, stateKeyCount: Int, locked: Boolean) -> Unit = { _, _, _, _ -> },
+    private val onRevisionConflict: suspend () -> Unit = {},
 ) {
     private val mutableState = MutableStateFlow(ArtifactPageDataState(artifact = initialArtifact))
     val state: StateFlow<ArtifactPageDataState> = mutableState.asStateFlow()
@@ -98,6 +101,7 @@ class ArtifactPageDataStore(
                 loading = !append,
                 loadingMore = append,
                 error = null,
+                loadError = null,
             )
         }
         try {
@@ -129,6 +133,7 @@ class ArtifactPageDataStore(
                     loading = false,
                     loadingMore = false,
                     error = null,
+                    loadError = null,
                     selectedItemKey = if (stillPresent) selectedKey else null,
                     selectedItemDetail = if (stillPresent) state.selectedItemDetail else null,
                 )
@@ -148,6 +153,7 @@ class ArtifactPageDataStore(
                     loading = false,
                     loadingMore = false,
                     error = error.message ?: error::class.simpleName,
+                    loadError = error,
                 )
             }
         }
@@ -165,7 +171,9 @@ class ArtifactPageDataStore(
                 selectedItemDetail = null,
                 detailLoading = false,
                 detailError = null,
+                detailLoadError = null,
                 error = null,
+                loadError = null,
             )
         }
         load(append = false)
@@ -203,15 +211,16 @@ class ArtifactPageDataStore(
                 selectedItemDetail = null,
                 detailLoading = false,
                 detailError = null,
+                detailLoadError = null,
             )
         }
         load(append = false)
     }
 
-    suspend fun inspectItem(item: ArtifactStateItem) {
+    suspend fun inspectItem(item: ArtifactStateItem, forceRefresh: Boolean = false) {
         val scope = mutableState.value.scope
         val cacheKey = cacheKey(scope, item.key, item.rev)
-        if (item.value != null) {
+        if (!forceRefresh && item.value != null) {
             detailCache[cacheKey] = item
             mutableState.update {
                 it.copy(
@@ -219,20 +228,24 @@ class ArtifactPageDataStore(
                     selectedItemDetail = item,
                     detailLoading = false,
                     detailError = null,
+                    detailLoadError = null,
                 )
             }
             return
         }
-        detailCache[cacheKey]?.let { cached ->
-            mutableState.update {
-                it.copy(
-                    selectedItemKey = item.key,
-                    selectedItemDetail = cached,
-                    detailLoading = false,
-                    detailError = null,
-                )
+        if (!forceRefresh) {
+            detailCache[cacheKey]?.let { cached ->
+                mutableState.update {
+                    it.copy(
+                        selectedItemKey = item.key,
+                        selectedItemDetail = cached,
+                        detailLoading = false,
+                        detailError = null,
+                        detailLoadError = null,
+                    )
+                }
+                return
             }
-            return
         }
         val gen = ++detailGen
         mutableState.update {
@@ -241,6 +254,7 @@ class ArtifactPageDataStore(
                 selectedItemDetail = item,
                 detailLoading = true,
                 detailError = null,
+                detailLoadError = null,
             )
         }
         try {
@@ -257,6 +271,7 @@ class ArtifactPageDataStore(
                     selectedItemDetail = loaded,
                     detailLoading = false,
                     detailError = null,
+                    detailLoadError = null,
                 )
             }
         } catch (cancelled: CancellationException) {
@@ -267,9 +282,19 @@ class ArtifactPageDataStore(
                 it.copy(
                     detailLoading = false,
                     detailError = error.message ?: error::class.simpleName,
+                    detailLoadError = error,
                 )
             }
         }
+    }
+
+    suspend fun retryInspect() {
+        val current = mutableState.value
+        val key = current.selectedItemKey ?: return
+        val item = current.items.firstOrNull { it.key == key }
+            ?: current.selectedItemDetail
+            ?: return
+        inspectItem(item, forceRefresh = true)
     }
 
     fun dismissInspector() {
@@ -280,6 +305,7 @@ class ArtifactPageDataStore(
                 selectedItemDetail = null,
                 detailLoading = false,
                 detailError = null,
+                detailLoadError = null,
             )
         }
     }
@@ -362,6 +388,7 @@ class ArtifactPageDataStore(
             mutableState.update { it.copy(lockBusy = false) }
             if (error.isRevisionConflict) {
                 load(append = false)
+                onRevisionConflict()
             }
             throw error
         } catch (error: Exception) {

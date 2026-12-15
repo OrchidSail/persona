@@ -582,6 +582,60 @@ class ArtifactsDomainTest {
     }
 
     @Test
+    fun pageDataStoreRetriesFailedInspectAndNotifiesOnLockRevisionConflict() = runBlocking {
+        val art = Artifact(
+            artifactId = "art_retry",
+            title = "Notes",
+            status = ArtifactStatus.Active,
+            revision = 2,
+            stateBytes = 20,
+            stateKeyCount = 1,
+        )
+        val fake = FakeArtifactsApi(
+            config = ArtifactConfig(enabled = true, publicOrigin = "https://pages.example.com"),
+            artifacts = mutableListOf(art),
+        )
+        fake.stateByScope[ArtifactStateScope.Mine] = mutableListOf(
+            ArtifactStateItem(
+                key = "k/1",
+                scope = ArtifactStateScope.Mine,
+                value = Json.parseToJsonElement("""{"ok":true}"""),
+                rev = 1,
+                bytes = 11,
+                updatedBy = ArtifactStateWriter.OwnerPage,
+            ),
+        )
+        fake.failNextGetStateItem = java.io.IOException("transient timeout")
+        var revisionConflictNotified = 0
+        val store = ArtifactPageDataStore(
+            api = fake,
+            initialArtifact = art,
+            onRevisionConflict = { revisionConflictNotified++ },
+        )
+        store.load()
+
+        // First inspect fails and preserves loadError; retryInspect succeeds and clears error.
+        store.inspectItem(store.state.value.items.single())
+        assertTrue(store.state.value.detailLoadError is java.io.IOException)
+        assertNull(store.state.value.selectedItemDetail?.value)
+
+        store.retryInspect()
+        assertNull(store.state.value.detailLoadError)
+        assertNull(store.state.value.detailError)
+        assertEquals("{\"ok\":true}", store.state.value.selectedItemDetail?.value.toString())
+
+        // Lock revision conflict notifies parent callback so stale Artifact.revision refreshes.
+        fake.failNextUpdateWithRevisionConflict = true
+        try {
+            store.toggleLock(true)
+            fail("Expected revision_conflict")
+        } catch (ex: ArtifactsApiException) {
+            assertTrue(ex.isRevisionConflict)
+        }
+        assertEquals(1, revisionConflictNotified)
+    }
+
+    @Test
     fun presentationHelpersFormatJsonQuotasAndGuestSummaries() {
         assertTrue(isValidArtifactStatePrefix(""))
         assertTrue(isValidArtifactStatePrefix("notes/2026:a_b-c.d"))
@@ -645,6 +699,8 @@ class ArtifactsDomainTest {
         var ownerSessionCalls: Int = 0
         var revokeAllCalls: Int = 0
         var getStateItemCalls: Int = 0
+        var failNextGetStateItem: Throwable? = null
+        var failNextUpdateWithRevisionConflict: Boolean = false
         var failNextReuseWithNotFound: Boolean = false
         var declineFailure: Throwable? = null
         private var nextDraftSeq = 0
@@ -662,6 +718,10 @@ class ArtifactsDomainTest {
             ArtifactPreviewTokenResponse("https://pages.example.com/p/$id/")
 
         override suspend fun updateArtifact(id: String, patch: ArtifactUpdateRequest): Artifact {
+            if (failNextUpdateWithRevisionConflict) {
+                failNextUpdateWithRevisionConflict = false
+                throw ArtifactsApiException("revision_conflict", "Stale revision", 409)
+            }
             val current = artifacts.first { it.artifactId == id }
             val updated = current.copy(
                 revision = current.revision + 1,
@@ -863,6 +923,10 @@ class ArtifactsDomainTest {
             key: String,
         ): ArtifactStateItem {
             getStateItemCalls++
+            failNextGetStateItem?.let {
+                failNextGetStateItem = null
+                throw it
+            }
             return stateByScope[scope].orEmpty().first { it.key == key }
         }
 
