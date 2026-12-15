@@ -1187,13 +1187,6 @@ class AssistantOverviewTest {
             createdAt = recent,
             updatedAt = recent,
         )
-        val nestedGrandchild = Todo(
-            id = "t-grand-1",
-            title = "Nested verify step",
-            partOf = "t-open-1",
-            createdAt = recent,
-            updatedAt = recent,
-        )
 
         val rootWithViewSteps = Todo(
             id = "c-batch",
@@ -1207,7 +1200,7 @@ class AssistantOverviewTest {
             ),
             childSummary = TodoChildSummary(total = 69, open = 2, needsYou = 0, working = 1, done = 67),
         )
-        val truncatedTodos = listOf(rootWithViewSteps) + doneChildren + cancelledChild + openWorking + openPending + nestedGrandchild
+        val truncatedTodos = listOf(rootWithViewSteps) + doneChildren + cancelledChild + openWorking + openPending
         val running = listOf(RunningEntry.Task(openWorking, TriageStatus.Working))
 
         val withSteps = buildRunningOverview(
@@ -1259,5 +1252,106 @@ class AssistantOverviewTest {
         assertEquals(60, noLocalChildren.doneCount)
         assertEquals(60, noLocalChildren.totalCount)
         assertEquals(1f, noLocalChildren.ratio, 0.001f)
+    }
+
+    @Test
+    fun `combines server direct subtask totals with loaded deeper descendants`() {
+        val activeAgent = TodoAgent(machineId = "box", sessionId = "ses_nested", title = "Nested worker")
+        val workerSession = Session(machineId = "box", sessionId = "ses_nested", title = "Nested worker", state = "working", status = "working")
+
+        // Hub view.steps counts only direct children (childA, childB).
+        val root = Todo(
+            id = "c-nested",
+            title = "Roll out nested workflow",
+            kind = "concern",
+            createdAt = earlier,
+            updatedAt = recent,
+            view = TodoSummary(
+                section = TodoListSection.Working,
+                steps = TodoStepCount(done = 0, total = 2),
+            ),
+        )
+        val childA = Todo(
+            id = "t-child-a",
+            title = "Prepare cluster",
+            partOf = root.id,
+            agents = listOf(activeAgent),
+            createdAt = recent,
+            updatedAt = recent,
+        )
+        val childB = Todo(
+            id = "t-child-b",
+            title = "Switch traffic",
+            partOf = root.id,
+            createdAt = recent,
+            updatedAt = recent,
+        )
+        val finishedGrands = (1..3).map { idx ->
+            Todo(
+                id = "t-grand-$idx",
+                title = "Completed check $idx",
+                partOf = childA.id,
+                doneAt = recent,
+                createdAt = earlier,
+                updatedAt = recent,
+            )
+        }
+        val running = listOf(RunningEntry.Task(childA, TriageStatus.Working))
+
+        val nested = buildRunningOverview(
+            running = running,
+            allTodos = listOf(root, childA, childB) + finishedGrands,
+            lookup = { if (it == workerSession.key) workerSession else null },
+            now = now,
+        ).activeItems.single()
+        assertEquals(5, nested.steps.size)
+        assertEquals(3, nested.steps.count { it.done })
+        assertEquals(3, nested.doneCount)
+        assertEquals(5, nested.totalCount)
+        assertEquals(3f / 5f, nested.ratio, 0.001f)
+
+        // Truncated direct children (67/69 from hub) + 3 done grandchildren + 1 open grandchild = 70/73.
+        val doneDirect = (1..50).map { idx ->
+            Todo(
+                id = "t-direct-done-$idx",
+                title = "Direct done $idx",
+                partOf = root.id,
+                doneAt = recent,
+                createdAt = earlier,
+                updatedAt = recent,
+            )
+        }
+        val openGrand = Todo(
+            id = "t-grand-open",
+            title = "Pending nested check",
+            partOf = childA.id,
+            createdAt = recent,
+            updatedAt = recent,
+        )
+        val truncatedNestedRoot = root.copy(
+            view = TodoSummary(
+                section = TodoListSection.Working,
+                steps = TodoStepCount(done = 67, total = 69),
+            ),
+        )
+        val truncatedNested = buildRunningOverview(
+            running = running,
+            allTodos = listOf(truncatedNestedRoot, childA, childB) + doneDirect + finishedGrands + openGrand,
+            lookup = { if (it == workerSession.key) workerSession else null },
+            now = now,
+        ).activeItems.single()
+        assertEquals(70, truncatedNested.doneCount)
+        assertEquals(73, truncatedNested.totalCount)
+        assertEquals(70f / 73f, truncatedNested.ratio, 0.001f)
+
+        // Legacy hub without view.steps / childSummary falls back to local subtree counts (53 done / 56 total).
+        val legacyNested = buildRunningOverview(
+            running = running,
+            allTodos = listOf(root.copy(view = null, childSummary = null), childA, childB) + doneDirect + finishedGrands + openGrand,
+            lookup = { if (it == workerSession.key) workerSession else null },
+            now = now,
+        ).activeItems.single()
+        assertEquals(53, legacyNested.doneCount)
+        assertEquals(56, legacyNested.totalCount)
     }
 }

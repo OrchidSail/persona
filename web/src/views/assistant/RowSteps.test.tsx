@@ -669,15 +669,8 @@ describe("In progress tray: one list whose rows open onto their steps (#24551)",
       created_at: at,
       updated_at: at,
     });
-    const nestedGrandchild = makeTodo({
-      id: "grand-1",
-      title: "Nested check",
-      part_of: activeChild.id,
-      created_at: at,
-      updated_at: at,
-    });
     const worker = makeSession({ machine_id: "m1", session_id: "s-big", state: "working", updated_at: at });
-    const todos = [parent, ...doneChildren, cancelledChild, activeChild, openChild, nestedGrandchild];
+    const todos = [parent, ...doneChildren, cancelledChild, activeChild, openChild];
     await serveTodos(todos);
     upsertSession(worker);
     await renderRunningTray(assistantEntries({ conversation: "main", main: "main", todos, sessions: [worker], interactions: [], plans: {}, feed: [] }));
@@ -706,6 +699,69 @@ describe("In progress tray: one list whose rows open onto their steps (#24551)",
       child_summary: undefined,
     }));
     expect(meter()?.getAttribute("aria-valuenow")).toBe("19");
-    expect(meter()?.getAttribute("aria-valuemax")).toBe("22");
+    expect(meter()?.getAttribute("aria-valuemax")).toBe("21");
+  });
+
+  it("adds loaded deeper descendants to hub direct subtask totals so nested trees match their expanded list", async () => {
+    const at = new Date().toISOString();
+    const parent = makeTodo({
+      id: "nested-root",
+      title: "Roll out nested workflow",
+      created_at: at,
+      updated_at: at,
+      // Hub view.steps counts only direct children (child-a, child-b).
+      view: { phase: "working", section: "working", reason: "agent_running", rank: 0, steps: { done: 0, total: 2 } },
+    });
+    const childA = makeTodo({
+      id: "child-a",
+      title: "Prepare cluster",
+      part_of: parent.id,
+      created_at: at,
+      updated_at: at,
+      agents: [{ machine_id: "m1", session_id: "s-nested", linked_at: at }],
+    });
+    const childB = makeTodo({
+      id: "child-b",
+      title: "Switch traffic",
+      part_of: parent.id,
+      created_at: at,
+      updated_at: at,
+    });
+    const grands = [1, 2, 3].map((idx) =>
+      makeTodo({
+        id: `grand-${idx}`,
+        title: `Completed check ${idx}`,
+        part_of: childA.id,
+        done_at: at,
+        created_at: at,
+        updated_at: at,
+      }),
+    );
+    const worker = makeSession({ machine_id: "m1", session_id: "s-nested", state: "working", updated_at: at });
+    const todos = [parent, childA, childB, ...grands];
+    await serveTodos(todos);
+    upsertSession(worker);
+    await renderRunningTray(assistantEntries({ conversation: "main", main: "main", todos, sessions: [worker], interactions: [], plans: {}, feed: [] }));
+
+    const rootRow = row(parent.id)!;
+    const meter = () => rootRow.querySelector("[role=progressbar]");
+    // 0/2 hub direct + 3/3 loaded grandchildren = 3/5, matching the 5 expanded rows (3 done).
+    expect(meter()?.getAttribute("aria-valuenow")).toBe("3");
+    expect(meter()?.getAttribute("aria-valuemax")).toBe("5");
+    expect(meter()?.getAttribute("aria-valuetext")).toBe(t("assistant-tasks.progress_subtasks", { value: 3, total: 5 }));
+
+    act(() => rootRow.click());
+    const expanded = [...host.querySelectorAll("[data-row-steps=nested-root] [data-overview-step]")];
+    expect(expanded).toHaveLength(5);
+    expect(expanded.filter((el) => el.getAttribute("data-overview-step-state") === "done")).toHaveLength(3);
+
+    // Truncated direct children (67/69 from hub) plus 3 finished grandchildren stays 70/72 instead of dropping back to local direct counts.
+    await act(async () => putTodo({
+      ...parent,
+      view: { phase: "working", section: "working", reason: "agent_running", rank: 0, steps: { done: 67, total: 69 } },
+    }));
+    expect(meter()?.getAttribute("aria-valuenow")).toBe("70");
+    expect(meter()?.getAttribute("aria-valuemax")).toBe("72");
+    expect(meter()?.getAttribute("aria-valuetext")).toBe(t("assistant-tasks.progress_subtasks", { value: 70, total: 72 }));
   });
 });

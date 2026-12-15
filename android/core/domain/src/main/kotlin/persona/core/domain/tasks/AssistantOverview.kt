@@ -630,7 +630,16 @@ private fun computeProgress(
     nonCancelledChildren: List<Todo>,
     lookup: (SessionKey) -> Session?,
 ): Pair<Int, Int> {
-    serverSubtaskProgress(root)?.let { return it }
+    // Hub view.steps / child_summary count direct part_of children across the full list (beyond
+    // TODO_CLOSED_LIMIT), while OverviewItem.steps lists the entire loaded descendant subtree.
+    // Add locally loaded deeper descendants so the progress meter matches the expanded subtree;
+    // deeper levels remain bounded by the client's TODO_CLOSED_LIMIT window.
+    serverSubtaskProgress(root)?.let { (serverDone, serverTotal) ->
+        val deeper = nonCancelledChildren.filter { it.partOf?.trim() != root.id }
+        if (deeper.isEmpty()) return serverDone to serverTotal
+        val deeperDone = deeper.count { it.isDone }
+        return (serverDone + deeperDone) to (serverTotal + deeper.size)
+    }
     if (nonCancelledChildren.isNotEmpty()) {
         val done = nonCancelledChildren.count { it.isDone }
         return done to nonCancelledChildren.size
