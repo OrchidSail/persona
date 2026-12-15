@@ -5,7 +5,8 @@ import { modelCount, type PanelProvider, type PanelState } from "../../lib/model
 import { weeklyQuota, quotaReset, type LauncherQuotaAnswer } from "../../lib/quota";
 import { cx } from "../atoms";
 import { Icon } from "../icons";
-import { DirectApiTag, isDirectApiEngine, ProviderMark } from "./ProviderMark";
+import { DirectApiTag } from "./DirectApiTag";
+import { isDirectApiEngine, ProviderMark } from "./ProviderMark";
 
 export function LauncherRow({
   provider: p,

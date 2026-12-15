@@ -3,7 +3,6 @@
 // mark, drawn once and first. Direct API providers get a neutral connection icon instead of an Agent brand mark, and an
 // Agent with no mark of its own gets the generic `agent` icon, not a letter, unless its runtime names it. Its own file so
 // the pill imports it without the panel.
-import { t } from "../../i18n";
 import { isMarked, markId } from "../../lib/agent-kind";
 import { AgentMark } from "../AgentMark";
 import { cx } from "../atoms";
@@ -12,23 +11,6 @@ import { Icon } from "../icons";
 /** Whether a provider represents a direct API endpoint rather than an Agent runtime launcher. */
 export function isDirectApiEngine(engine: string | undefined | null, direct?: boolean): boolean {
   return Boolean(direct) || (engine ?? "").trim().toLowerCase() === "api";
-}
-
-/** Compact neutral tag shown beside a direct API provider's name so it stays distinct from same-named runtime launchers. */
-export function DirectApiTag({ engine, direct, className }: { engine?: string | null; direct?: boolean; className?: string }) {
-  if (!isDirectApiEngine(engine, direct)) return null;
-  return (
-    <span
-      data-direct-api-badge=""
-      title={t("ui-modelpanel.direct_api")}
-      className={cx(
-        "inline-flex shrink-0 items-center rounded-full bg-inset px-1 py-0.5 text-submeta leading-none font-medium whitespace-nowrap text-ink-3 shadow-hairline",
-        className,
-      )}
-    >
-      {t("ui-modelpanel.direct_api_badge")}
-    </span>
-  );
 }
 
 /** Decorative: the provider's name is said by what it stands beside. `engine` is the launcher's (AgentMark ids), `label`

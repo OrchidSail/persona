@@ -12,7 +12,8 @@ import { AUTO_EFFORT } from "../../lib/session-models";
 import { cx, Menu, useMenu, type MenuItem } from "../atoms";
 import { Icon } from "../icons";
 import { PriceDetails } from "./Price";
-import { DirectApiTag, isDirectApiEngine, ProviderMark } from "./ProviderMark";
+import { DirectApiTag } from "./DirectApiTag";
+import { isDirectApiEngine, ProviderMark } from "./ProviderMark";
 import { AgyProfileBadge } from "./AgyProfileBadge";
 import { SpeedMark } from "./SpeedMark";
 
