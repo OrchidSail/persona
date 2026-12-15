@@ -217,14 +217,6 @@ fun CoreTasksScreen(
                     revealSearch = !revealSearch
                 }))
             }
-            if (onOpenTaskWorkspace != null) {
-                JIconButton(
-                    icon = PersonaIcons.workflow,
-                    contentDescription = stringResource(R.string.agents_tasks_kernel_workspace_title),
-                    onClick = onOpenTaskWorkspace,
-                    modifier = Modifier.testTag("core-tasks-open-workspace"),
-                )
-            }
             if (onOpenPersonalTodos != null) {
                 JIconButton(
                     icon = PersonaIcons.todo,
@@ -243,6 +235,20 @@ fun CoreTasksScreen(
             }
         },
     ) {
+        if (onOpenTaskWorkspace != null) {
+            item(key = "core-tasks-workspace-entry") {
+                JGroupItem(GroupPosition.Single) {
+                    JRow(
+                        title = stringResource(R.string.agents_tasks_kernel_workspace_title),
+                        leadingIcon = PersonaIcons.workflow,
+                        onClick = onOpenTaskWorkspace,
+                        chevron = true,
+                        modifier = Modifier.testTag("core-tasks-open-workspace"),
+                    )
+                }
+                Spacer(Modifier.height(Tokens.Space.s))
+            }
+        }
         item(key = "core-tasks-filters") {
             CoreTasksFilterStrip(
                 selected = filter,
