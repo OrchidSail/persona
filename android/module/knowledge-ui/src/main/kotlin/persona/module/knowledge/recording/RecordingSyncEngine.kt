@@ -14,6 +14,10 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import persona.core.contracts.api.HubCodedFailure
 import persona.core.contracts.api.KnowledgeRepository
+import persona.core.contracts.api.RecordingDevice
+import persona.core.contracts.api.RecordingPutStatus
+import persona.core.contracts.api.RecordingTranscriptionMode
+import persona.core.contracts.api.RecordingTranscriptionProblem
 import persona.core.contracts.api.RecordingUploadRequest
 import java.io.IOException
 import java.time.Instant
@@ -90,6 +94,9 @@ internal class RecordingSyncEngine(
         }
         wake?.complete(Unit)
         oldWorker?.cancel()
+        if (newScope != null && newScope.hubId.isNotBlank()) {
+            storage.claimUnscopedRecordings(newScope)
+        }
         val store = newScope?.let { storage.readSyncState(it) } ?: RecordingSyncStoreState()
         _snapshot.value = RecordingSyncSnapshot(
             status = RecordingSyncStatus.Idle,
@@ -221,6 +228,9 @@ internal class RecordingSyncEngine(
         }
 
         if (!isSameContext(repository, targetScope)) return@withLock false
+        if (targetScope.hubId.isNotBlank()) {
+            storage.claimUnscopedRecordings(targetScope)
+        }
 
         // 1. Flush pending deletes for targetScope only (per docs/apple/recording.md: 404 keeps pending).
         if (!flushPendingDeletes(repository, targetScope)) return@withLock false
@@ -490,67 +500,70 @@ internal class RecordingSyncEngine(
         }
 
         // Sequentially upload finalized audio segments when hub transcription is active.
-        if (record.transcriptionMode == "hub") {
-            val pendingSegments = record.pendingAudioSegments.sortedBy { it.index }
-            for (seg in pendingSegments) {
-                if (!isSameContext(repository, targetScope)) return SyncRecordResult.TransientFailure
-                val pcmName = seg.pcmFileName ?: continue
-                val pcmFile = storage.segmentFile(record.id, pcmName)
-                if (!pcmFile.exists() || pcmFile.length() == 0L) {
-                    record = markSegmentUploaded(record.id, seg.index) ?: record
-                    continue
-                }
-                val bytes = try {
-                    pcmFile.readBytes()
-                } catch (_: IOException) {
-                    return SyncRecordResult.TransientFailure
-                }
-                if (bytes.isEmpty() || bytes.size % 2 != 0) {
-                    record = markSegmentUploaded(record.id, seg.index) ?: record
-                    continue
-                }
-                try {
-                    repository.putRecordingAudio(record.id, seg.startSeconds, bytes)
-                    storage.deletePcmAfterUpload(record.id, pcmName)
-                    record = markSegmentUploaded(record.id, seg.index) ?: record
-                    onRecordsChanged()
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (error: Exception) {
-                    val failure = error as? HubCodedFailure
-                    when {
-                        failure?.status == 410 || failure?.code == "recording_deleted" -> {
-                            handleTombstone(targetScope, record.id)
-                            return SyncRecordResult.Done
-                        }
-                        failure?.status == 409 && failure.code in setOf("not_hub", "transcription_final", "transcript_expired", "recording_stopped") -> {
-                            record = storage.update(record.id) { current ->
-                                current.copy(
-                                    transcriptionMode = if (failure.code == "not_hub") "device" else current.transcriptionMode,
-                                    segments = current.segments.map { it.copy(audioUploaded = true) },
-                                )
-                            } ?: record
-                            storage.deletePcmAfterUpload(record.id, pcmName)
-                            if (failure.code == "transcript_expired") {
-                                markExpired(targetScope, record.id)
+        when (record.transcriptionMode) {
+            RecordingTranscriptionMode.Hub -> {
+                val pendingSegments = record.pendingAudioSegments.sortedBy { it.index }
+                for (seg in pendingSegments) {
+                    if (!isSameContext(repository, targetScope)) return SyncRecordResult.TransientFailure
+                    val pcmName = seg.pcmFileName ?: continue
+                    val pcmFile = storage.segmentFile(record.id, pcmName)
+                    if (!pcmFile.exists() || pcmFile.length() == 0L) {
+                        record = markSegmentUploaded(record.id, seg.index) ?: record
+                        continue
+                    }
+                    val bytes = try {
+                        pcmFile.readBytes()
+                    } catch (_: IOException) {
+                        return SyncRecordResult.TransientFailure
+                    }
+                    if (bytes.isEmpty() || bytes.size % 2 != 0) {
+                        record = markSegmentUploaded(record.id, seg.index) ?: record
+                        continue
+                    }
+                    try {
+                        repository.putRecordingAudio(record.id, seg.startSeconds, bytes)
+                        storage.deletePcmAfterUpload(record.id, pcmName)
+                        record = markSegmentUploaded(record.id, seg.index) ?: record
+                        onRecordsChanged()
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        val failure = error as? HubCodedFailure
+                        when {
+                            failure?.status == 410 || failure?.code == "recording_deleted" -> {
+                                handleTombstone(targetScope, record.id)
                                 return SyncRecordResult.Done
                             }
-                            if (failure.code == "recording_stopped" && record.active) {
-                                onHubRequestedStop(record.id)
+                            failure?.status == 409 && failure.code in setOf("not_hub", "transcription_final", "transcript_expired", "recording_stopped") -> {
+                                record = storage.update(record.id) { current ->
+                                    current.copy(
+                                        transcriptionMode = if (failure.code == "not_hub") RecordingTranscriptionMode.Device else current.transcriptionMode,
+                                        segments = current.segments.map { it.copy(audioUploaded = true) },
+                                    )
+                                } ?: record
+                                storage.deletePcmAfterUpload(record.id, pcmName)
+                                if (failure.code == "transcript_expired") {
+                                    markExpired(targetScope, record.id)
+                                    return SyncRecordResult.Done
+                                }
+                                if (failure.code == "recording_stopped" && record.active) {
+                                    onHubRequestedStop(record.id)
+                                }
+                                break
                             }
-                            break
-                        }
-                        else -> {
-                            val pause = classifyPause(error)
-                            if (pause != null) {
-                                enterPause(pause)
-                                return SyncRecordResult.Paused
+                            else -> {
+                                val pause = classifyPause(error)
+                                if (pause != null) {
+                                    enterPause(pause)
+                                    return SyncRecordResult.Paused
+                                }
+                                return SyncRecordResult.TransientFailure
                             }
-                            return SyncRecordResult.TransientFailure
                         }
                     }
                 }
             }
+            RecordingTranscriptionMode.Device, RecordingTranscriptionMode.UNKNOWN -> Unit
         }
 
         // Once all pending audio segments have been uploaded and recording is complete, send final complete=true PUT.
@@ -616,7 +629,7 @@ internal class RecordingSyncEngine(
             endedAt = if (completeOverride) record.endedAtIso else null,
             duration = record.durationSeconds,
             language = record.language,
-            device = "phone",
+            device = RecordingDevice.Phone,
             title = record.title,
             kind = record.kind,
             bookmarks = record.bookmarks,
@@ -626,11 +639,20 @@ internal class RecordingSyncEngine(
         )
         return try {
             val response = repository.putRecording(record.id, request)
-            if (response.status == "expired") {
-                markExpired(targetScope, record.id)
-                return PutOutcome.Expired
+            when (response.status) {
+                RecordingPutStatus.Expired -> {
+                    markExpired(targetScope, record.id)
+                    return PutOutcome.Expired
+                }
+                RecordingPutStatus.UNKNOWN -> return PutOutcome.Transient
+                RecordingPutStatus.Stored, RecordingPutStatus.Stale -> Unit
             }
-            val settledMode = response.transcription?.takeIf { it.isNotBlank() } ?: "device"
+            val settledMode = when (val mode = response.transcription) {
+                RecordingTranscriptionMode.Hub -> RecordingTranscriptionMode.Hub
+                RecordingTranscriptionMode.Device -> RecordingTranscriptionMode.Device
+                RecordingTranscriptionMode.UNKNOWN -> RecordingTranscriptionMode.UNKNOWN
+                null -> RecordingTranscriptionMode.Device
+            }
             val updated = storage.update(record.id) { current ->
                 current.copy(
                     transcriptionMode = settledMode,
@@ -659,10 +681,17 @@ internal class RecordingSyncEngine(
                     ),
                 )
             }
+            val hubUnavailable = when (response.transcriptionProblem) {
+                RecordingTranscriptionProblem.Unavailable -> true
+                RecordingTranscriptionProblem.NotMeeting,
+                RecordingTranscriptionProblem.UNKNOWN,
+                null,
+                -> record.transcriptionMode == RecordingTranscriptionMode.Hub && settledMode != RecordingTranscriptionMode.Hub
+            }
             PutOutcome.Updated(
                 record = updated,
                 hubStopped = response.stop,
-                hubTranscriptionUnavailable = response.transcriptionProblem == "unavailable" || (record.transcriptionMode == "hub" && settledMode != "hub"),
+                hubTranscriptionUnavailable = hubUnavailable,
             )
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -740,7 +769,10 @@ internal class RecordingSyncEngine(
         if (record.id in store.expiredIds) return false
         if (store.rejectedRevisions[record.id] == record.revision) return false
         val syncedRev = store.syncedRevisions[record.id] ?: -1L
-        val hasPendingAudio = record.transcriptionMode == "hub" && record.pendingAudioSegments.isNotEmpty()
+        val hasPendingAudio = when (record.transcriptionMode) {
+            RecordingTranscriptionMode.Hub -> record.pendingAudioSegments.isNotEmpty()
+            RecordingTranscriptionMode.Device, RecordingTranscriptionMode.UNKNOWN -> false
+        }
         val needsComplete = record.complete && record.id !in store.syncedCompleteIds
         return syncedRev < record.revision || hasPendingAudio || needsComplete
     }

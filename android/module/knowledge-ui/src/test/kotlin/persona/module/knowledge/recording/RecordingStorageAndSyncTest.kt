@@ -20,9 +20,12 @@ import persona.core.contracts.api.KnowledgeKind
 import persona.core.contracts.api.KnowledgeList
 import persona.core.contracts.api.KnowledgeRepository
 import persona.core.contracts.api.RecordingAudioPutResponse
+import persona.core.contracts.api.RecordingNameSource
 import persona.core.contracts.api.RecordingPutResponse
+import persona.core.contracts.api.RecordingPutStatus
 import persona.core.contracts.api.RecordingRemoteState
 import persona.core.contracts.api.RecordingSyncStateResponse
+import persona.core.contracts.api.RecordingTranscriptionMode
 import persona.core.contracts.api.RecordingUploadRequest
 import java.io.File
 import java.io.IOException
@@ -178,7 +181,7 @@ class RecordingStorageAndSyncTest {
                 endedAtIso = "2026-12-15T10:01:00Z",
                 durationSeconds = 60.0,
                 revision = 500L,
-                transcriptionMode = "hub",
+                transcriptionMode = RecordingTranscriptionMode.Hub,
                 active = false,
                 complete = true,
                 segments = listOf(
@@ -226,7 +229,7 @@ class RecordingStorageAndSyncTest {
                 endedAtIso = "2026-12-15T10:00:30Z",
                 durationSeconds = 30.0,
                 revision = 500L,
-                transcriptionMode = "hub",
+                transcriptionMode = RecordingTranscriptionMode.Hub,
                 active = false,
                 complete = true,
                 segments = listOf(
@@ -291,7 +294,7 @@ class RecordingStorageAndSyncTest {
             ),
         )
 
-        val repo = FakeRecordingRepository().apply { putStatusOverride = "expired" }
+        val repo = FakeRecordingRepository().apply { putStatusOverride = RecordingPutStatus.Expired }
         val engine = RecordingSyncEngine(
             storage = storage,
             scope = backgroundScope,
@@ -306,6 +309,30 @@ class RecordingStorageAndSyncTest {
         // Second sync must issue ZERO further PUTs for expired recording
         assertTrue(engine.syncOnce(forceReconcile = true))
         assertEquals(1, repo.putCalls.size)
+    }
+
+    @Test fun unknownPutStatusDoesNotMarkSyncedOrExpired() = runTest {
+        val storage = RecordingStorage(temp.newFolder("sync-unknown-status"))
+        val id = "48484848-4848-4848-8848-484848484848"
+        storage.save(
+            LocalRecordingRecord(
+                id = id,
+                hubId = "test",
+                assistantId = "",
+                startedAtIso = "2026-12-15T10:00:00Z",
+                durationSeconds = 12.0,
+                revision = 10L,
+                active = false,
+                complete = true,
+            ),
+        )
+        val repo = FakeRecordingRepository().apply { putStatusOverride = RecordingPutStatus.UNKNOWN }
+        val engine = RecordingSyncEngine(storage = storage, scope = backgroundScope, repositoryProvider = { repo })
+
+        assertFalse(engine.syncOnce(forceReconcile = true))
+        val state = storage.readSyncState(RecordingScope("test", ""))
+        assertFalse(id in state.syncedCompleteIds)
+        assertFalse(id in state.expiredIds)
     }
 
     @Test fun backoffWaitIsInterruptedImmediatelyByManualRetryOrForeground() = runTest {
@@ -396,7 +423,7 @@ class RecordingStorageAndSyncTest {
                         complete = true,
                         startedAt = "2026-12-15T09:30:00Z",
                         name = "Q4 Planning",
-                        nameSource = "model",
+                        nameSource = RecordingNameSource.Model,
                     ),
                 ),
                 deleted = listOf(deletedElsewhere),
@@ -435,8 +462,8 @@ internal class FakeRecordingRepository(hubId: String = "test") : KnowledgeReposi
     val audioCalls = mutableListOf<Triple<String, Double, ByteArray>>()
     val deleteCalls = mutableListOf<String>()
     val putErrorForId = mutableMapOf<String, Exception>()
-    var putTranscriptionMode: String = "hub"
-    var putStatusOverride: String = "stored"
+    var putTranscriptionMode: RecordingTranscriptionMode = RecordingTranscriptionMode.Hub
+    var putStatusOverride: RecordingPutStatus = RecordingPutStatus.Stored
     var hubStopNext: Boolean = false
     var failAudioAttemptsRemaining: Int = 0
     var reconcileResponse = RecordingSyncStateResponse()

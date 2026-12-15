@@ -67,6 +67,26 @@ internal class RecordingStorage(
         save(updated)
     }
 
+    /**
+     * Claims recordings started offline before any hub was connected (`hubId.isBlank()`) onto [targetScope] once
+     * the phone connects to a valid hub. Recordings that already belong to any non-blank hub are never touched.
+     */
+    fun claimUnscopedRecordings(targetScope: RecordingScope): List<LocalRecordingRecord> = synchronized(lock) {
+        if (targetScope.hubId.isBlank()) return@synchronized emptyList()
+        val claimed = mutableListOf<LocalRecordingRecord>()
+        for (record in listRecordings(scope = null)) {
+            if (record.canBeClaimedBy(targetScope)) {
+                val updated = record.copy(
+                    hubId = targetScope.hubId,
+                    assistantId = targetScope.assistantId,
+                )
+                save(updated)
+                claimed += updated
+            }
+        }
+        claimed
+    }
+
     fun deleteRecording(id: String): Boolean = synchronized(lock) {
         if (!isSafeRecordingId(id)) return@synchronized false
         val dir = File(rootDir, id)

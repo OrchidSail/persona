@@ -2,6 +2,8 @@ package persona.module.knowledge.recording
 
 import kotlinx.serialization.Serializable
 import persona.core.contracts.api.RecordingBookmarkWire
+import persona.core.contracts.api.RecordingKind
+import persona.core.contracts.api.RecordingTranscriptionMode
 import java.security.MessageDigest
 
 /**
@@ -44,14 +46,14 @@ internal data class LocalRecordingRecord(
     val hubId: String = "",
     val assistantId: String = "",
     val title: String = "",
-    val kind: String = "meeting",
+    val kind: RecordingKind = RecordingKind.Meeting,
     val language: String = "zh-CN",
     val startedAtIso: String,
     val endedAtIso: String? = null,
     val durationSeconds: Double = 0.0,
     val revision: Long = 1L,
-    /** `"hub"` requested at start; may settle to `"device"` if the hub refuses hub transcription. */
-    val transcriptionMode: String = "hub",
+    /** [RecordingTranscriptionMode.Hub] requested at start; may settle to [RecordingTranscriptionMode.Device] if refused. */
+    val transcriptionMode: RecordingTranscriptionMode = RecordingTranscriptionMode.Hub,
     val active: Boolean = true,
     val complete: Boolean = false,
     val recovered: Boolean = false,
@@ -66,6 +68,9 @@ internal data class LocalRecordingRecord(
         get() = segments.filter { it.finalized && !it.audioUploaded && !it.pcmFileName.isNullOrBlank() }
 
     fun belongsTo(target: RecordingScope): Boolean = hubId == target.hubId && assistantId == target.assistantId
+
+    fun canBeClaimedBy(target: RecordingScope): Boolean =
+        hubId.isBlank() && target.hubId.isNotBlank() && (assistantId.isBlank() || assistantId == target.assistantId)
 }
 
 @Serializable

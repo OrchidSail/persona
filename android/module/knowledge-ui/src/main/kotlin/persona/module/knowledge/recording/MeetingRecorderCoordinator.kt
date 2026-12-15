@@ -19,6 +19,8 @@ import kotlinx.coroutines.launch
 import persona.core.contracts.api.KnowledgeConnection
 import persona.core.contracts.api.KnowledgeRepository
 import persona.core.contracts.api.RecordingBookmarkWire
+import persona.core.contracts.api.RecordingKind
+import persona.core.contracts.api.RecordingTranscriptionMode
 import persona.core.moduleapi.AudioFocus
 import persona.core.moduleapi.AudioGrant
 import persona.core.moduleapi.AudioUse
@@ -97,6 +99,7 @@ internal class MeetingRecorderController(
     private var audioGrant: AudioGrant? = null
     private var activeStartedAtMs: Long = 0L
     private var timerJob: Job? = null
+    @Volatile private var lastKnownHubId: String = ""
 
     init {
         scope.launch {
@@ -129,6 +132,9 @@ internal class MeetingRecorderController(
 
     /** Notifies controller & sync engine that paired hub or selected assistant changed. */
     fun onScopeChanged(newScope: RecordingScope?) {
+        if (newScope != null && newScope.hubId.isNotBlank()) {
+            lastKnownHubId = newScope.hubId
+        }
         syncEngine.onScopeChanged(newScope)
         // Clear completed banner if it belonged to another hub/assistant scope.
         _state.update { current ->
@@ -213,7 +219,7 @@ internal class MeetingRecorderController(
                 return false
             }
 
-            val ownerScope = activeScope() ?: RecordingScope(hubId = "", assistantId = assistantIdProvider())
+            val ownerScope = activeScope() ?: RecordingScope(hubId = lastKnownHubId, assistantId = assistantIdProvider())
             val id = uuidProvider()
             val nowMs = nowMillis()
             val startedInstant = Instant.ofEpochMilli(nowMs)
@@ -226,12 +232,12 @@ internal class MeetingRecorderController(
                 hubId = ownerScope.hubId,
                 assistantId = ownerScope.assistantId,
                 title = title,
-                kind = "meeting",
+                kind = RecordingKind.Meeting,
                 language = languageTag,
                 startedAtIso = startedAtIso,
                 durationSeconds = 0.0,
                 revision = nowMs,
-                transcriptionMode = "hub",
+                transcriptionMode = RecordingTranscriptionMode.Hub,
                 active = true,
                 complete = false,
             )
@@ -410,7 +416,11 @@ internal class MeetingRecorderController(
         }
     }
 
-    private fun activeScope(): RecordingScope? = syncEngine.currentScope()
+    private fun activeScope(): RecordingScope? = syncEngine.currentScope()?.also { scope ->
+        if (scope.hubId.isNotBlank()) {
+            lastKnownHubId = scope.hubId
+        }
+    }
 
     private fun onSegmentFinalized(recordingId: String, segment: LocalRecordingSegment) {
         val nowMs = nowMillis()
@@ -480,18 +490,33 @@ internal class MeetingRecorderController(
         val store = storage.readSyncState(rec.scope)
         if (id in store.expiredIds) return true
         val revSynced = (store.syncedRevisions[id] ?: -1L) >= rec.revision && id in store.syncedCompleteIds
-        val audioDone = rec.transcriptionMode != "hub" || rec.pendingAudioSegments.isEmpty()
+        val audioDone = when (rec.transcriptionMode) {
+            RecordingTranscriptionMode.Hub -> rec.pendingAudioSegments.isEmpty()
+            RecordingTranscriptionMode.Device, RecordingTranscriptionMode.UNKNOWN -> true
+        }
         return rec.complete && revSynced && audioDone
     }
 
     private fun pendingLocalRecords(scope: RecordingScope?): List<LocalRecordingRecord> {
-        val target = scope ?: return emptyList()
+        val target = scope ?: RecordingScope(hubId = lastKnownHubId, assistantId = assistantIdProvider())
         val store = storage.readSyncState(target)
-        return storage.listRecordings(target).filter { rec ->
+        val candidates = if (scope != null) {
+            storage.listRecordings(target)
+        } else {
+            val assistant = assistantIdProvider()
+            storage.listRecordings(scope = null).filter { rec ->
+                rec.belongsTo(target) || (rec.hubId.isBlank() && (rec.assistantId.isBlank() || rec.assistantId == assistant))
+            }
+        }
+        return candidates.filter { rec ->
+            val audioPending = when (rec.transcriptionMode) {
+                RecordingTranscriptionMode.Hub -> rec.pendingAudioSegments.isNotEmpty()
+                RecordingTranscriptionMode.Device, RecordingTranscriptionMode.UNKNOWN -> false
+            }
             !rec.active && rec.id !in store.expiredIds && (
                 (store.syncedRevisions[rec.id] ?: -1L) < rec.revision ||
                     (rec.complete && rec.id !in store.syncedCompleteIds) ||
-                    (rec.transcriptionMode == "hub" && rec.pendingAudioSegments.isNotEmpty()) ||
+                    audioPending ||
                     rec.recovered
                 )
         }

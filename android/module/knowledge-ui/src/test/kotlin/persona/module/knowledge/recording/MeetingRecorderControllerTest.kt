@@ -93,6 +93,60 @@ class MeetingRecorderControllerTest {
         assertNull(controller.state.value.completedRecordingId)
     }
 
+    @Test fun offlineStartedRecordingClaimsAndUploadsOnHub1ReconnectWithoutLeakingToHub2() = runTest {
+        var nowMs = 1_765_800_100_000L
+        val storage = RecordingStorage(temp.newFolder("ctrl-offline-reconnect"), nowMillis = { nowMs })
+        val capture = FakeCaptureEngine()
+        var currentRepo: FakeRecordingRepository? = null
+        val ioDisp = StandardTestDispatcher(testScheduler)
+        val offlineId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+
+        val controller = MeetingRecorderController(
+            storage = storage,
+            captureEngine = capture,
+            scope = backgroundScope,
+            repositoryProvider = { currentRepo },
+            audioFocusProvider = { null },
+            assistantIdProvider = { "assistant-a" },
+            ioDispatcher = ioDisp,
+            nowMillis = { nowMs },
+            uuidProvider = { offlineId },
+        )
+
+        // 1. Start and finish a recording while completely offline (never connected yet -> hubId == "")
+        assertTrue(controller.startRecording(languageTag = "en-US"))
+        assertEquals("", storage.read(offlineId)!!.hubId)
+        nowMs += 15_000L
+        capture.emitSegment(index = 0, startSeconds = 0.0, durationSeconds = 15.0)
+        controller.stopRecording()
+        runCurrent()
+        assertEquals(MeetingRecordingPhase.Completed, controller.state.value.phase)
+        assertFalse(controller.state.value.completedSynced)
+        assertTrue(controller.state.value.localPending.any { it.id == offlineId })
+
+        // 2. Reconnect to hub-1 -> offline recording is claimed once onto (hub-1, assistant-a) and uploaded!
+        val repoHub1 = FakeRecordingRepository(hubId = "hub-1")
+        currentRepo = repoHub1
+        controller.onScopeChanged(RecordingScope("hub-1", "assistant-a"))
+        runCurrent()
+
+        val claimed = storage.read(offlineId)!!
+        assertEquals("hub-1", claimed.hubId)
+        assertEquals("assistant-a", claimed.assistantId)
+        assertTrue(repoHub1.putCalls.any { it.first == offlineId && it.second.complete })
+        assertEquals(listOf(0.0), repoHub1.audioCalls.map { it.second })
+
+        // 3. Switch to hub-2 -> already-owned hub-1 recording must NEVER upload to or be deleted/pruned by hub-2!
+        val repoHub2 = FakeRecordingRepository(hubId = "hub-2")
+        currentRepo = repoHub2
+        controller.onScopeChanged(RecordingScope("hub-2", "assistant-a"))
+        runCurrent()
+        assertTrue(repoHub2.putCalls.isEmpty())
+        assertTrue(repoHub2.audioCalls.isEmpty())
+        assertTrue(repoHub2.deleteCalls.isEmpty())
+        assertEquals("hub-1", storage.read(offlineId)!!.hubId)
+    }
+
     @Test fun audioFocusCollisionRefusesStartAndPreemptionStopsCleanly() = runTest {
         val storage = RecordingStorage(temp.newFolder("ctrl-focus"))
         val capture = FakeCaptureEngine()
