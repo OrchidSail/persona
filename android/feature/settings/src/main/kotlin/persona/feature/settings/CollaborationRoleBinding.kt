@@ -136,6 +136,7 @@ internal fun RoleBindingFields(
             }
             ProfileModelField(
                 value = value.model.orEmpty(),
+                resolvedModelId = binding.model.ifBlank { value.model.orEmpty() },
                 inheritedModel = inheritedModel,
                 defaultLabel = defaultLabel,
                 providerName = providerName,

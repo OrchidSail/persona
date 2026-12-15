@@ -124,16 +124,22 @@ internal class ModelSwitchAllModel(
         mutable.update { it.copy(choice = change(it.choice), preview = null, previewReplacesBalanced = false, error = null) }
 
     fun pickSource(provider: String) = choose { it.copy(provider = provider, model = "", effort = "") }
-    fun pickModel(model: String) = choose { current ->
-        val folded = state.value.foldedModels
-        val group = folded.firstOrNull { it.matchesModel(model) }
-        if (group != null && group.variants.isNotEmpty()) {
-            val matched = group.variants.firstOrNull { it.id.raw.equals(model, ignoreCase = true) }
-                ?: group.variants.firstOrNull { it.defaultEffort.equals(current.effort, ignoreCase = true) }
-                ?: ModelVariantGroups.defaultVariant(group.variants) { it.defaultEffort }
-            current.copy(model = matched.id.raw, effort = "")
-        } else {
-            current.copy(model = model, effort = "")
+    fun pickModel(model: String) {
+        val snapshot = state.value
+        val carryEffort = snapshot.selectedEffort
+        val folded = snapshot.foldedModels
+        choose { current ->
+            val group = folded.firstOrNull { it.matchesModel(model) }
+            if (group != null && group.variants.isNotEmpty()) {
+                val matched = group.variants.firstOrNull { it.id.raw.equals(model, ignoreCase = true) }
+                    ?: carryEffort.takeIf(String::isNotBlank)?.let { eff ->
+                        group.variants.firstOrNull { it.defaultEffort.equals(eff, ignoreCase = true) }
+                    }
+                    ?: ModelVariantGroups.defaultVariant(group.variants) { it.defaultEffort }
+                current.copy(model = matched.id.raw, effort = "")
+            } else {
+                current.copy(model = model, effort = "")
+            }
         }
     }
     fun pickEffort(effort: String) = choose { current ->

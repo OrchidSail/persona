@@ -308,4 +308,33 @@ class ModelVariantGroupsTest {
         assertNull(claudeState.legacy)
         assertEquals(LauncherBindingPatch(effort = "low"), claudeState.pickEffort("low"))
     }
+
+    @Test fun panelPrefsUpdateFavoriteEditsSavedSetupAndDeduplicatesMatchingFavorite() {
+        val base = PanelPrefs(
+            favorites = listOf(
+                PanelFavorite("fav-1", PanelConfig("agy", "gemini-4-neon-xhigh")),
+                PanelFavorite("fav-2", PanelConfig("agy", "gemini-4-neon-low")),
+            ),
+            overrides = mapOf(PanelPrefs.overrideKey("agy", "gemini-4-neon") to PanelOverride(effort = "high")),
+        )
+
+        // Editing fav-1 to a distinct variant updates only fav-1 and leaves overrides intact.
+        val edited = base.updateFavorite("fav-1", PanelConfig("agy", "gemini-4-neon-medium", effort = ""))
+        assertEquals(
+            listOf(
+                PanelFavorite("fav-1", PanelConfig("agy", "gemini-4-neon-medium")),
+                PanelFavorite("fav-2", PanelConfig("agy", "gemini-4-neon-low")),
+            ),
+            edited.favorites,
+        )
+        assertEquals(base.overrides, edited.overrides)
+
+        // Editing fav-1 to match fav-2 deduplicates by dropping fav-1.
+        val deduped = base.updateFavorite("fav-1", PanelConfig("agy", "gemini-4-neon-low"))
+        assertEquals(listOf(PanelFavorite("fav-2", PanelConfig("agy", "gemini-4-neon-low"))), deduped.favorites)
+        assertEquals(base.overrides, deduped.overrides)
+
+        // Unknown uid is a no-op.
+        assertEquals(base, base.updateFavorite("missing", PanelConfig("agy", "gemini-4-neon-low")))
+    }
 }

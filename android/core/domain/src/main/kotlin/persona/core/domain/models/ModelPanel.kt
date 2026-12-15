@@ -160,6 +160,14 @@ data class PanelPrefs(
 
     fun removeFavorite(uid: String): PanelPrefs = copy(favorites = favorites.filterNot { it.uid == uid })
 
+    /** A favorite's Customize edit: cleans [setup], and drops the edited favorite if it becomes identical to another. */
+    fun updateFavorite(uid: String, setup: PanelConfig): PanelPrefs {
+        if (favorites.none { it.uid == uid }) return this
+        val next = PanelFavorite(uid, setup.clean())
+        if (favorites.any { it.uid != uid && it.setup.same(next.setup) }) return removeFavorite(uid)
+        return copy(favorites = favorites.map { if (it.uid == uid) next else it })
+    }
+
     /** After [config] applied: it moves to the front of Recent (once), [RECENT_MAX] at most. */
     fun pushRecent(config: PanelConfig): PanelPrefs =
         copy(recent = (listOf(config.clean()) + recent.filterNot { it.same(config) }).take(RECENT_MAX))

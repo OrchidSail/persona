@@ -751,7 +751,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.form(
                     enabled = false, chevron = false, trailing = { JIcon(PhIcons.LockSimple, stringResource(R.string.settings_src_model_locked), tint = PersonaTheme.palette.ink3) })
                 else JRow(stringResource(R.string.settings_src_model_model), value = picked?.label ?: draft.model.ifEmpty { stringResource(R.string.settings_src_default) },
                     subtitle = when {
-                        foldedPicked -> draft.model
+                        foldedPicked -> state.launcherBinding.model.ifBlank { draft.model }
                         picked != null -> picked.detailLine()
                         draft.model.isNotEmpty() -> stringResource(R.string.settings_src_model_not_listed)
                         else -> state.defaultModelDetail

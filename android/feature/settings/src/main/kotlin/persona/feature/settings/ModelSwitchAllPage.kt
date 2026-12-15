@@ -173,12 +173,17 @@ internal fun ModelSwitchAllPage(model: ModelSwitchAllModel, onBack: () -> Unit) 
                     item("model-$keyId") {
                         JGroupItem(GroupPosition.of(index + 1, totalModels)) {
                             JRow(entry.name, chevron = false,
-                                trailing = { JRadio(checked, null) }, onClick = { model.pickModel(entry.id) })
+                                trailing = { JRadio(checked, null) }, onClick = { if (!checked) model.pickModel(entry.baseId ?: entry.id) })
                         }
                     }
                 }
                 val selectedEffort = state.selectedEffort
-                val efforts = listOf("" to keepEffort) + state.efforts.map { it to it }
+                val foldedEffort = state.selectedFoldedModel?.variants?.isNotEmpty() == true
+                val efforts = if (foldedEffort) {
+                    state.efforts.map { it to it }
+                } else {
+                    listOf("" to keepEffort) + state.efforts.map { it to it }
+                }
                 item("effort-header") { JSectionHeader(stringResource(R.string.settings_switch_all_effort)) }
                 efforts.forEachIndexed { index, (id, name) ->
                     item("effort-$id") {

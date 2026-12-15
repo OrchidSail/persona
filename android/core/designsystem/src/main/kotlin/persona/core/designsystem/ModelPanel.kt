@@ -474,6 +474,8 @@ private fun SetupPage(
                     if (showDefaultOption) add("")
                     addAll(model.efforts)
                 }
+                val blockedCurrentVariant = variants != null && row.current && row.kind == PanelRow.Kind.Model &&
+                    (picking || ModelPanel.rowBlock(row.provider, state, current = true) != null)
                 options.forEachIndexed { idx, level ->
                     val checked = level == nowEffort
                     val label = if (level.isEmpty()) defaultWord else words.effort(level)
@@ -482,6 +484,7 @@ private fun SetupPage(
                         JRow(
                             title = label,
                             modifier = Modifier.semantics { selected = checked },
+                            enabled = !blockedCurrentVariant,
                             chevron = false,
                             titleAccessory = if (rec) ({
                                 JTag(stringResource(R.string.designsystem_modelpanel_recommended))
@@ -491,7 +494,15 @@ private fun SetupPage(
                             }) else null,
                             onClick = {
                                 if (checked) return@JRow
-                                if (variants != null) {
+                                val favorite = row.favorite
+                                if (row.kind == PanelRow.Kind.Favorite && favorite != null) {
+                                    val nextSetup = if (variants != null) {
+                                        ModelPanel.levelSetup(row, level)
+                                    } else {
+                                        favorite.setup.copy(effort = level.ifEmpty { null }).clean()
+                                    }
+                                    if (nextSetup != null) onPrefs(prefs.updateFavorite(favorite.uid, nextSetup))
+                                } else if (variants != null) {
                                     val nextPrefs = if (level == variants.first) {
                                         prefs.resetOverride(row.provider.id, variants.base)
                                     } else {
@@ -499,7 +510,7 @@ private fun SetupPage(
                                     }
                                     if (row.current && row.kind == PanelRow.Kind.Model) {
                                         val nextSetup = ModelPanel.levelSetup(row, level)
-                                        if (nextSetup != null && !picking && ModelPanel.rowBlock(row.provider, state, current = true) == null) {
+                                        if (nextSetup != null && !blockedCurrentVariant) {
                                             onPrefs(nextPrefs)
                                             if (nextSetup.model != model.id || state.pending != null) {
                                                 onPick(nextSetup)
@@ -542,7 +553,7 @@ private fun SetupPage(
                 override != null -> R.string.designsystem_modelpanel_setup_customized
                 else -> R.string.designsystem_modelpanel_setup_recommended
             }), Modifier.weight(1f), style = PersonaTheme.type.caption, color = palette.ink2)
-            if (override != null && (edit == PanelRow.EffortEdit.Preference || variants != null)) JTextButton(stringResource(R.string.designsystem_modelpanel_reset),
+            if (row.kind != PanelRow.Kind.Favorite && override != null && (edit == PanelRow.EffortEdit.Preference || variants != null)) JTextButton(stringResource(R.string.designsystem_modelpanel_reset),
                 { onPrefs(prefs.resetOverride(row.provider.id, overrideModelId)) })
         }
         Spacer(Modifier.height(Tokens.Space.s))

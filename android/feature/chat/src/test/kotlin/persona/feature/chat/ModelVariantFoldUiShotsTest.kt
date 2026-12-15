@@ -15,12 +15,17 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -37,21 +42,46 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import persona.core.contracts.ModelPick
 import persona.core.contracts.Session
+import persona.core.contracts.SessionKey
 import persona.core.contracts.api.AgentLauncher
 import persona.core.contracts.api.AgentModel
+import persona.core.contracts.api.AssistantConfig
 import persona.core.contracts.api.AssistantLaunchers
+import persona.core.contracts.api.AssistantManagement
+import persona.core.contracts.api.AssistantNotes
+import persona.core.contracts.api.ChannelCatalogView
+import persona.core.contracts.api.ChannelConfig
+import persona.core.contracts.api.ChannelModel
+import persona.core.contracts.api.ChannelSupply
+import persona.core.contracts.api.CombinationVerdict
+import persona.core.contracts.api.ExecutionCatalog
+import persona.core.contracts.api.ExecutionChannelDelete
+import persona.core.contracts.api.ExecutionChannelMutation
+import persona.core.contracts.api.ExecutionChannelRollback
+import persona.core.contracts.api.ExecutionConfig
+import persona.core.contracts.api.ExecutionSpec
+import persona.core.contracts.api.LauncherAlias
 import persona.core.contracts.api.LauncherDefault
 import persona.core.contracts.api.LauncherModels
+import persona.core.contracts.api.MachineReadiness
+import persona.core.contracts.api.MemoryFile
 import persona.core.contracts.api.OrchestratorSpec
+import persona.core.contracts.api.Run
+import persona.core.contracts.api.RuntimeCapability
+import persona.core.contracts.api.ScheduledTask
 import persona.core.designsystem.AppStyle
 import persona.core.designsystem.JModelPanel
 import persona.core.designsystem.JModelPill
+import persona.core.designsystem.LocalHubFeatures
 import persona.core.designsystem.ModelPillWidth
 import persona.core.designsystem.PersonaTheme
 import persona.core.designsystem.Tokens
 import persona.core.domain.models.ModelList
 import persona.core.domain.models.PanelConfig
+import persona.core.domain.models.PanelFavorite
+import persona.core.domain.models.PanelOverride
 import persona.core.domain.models.PanelPrefs
+import persona.core.domain.models.PanelReason
 import persona.core.domain.models.PersonaModelPanel
 import java.io.File
 
@@ -286,5 +316,220 @@ class ModelVariantFoldUiShotsTest {
         val pillDark = rule.onNodeWithTag("pill-card").captureToImage().asAndroidBitmap()
         assertHasInk("pill-dark", pillDark)
         saveShot("pill-dark", pillDark)
+    }
+
+    @Test fun editingFavoriteFoldedVariantUpdatesFavoriteWithoutMutatingOverridesOrShowingReset() {
+        val initialOverride = mapOf(PanelPrefs.overrideKey("agy", "gemini-4-neon") to PanelOverride(effort = "high"))
+        var prefs by mutableStateOf(
+            PanelPrefs(
+                favorites = listOf(PanelFavorite("fav-1", PanelConfig("agy", "gemini-4-neon-xhigh"))),
+                overrides = initialOverride,
+            ),
+        )
+        var picked: PanelConfig? = null
+
+        rule.setContent {
+            val res = LocalResources.current
+            val chat = PersonaModelPanel.Chat(session, isMain = true, kept = true)
+            val setup = PersonaModelPanel.setup(chat, info)
+            val panel = PersonaModelPanel.panel(
+                setup = setup,
+                info = info,
+                listFor = { id ->
+                    when (id) {
+                        "agy" -> ModelList(read = true, list = agyCatalog)
+                        else -> ModelList(read = true, list = claudeCatalog)
+                    }
+                },
+                typed = false,
+                engine = "agy",
+                running = false,
+                switching = false,
+                session = session,
+            )
+            PersonaTheme(darkTheme = false, reduceMotion = true, style = AppStyle.Glass) {
+                JModelPanel(
+                    providers = panel.providers,
+                    state = panel.state,
+                    prefs = prefs,
+                    onPrefs = { prefs = it },
+                    words = panelWords(res),
+                    onPick = { picked = it },
+                    onDismiss = {},
+                )
+            }
+        }
+
+        rule.waitForIdle()
+        // First row in All view is the Favorites section's saved agy setup.
+        rule.onAllNodesWithContentDescription("自定义")[0].performClick()
+        rule.waitForIdle()
+
+        rule.onNodeWithText("Gemini 4 Neon 的配置").assertExists()
+        rule.onNodeWithText("思考强度 · 很高").assertExists()
+        rule.onNodeWithText("很高").assertIsSelected()
+        // Favorites must never show the model override Reset button.
+        rule.onNodeWithText("恢复默认").assertDoesNotExist()
+        rule.onNodeWithText("恢复推荐").assertDoesNotExist()
+
+        rule.onNodeWithText("低").performClick()
+        rule.waitForIdle()
+
+        assertEquals(listOf(PanelFavorite("fav-1", PanelConfig("agy", "gemini-4-neon-low"))), prefs.favorites)
+        assertEquals(initialOverride, prefs.overrides)
+        assertNull(picked)
+        rule.onNodeWithText("思考强度 · 低").assertExists()
+        rule.onNodeWithText("低").assertIsSelected()
+    }
+
+    @Test fun blockedCurrentFoldedVariantDisablesEffortRowsInSetupPage() {
+        var prefs by mutableStateOf(PanelPrefs())
+        var busy by mutableStateOf<PanelReason?>(null)
+        var picked: PanelConfig? = null
+
+        rule.setContent {
+            val res = LocalResources.current
+            val chat = PersonaModelPanel.Chat(session, isMain = true, kept = true)
+            val setup = PersonaModelPanel.setup(chat, info)
+            val panel = PersonaModelPanel.panel(
+                setup = setup,
+                info = info,
+                listFor = { id ->
+                    when (id) {
+                        "agy" -> ModelList(read = true, list = agyCatalog)
+                        else -> ModelList(read = true, list = claudeCatalog)
+                    }
+                },
+                typed = false,
+                engine = "agy",
+                running = true,
+                switching = false,
+                session = session,
+            )
+            PersonaTheme(darkTheme = false, reduceMotion = true, style = AppStyle.Glass) {
+                JModelPanel(
+                    providers = panel.providers,
+                    state = panel.state.copy(busy = busy),
+                    prefs = prefs,
+                    onPrefs = { prefs = it },
+                    words = panelWords(res),
+                    onPick = { picked = it },
+                    onDismiss = {},
+                )
+            }
+        }
+
+        rule.waitForIdle()
+        rule.onAllNodesWithContentDescription("自定义")[0].performClick()
+        rule.waitForIdle()
+        busy = PanelReason.Busy
+        rule.waitForIdle()
+
+        rule.onNodeWithText("低").assertIsNotEnabled()
+        rule.onNodeWithText("中").assertIsNotEnabled()
+        rule.onNodeWithText("高").assertIsNotEnabled()
+        rule.onNodeWithText("很高").assertIsNotEnabled()
+        rule.onNodeWithText("低").performClick()
+        rule.waitForIdle()
+
+        assertNull(picked)
+        assertEquals(PanelPrefs(), prefs)
+    }
+
+    @Test fun personaModelPillDoesNotLeakStaleSessionEffortIntoSimpleModelSheet() {
+        val agyExecCatalog = ExecutionCatalog(
+            runtimes = listOf(
+                RuntimeCapability("agy", protocols = listOf("agy"), efforts = listOf("low", "medium", "high", "xhigh")),
+            ),
+            channels = listOf(
+                ChannelSupply(
+                    name = "native:agy",
+                    kind = "native",
+                    runtimes = listOf("agy"),
+                    models = listOf(
+                        ChannelModel("gemini-4-neon-xhigh", name = "Gemini 4 Neon (XHigh)", efforts = listOf("low", "medium", "high", "xhigh")),
+                    ),
+                ),
+            ),
+            machines = listOf(
+                MachineReadiness("box", name = "Box", online = true, known = true, runtimes = listOf("agy"), channels = listOf("native:agy")),
+            ),
+            aliases = listOf(
+                LauncherAlias("agy", ExecutionSpec("agy", "native:agy")),
+            ),
+            combinations = listOf(
+                CombinationVerdict(
+                    spec = ExecutionSpec("agy", "native:agy", "gemini-4-neon-xhigh"),
+                    level = CombinationVerdict.LEVEL_ALLOWED,
+                    tier = CombinationVerdict.TIER_NATIVE,
+                    launcher = "agy",
+                    recommended = true,
+                ),
+            ),
+        )
+        // Running agy session without explicit modelPick, carrying stale session effort = "medium".
+        val staleSession = session.copy(modelPick = null, effort = "medium")
+        val api = object : AssistantManagement {
+            override suspend fun config() = AssistantConfig(machineId = "box", launcher = "agy", main = "s-main")
+            override suspend fun mainAssistantLauncherList(machineId: String, refresh: Boolean) = info
+            override suspend fun assistantLauncherList(machineId: String, refresh: Boolean) = info
+            override suspend fun launcherModels(machineId: String, launcher: String) = agyCatalog
+            override suspend fun setModelPick(session: SessionKey, pick: ModelPick): ModelPick = pick
+            override suspend fun clearModelPick(session: SessionKey) = Unit
+            override suspend fun warm() = Unit
+            override suspend fun endConversation(session: SessionKey) = Unit
+            override suspend fun tasks() = emptyList<ScheduledTask>()
+            override suspend fun saveTask(task: ScheduledTask) = task
+            override suspend fun deleteTask(id: String) = Unit
+            override suspend fun runTask(id: String) = SessionKey("box", "s-main")
+            override suspend fun freshTask(id: String) = ScheduledTask(id)
+            override suspend fun runs() = emptyList<Run>()
+            override suspend fun notes() = AssistantNotes()
+            override suspend fun setNotes(text: String) = Unit
+            override suspend fun memory() = emptyList<MemoryFile>()
+            override suspend fun saveMemory(name: String, content: String) = Unit
+            override suspend fun deleteMemory(name: String) = Unit
+        }
+        val exec = object : ExecutionConfig {
+            override suspend fun catalog(machine: String?): ExecutionCatalog = agyExecCatalog
+            override suspend fun validate(spec: ExecutionSpec, machine: String?): CombinationVerdict =
+                CombinationVerdict(spec = spec, level = CombinationVerdict.LEVEL_ALLOWED, launcher = "agy", recommended = true)
+            override suspend fun channels(): ChannelCatalogView? = null
+            override suspend fun saveChannel(config: ChannelConfig, revision: Long?) = ExecutionChannelMutation.Conflict
+            override suspend fun deleteChannel(name: String, revision: Long?) = ExecutionChannelDelete.Conflict
+            override suspend fun rollbackChannels(revision: Long?) = ExecutionChannelRollback.Conflict
+        }
+
+        rule.setContent {
+            CompositionLocalProvider(LocalHubFeatures provides setOf(PersonaModelPanel.MODEL_PICK)) {
+                PersonaTheme(darkTheme = false, reduceMotion = true, style = AppStyle.Glass) {
+                    Box {
+                        PersonaModelPill(
+                            session = staleSession,
+                            machineId = "box",
+                            management = api,
+                            width = ModelPillWidth.Wide,
+                            pagePick = null,
+                            onPagePick = {},
+                            onNotice = {},
+                            execution = exec,
+                        )
+                    }
+                }
+            }
+        }
+
+        rule.waitUntil(5_000) {
+            rule.onAllNodes(hasContentDescription("Gemini 4 Neon", substring = true)).fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.onNodeWithTag("model-pill").performClick()
+        rule.waitUntil(5_000) {
+            rule.onAllNodes(hasText("gemini-4-neon-xhigh", substring = true) or hasText("Gemini 4 Neon", substring = true) and hasAnyAncestor(isDialog()), useUnmergedTree = true)
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        // Stale session effort ("中" / "medium") must NOT be seeded into SimpleModelSheet's effort row.
+        rule.onAllNodes(hasText("中") and hasAnyAncestor(isDialog()), useUnmergedTree = true).let { nodes ->
+            assertEquals("Stale session effort '中' must not leak into SimpleModelSheet", 0, nodes.fetchSemanticsNodes().size)
+        }
     }
 }

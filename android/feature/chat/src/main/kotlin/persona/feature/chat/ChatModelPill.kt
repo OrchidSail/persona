@@ -877,10 +877,14 @@ fun PersonaModelPill(
             catalog = executionCatalog,
             picks = recommended,
             machine = machineId,
-            current = shownSession?.modelPick ?: ModelPick(
+            current = shownSession?.modelPick?.let { pick ->
+                if (pick.launcher == setup.provider && ModelVariantGroups.splitAgyEffortVariant(setup.model) != null) {
+                    pick.copy(model = panel.state.current?.model ?: setup.model, effort = panel.state.current?.effort ?: setup.effort)
+                } else pick
+            } ?: ModelPick(
                 launcher = setup.provider,
                 model = panel.state.current?.model ?: setup.model,
-                effort = panel.state.current?.effort ?: setup.effort ?: shownSession?.effort,
+                effort = panel.state.current?.effort ?: setup.effort,
             ),
             keptSession = if (kept) session else null,
             management = management,

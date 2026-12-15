@@ -1525,6 +1525,7 @@ private fun ProfilePurposeEditorCard(
             }
             ProfileModelField(
                 value = entry.model,
+                resolvedModelId = purposeBinding.model.ifBlank { entry.model },
                 inheritedModel = inheritedModel,
                 defaultLabel = stringResource(R.string.settings_model_profiles_purpose_follow_default),
                 providerName = providerObj?.displayName ?: providerId,
@@ -1640,6 +1641,7 @@ private fun ProfileTierEditorCard(
         }
         ProfileModelField(
             value = tier.model,
+            resolvedModelId = tierBinding.model.ifBlank { tier.model },
             inheritedModel = inheritedModel,
             defaultLabel = stringResource(R.string.settings_src_model_provider_default),
             providerName = tierProvider?.displayName ?: tier.launcher,
@@ -1702,6 +1704,7 @@ internal fun ProfileModelField(
     onPickSheet: () -> Unit,
     onChange: (String) -> Unit,
     onRetry: (() -> Unit)?,
+    resolvedModelId: String = value,
 ) {
     if (list?.locked != null) {
         JGroupItem(GroupPosition.Single, Modifier.padding(top = Tokens.Space.xs)) {
@@ -1726,7 +1729,7 @@ internal fun ProfileModelField(
                 title = stringResource(R.string.settings_src_model_model),
                 value = picked?.label ?: value.ifEmpty { defaultLabel },
                 subtitle = when {
-                    foldedPicked -> value
+                    foldedPicked -> resolvedModelId.ifBlank { value }
                     picked != null -> picked.detailLine()
                     value.isNotEmpty() -> stringResource(R.string.settings_src_model_not_listed)
                     else -> defaultDetail

@@ -93,4 +93,50 @@ class ModelVariantFoldingSettingsTest {
         assertEquals("xhigh", stateXHigh.selectedEffort)
         assertEquals(listOf("low", "medium", "high", "xhigh"), stateXHigh.efforts)
     }
+
+    @Test fun switchAllModelPreservesEffortAcrossFoldedModelSwitchesAndRespectsExplicitVariant() {
+        val proEfforts = listOf("medium", "high", "xhigh")
+        val agySource = ModelSwitchSource(
+            provider = "launcher.agy",
+            name = "Antigravity CLI",
+            group = ModelSwitchSourceGroup.Launcher,
+            agent = "agy",
+            health = ModelSwitchSourceHealth.Ok,
+            models = listOf(
+                ModelSwitchSourceModel(ModelSwitchModelID("gemini-4-neon-low"), "Gemini 4 Neon (Low)", neonEfforts, "low"),
+                ModelSwitchSourceModel(ModelSwitchModelID("gemini-4-neon-medium"), "Gemini 4 Neon (Medium)", neonEfforts, "medium"),
+                ModelSwitchSourceModel(ModelSwitchModelID("gemini-4-neon-high"), "Gemini 4 Neon (High)", neonEfforts, "high"),
+                ModelSwitchSourceModel(ModelSwitchModelID("gemini-4-neon-xhigh"), "Gemini 4 Neon (XHigh)", neonEfforts, "xhigh"),
+                ModelSwitchSourceModel(ModelSwitchModelID("gemini-4-pro-medium"), "Gemini 4 Pro (Medium)", proEfforts, "medium"),
+                ModelSwitchSourceModel(ModelSwitchModelID("gemini-4-pro-high"), "Gemini 4 Pro (High)", proEfforts, "high"),
+                ModelSwitchSourceModel(ModelSwitchModelID("gemini-4-pro-xhigh"), "Gemini 4 Pro (XHigh)", proEfforts, "xhigh"),
+            ),
+        )
+        val hub = object : persona.core.contracts.api.ModelConfiguration by SwitchAllFakeHub() {
+            override suspend fun switchSources() = persona.core.contracts.generated.ModelSwitchSources(sources = listOf(agySource))
+        }
+        val vm = ModelSwitchAllModel(hub, revision = { "rev-1" }, reload = {})
+        kotlinx.coroutines.runBlocking { vm.loadSources() }
+        vm.pickSource("launcher.agy")
+        vm.pickModel("gemini-4-neon")
+        vm.pickEffort("xhigh")
+        assertEquals("gemini-4-neon-xhigh", vm.state.value.choice.model)
+        assertEquals("xhigh", vm.state.value.selectedEffort)
+
+        // Switching to another folded model by base ID preserves the active xhigh effort.
+        vm.pickModel("gemini-4-pro")
+        assertEquals("gemini-4-pro-xhigh", vm.state.value.choice.model)
+        assertEquals("", vm.state.value.choice.effort)
+        assertEquals("xhigh", vm.state.value.selectedEffort)
+
+        // Explicit concrete variant ID is still honored directly.
+        vm.pickModel("gemini-4-neon-low")
+        assertEquals("gemini-4-neon-low", vm.state.value.choice.model)
+        assertEquals("low", vm.state.value.selectedEffort)
+
+        // Switching to a folded model that lacks "low" falls back to its recommended default ("medium").
+        vm.pickModel("gemini-4-pro")
+        assertEquals("gemini-4-pro-medium", vm.state.value.choice.model)
+        assertEquals("medium", vm.state.value.selectedEffort)
+    }
 }
