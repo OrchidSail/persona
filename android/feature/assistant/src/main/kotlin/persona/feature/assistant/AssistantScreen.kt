@@ -1731,7 +1731,30 @@ private fun AssistantMainBodyContent(
     } else if (ctx.clearedPage) {
         Box(Modifier.fillMaxSize().padding(padding).testTag("main-cleared"))
     } else if (ctx.healthPage) {
-        HealthHome(view.healthChats.value, contentPadding = padding, onOpen = { ctx.openConversation(it) }, onCopy = { ctx.copyId(it) })
+        val assistantHost = LocalAssistantHost.current
+        val composer = ctx.composerState.composer
+        val healthOffline = ctx.managers.offline != null ||
+            (inputs.connection != null && inputs.connection != persona.core.contracts.api.ConnectionState.Online)
+        persona.feature.assistant.health.HealthSpaceHome(
+            chats = view.healthChats.value,
+            hubId = ctx.managerChoice.hubId.orEmpty(),
+            managerId = ctx.managerChoice.manager,
+            hubFeatures = ctx.hubFeatures,
+            offline = healthOffline,
+            fallbackMachineId = ctx.snapshot.mainSession?.machineId,
+            healthApi = assistantHost?.healthApi,
+            trendsSource = assistantHost?.healthTrends,
+            connection = assistantHost?.connection,
+            permissionRequester = assistantHost?.healthPermissionRequester,
+            onOpenHealthConnectInstall = assistantHost?.openHealthConnectInstall,
+            contentPadding = padding,
+            onOpen = { ctx.openConversation(it) },
+            onCopy = { ctx.copyId(it) },
+            onQuickPrompt = { prompt ->
+                composer.value = androidx.compose.ui.text.input.TextFieldValue(prompt, androidx.compose.ui.text.TextRange(prompt.length))
+                ctx.submit()
+            },
+        )
     } else if (homeSpace != null) {
         val track = ctx.spaces?.track(homeSpace)
         SpaceHome(
@@ -2212,33 +2235,6 @@ private fun NewChatPage(
         }
         item(span = { GridItemSpan(2) }) {
             UsageHomeSection(usageHistory, machines, phoneToolsAvailable, onOpenUsage)
-        }
-    }
-}
-
-/**
- * The health space's new-chat page (docs/assistant/health.md): what it is for, then its past chats, newest first (the
- * history: tap one to open it). The composer under it starts a health chat.
- */
-@Composable
-private fun HealthHome(
-    chats: List<Session>?, contentPadding: PaddingValues, onOpen: (SessionKey) -> Unit, onCopy: (SessionKey) -> Unit,
-) {
-    val history = remember(chats) { HealthEntry.history(chats.orEmpty()) }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = pagePadding, end = pagePadding,
-        top = contentPadding.calculateTopPadding() + Tokens.Space.l, bottom = contentPadding.calculateBottomPadding() + Tokens.Space.xl)) {
-        item(key = "health-lead") {
-            Column(Modifier.padding(vertical = Tokens.Space.l), verticalArrangement = Arrangement.spacedBy(Tokens.Space.m)) {
-                Text(stringResource(R.string.assistant_health_title), style = PersonaTheme.type.largeTitle, color = PersonaTheme.palette.ink)
-                Text(stringResource(R.string.assistant_health_lead), style = PersonaTheme.type.voice, color = PersonaTheme.palette.ink2)
-            }
-        }
-        if (history.isNotEmpty()) item(key = "health-history") {
-            JSectionHeader(stringResource(R.string.assistant_health_history), count = history.size)
-        }
-        itemsIndexed(history, key = { _, session -> "health/" + session.key.path }) { index, session ->
-            ConversationRow(session, selected = false, position = GroupPosition.of(index, history.size),
-                onOpen = { onOpen(session.key) }, onEnd = null, onCopy = { onCopy(session.key) })
         }
     }
 }

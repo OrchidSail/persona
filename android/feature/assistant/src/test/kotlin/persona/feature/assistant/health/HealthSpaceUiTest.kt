@@ -1,0 +1,346 @@
+package persona.feature.assistant.health
+
+import android.content.res.Configuration
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.unit.Density
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.annotation.Config
+import persona.core.contracts.Session
+import persona.core.contracts.api.AssistantSpace
+import persona.core.contracts.api.HealthCatalogItem
+import persona.core.contracts.api.HealthDeviceWorkout
+import persona.core.contracts.api.HealthIntakeKind
+import persona.core.contracts.api.HealthIntakeKindSummary
+import persona.core.contracts.api.HealthIntakeSnapshot
+import persona.core.contracts.api.HealthItemId
+import persona.core.contracts.api.HealthItemSource
+import persona.core.contracts.api.HealthItemsState
+import persona.core.contracts.api.HealthMemoryEntry
+import persona.core.contracts.api.HealthReport
+import persona.core.contracts.api.HealthReportStatus
+import persona.core.contracts.api.HealthTrendMetricKind
+import persona.core.contracts.api.HealthTrendPoint
+import persona.core.contracts.api.HealthTrendSeries
+import persona.core.contracts.api.HealthTrendsAccessState
+import persona.core.contracts.api.HealthTrendsSnapshot
+import persona.core.contracts.api.HealthWorkoutActivity
+import persona.core.designsystem.AppStyle
+import persona.core.designsystem.PersonaTheme
+
+@RunWith(AndroidJUnit4::class)
+@Config(sdk = [35], qualifiers = "en-w360dp-h800dp-xhdpi")
+class HealthSpaceUiTest {
+
+    @get:Rule
+    val rule = createAndroidComposeRule<ComponentActivity>()
+
+    @Test
+    fun populatedSpaceRendersAllSectionsAndUploadButtonAtLargeFontScale() {
+        var uploadClicked = false
+        var waterClicked = false
+        val state = syntheticPopulatedHealthState()
+
+        rule.setContent {
+            val base = LocalConfiguration.current
+            val largeConfig = Configuration(base).apply { fontScale = 1.6f }
+            PersonaTheme(darkTheme = false, reduceMotion = true, style = AppStyle.Glass) {
+                CompositionLocalProvider(
+                    LocalConfiguration provides largeConfig,
+                    LocalDensity provides Density(LocalDensity.current.density, 1.6f),
+                ) {
+                    HealthSpaceContent(
+                        state = state,
+                        history = syntheticHealthChats(),
+                        showFullSpace = true,
+                        contentPadding = PaddingValues(),
+                        onOpenChat = {},
+                        onCopyChat = {},
+                        onQuickPrompt = {},
+                        onRefresh = {},
+                        onDrankWater = { waterClicked = true },
+                        onOpenCustomIntake = {},
+                        onDismissCustomIntake = {},
+                        onSubmitCustomIntake = { _, _, _ -> },
+                        onUndoIntake = {},
+                        onRetryIntake = {},
+                        onDismissFeedback = {},
+                        onOpenItemsEditor = {},
+                        onToggleItemRow = { _, _ -> },
+                        onMoveItemRow = { _, _ -> },
+                        onSaveItems = {},
+                        onDismissItemsEditor = {},
+                        onUploadReport = { uploadClicked = true },
+                        onOpenReport = {},
+                        onDeleteOpenReport = {},
+                        onDismissReport = {},
+                        onSubmitWorkout = {},
+                        onSelectTrendDays = {},
+                        onRequestPermissions = {},
+                        onOpenHealthConnectInstall = {},
+                        onOpenMemory = {},
+                        onDeleteOpenMemory = {},
+                        onDismissMemory = {},
+                    )
+                }
+            }
+        }
+
+        rule.onNodeWithTag("health-today-water").assertIsDisplayed()
+        rule.onNodeWithTag("health-water-drank").performClick()
+        assertTrue(waterClicked)
+
+        rule.onNodeWithTag("health-space-list").performScrollToNode(hasTestTag("health-reports-section"))
+        rule.onNodeWithTag("health-upload-report-button").assertIsDisplayed().performClick()
+        assertTrue(uploadClicked)
+
+        rule.onNodeWithTag("health-space-list").performScrollToNode(hasTestTag("health-memory-section"))
+        rule.onNodeWithTag("health-memory-section").assertIsDisplayed()
+    }
+
+    @Test
+    fun offlineAndPermissionRequiredStatesRenderClearNoticesAndGrantAction() {
+        var grantClicked = false
+        val state = HealthSpaceState(
+            offline = true,
+            itemsFeatureEnabled = true,
+            intakeFeatureEnabled = true,
+            reports = emptyList(),
+            memory = emptyList(),
+            trends = HealthTrendsSnapshot(
+                access = HealthTrendsAccessState.PERMISSION_REQUIRED,
+                days = 7,
+                missingMetrics = listOf(HealthTrendMetricKind.STEPS, HealthTrendMetricKind.SLEEP),
+            ),
+        )
+
+        rule.setContent {
+            PersonaTheme(darkTheme = true, reduceMotion = true, style = AppStyle.Brief) {
+                HealthSpaceContent(
+                    state = state,
+                    history = emptyList(),
+                    showFullSpace = true,
+                    contentPadding = PaddingValues(),
+                    onOpenChat = {},
+                    onCopyChat = {},
+                    onQuickPrompt = {},
+                    onRefresh = {},
+                    onDrankWater = {},
+                    onOpenCustomIntake = {},
+                    onDismissCustomIntake = {},
+                    onSubmitCustomIntake = { _, _, _ -> },
+                    onUndoIntake = {},
+                    onRetryIntake = {},
+                    onDismissFeedback = {},
+                    onOpenItemsEditor = {},
+                    onToggleItemRow = { _, _ -> },
+                    onMoveItemRow = { _, _ -> },
+                    onSaveItems = {},
+                    onDismissItemsEditor = {},
+                    onUploadReport = {},
+                    onOpenReport = {},
+                    onDeleteOpenReport = {},
+                    onDismissReport = {},
+                    onSubmitWorkout = {},
+                    onSelectTrendDays = {},
+                    onRequestPermissions = { grantClicked = true },
+                    onOpenHealthConnectInstall = {},
+                    onOpenMemory = {},
+                    onDeleteOpenMemory = {},
+                    onDismissMemory = {},
+                )
+            }
+        }
+
+        rule.onNodeWithTag("health-offline-notice").assertIsDisplayed()
+        rule.onNodeWithTag("health-space-list").performScrollToNode(hasTestTag("health-trends-section"))
+        rule.onNodeWithTag("health-trends-allow-button").assertIsDisplayed().performClick()
+        assertTrue(grantClicked)
+    }
+
+    @Test
+    fun itemsEditorConflictBannerRendersInSheet() {
+        val state = syntheticPopulatedHealthState().copy(
+            editingItems = true,
+            editorConflict = true,
+            editorRows = listOf(
+                HealthItemsEditorRow(HealthItemId.parse("water"), enabled = true),
+                HealthItemsEditorRow(HealthItemId.parse("protein"), enabled = true),
+            ),
+        )
+        rule.setContent {
+            PersonaTheme(darkTheme = false, reduceMotion = true, style = AppStyle.Board) {
+                HealthSpaceContent(
+                    state = state,
+                    history = emptyList(),
+                    showFullSpace = true,
+                    contentPadding = PaddingValues(),
+                    onOpenChat = {},
+                    onCopyChat = {},
+                    onQuickPrompt = {},
+                    onRefresh = {},
+                    onDrankWater = {},
+                    onOpenCustomIntake = {},
+                    onDismissCustomIntake = {},
+                    onSubmitCustomIntake = { _, _, _ -> },
+                    onUndoIntake = {},
+                    onRetryIntake = {},
+                    onDismissFeedback = {},
+                    onOpenItemsEditor = {},
+                    onToggleItemRow = { _, _ -> },
+                    onMoveItemRow = { _, _ -> },
+                    onSaveItems = {},
+                    onDismissItemsEditor = {},
+                    onUploadReport = {},
+                    onOpenReport = {},
+                    onDeleteOpenReport = {},
+                    onDismissReport = {},
+                    onSubmitWorkout = {},
+                    onSelectTrendDays = {},
+                    onRequestPermissions = {},
+                    onOpenHealthConnectInstall = {},
+                    onOpenMemory = {},
+                    onDeleteOpenMemory = {},
+                    onDismissMemory = {},
+                )
+            }
+        }
+        rule.onNodeWithTag("health-items-conflict").assertIsDisplayed()
+        rule.onNodeWithText("Save").assertIsDisplayed()
+    }
+}
+
+internal fun syntheticHealthChats(): List<Session> = listOf(
+    Session(
+        machineId = "mac-demo",
+        sessionId = "health-1",
+        title = "Annual checkup lipid panel review",
+        updatedAt = "2026-12-15T08:30:00Z",
+        assistant = true,
+        space = AssistantSpace.HEALTH,
+    ),
+    Session(
+        machineId = "mac-demo",
+        sessionId = "health-2",
+        title = "Half-marathon pacing and recovery",
+        updatedAt = "2026-12-12T18:10:00Z",
+        assistant = true,
+        space = AssistantSpace.HEALTH,
+    ),
+)
+
+internal fun syntheticPopulatedHealthState(): HealthSpaceState = HealthSpaceState(
+    scope = HealthSpaceScope(hubId = "hub-demo", managerId = null),
+    machineId = "mac-demo",
+    itemsFeatureEnabled = true,
+    intakeFeatureEnabled = true,
+    itemsState = HealthItemsState(
+        catalog = listOf(
+            HealthCatalogItem(HealthItemId.parse("water"), HealthItemSource.PERSONA),
+            HealthCatalogItem(HealthItemId.parse("protein"), HealthItemSource.PERSONA),
+        ),
+        items = listOf(HealthItemId.parse("water"), HealthItemId.parse("protein")),
+        revision = 3L,
+        saved = true,
+    ),
+    intake = HealthIntakeSnapshot(
+        items = listOf(HealthItemId.parse("water"), HealthItemId.parse("protein")),
+        water = HealthIntakeKindSummary(today = 1250.0, goal = 2000),
+        protein = HealthIntakeKindSummary(today = 62.0, goal = 90),
+    ),
+    trends = HealthTrendsSnapshot(
+        access = HealthTrendsAccessState.AVAILABLE,
+        days = 7,
+        series = listOf(
+            HealthTrendSeries(
+                kind = HealthTrendMetricKind.STEPS,
+                points = listOf(
+                    HealthTrendPoint("2026-12-10", 7200.0),
+                    HealthTrendPoint("2026-12-11", 8900.0),
+                    HealthTrendPoint("2026-12-12", 10400.0),
+                    HealthTrendPoint("2026-12-13", 6800.0),
+                    HealthTrendPoint("2026-12-14", 9450.0),
+                    HealthTrendPoint("2026-12-15", 8320.0),
+                ),
+                latestValue = 8320.0,
+                averageValue = 8512.0,
+            ),
+            HealthTrendSeries(
+                kind = HealthTrendMetricKind.SLEEP,
+                points = listOf(
+                    HealthTrendPoint("2026-12-10", 7.1),
+                    HealthTrendPoint("2026-12-11", 7.6),
+                    HealthTrendPoint("2026-12-12", 6.8),
+                    HealthTrendPoint("2026-12-13", 8.2),
+                    HealthTrendPoint("2026-12-14", 7.5),
+                    HealthTrendPoint("2026-12-15", 7.8),
+                ),
+                latestValue = 7.8,
+                averageValue = 7.5,
+            ),
+        ),
+        workouts = listOf(
+            HealthDeviceWorkout(
+                id = "w-demo-1",
+                title = "Morning tempo run",
+                activity = HealthWorkoutActivity.RUNNING,
+                source = "health_connect",
+                start = "2026-12-15T06:30:00Z",
+                end = "2026-12-15T07:06:00Z",
+                durationSeconds = 2160.0,
+                distanceMeters = 5400.0,
+                energyKcal = 342.0,
+            ),
+        ),
+    ),
+    reports = listOf(
+        HealthReport(
+            name = "2026-annual-checkup.pdf",
+            title = "2026 Annual Physical",
+            path = "reports/2026-annual-checkup.pdf",
+            recordPath = "records/2026-annual-checkup.md",
+            size = 420_000L,
+            modifiedAt = "2026-12-02T09:00:00Z",
+            status = HealthReportStatus.RECORDED,
+        ),
+        HealthReport(
+            name = "2026-11-lab-panel.png",
+            title = "November Blood Panel",
+            path = "reports/2026-11-lab-panel.png",
+            recordPath = null,
+            size = 215_000L,
+            modifiedAt = "2026-11-18T11:30:00Z",
+            status = HealthReportStatus.UNRECORDED,
+        ),
+    ),
+    memory = listOf(
+        HealthMemoryEntry(
+            name = "hydration-target.md",
+            title = "Daily hydration & protein targets",
+            detail = "2000 ml water and 90 g protein on training days",
+            body = "Target 2000 ml water and 90 g protein on running days.",
+            updatedAt = "2026-12-14T10:00:00Z",
+        ),
+        HealthMemoryEntry(
+            name = "knee-note.md",
+            title = "Training load recovery note",
+            detail = "Keep easy runs below 150 bpm after long intervals",
+            body = "Keep easy runs below 150 bpm after interval sessions.",
+            updatedAt = "2026-12-10T08:00:00Z",
+        ),
+    ),
+)

@@ -75,9 +75,19 @@ object ChatWiringModule {
             val machines = remember(allMachines, selectedNamespace) {
                 allMachines.filter { persona.core.contracts.GroupKeys.namespaceOf(it.id) == selectedNamespace }
             }
+            val appContext = androidx.compose.ui.platform.LocalContext.current.applicationContext
+            val healthTrends = remember(appContext) { persona.platform.phonetools.AndroidHealthTrendsSource(appContext) }
             val host = AssistantHostBindings(active.scope.path, active.assistantManagement, active.drafts,
                 active.coroutineScope, available, machines, conversations, active.mainSender, hello = active.connection.currentHello,
-                connection = active.connection, agentShares = active.agentShares, knowledge = session?.knowledge, chatContent = { key, options ->
+                connection = active.connection, agentShares = active.agentShares, knowledge = session?.knowledge,
+                healthApi = active.health,
+                healthTrends = healthTrends,
+                healthPermissionRequester = { onResult -> persona.platform.phonetools.rememberHealthTrendsPermissionRequester(onResult) },
+                openHealthConnectInstall = {
+                    val intent = persona.platform.phonetools.Health.installIntent().addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                    try { appContext.startActivity(intent) } catch (_: Exception) {}
+                },
+                chatContent = { key, options ->
                 ChatDestination(ChatRoute(key.machineId, key.sessionId,
                     kind = if (options.assistant) ConversationKind.Assistant else ConversationKind.Agent), navigator,
                     renderStyle = if (options.assistant) ChatRenderStyle.Assistant else ChatRenderStyle.Agent,
@@ -162,7 +172,8 @@ internal suspend fun createChatWiring(
                     persona.core.domain.artifacts.ArtifactOriginSecurity.normalizeOrigin(address)?.let(::add)
                 }
             }
-        })
+        },
+        health = HttpHealthApi(connection, ::current))
 }
 
 /** Resolve each operation against the current route and reject late replies from a previous route. */

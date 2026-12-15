@@ -1,0 +1,111 @@
+package persona.platform.phonetools
+
+import androidx.health.connect.client.HealthConnectClient
+import androidx.health.connect.client.records.ExerciseSessionRecord
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import persona.core.contracts.api.HealthTrendMetricKind
+import persona.core.contracts.api.HealthTrendsAccessState
+import persona.core.contracts.api.HealthWorkoutActivity
+
+class HealthTrendsMapperTest {
+
+    @Test
+    fun sdkStatusMapsToTypedAccessStates() {
+        assertEquals(
+            HealthTrendsAccessState.AVAILABLE,
+            HealthTrendsMapper.accessForSdkStatus(HealthConnectClient.SDK_AVAILABLE),
+        )
+        assertEquals(
+            HealthTrendsAccessState.UPDATE_REQUIRED,
+            HealthTrendsMapper.accessForSdkStatus(HealthConnectClient.SDK_UNAVAILABLE_PROVIDER_UPDATE_REQUIRED),
+        )
+        assertEquals(
+            HealthTrendsAccessState.HEALTH_CONNECT_UNAVAILABLE,
+            HealthTrendsMapper.accessForSdkStatus(HealthConnectClient.SDK_UNAVAILABLE),
+        )
+    }
+
+    @Test
+    fun permissionsMapToMissingPartialAndFullAccessStates() {
+        assertEquals(
+            HealthTrendsAccessState.PERMISSION_REQUIRED,
+            HealthTrendsMapper.accessForPermissions(emptySet()),
+        )
+        assertEquals(5, HealthTrendsMapper.missingMetrics(emptySet()).size)
+
+        val partial = setOf(HealthTrendsMapper.stepsPermission, HealthTrendsMapper.sleepPermission)
+        assertEquals(
+            HealthTrendsAccessState.PARTIAL_PERMISSION,
+            HealthTrendsMapper.accessForPermissions(partial),
+        )
+        val missing = HealthTrendsMapper.missingMetrics(partial)
+        assertTrue(HealthTrendMetricKind.HEART_RATE in missing)
+        assertTrue(HealthTrendMetricKind.WEIGHT in missing)
+        assertTrue(HealthTrendMetricKind.WORKOUT in missing)
+        assertTrue(HealthTrendMetricKind.STEPS !in missing)
+
+        assertEquals(
+            HealthTrendsAccessState.AVAILABLE,
+            HealthTrendsMapper.accessForPermissions(HealthTrendsMapper.coreTrendPermissions),
+        )
+        assertTrue(HealthTrendsMapper.missingMetrics(HealthTrendsMapper.coreTrendPermissions).isEmpty())
+    }
+
+    @Test
+    fun dailySeriesMappingsSortByDateAndComputeLatestAndAverage() {
+        val steps = HealthTrendsMapper.seriesFromDoubles(
+            HealthTrendMetricKind.STEPS,
+            mapOf("2026-12-15" to 9200.0, "2026-12-13" to 6400.0, "2026-12-14" to 8100.0),
+        )
+        assertNotNull(steps)
+        assertEquals(listOf("2026-12-13", "2026-12-14", "2026-12-15"), steps!!.points.map { it.date })
+        assertEquals(9200.0, steps.latestValue!!, 0.01)
+        assertEquals(7900.0, steps.averageValue!!, 0.01)
+
+        val hr = HealthTrendsMapper.seriesFromQuantityMap(
+            HealthTrendMetricKind.HEART_RATE,
+            mapOf(
+                "2026-12-14" to buildJsonObject {
+                    put("average", JsonPrimitive(66.0))
+                    put("max", JsonPrimitive(132.0))
+                },
+                "2026-12-15" to buildJsonObject {
+                    put("average", JsonPrimitive(62.0))
+                    put("max", JsonPrimitive(124.0))
+                },
+            ),
+        )
+        assertNotNull(hr)
+        assertEquals(62.0, hr!!.latestValue!!, 0.01)
+        assertEquals(64.0, hr.averageValue!!, 0.01)
+        assertEquals(124.0, hr.points.last().secondaryValue!!, 0.01)
+
+        assertNull(HealthTrendsMapper.seriesFromDoubles(HealthTrendMetricKind.SLEEP, emptyMap()))
+    }
+
+    @Test
+    fun exerciseTypesMapToTypedWorkoutActivitiesWithUnknownFallback() {
+        assertEquals(
+            HealthWorkoutActivity.RUNNING,
+            HealthTrendsMapper.activityForExerciseType(ExerciseSessionRecord.EXERCISE_TYPE_RUNNING),
+        )
+        assertEquals(
+            HealthWorkoutActivity.CYCLING,
+            HealthTrendsMapper.activityForExerciseType(ExerciseSessionRecord.EXERCISE_TYPE_BIKING),
+        )
+        assertEquals(
+            HealthWorkoutActivity.STRENGTH_TRAINING,
+            HealthTrendsMapper.activityForExerciseType(ExerciseSessionRecord.EXERCISE_TYPE_WEIGHTLIFTING),
+        )
+        assertEquals(
+            HealthWorkoutActivity.UNKNOWN,
+            HealthTrendsMapper.activityForExerciseType(-999),
+        )
+    }
+}
