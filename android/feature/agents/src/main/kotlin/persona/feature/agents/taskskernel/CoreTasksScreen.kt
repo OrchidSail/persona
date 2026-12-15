@@ -167,6 +167,7 @@ fun CoreTasksScreen(
     onOpenTask: (TaskAddress) -> Unit,
     onBack: (() -> Unit)?,
     onOpenPersonalTodos: (() -> Unit)? = null,
+    onOpenTaskWorkspace: (() -> Unit)? = null,
     initialCreateOpen: Boolean = false,
     selectedTask: TaskAddress? = null,
     modifier: Modifier = Modifier,
@@ -215,6 +216,14 @@ fun CoreTasksScreen(
                 JMenu(searchMenu, { searchMenu = false }, listOf(JAction(searchLabel, PersonaIcons.search, checked = revealSearch) {
                     revealSearch = !revealSearch
                 }))
+            }
+            if (onOpenTaskWorkspace != null) {
+                JIconButton(
+                    icon = PersonaIcons.workflow,
+                    contentDescription = stringResource(R.string.agents_tasks_kernel_workspace_title),
+                    onClick = onOpenTaskWorkspace,
+                    modifier = Modifier.testTag("core-tasks-open-workspace"),
+                )
             }
             if (onOpenPersonalTodos != null) {
                 JIconButton(
