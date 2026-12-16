@@ -1504,19 +1504,15 @@ export function useTranscript(mid: string, sid: string, opts: {
       }
       const pageTo = p.to_seq ?? Math.max(0, ...batch.map((i) => i.seq));
       const pageHistory = p.history || "";
-      const pendingHistoryMatches = !pendingHistory || !pageHistory || pendingHistory === pageHistory;
-      const frameMatchesPage = (frame: PendingFrame): boolean => {
-        if (!pageHistory) return !frame.history || !pendingHistory || frame.history === pendingHistory;
-        if (frame.history) return frame.history === pageHistory;
-        // Untagged frames carry no history identity: only merge them outside history replacements/switches
-        // when pendingHistory does not conflict, preserving compatibility with older peers omitting `history`.
-        return !replacing.current && !changed && pendingHistoryMatches;
-      };
-      const keepPushes = !clearChanged;
+      const allowUntagged = !replacing.current && !changed && (!pendingHistory || !pageHistory || pendingHistory === pageHistory);
       let pushes: Item[] = [];
       const spans: Omit<PendingFrame, "items">[] = [];
       let pendingReplayNext: number | undefined;
-      let frames = keepPushes ? pendingFrames.filter(frameMatchesPage) : [];
+      let frames = clearChanged ? [] : pendingFrames.filter((frame) =>
+        pageHistory
+          ? frame.history ? frame.history === pageHistory : allowUntagged
+          : !frame.history || !pendingHistory || frame.history === pendingHistory,
+      );
       if (ticket !== undefined && frames.some(frame => frame.ticket < ticket)) {
         if (changed && pendingHistory === p.history) {
           const pageIds = new Set(batch.map(item => item.id));
