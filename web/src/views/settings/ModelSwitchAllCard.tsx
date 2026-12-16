@@ -1,7 +1,7 @@
 // Switch all models (docs/assistant/model-config.md "Switch all models"): one action on the Everyday models card that
 // moves the defaults to another model source after a preview, with one Undo. The hub plans and writes everything; the
 // card only gathers the choice, shows the hub's preview and sends it back with the revision it previewed.
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { formatNumber, t } from "../../i18n";
 import { ApiError, errorText } from "../../lib/api";
 import { restoreModelOverrides } from "../../lib/model-config-execution";
@@ -29,6 +29,7 @@ import { pickerInputClass } from "./ModelBindingPickers";
 
 interface Options {
   includeBackground: boolean;
+  legacyBackgroundConfirmed: boolean;
   includeOverrides: boolean;
   includeTiers: boolean;
   replaceBalancedTiers: boolean;
@@ -36,7 +37,7 @@ interface Options {
   followDefaults: boolean;
 }
 
-const NO_OPTIONS: Options = { includeBackground: false, includeOverrides: false, includeTiers: false, replaceBalancedTiers: false, clearRoutines: false, followDefaults: false };
+const NO_OPTIONS: Options = { includeBackground: false, legacyBackgroundConfirmed: false, includeOverrides: false, includeTiers: false, replaceBalancedTiers: false, clearRoutines: false, followDefaults: false };
 
 /** A pinned skip: a direction lead's own pin, or a conversation whose own model is pinned. */
 const isPinnedSkip = (s: ModelSwitchSkipped) => s.code === "pinned_direction" || s.code === "pinned_conversation";
@@ -95,7 +96,6 @@ export function ModelSwitchAllCard({ manager, revision, onChanged }: { manager?:
   const [sources, setSources] = useState<ModelSwitchSource[] | null>(null);
   const [balancedSupported, setBalancedSupported] = useState(false);
   const [backgroundOptInSupported, setBackgroundOptInSupported] = useState(false);
-  const [legacyBackgroundConfirmed, setLegacyBackgroundConfirmed] = useState(false);
   const [mode, setMode] = useState<"single" | "balanced">("single");
   const [balancedPicks, setBalancedPicks] = useState<BalancedPick[]>([]);
   const [provider, setProvider] = useState("");
@@ -118,6 +118,7 @@ export function ModelSwitchAllCard({ manager, revision, onChanged }: { manager?:
   // assistant.follow_defaults_across_agents: a setting of its own, saved at once, not part of the switch's request.
   const [across, setAcross] = useState<FollowAcrossAgents | null>(null);
   const [acrossBusy, setAcrossBusy] = useState(false);
+  const legacyBackgroundConfirmed = options.legacyBackgroundConfirmed;
   const requestGeneration = useRef(0);
   const invalidateRequests = useCallback(() => { requestGeneration.current += 1; }, []);
 
@@ -152,13 +153,12 @@ export function ModelSwitchAllCard({ manager, revision, onChanged }: { manager?:
     } finally { setAcrossBusy(false); }
   }
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     // Switching Assistant Managers invalidates cached sources, advertised capabilities, options, and results.
     invalidateRequests();
     setSources(null);
     setBalancedSupported(false);
     setBackgroundOptInSupported(false);
-    setLegacyBackgroundConfirmed(false);
     setMode("single");
     setBalancedPicks([]);
     setProvider("");
@@ -177,7 +177,9 @@ export function ModelSwitchAllCard({ manager, revision, onChanged }: { manager?:
   useEffect(() => {
     if (!open || sources) return;
     invalidateRequests();
-    setLegacyBackgroundConfirmed(false);
+    setOptions((current) => current.legacyBackgroundConfirmed
+      ? { ...current, legacyBackgroundConfirmed: false }
+      : current);
     let live = true;
     modelSwitchSources(manager).then(
       (body) => {
@@ -282,13 +284,12 @@ export function ModelSwitchAllCard({ manager, revision, onChanged }: { manager?:
     }
   }
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (open) return;
     invalidateRequests();
     setSources(null);
     setBalancedSupported(false);
     setBackgroundOptInSupported(false);
-    setLegacyBackgroundConfirmed(false);
     setMode("single");
     setBalancedPicks([]);
     setProvider("");
@@ -384,9 +385,9 @@ export function ModelSwitchAllCard({ manager, revision, onChanged }: { manager?:
     );
   }
 
-  const check = (key: keyof Options, label: string, hint?: string) => (
+  const check = (key: keyof Options, label: string, hint?: string, testId: string = key) => (
     <label className="flex items-start gap-2 py-1 text-meta text-ink">
-      <input type="checkbox" className="mt-1" checked={options[key]} data-testid={`switch-all-${key}`}
+      <input type="checkbox" className="mt-1" checked={options[key]} data-testid={`switch-all-${testId}`}
         onChange={(e) => choose(() => setOptions((o) => ({ ...o, [key]: e.target.checked })))} />
       <span className="min-w-0">
         {label}
@@ -399,7 +400,7 @@ export function ModelSwitchAllCard({ manager, revision, onChanged }: { manager?:
     <section data-testid="switch-all-panel" aria-label={t("settings-modelconfiguration.switch_all_title")} className="mt-2 border-t border-line pt-3">
       <div className="mb-2 flex items-center justify-between gap-2">
         <h4 className="text-label font-semibold text-ink">{t("settings-modelconfiguration.switch_all_title")}</h4>
-        <Button tone="quiet" size="sm" onClick={() => { invalidateRequests(); setLegacyBackgroundConfirmed(false); setOpen(false); setPreview(null); setPreviewReplacesBalanced(false); setBusy(""); setError(""); }}>
+        <Button tone="quiet" size="sm" onClick={() => { setOpen(false); setPreview(null); setPreviewReplacesBalanced(false); setError(""); }}>
           {t("settings-modelconfiguration.switch_all_close")}
         </Button>
       </div>
@@ -512,11 +513,7 @@ export function ModelSwitchAllCard({ manager, revision, onChanged }: { manager?:
             <p data-testid="switch-all-legacy-background-warning" role="note" className="mb-1 text-submeta leading-relaxed text-orange">
               {t("settings-modelconfiguration.switch_all_legacy_background_warning")}
             </p>
-            <label className="flex items-start gap-2 py-1 text-meta text-ink">
-              <input type="checkbox" className="mt-1" checked={legacyBackgroundConfirmed} data-testid="switch-all-legacy-background-confirm"
-                onChange={(e) => choose(() => setLegacyBackgroundConfirmed(e.target.checked))} />
-              <span className="min-w-0">{t("settings-modelconfiguration.switch_all_legacy_background_confirm")}</span>
-            </label>
+            {check("legacyBackgroundConfirmed", t("settings-modelconfiguration.switch_all_legacy_background_confirm"), undefined, "legacy-background-confirm")}
           </>
         )}
         {check("includeOverrides", t("settings-modelconfiguration.switch_all_include_overrides"))}
