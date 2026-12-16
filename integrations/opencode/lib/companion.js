@@ -802,7 +802,7 @@ export function createOpencodeCompanion(options = {}) {
         const r = rows[i]
         const msg = hydrated[i]
         msgs.push({ ...msg, seq: r.seq })
-        if (msg.type === 'user' && !(!(msg.files?.length) && isCompactCommand(visibleUserText(msg.text)))) userOrdinal++
+        if (msg.type === 'user' && !(!(msg.files?.length) && isCompactCommand(msg.text))) userOrdinal++
         all.push(...messageItems(msg, r.seq, { clientMsgIdFor, userOrdinal }))
       }
       const toSeq = rows.at(-1)?.seq ?? 0
@@ -2131,13 +2131,12 @@ export function createOpencodeCompanion(options = {}) {
     let enqueued = false
     try {
 
+      const rawPromptText = isAsst && typeof params.context === 'string' && params.context.trim()
+        ? promptWithContext(rawText, params.context)
+        : rawText
       const shown = visibleUserText(rawText)
-      const isCompact = images.length === 0 && isCompactCommand(shown)
-      const promptText = isCompact
-        ? shown.trim()
-        : (isAsst && typeof params.context === 'string' && params.context.trim()
-          ? promptWithContext(rawText, params.context)
-          : rawText)
+      const isCompact = images.length === 0 && isCompactCommand(rawPromptText)
+      const promptText = isCompact ? rawPromptText.trim() : rawPromptText
 
       // Validate model/mode/effort upfront when idle so invalid requests fail immediately instead of asynchronously.
       if (!wasBusy) {

@@ -617,9 +617,9 @@ func TestDistBudget(t *testing.T) {
 	// packed (499,319 B -> 499,349 B, exact measured size).
 	// Handling `/compact` commands as compaction notices without skewing `userInputCount` and aligning OpenCode
 	// v1/v2 compaction records and ACP `opencode/compaction` updates to the standard divider contract
-	// (`integrations/opencode/lib/{companion,map}.js`, #33226) adds 712 B packed (499,349 B -> 500,061 B, exact
+	// (`integrations/opencode/lib/{companion,map}.js`, #33226) adds 710 B packed (499,349 B -> 500,059 B, exact
 	// measured size).
-	const budget = 500_061
+	const budget = 500_059
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {

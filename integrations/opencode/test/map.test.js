@@ -396,18 +396,22 @@ test('isCompactCommand and v1/v2 compaction mapping follow the cross-client divi
   assert.deepEqual(compactionNotice({ auto: false }), { role: 'system', kind: 'notice', text: COMPACTED_NOTICE, compact: { trigger: 'manual' } })
   assert.deepEqual(compactionNotice({ reason: 'unknown' }), { role: 'system', kind: 'notice', text: COMPACTED_NOTICE, compact: {} })
 
-  // v2 user rows containing /compact without files become COMPACT_NOTICE; /compactfoo stays a user text bubble.
-  const v2Cmd = messageItems({ type: 'user', time: { created: T }, text: promptWithContext('/compact preserve tasks', 'ctx') }, 10)
+  // v2 user rows containing raw /compact without files become COMPACT_NOTICE; context-wrapped /compact and /compactfoo stay user text bubbles.
+  const v2Cmd = messageItems({ type: 'user', time: { created: T }, text: '/compact preserve tasks' }, 10)
   assert.deepEqual(v2Cmd.map((i) => [i.role, i.kind, i.text]), [['system', 'notice', COMPACT_NOTICE]])
-  const v2Foo = messageItems({ type: 'user', time: { created: T }, text: '/compactfoo' }, 11)
+  const v2Wrapped = messageItems({ type: 'user', time: { created: T }, text: promptWithContext('/compact preserve tasks', 'ctx') }, 11)
+  assert.deepEqual(v2Wrapped.map((i) => [i.role, i.kind, i.text]), [['user', 'text', '/compact preserve tasks']])
+  const v2Foo = messageItems({ type: 'user', time: { created: T }, text: '/compactfoo' }, 12)
   assert.deepEqual(v2Foo.map((i) => [i.role, i.kind, i.text]), [['user', 'text', '/compactfoo']])
 
-  // v1 compaction parts on both assistant and user rows map to the standard compaction divider without incrementing userCount.
+  // v1 compaction parts on both assistant and user rows map to the standard compaction divider without incrementing userCount,
+  // while context-wrapped /compact user rows remain ordinary user messages and keep userOrdinal aligned.
   const messages = [
     { id: 'u1', time_created: T, data: JSON.stringify({ role: 'user', time: { created: T } }) },
     { id: 'c1', time_created: T + 1, data: JSON.stringify({ role: 'user', time: { created: T + 1 } }) },
     { id: 'a1', time_created: T + 2, data: JSON.stringify({ role: 'assistant', time: { created: T + 2 } }) },
     { id: 'u2', time_created: T + 3, data: JSON.stringify({ role: 'user', time: { created: T + 3 } }) },
+    { id: 'u3', time_created: T + 4, data: JSON.stringify({ role: 'user', time: { created: T + 4 } }) },
   ]
   const parts = new Map([
     ['u1', [{ data: JSON.stringify({ type: 'text', text: 'first' }) }]],
@@ -417,12 +421,17 @@ test('isCompactCommand and v1/v2 compaction mapping follow the cross-client divi
       { data: JSON.stringify({ type: 'compaction' }) },
       { data: JSON.stringify({ type: 'text', text: 'summary done' }) },
     ]],
-    ['u2', [{ data: JSON.stringify({ type: 'text', text: 'second' }) }]],
+    ['u2', [{ data: JSON.stringify({ type: 'text', text: promptWithContext('/compact\nmultiline', 'ctx') }) }]],
+    ['u3', [{ data: JSON.stringify({ type: 'text', text: 'third' }) }]],
   ])
   const v1 = v1SessionItems(messages, parts, {
-    clientMsgIdFor: (ordinal, txt) => (ordinal === 2 && txt === 'second' ? 'cm_v1_2' : undefined),
+    clientMsgIdFor: (ordinal, txt) => (
+      ordinal === 2 && txt === '/compact\nmultiline' ? 'cm_v1_2'
+        : ordinal === 3 && txt === 'third' ? 'cm_v1_3'
+          : undefined
+    ),
   })
-  assert.equal(v1.userCount, 2)
+  assert.equal(v1.userCount, 3)
   assert.deepEqual(
     v1.items.map((i) => [i.role, i.kind, i.text, i.compact, i.client_msg_id]),
     [
@@ -431,7 +440,8 @@ test('isCompactCommand and v1/v2 compaction mapping follow the cross-client divi
       ['system', 'notice', COMPACTED_NOTICE, { trigger: 'auto' }, undefined],
       ['system', 'notice', COMPACTED_NOTICE, {}, undefined],
       ['assistant', 'text', 'summary done', undefined, undefined],
-      ['user', 'text', 'second', undefined, 'cm_v1_2'],
+      ['user', 'text', '/compact\nmultiline', undefined, 'cm_v1_2'],
+      ['user', 'text', 'third', undefined, 'cm_v1_3'],
     ],
   )
 })

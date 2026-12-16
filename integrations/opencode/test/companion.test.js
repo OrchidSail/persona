@@ -3538,10 +3538,10 @@ test('companion handles /compact and /compact <instructions> as compaction notic
     ],
   )
 
-  // 2) Hub automatic /compact <instructions> wrapped in <persona-context> (fallback completion without _meta).
+  // 2) Hub automatic /compact <instructions> (standalone nodekit.CompactParams, no params.context; fallback completion without _meta).
   const secretInstructions = 'keep open tasks and active decisions secret-instruction-token'
   await sendAndWait({
-    text: `<persona-context>\nCurrent time: 2026-12-16\n</persona-context>\n\n/compact ${secretInstructions}`,
+    text: `/compact ${secretInstructions}`,
   })
   assert.equal(companion.live.get(sid).userInputCount, 2, 'instruction /compact must not increment userInputCount')
   assert.equal(seenPrompts.at(-1).text, `/compact ${secretInstructions}`)
@@ -3607,12 +3607,40 @@ test('companion handles /compact and /compact <instructions> as compaction notic
   assert.equal(reloaded.items.find((it) => it.role === 'user' && it.text === 'after compact follow up')?.client_msg_id, 'cm_after_compact')
   assert.equal(reloaded.items.find((it) => it.role === 'user' && it.text === '/compactfoo')?.client_msg_id, 'cm_foo')
 
-  // 8) Assistant session with params.context + /compact <instructions> forwards bare /compact <instructions> to ACP
-  //    without wrapping it in <persona-context> or rendering a user bubble.
+  // 8) Assistant session: when Node attaches params.context (e.g. AwaitingFirstMessage or multiline /compact),
+  //    companion preserves params.context and treats the turn as an ordinary user message across both live and DB reload;
+  //    when Node omits params.context (standalone /compact <instructions> or single-line /compact), companion maps it to notices.
+  const asstDb = new DatabaseSync(':memory:')
+  t.after(() => asstDb.close())
+  asstDb.exec(`
+    create table session_v2 (
+      id text primary key,
+      parent_id text,
+      directory text not null,
+      title text,
+      model text,
+      revert text,
+      time_created integer not null,
+      time_updated integer not null,
+      time_archived integer
+    );
+    create table session_message (
+      id text primary key,
+      session_id text not null,
+      seq integer not null,
+      type text not null,
+      data text not null,
+      time_updated integer not null
+    );
+  `)
   const asstPrompts = []
   const asstAcp = new FakeAcpClient()
-  asstAcp.onPrompt = async (_sessionId, blocks) => {
-    asstPrompts.push(blocks.find((b) => b.type === 'text')?.text ?? '')
+  asstAcp.onPrompt = async (sessionId, blocks, client) => {
+    const promptText = blocks.find((b) => b.type === 'text')?.text ?? ''
+    asstPrompts.push(promptText)
+    if (promptText.startsWith('<persona-context>')) {
+      client.emit('update', { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'context preserved reply' } } })
+    }
     return { stopReason: 'end_turn' }
   }
   const nAsst = await startFakeNode(t)
@@ -3622,7 +3650,10 @@ test('companion handles /compact and /compact <instructions> as compaction notic
     pushDelayMs: 5,
     home: '/home/u',
     acpIdleMs: 0,
-    openDb: async () => null,
+    openDb: async () => ({
+      all: (sql, ...params) => asstDb.prepare(sql).all(...params),
+      close() {},
+    }),
     acp: asstAcp,
     discoverModels: async () => [],
   })
@@ -3631,21 +3662,78 @@ test('companion handles /compact and /compact <instructions> as compaction notic
   await nAsst.ready
   const started = await nAsst.peer.call('session.start', { cwd: '/home/u/.persona/assistant', assistant: true })
   const asstSid = started.session.session_id
+
+  // 8a) With params.context (Node committed snapshot sections and did not call explicitRuntimeContextCompacted):
+  //     must forward <persona-context> intact, keep role='user', and increment userInputCount.
+  await nAsst.peer.call('session.send', {
+    session_id: asstSid,
+    text: '/compact\nkeep these details',
+    context: 'Current time: 2026-12-16',
+    client_msg_id: 'cm_asst_ctx',
+    assistant: true,
+  })
+  await until('assistant context turn settled', () => !asstCompanion.live.get(asstSid)?.running)
+  assert.equal(asstPrompts.length, 1)
+  assert.equal(asstPrompts[0], '<persona-context>\nCurrent time: 2026-12-16\n</persona-context>\n\n/compact\nkeep these details')
+  assert.equal(asstCompanion.live.get(asstSid).userInputCount, 1)
+
+  // 8b) Without params.context (standalone assistantCompactRuntime / single-line /compact):
+  //     must run as compaction notice without user bubble, leaked instructions, or userInputCount drift.
   await nAsst.peer.call('session.send', {
     session_id: asstSid,
     text: '/compact summarize active work',
-    context: 'Current time: 2026-12-16',
     assistant: true,
   })
   await until('assistant compact settled', () => !asstCompanion.live.get(asstSid)?.running)
-  assert.deepEqual(asstPrompts, ['/compact summarize active work'])
+  assert.equal(asstPrompts.length, 2)
+  assert.equal(asstPrompts[1], '/compact summarize active work')
+  assert.equal(asstCompanion.live.get(asstSid).userInputCount, 1)
+
+  // 8c) Follow-up user turn after standalone compact gets ordinal 2.
+  await nAsst.peer.call('session.send', {
+    session_id: asstSid,
+    text: 'next assistant question',
+    context: 'Updated time: 2026-12-16',
+    client_msg_id: 'cm_asst_next',
+    assistant: true,
+  })
+  await until('assistant next turn settled', () => !asstCompanion.live.get(asstSid)?.running)
+  assert.equal(asstCompanion.live.get(asstSid).userInputCount, 2)
+
   const asstPage = await nAsst.peer.call('session.items', { session_id: asstSid, limit: 20 })
-  assert.equal(asstPage.items.some((it) => it.role === 'user'), false)
+  assert.equal(asstPage.items.some((it) => it.text?.includes('summarize active work')), false)
   assert.deepEqual(
-    asstPage.items.map((it) => [it.role, it.kind, it.text, it.compact]),
+    asstPage.items.map((it) => [it.role, it.kind, it.text, it.compact, it.client_msg_id]),
     [
-      ['system', 'notice', '压缩上下文', undefined],
-      ['system', 'notice', '上下文已压缩', { trigger: 'manual' }],
+      ['user', 'text', '/compact\nkeep these details', undefined, 'cm_asst_ctx'],
+      ['assistant', 'text', 'context preserved reply', undefined, undefined],
+      ['system', 'notice', '压缩上下文', undefined, undefined],
+      ['system', 'notice', '上下文已压缩', { trigger: 'manual' }, undefined],
+      ['user', 'text', 'next assistant question', undefined, 'cm_asst_next'],
+      ['assistant', 'text', 'context preserved reply', undefined, undefined],
+    ],
+  )
+
+  // 8d) DB reload of the same session keeps live/DB parity and exact client_msg_id ordinal alignment.
+  asstDb.prepare('insert into session_v2 values (?, null, ?, ?, null, ?, ?, ?, null)')
+    .run(asstSid, '/home/u/.persona/assistant', 'Asst chat', '{"messageID":"asst_reload"}', T0, T0)
+  asstDb.prepare('insert into session_message values (?, ?, ?, ?, ?, ?)')
+    .run('am_u1', asstSid, 1, 'user', JSON.stringify({ text: asstPrompts[0], time: { created: T0 } }), T0)
+  asstDb.prepare('insert into session_message values (?, ?, ?, ?, ?, ?)')
+    .run('am_a1', asstSid, 2, 'assistant', JSON.stringify({ content: [{ type: 'text', text: 'context preserved reply' }], finish: 'stop', time: { created: T0 + 1, completed: T0 + 2 } }), T0 + 2)
+  asstDb.prepare('insert into session_message values (?, ?, ?, ?, ?, ?)')
+    .run('am_c1', asstSid, 3, 'compaction', JSON.stringify({ status: 'completed', reason: 'manual', time: { created: T0 + 3 } }), T0 + 3)
+  asstDb.prepare('insert into session_message values (?, ?, ?, ?, ?, ?)')
+    .run('am_u2', asstSid, 4, 'user', JSON.stringify({ text: asstPrompts[2], time: { created: T0 + 4 } }), T0 + 4)
+
+  const asstReloaded = await nAsst.peer.call('session.items', { session_id: asstSid, limit: 20 })
+  assert.deepEqual(
+    asstReloaded.items.map((it) => [it.role, it.kind, it.text, it.compact, it.client_msg_id]),
+    [
+      ['user', 'text', '/compact\nkeep these details', undefined, 'cm_asst_ctx'],
+      ['assistant', 'text', 'context preserved reply', undefined, undefined],
+      ['system', 'notice', '上下文已压缩', { trigger: 'manual' }, undefined],
+      ['user', 'text', 'next assistant question', undefined, 'cm_asst_next'],
     ],
   )
 })
