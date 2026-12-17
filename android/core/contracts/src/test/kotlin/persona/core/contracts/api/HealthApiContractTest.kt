@@ -74,7 +74,7 @@ class HealthApiContractTest {
             source = "S".repeat(300),
             start = "2026-12-15T06:00:00Z",
             end = "2026-12-15T06:45:00Z",
-            enabledAt = "2026-12-15T07:00:00Z", // later than start -> must clamp to start
+            enabledAt = "2026-12-15T05:30:00Z", // the caller's consent boundary, before start -> kept as is
             durationSeconds = 2700.0,
             distanceMeters = 5000.0,
             energyKcal = 350.0,
@@ -98,7 +98,8 @@ class HealthApiContractTest {
         assertEquals(HealthDomain.normalizeWorkoutUuid("hc-strength-99"), clean.id)
         assertEquals(200, clean.title.toByteArray(Charsets.UTF_8).size)
         assertEquals(256, clean.source.toByteArray(Charsets.UTF_8).size)
-        assertEquals("2026-12-15T06:00:00Z", clean.enabledAt)
+        assertEquals("2026-12-15T05:30:00Z", clean.enabledAt)
+        assertEquals(2700.0, clean.durationSeconds, 0.0)
         assertNull(clean.elevationGainMeters)
         assertNull(clean.heartRateAvg)
         assertEquals(175.0, clean.heartRateMax!!, 0.01)
@@ -108,6 +109,17 @@ class HealthApiContractTest {
         assertNull(HealthDomain.sanitizeWorkoutUpload(base.copy(durationSeconds = 599.0)))
         assertNull(HealthDomain.sanitizeWorkoutUpload(base.copy(end = "2026-12-15T06:00:00Z")))
         assertNull(HealthDomain.sanitizeWorkoutUpload(base.copy(end = "2026-12-25T06:00:00Z")))
+
+        // Mirrors workouts.go validate(): a missing enabledAt or one after start (before opt-in) is rejected, never
+        // rewritten, and a duration longer than the span + 1 s is rejected rather than clamped.
+        assertNull(HealthDomain.sanitizeWorkoutUpload(base.copy(enabledAt = "2026-12-15T07:00:00Z")))
+        assertNull(HealthDomain.sanitizeWorkoutUpload(base.copy(enabledAt = "")))
+        assertNull(HealthDomain.sanitizeWorkoutUpload(base.copy(durationSeconds = 2702.0)))
+        assertEquals(2701.0, HealthDomain.sanitizeWorkoutUpload(base.copy(durationSeconds = 2701.0))!!.durationSeconds, 0.0)
+        assertEquals(
+            "2026-12-15T06:00:00Z",
+            HealthDomain.sanitizeWorkoutUpload(base.copy(enabledAt = "2026-12-15T06:00:00Z"))!!.enabledAt,
+        )
 
         // Blank or whitespace-only Health Connect workout title falls back to "Workout report" (matches iOS WorkoutTool.swift).
         assertEquals(

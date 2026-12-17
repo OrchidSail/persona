@@ -187,11 +187,14 @@ object HealthDomain {
     }
 
     /**
-     * Validates and sanitizes [report] against every invariant in `server/internal/assistant/workouts/workouts.go`
-     * (`validate()`): strict UUID `id`, Title-Case `activity` (`"Strength training"` etc.), UTF-8 length caps,
-     * `end > start`, `end - start <= 7d`, `duration in [600, span + 1]`, `enabledAt <= start`, finite/bounded
-     * elevation (`<= 20000`), heart rate (`0 < bpm <= 300`, `avg <= max`), HR series, and splits.
-     * Returns `null` when core invariants (ID, timestamps, minimum duration) cannot be met.
+     * Mirrors `validate()` in `server/internal/assistant/workouts/workouts.go`, which stays the source of truth.
+     * Returns `null` for a report the hub would reject outright: no strict-UUID-able `id`, unparsable timestamps,
+     * `end <= start`, a span over 7 days, `duration` outside `[600, span + 1]`, or a missing `enabledAt` / one
+     * after `start` (never rewritten here: the consent boundary is the caller's to state).
+     * Otherwise it only adapts Health Connect data to the wire: the blank-title fallback, UTF-8 byte caps, and
+     * dropping optional measurements the hub would refuse (elevation over 20000 m, heart rate outside
+     * `(0, 300]` or `avg > max`, out-of-order HR points, splits after the first invalid one), so one bad reading
+     * does not lose the whole report — as iOS sends no splits rather than no report.
      */
     fun sanitizeWorkoutUpload(report: HealthWorkoutUpload): HealthWorkoutUpload? {
         val normalizedId = normalizeWorkoutUuid(report.id) ?: return null
@@ -200,12 +203,10 @@ object HealthDomain {
         if (!endInstant.isAfter(startInstant)) return null
         val spanSeconds = Duration.between(startInstant, endInstant).toMillis() / 1000.0
         if (spanSeconds > WORKOUT_MAX_SPAN_SECONDS.toDouble()) return null
-        if (!report.durationSeconds.isFinite() || report.durationSeconds < WORKOUT_MIN_DURATION_SECONDS) return null
-        val boundedDuration = min(report.durationSeconds, spanSeconds + 1.0)
-        if (boundedDuration < WORKOUT_MIN_DURATION_SECONDS) return null
-
-        val parsedEnabled = parseInstantOrNull(report.enabledAt)
-        val effectiveEnabled = if (parsedEnabled == null || startInstant.isBefore(parsedEnabled)) startInstant else parsedEnabled
+        val duration = report.durationSeconds
+        if (!duration.isFinite() || duration < WORKOUT_MIN_DURATION_SECONDS || duration > spanSeconds + 1.0) return null
+        val enabledInstant = parseInstantOrNull(report.enabledAt) ?: return null
+        if (startInstant.isBefore(enabledInstant)) return null
 
         val rawActivity = if (report.activity == HealthWorkoutActivity.UNKNOWN) {
             truncateUtf8(report.rawActivity?.takeIf(String::isNotBlank) ?: HealthWorkoutActivity.UNKNOWN.wireName, WORKOUT_MAX_ACTIVITY_BYTES)
@@ -260,8 +261,8 @@ object HealthDomain {
             source = source,
             start = startInstant.toString(),
             end = endInstant.toString(),
-            enabledAt = effectiveEnabled.toString(),
-            durationSeconds = boundedDuration,
+            enabledAt = enabledInstant.toString(),
+            durationSeconds = duration,
             distanceMeters = distance,
             energyKcal = energy,
             elevationGainMeters = elevation,

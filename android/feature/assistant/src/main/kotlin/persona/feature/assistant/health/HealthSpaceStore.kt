@@ -55,6 +55,13 @@ class HealthSpaceStore(
     private var trendsJob: Job? = null
 
     /**
+     * What one cup of water adds to the optimistic total until the hub has answered a cup write: the hub owns the
+     * cup size (`cup_ml` in its Health settings) and reports it as the logged entry's amount, as Web
+     * `useHealthIntake` learns it. Reset with the scope, since another hub or default manager has its own setting.
+     */
+    private var waterCupMl: Double = DEFAULT_WATER_CUP_ML
+
+    /**
      * Binds or switches the active hub and default manager scope (`HealthManagerFence.test.tsx`).
      * The Health space always belongs to the hub's default manager: switching hubs or changing the hub's
      * default manager immediately increments [HealthSpaceState.scopeGeneration], cancels every in-flight
@@ -84,6 +91,7 @@ class HealthSpaceStore(
         if (scopeChanged) {
             cancelRemoteJobs()
             boundApi = api
+            waterCupMl = DEFAULT_WATER_CUP_ML
             val nextGen = current.scopeGeneration + 1L
             _state.value = HealthSpaceState(
                 scope = targetScope,
@@ -199,7 +207,7 @@ class HealthSpaceStore(
         _state.update { it.copy(feedback = null) }
     }
 
-    /** Quick-logs one configured cup of water (`amount = null` lets the server apply cup size). */
+    /** Quick-logs one configured cup of water (`amount = null` lets the hub apply its cup size). */
     fun logWaterCup() {
         val draft = HealthIntakeDraft(
             id = uuidGenerator(),
@@ -207,7 +215,7 @@ class HealthSpaceStore(
             amount = null,
             at = nowIso(),
         )
-        submitIntake(draft, optimisticDelta = 250.0)
+        submitIntake(draft, optimisticDelta = waterCupMl)
     }
 
     /** Logs a custom validated water or protein entry, stripping NUL bytes and rejecting notes over 4,096 UTF-8 bytes locally. */
@@ -239,7 +247,7 @@ class HealthSpaceStore(
     /** Retries a failed intake write using the exact same caller UUID, fenced by scope generation. */
     fun retryIntake(action: HealthIntakeRetryAction) {
         if (action.scopeGeneration != _state.value.scopeGeneration) return
-        submitIntake(action.draft, optimisticDelta = action.draft.amount ?: 250.0)
+        submitIntake(action.draft, optimisticDelta = action.draft.amount ?: waterCupMl)
     }
 
     private fun submitIntake(draft: HealthIntakeDraft, optimisticDelta: Double) {
@@ -268,6 +276,11 @@ class HealthSpaceStore(
                 val result = api.logIntake(draft)
                 if (!isCurrentGeneration(generation)) return@launch
                 val entry = result.entry
+                if (draft.kind == HealthIntakeKind.WATER && draft.amount == null && entry != null &&
+                    entry.deletedAt == null && entry.amount > 0.0
+                ) {
+                    waterCupMl = entry.amount
+                }
                 _state.update { current ->
                     if (current.scopeGeneration != generation) return@update current
                     val reconciled = current.intake?.copy(
@@ -946,6 +959,9 @@ class HealthSpaceStore(
     }
 
     companion object {
+        /** The hub's default cup size (`cup_ml`) before it has answered a cup write. */
+        internal const val DEFAULT_WATER_CUP_ML = 250.0
+
         internal fun buildEditorRows(
             state: HealthItemsState,
             supportedKinds: Set<persona.core.contracts.api.HealthItemKind>,

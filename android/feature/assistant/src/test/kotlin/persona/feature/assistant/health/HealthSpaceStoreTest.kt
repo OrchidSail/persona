@@ -96,6 +96,8 @@ class HealthSpaceStoreTest {
         )
 
         var gateSpaceLoad: CompletableDeferred<Unit>? = null
+        var gateIntakeLog: CompletableDeferred<Unit>? = null
+        var serverCupMl: Double = 250.0
         var failNextIntakeLog: Exception? = null
         var failItemsUnsupported: Boolean = false
         var failIntakeUnsupported: Boolean = false
@@ -139,7 +141,8 @@ class HealthSpaceStoreTest {
                 failNextIntakeLog = null
                 throw err
             }
-            val delta = draft.amount ?: 250.0
+            gateIntakeLog?.await()
+            val delta = draft.amount ?: serverCupMl
             val water = intakeSnapshot.water.today + if (draft.kind == HealthIntakeKind.WATER) delta else 0.0
             val protein = intakeSnapshot.protein.today + if (draft.kind == HealthIntakeKind.PROTEIN) delta else 0.0
             val entry = HealthIntakeEntry(id = draft.id, kind = draft.kind, amount = delta, at = "2026-12-15T10:00:00Z", note = draft.note)
@@ -475,6 +478,48 @@ class HealthSpaceStoreTest {
         storeScope.advanceUntilIdle()
         assertEquals(listOf("goals.md"), api.deletedMemories)
         assertTrue(store.state.value.memory.orEmpty().isEmpty())
+    }
+
+    @Test
+    fun waterCupOptimisticTotalUsesTheHubsCupSizeAndResetsWithTheScope() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val storeScope = TestScope(dispatcher)
+        val api = FakeHealthApi().apply { serverCupMl = 330.0 }
+        var seq = 0
+        val store = HealthSpaceStore(scope = storeScope, trendsSource = null, uuidGenerator = { "cup-${++seq}" })
+
+        store.bindScope("hub-a", "assistant", api, setOf("health_items", "health_intake"), offline = false, fallbackMachineId = "mac-1")
+        storeScope.advanceUntilIdle()
+
+        // Before the hub has answered a cup write, the optimistic total uses the default cup (250 ml); the hub's
+        // answer then replaces it with its own total.
+        val firstGate = CompletableDeferred<Unit>()
+        api.gateIntakeLog = firstGate
+        store.logWaterCup()
+        assertEquals(750.0, store.state.value.intake!!.water.today, 0.01)
+        firstGate.complete(Unit)
+        storeScope.advanceUntilIdle()
+        assertEquals(830.0, store.state.value.intake!!.water.today, 0.01)
+        assertNull(api.loggedDrafts.last().amount)
+
+        // The next cup is counted with the cup size the hub reported (330 ml), as Web useHealthIntake does.
+        val secondGate = CompletableDeferred<Unit>()
+        api.gateIntakeLog = secondGate
+        store.logWaterCup()
+        assertEquals(1160.0, store.state.value.intake!!.water.today, 0.01)
+        secondGate.complete(Unit)
+        storeScope.advanceUntilIdle()
+
+        // Another hub has its own cup setting: the learned size does not cross the scope boundary.
+        api.gateIntakeLog = null
+        store.bindScope("hub-b", "assistant", api, setOf("health_items", "health_intake"), offline = false, fallbackMachineId = "mac-1")
+        storeScope.advanceUntilIdle()
+        val thirdGate = CompletableDeferred<Unit>()
+        api.gateIntakeLog = thirdGate
+        store.logWaterCup()
+        assertEquals(750.0, store.state.value.intake!!.water.today, 0.01)
+        thirdGate.complete(Unit)
+        storeScope.advanceUntilIdle()
     }
 
     @Test
