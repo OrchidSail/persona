@@ -26,6 +26,7 @@ import persona.core.contracts.api.HealthRouteUnsupportedException
 import persona.core.contracts.api.HealthTrendsSource
 import java.time.Instant
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Stateful store for the Android Health space (`#4052`), enforcing strict hub/manager fencing
@@ -60,6 +61,11 @@ class HealthSpaceStore(
      * `useHealthIntake` learns it. Reset with the scope, since another hub or default manager has its own setting.
      */
     private var waterCupMl: Double = DEFAULT_WATER_CUP_ML
+
+    // The latest read of each domain (Web `read.current`): live invalidations can start overlapping reads, and only
+    // the newest one may land. A write that lands also supersedes the reads started before it.
+    private val intakeReads = AtomicLong()
+    private val itemsReads = AtomicLong()
 
     /**
      * Binds or switches the active hub and default manager scope (`HealthManagerFence.test.tsx`).
@@ -264,8 +270,9 @@ class HealthSpaceStore(
                     HealthIntakeKind.UNKNOWN -> snap
                 }
             }
-            current.copy(intake = updatedIntake, intakeBusy = true, feedback = null)
+            current.copy(intake = updatedIntake, intakeBusy = true, intakeLoading = false, feedback = null)
         }
+        intakeReads.incrementAndGet()
 
         intakeWriteJob?.cancel()
         intakeWriteJob = scope.launch {
@@ -278,6 +285,7 @@ class HealthSpaceStore(
                 ) {
                     waterCupMl = entry.amount
                 }
+                intakeReads.incrementAndGet()
                 _state.update { current ->
                     if (current.scopeGeneration != generation) return@update current
                     val reconciled = current.intake?.copy(
@@ -303,7 +311,7 @@ class HealthSpaceStore(
                             undo = HealthIntakeUndoAction(generation, entry),
                         )
                     }
-                    current.copy(intake = reconciled, intakeBusy = false, feedback = fb)
+                    current.copy(intake = reconciled, intakeBusy = false, intakeLoading = false, feedback = fb)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -344,6 +352,7 @@ class HealthSpaceStore(
             try {
                 val result = api.undoIntake(action.entry.id)
                 if (!isCurrentGeneration(generation)) return@launch
+                intakeReads.incrementAndGet()
                 _state.update { state ->
                     if (state.scopeGeneration != generation) return@update state
                     val reconciled = state.intake?.copy(
@@ -354,6 +363,7 @@ class HealthSpaceStore(
                     state.copy(
                         intake = reconciled,
                         intakeBusy = false,
+                        intakeLoading = false,
                         feedback = HealthFeedback(
                             tone = HealthFeedbackTone.Info,
                             kind = HealthFeedbackKind.INTAKE_UNDONE,
@@ -444,10 +454,12 @@ class HealthSpaceStore(
             try {
                 val saved = api.saveItems(merged, base.revision)
                 if (!isCurrentGeneration(generation)) return@launch
+                itemsReads.incrementAndGet()
                 _state.update { state ->
                     if (state.scopeGeneration != generation) return@update state
                     state.copy(
                         itemsState = saved,
+                        itemsLoading = false,
                         itemsError = null,
                         editingItems = false,
                         editorBase = saved,
@@ -460,10 +472,12 @@ class HealthSpaceStore(
                 throw cancelled
             } catch (stale: HealthItemsStaleException) {
                 if (!isCurrentGeneration(generation)) return@launch
+                itemsReads.incrementAndGet()
                 _state.update { state ->
                     if (state.scopeGeneration != generation) return@update state
                     state.copy(
                         itemsState = stale.current,
+                        itemsLoading = false,
                         editorBase = stale.current,
                         editorRows = buildEditorRows(stale.current, state.supportedItemKinds),
                         editorSaving = false,
@@ -895,58 +909,62 @@ class HealthSpaceStore(
     }
 
     private suspend fun loadItems(api: HealthApi, generation: Long) {
+        val read = itemsReads.incrementAndGet()
         _state.update { state ->
             if (state.scopeGeneration != generation) return@update state
             state.copy(itemsLoading = true, itemsError = null)
         }
         try {
             val items = api.items()
-            if (!isCurrentGeneration(generation)) return
+            if (!isCurrentGeneration(generation) || read != itemsReads.get()) return
             _state.update { state ->
-                if (state.scopeGeneration != generation) return@update state
+                if (state.scopeGeneration != generation || read != itemsReads.get()) return@update state
                 state.copy(itemsSupported = true, itemsLoading = false, itemsState = items, itemsError = null)
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: HealthRouteUnsupportedException) {
-            if (!isCurrentGeneration(generation)) return
+            if (!isCurrentGeneration(generation) || read != itemsReads.get()) return
             _state.update { state ->
-                if (state.scopeGeneration != generation) return@update state
+                if (state.scopeGeneration != generation || read != itemsReads.get()) return@update state
                 state.copy(itemsSupported = false, itemsLoading = false, itemsState = null, itemsError = null)
             }
         } catch (error: Exception) {
-            if (!isCurrentGeneration(generation)) return
+            if (!isCurrentGeneration(generation) || read != itemsReads.get()) return
             _state.update { state ->
-                if (state.scopeGeneration != generation) return@update state
+                if (state.scopeGeneration != generation || read != itemsReads.get()) return@update state
                 state.copy(itemsLoading = false, itemsError = error.message.orEmpty())
             }
         }
     }
 
     private suspend fun loadIntake(api: HealthApi, generation: Long) {
+        val read = intakeReads.incrementAndGet()
         _state.update { state ->
             if (state.scopeGeneration != generation) return@update state
             state.copy(intakeLoading = true, intakeError = null)
         }
         try {
             val snapshot = api.intake(days = 7)
-            if (!isCurrentGeneration(generation)) return
+            if (!isCurrentGeneration(generation) || read != intakeReads.get()) return
             _state.update { state ->
-                if (state.scopeGeneration != generation) return@update state
+                if (state.scopeGeneration != generation || read != intakeReads.get()) return@update state
+                // A record being written keeps its optimistic total; the write's own answer reconciles it.
+                if (state.intakeBusy) return@update state.copy(intakeSupported = true, intakeLoading = false)
                 state.copy(intakeSupported = true, intakeLoading = false, intake = snapshot, intakeError = null)
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: HealthRouteUnsupportedException) {
-            if (!isCurrentGeneration(generation)) return
+            if (!isCurrentGeneration(generation) || read != intakeReads.get()) return
             _state.update { state ->
-                if (state.scopeGeneration != generation) return@update state
+                if (state.scopeGeneration != generation || read != intakeReads.get()) return@update state
                 state.copy(intakeSupported = false, intakeLoading = false, intake = null, intakeError = null)
             }
         } catch (error: Exception) {
-            if (!isCurrentGeneration(generation)) return
+            if (!isCurrentGeneration(generation) || read != intakeReads.get()) return
             _state.update { state ->
-                if (state.scopeGeneration != generation) return@update state
+                if (state.scopeGeneration != generation || read != intakeReads.get()) return@update state
                 state.copy(intakeLoading = false, intakeError = error.message.orEmpty())
             }
         }

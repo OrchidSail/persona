@@ -281,7 +281,8 @@ class HttpHealthApiTest {
             val mem = api.memory()
             assertEquals(1, mem.size)
             assertEquals("Sleep", mem[0].title)
-            assertEquals("/api/v1/assistant/memory?space=health", server.takeRequest().path)
+            // The server's cards (title, description) are asked for like the settings list does.
+            assertEquals("/api/v1/assistant/memory?space=health&view=cards", server.takeRequest().path)
 
             server.enqueue(MockResponse().setBody("""{"ok":true}"""))
             api.deleteMemory("sleep.md")

@@ -5,6 +5,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -98,6 +99,9 @@ class HealthSpaceStoreTest {
         var gateSpaceLoad: CompletableDeferred<Unit>? = null
         var gateIntakeLog: CompletableDeferred<Unit>? = null
         var spaceFailure: Exception? = null
+        /** Held intake / items replies, answered in the order their gates complete (out-of-order networks). */
+        val intakeReplies = ArrayDeque<Pair<CompletableDeferred<Unit>, HealthIntakeSnapshot>>()
+        val itemsReplies = ArrayDeque<Pair<CompletableDeferred<Unit>, HealthItemsState>>()
         var serverCupMl: Double = 250.0
         var failNextIntakeLog: Exception? = null
         var failItemsUnsupported: Boolean = false
@@ -115,6 +119,7 @@ class HealthSpaceStoreTest {
         override suspend fun items(): HealthItemsState {
             calls += "items"
             if (failItemsUnsupported) throw HealthRouteUnsupportedException()
+            itemsReplies.removeFirstOrNull()?.let { (gate, reply) -> gate.await(); return reply }
             return itemsState
         }
 
@@ -133,6 +138,7 @@ class HealthSpaceStoreTest {
         override suspend fun intake(days: Int): HealthIntakeSnapshot {
             calls += "intake"
             if (failIntakeUnsupported) throw HealthRouteUnsupportedException()
+            intakeReplies.removeFirstOrNull()?.let { (gate, reply) -> gate.await(); return reply }
             return intakeSnapshot
         }
 
@@ -523,6 +529,61 @@ class HealthSpaceStoreTest {
         assertEquals("default-mac", store.state.value.machineId)
         assertFalse(store.state.value.reportsMachineMissing)
         assertTrue("reports" in failing.calls)
+    }
+
+    @Test
+    fun anOlderIntakeOrItemsReadThatAnswersLastNeverOverwritesANewerOne() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val storeScope = TestScope(dispatcher)
+        val api = FakeHealthApi()
+        val store = HealthSpaceStore(scope = storeScope, trendsSource = null)
+        store.bindScope("hub-a", "assistant", api, setOf("health_items", "health_intake"), offline = false)
+        storeScope.advanceUntilIdle()
+
+        // Two health_intake invalidations: the first read is slow and answers after the second.
+        val olderIntake = CompletableDeferred<Unit>()
+        val newerIntake = CompletableDeferred<Unit>()
+        api.intakeReplies += olderIntake to api.intakeSnapshot.copy(water = api.intakeSnapshot.water.copy(today = 100.0))
+        api.intakeReplies += newerIntake to api.intakeSnapshot.copy(water = api.intakeSnapshot.water.copy(today = 900.0))
+        store.onIntakeInvalidated()
+        storeScope.runCurrent()
+        store.onIntakeInvalidated()
+        storeScope.runCurrent()
+        newerIntake.complete(Unit)
+        storeScope.runCurrent()
+        olderIntake.complete(Unit)
+        storeScope.advanceUntilIdle()
+        assertEquals(900.0, store.state.value.intake!!.water.today, 0.01)
+        assertFalse(store.state.value.intakeLoading)
+
+        // The same for health_items.
+        val olderItems = CompletableDeferred<Unit>()
+        val newerItems = CompletableDeferred<Unit>()
+        api.itemsReplies += olderItems to api.itemsState.copy(revision = 3)
+        api.itemsReplies += newerItems to api.itemsState.copy(revision = 4)
+        store.onItemsInvalidated()
+        storeScope.runCurrent()
+        store.onItemsInvalidated()
+        storeScope.runCurrent()
+        newerItems.complete(Unit)
+        storeScope.runCurrent()
+        olderItems.complete(Unit)
+        storeScope.advanceUntilIdle()
+        assertEquals(4L, store.state.value.itemsState!!.revision)
+        assertFalse(store.state.value.itemsLoading)
+
+        // A read that started before a record was logged does not undo the record's total when it answers later.
+        val beforeWrite = CompletableDeferred<Unit>()
+        api.intakeReplies += beforeWrite to api.intakeSnapshot.copy(water = api.intakeSnapshot.water.copy(today = 100.0))
+        store.onIntakeInvalidated()
+        storeScope.runCurrent()
+        store.logWaterCup()
+        storeScope.runCurrent()
+        val afterWrite = store.state.value.intake!!.water.today
+        beforeWrite.complete(Unit)
+        storeScope.advanceUntilIdle()
+        assertEquals(afterWrite, store.state.value.intake!!.water.today, 0.01)
+        assertFalse(store.state.value.intakeLoading)
     }
 
     @Test

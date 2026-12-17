@@ -395,7 +395,7 @@ class HttpHealthApi private constructor(
 
     override suspend fun memory(): List<HealthMemoryEntry> {
         val obj = mapUnsupported {
-            sendJson(apiPath(listOf("api", "v1", "assistant", "memory"), mapOf("space" to AssistantSpace.HEALTH)))
+            sendJson(apiPath(listOf("api", "v1", "assistant", "memory"), mapOf("space" to AssistantSpace.HEALTH, "view" to "cards")))
         }
         val files = (obj["files"] as? JsonArray).orEmpty().mapNotNull { element ->
             try {

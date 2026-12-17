@@ -17,6 +17,7 @@ object HealthDomain {
     const val PROTEIN_MAX_G = 200.0
     const val INTAKE_NOTE_MAX_BYTES = 4096
     const val MAX_REPORT_UPLOAD_BYTES = 25L * 1024L * 1024L
+    const val MEMORY_INDEX = "MEMORY.md"
 
     const val WORKOUT_DEFAULT_TITLE = "Workout report"
     const val WORKOUT_MIN_DURATION_SECONDS = 600.0
@@ -107,14 +108,51 @@ object HealthDomain {
         !raw.contains('\u0000') && raw.toByteArray(Charsets.UTF_8).size <= INTAKE_NOTE_MAX_BYTES
 
     /**
-     * Parses raw memory files from `GET /api/v1/assistant/memory?space=health` into displayable entries,
-     * omitting the `MEMORY.md` index file and stripping optional YAML frontmatter (mirrors Web `memoryEntries`).
+     * Parses `GET /api/v1/assistant/memory?space=health` into displayable entries, newest first, mirroring Web
+     * `memoryEntries` (web/src/lib/memory.ts) and the Android settings list: a file's server `card` wins; otherwise
+     * the `MEMORY.md` index line's title takes precedence and its hook is the description fallback. The index
+     * itself is not an entry.
      */
-    fun parseMemoryEntries(files: List<MemoryFile>): List<HealthMemoryEntry> =
-        files.filterNot { it.name.equals("MEMORY.md", ignoreCase = true) }
-            .map { parseMemoryEntry(it.name, it.content, it.updatedAt.orEmpty()) }
+    fun parseMemoryEntries(files: List<MemoryFile>): List<HealthMemoryEntry> {
+        val index = files.firstOrNull { it.name.equals(MEMORY_INDEX, ignoreCase = true) }
+        val indexed = index?.let { memoryIndexLines(it.content) }.orEmpty()
+        return files.filterNot { it.name.equals(MEMORY_INDEX, ignoreCase = true) }
+            .sortedWith(
+                compareByDescending<MemoryFile> { parseInstantOrNull(it.updatedAt.orEmpty()) ?: Instant.EPOCH }
+                    .thenBy { it.name },
+            )
+            .map { file ->
+                file.card?.let { card ->
+                    HealthMemoryEntry(
+                        name = file.name,
+                        title = card.title,
+                        detail = card.description.orEmpty(),
+                        body = card.body,
+                        updatedAt = file.updatedAt.orEmpty(),
+                    )
+                } ?: parseMemoryEntry(file.name, file.content, file.updatedAt.orEmpty(), indexed[file.name])
+            }
+    }
 
-    fun parseMemoryEntry(name: String, content: String, updatedAt: String = ""): HealthMemoryEntry {
+    /** The index's lines `- [title](file.md) — hook`, by file (Web `indexTitles`). */
+    fun memoryIndexLines(content: String): Map<String, Pair<String, String?>> = buildMap {
+        for (line in content.lines()) {
+            val open = line.indexOf('[').takeIf { it >= 0 } ?: continue
+            val close = line.indexOf("](", open).takeIf { it > open } ?: continue
+            val paren = line.indexOf(')', close + 2).takeIf { it > close } ?: continue
+            val title = line.substring(open + 1, close).trim()
+            val file = line.substring(close + 2, paren).trim()
+            val hook = line.substring(paren + 1).trimStart(' ', '\t', '\u2014', '\u2013', '-', ':', '\uFF1A').trim()
+            if (title.isNotEmpty() && file.isNotEmpty() && !file.contains(' ')) put(file, title to hook.ifEmpty { null })
+        }
+    }
+
+    fun parseMemoryEntry(
+        name: String,
+        content: String,
+        updatedAt: String = "",
+        indexed: Pair<String, String?>? = null,
+    ): HealthMemoryEntry {
         var frontTitle: String? = null
         var frontDesc: String? = null
         var body = content
@@ -138,8 +176,8 @@ object HealthDomain {
         val lines = cleanBody.lines().map { it.trim() }.filter { it.isNotEmpty() }
         val heading = lines.firstOrNull()?.takeIf { it.startsWith("#") }?.trimStart('#')?.trim()
         val fallbackTitle = name.substringBeforeLast('.').replace('-', ' ').replace('_', ' ').trim().ifEmpty { name }
-        val title = frontTitle ?: heading?.takeIf { it.isNotEmpty() } ?: fallbackTitle
-        val detail = frontDesc ?: lines.firstOrNull { !it.startsWith("#") }.orEmpty()
+        val title = indexed?.first ?: frontTitle ?: heading?.takeIf { it.isNotEmpty() } ?: fallbackTitle
+        val detail = frontDesc ?: indexed?.second ?: lines.firstOrNull { !it.startsWith("#") }.orEmpty()
         return HealthMemoryEntry(
             name = name,
             title = title,

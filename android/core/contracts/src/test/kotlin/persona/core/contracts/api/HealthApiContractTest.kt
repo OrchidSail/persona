@@ -237,6 +237,43 @@ class HealthApiContractTest {
     }
 
     @Test
+    fun parseMemoryEntriesUseIndexTitleAndHookAndServerCardsLikeWeb() {
+        val entries = HealthDomain.parseMemoryEntries(
+            listOf(
+                MemoryFile(
+                    name = "MEMORY.md",
+                    content = "- [Daily water goal](water.md) \u2014 two litres, more on training days\n" +
+                        "- [Knee](knee.md)\n- not a link line",
+                ),
+                MemoryFile(name = "water.md", content = "# hydration notes\nDrink steadily.", updatedAt = "2026-12-01T00:00:00Z"),
+                MemoryFile(
+                    name = "knee.md",
+                    content = "---\nname: Left knee\ndescription: No pain since autumn\n---\nPhysio twice.",
+                    updatedAt = "2026-12-05T00:00:00Z",
+                ),
+                MemoryFile(
+                    name = "sleep.md",
+                    content = "# raw\nignored",
+                    updatedAt = "2026-12-03T00:00:00Z",
+                    card = MemoryCard(title = "Sleep window", body = "In bed by 23:00.", description = "Weeknights"),
+                ),
+            ),
+        )
+        // Newest first, the index is no entry.
+        assertEquals(listOf("knee.md", "sleep.md", "water.md"), entries.map { it.name })
+        // The index title wins over frontmatter; the frontmatter description wins over the index hook.
+        assertEquals("Knee", entries[0].title)
+        assertEquals("No pain since autumn", entries[0].detail)
+        // The server's card wins over the file and the index.
+        assertEquals("Sleep window", entries[1].title)
+        assertEquals("Weeknights", entries[1].detail)
+        assertEquals("In bed by 23:00.", entries[1].body)
+        // The index title wins over the heading, and its hook fills a missing description.
+        assertEquals("Daily water goal", entries[2].title)
+        assertEquals("two litres, more on training days", entries[2].detail)
+    }
+
+    @Test
     fun serverEventDecodesHealthIntakeAndHealthItemsEvents() {
         val intakeEvent = ServerEvent.decode("""{"type":"health_intake"}""")
         assertEquals(HealthIntakeEvent, intakeEvent)
