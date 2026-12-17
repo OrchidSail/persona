@@ -106,6 +106,11 @@ class HealthSpaceStoreTest {
         val reportsReplies = ArrayDeque<Pair<CompletableDeferred<Unit>, () -> List<HealthReport>>>()
         val memoryReplies = ArrayDeque<Pair<CompletableDeferred<Unit>, () -> List<HealthMemoryEntry>>>()
         var gateRecord: CompletableDeferred<Unit>? = null
+        var gateSave: CompletableDeferred<Unit>? = null
+        var gateDeleteMemory: CompletableDeferred<Unit>? = null
+        /** Keep intake writes in [intakeSnapshot] like a hub does; [afterIntakeLog] then plays another device. */
+        var persistIntakeWrites = false
+        var afterIntakeLog: (() -> Unit)? = null
         var gateUpload: CompletableDeferred<Unit>? = null
         val reportMachines = mutableListOf<String>()
         var serverCupMl: Double = 250.0
@@ -131,6 +136,7 @@ class HealthSpaceStoreTest {
 
         override suspend fun saveItems(items: List<HealthItemId>, revision: Long): HealthItemsState {
             calls += "saveItems"
+            gateSave?.await()
             savedItemCalls += items to revision
             staleItemsOnSave?.let { remote ->
                 staleItemsOnSave = null
@@ -160,6 +166,13 @@ class HealthSpaceStoreTest {
             val water = intakeSnapshot.water.today + if (draft.kind == HealthIntakeKind.WATER) delta else 0.0
             val protein = intakeSnapshot.protein.today + if (draft.kind == HealthIntakeKind.PROTEIN) delta else 0.0
             val entry = HealthIntakeEntry(id = draft.id, kind = draft.kind, amount = delta, at = "2026-12-15T10:00:00Z", note = draft.note)
+            if (persistIntakeWrites) {
+                intakeSnapshot = intakeSnapshot.copy(
+                    water = intakeSnapshot.water.copy(today = water),
+                    protein = intakeSnapshot.protein.copy(today = protein),
+                )
+            }
+            afterIntakeLog?.invoke()
             return HealthIntakeMutation(entry = entry, today = HealthIntakeTotals(water = water, protein = protein))
         }
 
@@ -217,6 +230,7 @@ class HealthSpaceStoreTest {
 
         override suspend fun deleteMemory(name: String) {
             calls += "deleteMemory"
+            gateDeleteMemory?.await()
             deletedMemories += name
             memories = memories.filterNot { it.name == name }
         }
@@ -231,7 +245,15 @@ class HealthSpaceStoreTest {
         var workoutUpload: HealthWorkoutUpload? = null,
     ) : HealthTrendsSource {
         override val permissions: Set<String> = setOf("steps")
-        override suspend fun read(days: Int): HealthTrendsSnapshot = snapshot.copy(days = days)
+        /** One gate per read, consumed in order; a read without one answers at once. */
+        val gates = ArrayDeque<CompletableDeferred<Unit>>()
+        var readCount = 0
+
+        override suspend fun read(days: Int): HealthTrendsSnapshot {
+            readCount += 1
+            gates.removeFirstOrNull()?.await()
+            return snapshot.copy(days = days)
+        }
         override suspend fun buildWorkoutUpload(workout: HealthDeviceWorkout): HealthWorkoutUpload? = workoutUpload
     }
 
@@ -585,6 +607,7 @@ class HealthSpaceStoreTest {
         assertFalse(store.state.value.itemsLoading)
 
         // A read that started before a record was logged does not undo the record's total when it answers later.
+        api.persistIntakeWrites = true
         val beforeWrite = CompletableDeferred<Unit>()
         api.intakeReplies += beforeWrite to api.intakeSnapshot.copy(water = api.intakeSnapshot.water.copy(today = 100.0))
         store.onIntakeInvalidated()
@@ -718,6 +741,177 @@ class HealthSpaceStoreTest {
         held.complete(Unit)
         storeScope.advanceUntilIdle()
         assertNull(store.state.value.intake)
+    }
+
+    @Test
+    fun anIntakeEventDuringAWriteIsReadOnceTheWriteSettlesAndALaterReadLands() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val storeScope = TestScope(dispatcher)
+        val api = FakeHealthApi().apply { persistIntakeWrites = true }
+        val store = HealthSpaceStore(scope = storeScope, trendsSource = null)
+        store.bindScope("hub-a", "assistant", api, setOf("health_items", "health_intake"), offline = false)
+        storeScope.advanceUntilIdle()
+        val intakeReads = { api.calls.count { it == "intake" } }
+
+        // A cup is being written; another device records 400 ml just after the hub answered this write's totals,
+        // and its health_intake event arrives while the write is still running.
+        api.gateIntakeLog = CompletableDeferred()
+        store.logWaterCup()
+        storeScope.runCurrent()
+        api.afterIntakeLog = {
+            api.intakeSnapshot = api.intakeSnapshot.copy(water = api.intakeSnapshot.water.copy(today = api.intakeSnapshot.water.today + 400.0))
+        }
+        val before = intakeReads()
+        store.onIntakeInvalidated()
+        storeScope.runCurrent()
+        assertEquals("no read starts during the write", before, intakeReads())
+
+        // The write's answer (750 ml) lands, then the owed read brings the other device's record (1150 ml).
+        api.gateIntakeLog!!.complete(Unit)
+        storeScope.advanceUntilIdle()
+        assertEquals(before + 1, intakeReads())
+        assertEquals(1150.0, store.state.value.intake!!.water.today, 0.01)
+        assertFalse(store.state.value.intakeLoading)
+        assertFalse(store.state.value.intakeBusy)
+
+        // A read begun after the write is not fenced by it.
+        val later = CompletableDeferred<Unit>()
+        api.intakeReplies += later to api.intakeSnapshot.copy(water = api.intakeSnapshot.water.copy(today = 1300.0))
+        store.onIntakeInvalidated()
+        storeScope.runCurrent()
+        later.complete(Unit)
+        storeScope.advanceUntilIdle()
+        assertEquals(1300.0, store.state.value.intake!!.water.today, 0.01)
+    }
+
+    @Test
+    fun anItemsEventDuringASaveIsReadAfterTheSaveAndItsAnswerLands() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val storeScope = TestScope(dispatcher)
+        val api = FakeHealthApi()
+        val store = HealthSpaceStore(scope = storeScope, trendsSource = null)
+        store.bindScope("hub-a", "assistant", api, setOf("health_items", "health_intake"), offline = false)
+        storeScope.advanceUntilIdle()
+        val itemsReads = { api.calls.count { it == "items" } }
+
+        // This phone saves (revision 2 -> 3) while another device saves revision 9 and its health_items event arrives.
+        api.gateSave = CompletableDeferred()
+        store.openItemsEditor()
+        store.saveItemsEditor()
+        storeScope.runCurrent()
+        api.itemsReplies += CompletableDeferred<Unit>().apply { complete(Unit) } to api.itemsState.copy(revision = 9L)
+        val before = itemsReads()
+        store.onItemsInvalidated()
+        storeScope.runCurrent()
+        assertEquals("no read starts during the save", before, itemsReads())
+
+        // The save's answer lands, and the read made after it is not fenced by the save: revision 9 stays.
+        api.gateSave!!.complete(Unit)
+        storeScope.advanceUntilIdle()
+        assertEquals(before + 1, itemsReads())
+        assertEquals(9L, store.state.value.itemsState!!.revision)
+        assertFalse(store.state.value.itemsLoading)
+        assertFalse(store.state.value.editingItems)
+    }
+
+    @Test
+    fun aRefreshDuringAReportUploadOrMemoryDeleteIsReadOnceAfterItAndLaterReadsLand() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val storeScope = TestScope(dispatcher)
+        val api = FakeHealthApi()
+        val store = HealthSpaceStore(scope = storeScope, trendsSource = null)
+        store.bindScope("hub-a", "assistant", api, setOf("health_items", "health_intake"), offline = false)
+        storeScope.advanceUntilIdle()
+        val reportReads = { api.calls.count { it == "reports" } }
+        val memoryReads = { api.calls.count { it == "memory" } }
+
+        // Reports: a refresh during an upload waits for it; the list is then read once and shows the new file.
+        val uploaded = HealthReport(name = "b.pdf", title = "Blood test", path = "reports/b.pdf", status = HealthReportStatus.RECORDED)
+        api.gateUpload = CompletableDeferred()
+        store.uploadReport("b.pdf", byteArrayOf(1), "application/pdf", buildPrompt = { it }, onUploadedPrompt = {})
+        storeScope.runCurrent()
+        api.reportsList = api.reportsList + uploaded
+        val reportsBefore = reportReads()
+        store.refreshRemote()
+        storeScope.runCurrent()
+        assertEquals("no list read starts during the upload", reportsBefore, reportReads())
+        api.gateUpload!!.complete(Unit)
+        storeScope.advanceUntilIdle()
+        assertEquals(reportsBefore + 1, reportReads())
+        assertEquals(api.reportsList, store.state.value.reports)
+        assertFalse(store.state.value.reportsLoading)
+        assertFalse(store.state.value.uploadingReport)
+
+        // Memory: the same around a delete, while another device adds an entry.
+        api.gateDeleteMemory = CompletableDeferred()
+        store.openMemory(store.state.value.memory!!.single())
+        store.deleteOpenMemory()
+        storeScope.runCurrent()
+        api.memories = api.memories + HealthMemoryEntry(name = "knee.md", title = "Knee", detail = "", body = "")
+        val memoryBefore = memoryReads()
+        store.refreshRemote()
+        storeScope.runCurrent()
+        assertEquals("no memory read starts during the delete", memoryBefore, memoryReads())
+        api.gateDeleteMemory!!.complete(Unit)
+        storeScope.advanceUntilIdle()
+        assertEquals(listOf("knee.md"), store.state.value.memory!!.map { it.name })
+        assertFalse(store.state.value.memoryLoading)
+
+        // Reads begun after the writes land.
+        val laterReports = CompletableDeferred<Unit>()
+        val laterMemory = CompletableDeferred<Unit>()
+        api.reportsReplies += laterReports to { listOf(uploaded) }
+        api.memoryReplies += laterMemory to { emptyList() }
+        store.refreshRemote()
+        storeScope.runCurrent()
+        laterReports.complete(Unit)
+        laterMemory.complete(Unit)
+        storeScope.advanceUntilIdle()
+        assertEquals(listOf(uploaded), store.state.value.reports)
+        assertEquals(emptyList<HealthMemoryEntry>(), store.state.value.memory)
+    }
+
+    @Test
+    fun firstReadsStillRunningWhenTheScopeChangesAreMadeAgainAndFinishLoading() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val storeScope = TestScope(dispatcher)
+        val api = FakeHealthApi()
+        val source = FakeTrendsSource().apply { gates += CompletableDeferred<Unit>() }
+        val held = CompletableDeferred<Unit>()
+        val oldReport = HealthReport(name = "old.pdf", title = "Old", path = "reports/old.pdf", status = HealthReportStatus.RECORDED)
+        val oldMemory = HealthMemoryEntry(name = "old.md", title = "Old", detail = "", body = "")
+        api.intakeReplies += held to api.intakeSnapshot.copy(water = api.intakeSnapshot.water.copy(today = 1.0))
+        api.itemsReplies += held to api.itemsState.copy(revision = 1L)
+        api.reportsReplies += held to { listOf(oldReport) }
+        api.memoryReplies += held to { listOf(oldMemory) }
+        val store = HealthSpaceStore(scope = storeScope, trendsSource = source)
+
+        store.bindScope("hub-a", "assistant", api, setOf("health_items", "health_intake"), offline = false)
+        storeScope.runCurrent()
+        with(store.state.value) {
+            assertTrue(intakeLoading && itemsLoading && reportsLoading && memoryLoading && trendsLoading)
+        }
+
+        // The default manager changes while every first read is still running.
+        store.bindScope("hub-a", "assistant-2", api, setOf("health_items", "health_intake"), offline = false)
+        storeScope.advanceUntilIdle()
+        held.complete(Unit)
+        source.gates.clear()
+        storeScope.advanceUntilIdle()
+
+        with(store.state.value) {
+            assertFalse(intakeLoading)
+            assertFalse(itemsLoading)
+            assertFalse(reportsLoading)
+            assertFalse(memoryLoading)
+            assertFalse(trendsLoading)
+            assertEquals(500.0, intake!!.water.today, 0.01)
+            assertEquals(2L, itemsState!!.revision)
+            assertEquals(api.reportsList, reports)
+            assertEquals(api.memories, memory)
+            assertNotNull(trends)
+        }
+        assertEquals("trends were read again under the new scope", 2, source.readCount)
     }
 
     @Test

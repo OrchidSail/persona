@@ -26,7 +26,6 @@ import persona.core.contracts.api.HealthRouteUnsupportedException
 import persona.core.contracts.api.HealthTrendsSource
 import java.time.Instant
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Stateful store for the Android Health space (`#4052`), enforcing strict hub/manager fencing
@@ -62,19 +61,40 @@ class HealthSpaceStore(
      */
     private var waterCupMl: Double = DEFAULT_WATER_CUP_ML
 
-    /** Every remote (and on-device trends) read is fenced here; see [HealthReadFence]. */
+    /** Every remote (and on-device trends) read and every remote write is sequenced here; see [HealthReadFence]. */
     private val reads = HealthReadFence()
 
     /**
-     * One read in flight. It lands only while it is the newest read of its [kind], in the scope it started in and,
-     * for a computer's reads, while the Health list still names that [machineId].
+     * One read in flight. It lands only while it is the newest read of its [kind], no write of that kind began after
+     * it, it is in the scope it started in and, for a computer's reads, the Health list still names that [machineId].
      */
-    private inner class Ticket(val kind: HealthRead, val generation: Long, val machineId: String? = null) {
-        val token = reads.begin(kind)
-
+    private inner class Ticket(val kind: HealthRead, val token: Long, val generation: Long, val machineId: String?) {
         fun lands(state: HealthSpaceState = _state.value): Boolean =
-            state.scopeGeneration == generation && reads.isLatest(kind, token) &&
+            state.scopeGeneration == generation && reads.lands(kind, token) &&
                 (machineId == null || state.machineId == machineId)
+
+        fun end() = reads.end(kind, token)
+    }
+
+    /** A ticket for a new read, or null while a write of [kind] runs (the fence then owes one read after it). */
+    private fun ticket(kind: HealthRead, generation: Long, machineId: String? = null): Ticket? =
+        reads.begin(kind)?.let { Ticket(kind, it, generation, machineId) }
+
+    /**
+     * Settles [write]. When it was the last write of its kind still running in this scope, reads the section once
+     * more if a read was owed (an invalidation arrived, or a read in flight was dropped, while it ran) or the
+     * section has never loaded.
+     */
+    private fun afterWrite(
+        write: HealthReadFence.Write,
+        generation: Long,
+        neverLoaded: (HealthSpaceState) -> Boolean,
+        reload: suspend () -> Unit,
+    ) {
+        val owed = reads.settle(write) ?: return
+        val state = _state.value
+        if (state.scopeGeneration != generation || state.offline) return
+        if (owed || neverLoaded(state)) scope.launch { reload() }
     }
 
     /**
@@ -104,8 +124,9 @@ class HealthSpaceStore(
         val strengthEnabled = HEALTH_STRENGTH_FEATURE in features
 
         if (scopeChanged) {
+            // Forget the old scope's reads and writes first, so nothing settling while they cancel reloads it.
+            reads.abandon(*HealthRead.REMOTE)
             cancelRemoteJobs()
-            reads.supersedeAll()
             boundApi = api
             waterCupMl = DEFAULT_WATER_CUP_ML
             val nextGen = current.scopeGeneration + 1L
@@ -120,7 +141,9 @@ class HealthSpaceStore(
                 trends = current.trends,
                 trendsLoading = current.trendsLoading,
             )
-            if (trendsSource != null && current.trends == null && !current.trendsLoading) {
+            // Trends are this phone's Health Connect data and carry over; a first read still running is restarted
+            // so the section never waits on a read that started under the previous scope.
+            if (trendsSource != null && current.trends == null) {
                 refreshTrends(current.trendsDays)
             }
             if (!offline && boundApi != null) {
@@ -130,8 +153,8 @@ class HealthSpaceStore(
         }
 
         // A section the hub switched off stays empty: a read of it still in flight must not fill it again.
-        if (!itemsEnabled) reads.supersede(HealthRead.ITEMS)
-        if (!intakeEnabled) reads.supersede(HealthRead.INTAKE)
+        if (!itemsEnabled) reads.invalidate(HealthRead.ITEMS)
+        if (!intakeEnabled) reads.invalidate(HealthRead.INTAKE)
         _state.update {
             it.copy(
                 offline = offline,
@@ -139,9 +162,11 @@ class HealthSpaceStore(
                 strengthFeatureEnabled = strengthEnabled,
                 intakeFeatureEnabled = intakeEnabled,
                 itemsState = if (itemsEnabled) it.itemsState else null,
+                itemsLoading = if (itemsEnabled) it.itemsLoading else false,
                 itemsError = if (itemsEnabled) it.itemsError else null,
                 editingItems = if (itemsEnabled) it.editingItems else false,
                 intake = if (intakeEnabled) it.intake else null,
+                intakeLoading = if (intakeEnabled) it.intakeLoading else false,
                 intakeError = if (intakeEnabled) it.intakeError else null,
             )
         }
@@ -171,11 +196,12 @@ class HealthSpaceStore(
         }
     }
 
-    /** Reacts to a live `health_intake` WebSocket invalidation without clobbering an active write. */
+    /** Reacts to a live `health_intake` WebSocket invalidation; one arriving during a write is read after it. */
     fun onIntakeInvalidated() {
         val api = boundApi ?: return
         val snapshot = _state.value
-        if (snapshot.offline || !snapshot.intakeFeatureEnabled || snapshot.intakeBusy) return
+        // During a record's write the fence keeps this as an owed read, made once the write settles.
+        if (snapshot.offline || !snapshot.intakeFeatureEnabled) return
         val generation = snapshot.scopeGeneration
         scope.launch { loadIntake(api, generation) }
     }
@@ -195,7 +221,7 @@ class HealthSpaceStore(
         val bounded = if (days == 30) 30 else 7
         trendsJob?.cancel()
         _state.update { it.copy(trendsLoading = true, trendsDays = bounded) }
-        val token = reads.begin(HealthRead.TRENDS)
+        val token = reads.begin(HealthRead.TRENDS) ?: return
         trendsJob = scope.launch {
             val result = try {
                 source.read(bounded)
@@ -203,10 +229,12 @@ class HealthSpaceStore(
                 throw cancelled
             } catch (_: Exception) {
                 null
+            } finally {
+                reads.end(HealthRead.TRENDS, token)
             }
-            if (!reads.isLatest(HealthRead.TRENDS, token)) return@launch
+            if (!reads.lands(HealthRead.TRENDS, token)) return@launch
             _state.update { current ->
-                if (!reads.isLatest(HealthRead.TRENDS, token)) return@update current
+                if (!reads.lands(HealthRead.TRENDS, token)) return@update current
                 current.copy(
                     trendsLoading = false,
                     trends = result ?: current.trends,
@@ -289,7 +317,7 @@ class HealthSpaceStore(
             }
             current.copy(intake = updatedIntake, intakeBusy = true, intakeLoading = false, feedback = null)
         }
-        reads.supersede(HealthRead.INTAKE)
+        val write = reads.startWrite(HealthRead.INTAKE)
 
         intakeWriteJob?.cancel()
         intakeWriteJob = scope.launch {
@@ -302,7 +330,6 @@ class HealthSpaceStore(
                 ) {
                     waterCupMl = entry.amount
                 }
-                reads.supersede(HealthRead.INTAKE)
                 _state.update { current ->
                     if (current.scopeGeneration != generation) return@update current
                     val reconciled = current.intake?.copy(
@@ -353,6 +380,10 @@ class HealthSpaceStore(
                         ),
                     )
                 }
+            } finally {
+                afterWrite(write, generation, neverLoaded = { it.intake == null && it.intakeSupported && it.intakeFeatureEnabled }) {
+                    loadIntake(api, generation)
+                }
             }
         }
     }
@@ -364,12 +395,12 @@ class HealthSpaceStore(
         if (current.offline || action.scopeGeneration != current.scopeGeneration) return
         val generation = current.scopeGeneration
         _state.update { it.copy(intakeBusy = true) }
+        val write = reads.startWrite(HealthRead.INTAKE)
         intakeWriteJob?.cancel()
         intakeWriteJob = scope.launch {
             try {
                 val result = api.undoIntake(action.entry.id)
                 if (!isCurrentGeneration(generation)) return@launch
-                reads.supersede(HealthRead.INTAKE)
                 _state.update { state ->
                     if (state.scopeGeneration != generation) return@update state
                     val reconciled = state.intake?.copy(
@@ -402,6 +433,10 @@ class HealthSpaceStore(
                             undo = action,
                         ),
                     )
+                }
+            } finally {
+                afterWrite(write, generation, neverLoaded = { it.intake == null && it.intakeSupported && it.intakeFeatureEnabled }) {
+                    loadIntake(api, generation)
                 }
             }
         }
@@ -466,12 +501,12 @@ class HealthSpaceStore(
             supportedKinds = current.supportedItemKinds,
         )
         _state.update { it.copy(editorSaving = true, editorConflict = false, editorError = null) }
+        val write = reads.startWrite(HealthRead.ITEMS)
         itemsSaveJob?.cancel()
         itemsSaveJob = scope.launch {
             try {
                 val saved = api.saveItems(merged, base.revision)
                 if (!isCurrentGeneration(generation)) return@launch
-                reads.supersede(HealthRead.ITEMS)
                 _state.update { state ->
                     if (state.scopeGeneration != generation) return@update state
                     state.copy(
@@ -489,7 +524,6 @@ class HealthSpaceStore(
                 throw cancelled
             } catch (stale: HealthItemsStaleException) {
                 if (!isCurrentGeneration(generation)) return@launch
-                reads.supersede(HealthRead.ITEMS)
                 _state.update { state ->
                     if (state.scopeGeneration != generation) return@update state
                     state.copy(
@@ -513,6 +547,10 @@ class HealthSpaceStore(
                 _state.update { state ->
                     if (state.scopeGeneration != generation) return@update state
                     state.copy(editorSaving = false, editorError = error.message.orEmpty())
+                }
+            } finally {
+                afterWrite(write, generation, neverLoaded = { it.itemsState == null && it.itemsSupported && it.itemsFeatureEnabled }) {
+                    loadItems(api, generation)
                 }
             }
         }
@@ -545,7 +583,7 @@ class HealthSpaceStore(
                 deletingReport = false,
             )
         }
-        val ticket = Ticket(HealthRead.REPORT_RECORD, generation, machineId)
+        val ticket = ticket(HealthRead.REPORT_RECORD, generation, machineId) ?: return
         reportDetailJob = scope.launch {
             try {
                 val text = api.reportRecord(machineId, recordPath)
@@ -562,13 +600,15 @@ class HealthSpaceStore(
                     if (!ticket.lands(state) || state.openReport?.name != report.name) return@update state
                     state.copy(openReportLoading = false, openReportError = error.message.orEmpty())
                 }
+            } finally {
+                ticket.end()
             }
         }
     }
 
     fun dismissReport() {
         reportDetailJob?.cancel()
-        reads.supersede(HealthRead.REPORT_RECORD)
+        reads.invalidate(HealthRead.REPORT_RECORD)
         _state.update {
             it.copy(openReport = null, openReportRecord = null, openReportLoading = false, openReportError = null, deletingReport = false)
         }
@@ -582,13 +622,13 @@ class HealthSpaceStore(
         if (current.offline || current.deletingReport) return
         val generation = current.scopeGeneration
         _state.update { it.copy(deletingReport = true) }
+        val write = reads.startWrite(HealthRead.REPORTS)
         reportDetailJob?.cancel()
         reportDetailJob = scope.launch {
             try {
                 api.deleteReport(machineId, report.name)
                 if (!isCurrentGeneration(generation) || _state.value.machineId != machineId) return@launch
-                // A list read that started before the delete would bring the report back.
-                reads.supersede(HealthRead.REPORTS, HealthRead.REPORT_RECORD)
+                reads.invalidate(HealthRead.REPORT_RECORD)
                 _state.update { state ->
                     if (state.scopeGeneration != generation || state.machineId != machineId) return@update state
                     state.copy(
@@ -604,6 +644,8 @@ class HealthSpaceStore(
                         ),
                     )
                 }
+                // List reads begun before the delete were dropped when it started; read the list once more.
+                reads.settle(write)
                 loadReports(api, machineId, generation)
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -612,6 +654,10 @@ class HealthSpaceStore(
                 _state.update { state ->
                     if (state.scopeGeneration != generation || state.machineId != machineId) return@update state
                     state.copy(deletingReport = false, openReportError = error.message.orEmpty())
+                }
+            } finally {
+                afterWrite(write, generation, neverLoaded = { it.reports == null && it.machineId != null }) {
+                    _state.value.machineId?.let { loadReports(api, it, generation) }
                 }
             }
         }
@@ -664,13 +710,14 @@ class HealthSpaceStore(
         }
         val generation = current.scopeGeneration
         _state.update { it.copy(uploadingReport = true, feedback = null) }
+        val write = reads.startWrite(HealthRead.REPORTS)
         reportUploadJob?.cancel()
         reportUploadJob = scope.launch {
             try {
                 val uploaded = api.uploadReport(machineId, fileName, bytes, contentType)
                 // The Health list moved to another computer meanwhile: the old one's file is no prompt for the new one.
                 if (!isCurrentGeneration(generation) || _state.value.machineId != machineId) return@launch
-                reads.supersede(HealthRead.REPORTS)
+                reads.settle(write)
                 _state.update { state ->
                     if (state.scopeGeneration != generation || state.machineId != machineId) return@update state
                     state.copy(uploadingReport = false)
@@ -697,6 +744,10 @@ class HealthSpaceStore(
                             detail = error.message.orEmpty(),
                         ),
                     )
+                }
+            } finally {
+                afterWrite(write, generation, neverLoaded = { it.reports == null && it.machineId != null }) {
+                    _state.value.machineId?.let { loadReports(api, it, generation) }
                 }
             }
         }
@@ -774,13 +825,12 @@ class HealthSpaceStore(
         if (current.offline || current.deletingMemory) return
         val generation = current.scopeGeneration
         _state.update { it.copy(deletingMemory = true) }
+        val write = reads.startWrite(HealthRead.MEMORY)
         memoryDeleteJob?.cancel()
         memoryDeleteJob = scope.launch {
             try {
                 api.deleteMemory(entry.name)
                 if (!isCurrentGeneration(generation)) return@launch
-                // A list read that started before the delete would bring the entry back.
-                reads.supersede(HealthRead.MEMORY)
                 _state.update { state ->
                     if (state.scopeGeneration != generation) return@update state
                     state.copy(
@@ -795,6 +845,8 @@ class HealthSpaceStore(
                         ),
                     )
                 }
+                // List reads begun before the delete were dropped when it started; read the list once more.
+                reads.settle(write)
                 loadMemory(api, generation)
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -810,6 +862,10 @@ class HealthSpaceStore(
                             detail = error.message.orEmpty(),
                         ),
                     )
+                }
+            } finally {
+                afterWrite(write, generation, neverLoaded = { it.memory == null && it.memorySupported }) {
+                    loadMemory(api, generation)
                 }
             }
         }
@@ -848,7 +904,7 @@ class HealthSpaceStore(
      * failure reuses a machine an earlier list of this same scope named (the state is reset on every scope change).
      */
     private suspend fun loadConversationsAndReports(api: HealthApi, generation: Long) {
-        val ticket = Ticket(HealthRead.CONVERSATIONS, generation)
+        val ticket = ticket(HealthRead.CONVERSATIONS, generation) ?: return
         try {
             val result = api.spaceConversations()
             if (!ticket.lands()) return
@@ -894,6 +950,8 @@ class HealthSpaceStore(
                     state.copy(reportsLoading = false, reportsError = error.message.orEmpty())
                 }
             }
+        } finally {
+            ticket.end()
         }
     }
 
@@ -906,7 +964,7 @@ class HealthSpaceStore(
         reportDetailJob = null
         reportUploadJob?.cancel()
         reportUploadJob = null
-        reads.supersede(HealthRead.REPORTS, HealthRead.REPORT_RECORD)
+        reads.abandon(HealthRead.REPORTS, HealthRead.REPORT_RECORD)
         _state.update {
             it.copy(
                 machineId = null,
@@ -934,7 +992,7 @@ class HealthSpaceStore(
 
     /** Only the newest read for the computer currently named by the Health list lands (deletes and uploads reload). */
     private suspend fun loadReports(api: HealthApi, machineId: String, generation: Long) {
-        val ticket = Ticket(HealthRead.REPORTS, generation, machineId)
+        val ticket = ticket(HealthRead.REPORTS, generation, machineId) ?: return
         _state.update { state ->
             if (!ticket.lands(state)) return@update state
             state.copy(reportsLoading = true, reportsError = null, reportsOutdated = false)
@@ -966,11 +1024,14 @@ class HealthSpaceStore(
                 if (!ticket.lands(state)) return@update state
                 state.copy(reportsLoading = false, reportsError = error.message.orEmpty())
             }
+        } finally {
+            ticket.end()
         }
     }
 
     private suspend fun loadItems(api: HealthApi, generation: Long) {
-        val ticket = Ticket(HealthRead.ITEMS, generation)
+        if (!_state.value.itemsFeatureEnabled) return
+        val ticket = ticket(HealthRead.ITEMS, generation) ?: return
         _state.update { state ->
             if (state.scopeGeneration != generation) return@update state
             state.copy(itemsLoading = true, itemsError = null)
@@ -996,11 +1057,14 @@ class HealthSpaceStore(
                 if (!ticket.lands(state)) return@update state
                 state.copy(itemsLoading = false, itemsError = error.message.orEmpty())
             }
+        } finally {
+            ticket.end()
         }
     }
 
     private suspend fun loadIntake(api: HealthApi, generation: Long) {
-        val ticket = Ticket(HealthRead.INTAKE, generation)
+        if (!_state.value.intakeFeatureEnabled) return
+        val ticket = ticket(HealthRead.INTAKE, generation) ?: return
         _state.update { state ->
             if (state.scopeGeneration != generation) return@update state
             state.copy(intakeLoading = true, intakeError = null)
@@ -1010,8 +1074,6 @@ class HealthSpaceStore(
             if (!ticket.lands()) return
             _state.update { state ->
                 if (!ticket.lands(state)) return@update state
-                // A record being written keeps its optimistic total; the write's own answer reconciles it.
-                if (state.intakeBusy) return@update state.copy(intakeSupported = true, intakeLoading = false)
                 state.copy(intakeSupported = true, intakeLoading = false, intake = snapshot, intakeError = null)
             }
         } catch (cancelled: CancellationException) {
@@ -1028,11 +1090,13 @@ class HealthSpaceStore(
                 if (!ticket.lands(state)) return@update state
                 state.copy(intakeLoading = false, intakeError = error.message.orEmpty())
             }
+        } finally {
+            ticket.end()
         }
     }
 
     private suspend fun loadMemory(api: HealthApi, generation: Long) {
-        val ticket = Ticket(HealthRead.MEMORY, generation)
+        val ticket = ticket(HealthRead.MEMORY, generation) ?: return
         _state.update { state ->
             if (state.scopeGeneration != generation) return@update state
             state.copy(memoryLoading = true, memoryError = null)
@@ -1058,6 +1122,8 @@ class HealthSpaceStore(
                 if (!ticket.lands(state)) return@update state
                 state.copy(memoryLoading = false, memoryError = error.message.orEmpty())
             }
+        } finally {
+            ticket.end()
         }
     }
 
@@ -1080,25 +1146,117 @@ class HealthSpaceStore(
     }
 }
 
-/** The kinds of read the Health space makes; each is fenced on its own by [HealthReadFence]. */
-internal enum class HealthRead { CONVERSATIONS, INTAKE, ITEMS, REPORTS, REPORT_RECORD, MEMORY, TRENDS }
+/** The kinds of read the Health space makes; each is sequenced on its own lane by [HealthReadFence]. */
+internal enum class HealthRead {
+    CONVERSATIONS, INTAKE, ITEMS, REPORTS, REPORT_RECORD, MEMORY, TRENDS;
+
+    companion object {
+        /** The hub's reads, which belong to one scope. Trends are this phone's Health Connect data. */
+        val REMOTE = arrayOf(CONVERSATIONS, INTAKE, ITEMS, REPORTS, REPORT_RECORD, MEMORY)
+    }
+}
 
 /**
- * The latest read of each [HealthRead] kind (Web `read.current` in the Health hooks). Live invalidations, refreshes
- * and the reloads after a write can overlap, and the network can answer them out of order: only the newest read of
- * a kind may land. A write that lands supersedes the reads of its kind started before it, and a scope or computer
- * change supersedes everything it invalidates.
+ * Sequences the Health space's reads and writes, one lane per [HealthRead] (Web `read.current`, `wrote.current` and
+ * `writing.current` in the Health hooks):
+ *
+ * - every read takes the next number of its lane, and only the newest read lands;
+ * - a write invalidates only the reads begun before it started; while it runs no read of its kind starts, and one
+ *   asked for (an invalidation, a refresh) is owed instead, as is a read that was in flight when it started;
+ * - when the last write of a kind settles, the owed read is made once ([settle]);
+ * - a scope or computer change abandons its lanes: their reads never land and their writes owe nothing.
  */
 internal class HealthReadFence {
-    private val latest = HealthRead.entries.associateWith { AtomicLong() }
-
-    fun begin(kind: HealthRead): Long = latest.getValue(kind).incrementAndGet()
-
-    fun isLatest(kind: HealthRead, token: Long): Boolean = latest.getValue(kind).get() == token
-
-    fun supersede(vararg kinds: HealthRead) {
-        kinds.forEach { latest.getValue(it).incrementAndGet() }
+    private class Lane {
+        var seq = 0L
+        var floor = 0L
+        var epoch = 0L
+        var writing = 0
+        var owed = false
+        val inFlight = mutableSetOf<Long>()
     }
 
-    fun supersedeAll() = supersede(*HealthRead.entries.toTypedArray())
+    /** A write of one kind, settled once. */
+    class Write internal constructor(internal val kind: HealthRead, internal val epoch: Long) {
+        internal var settled = false
+    }
+
+    private val lanes = HealthRead.entries.associateWith { Lane() }
+
+    /** Starts a read and returns its number, or null (the read is owed) while a write of [kind] runs. */
+    @Synchronized
+    fun begin(kind: HealthRead): Long? {
+        val lane = lanes.getValue(kind)
+        if (lane.writing > 0) {
+            lane.owed = true
+            return null
+        }
+        lane.seq += 1
+        lane.inFlight += lane.seq
+        return lane.seq
+    }
+
+    /** Whether read [token] may land: it is the newest of its kind and no write or invalidation came after it. */
+    @Synchronized
+    fun lands(kind: HealthRead, token: Long): Boolean {
+        val lane = lanes.getValue(kind)
+        return token == lane.seq && token > lane.floor
+    }
+
+    /** Read [token] has answered, failed or been cancelled. */
+    @Synchronized
+    fun end(kind: HealthRead, token: Long) {
+        lanes.getValue(kind).inFlight -= token
+    }
+
+    /** Starts a write of [kind]: the reads begun before it are invalidated, and one in flight is owed again. */
+    @Synchronized
+    fun startWrite(kind: HealthRead): Write {
+        val lane = lanes.getValue(kind)
+        lane.floor = lane.seq
+        if (lane.inFlight.isNotEmpty()) lane.owed = true
+        lane.inFlight.clear()
+        lane.writing += 1
+        return Write(kind, lane.epoch)
+    }
+
+    /**
+     * Settles [write] (again is a no-op). Once it is the last write of its kind, returns whether a read is owed;
+     * returns null while other writes of that kind run, or when its lane was abandoned after it started.
+     */
+    @Synchronized
+    fun settle(write: Write): Boolean? {
+        if (write.settled) return null
+        write.settled = true
+        val lane = lanes.getValue(write.kind)
+        if (write.epoch != lane.epoch) return null
+        lane.writing -= 1
+        if (lane.writing > 0) return null
+        val owed = lane.owed
+        lane.owed = false
+        return owed
+    }
+
+    /** Drops every read of [kinds] in flight (a dismissed detail, a section switched off). */
+    @Synchronized
+    fun invalidate(vararg kinds: HealthRead) {
+        kinds.forEach {
+            val lane = lanes.getValue(it)
+            lane.floor = lane.seq
+            lane.inFlight.clear()
+        }
+    }
+
+    /** Forgets [kinds] (a scope or computer change): no read of them lands and no write of them owes a read. */
+    @Synchronized
+    fun abandon(vararg kinds: HealthRead) {
+        kinds.forEach {
+            val lane = lanes.getValue(it)
+            lane.floor = lane.seq
+            lane.epoch += 1
+            lane.writing = 0
+            lane.owed = false
+            lane.inFlight.clear()
+        }
+    }
 }
