@@ -100,6 +100,14 @@ private fun CheckupReportsBlock(
                 )
             }
             !state.reportsSupported -> Unit
+            state.reportsMachineMissing && state.machineId.isNullOrBlank() -> {
+                JNotice(
+                    text = stringResource(R.string.assistant_health_reports_unavailable),
+                    status = Status.Offline,
+                    icon = PersonaIcons.info,
+                    modifier = Modifier.testTag("health-reports-unavailable"),
+                )
+            }
             state.reportsError != null && reports.isNullOrEmpty() -> {
                 JNotice(
                     text = stringResource(R.string.assistant_health_reports_load_failed, state.reportsError),

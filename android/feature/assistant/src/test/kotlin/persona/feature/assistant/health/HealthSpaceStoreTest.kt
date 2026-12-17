@@ -97,6 +97,7 @@ class HealthSpaceStoreTest {
 
         var gateSpaceLoad: CompletableDeferred<Unit>? = null
         var gateIntakeLog: CompletableDeferred<Unit>? = null
+        var spaceFailure: Exception? = null
         var serverCupMl: Double = 250.0
         var failNextIntakeLog: Exception? = null
         var failItemsUnsupported: Boolean = false
@@ -107,6 +108,7 @@ class HealthSpaceStoreTest {
         override suspend fun spaceConversations(): HealthSpaceConversations {
             calls += "space"
             gateSpaceLoad?.await()
+            spaceFailure?.let { throw it }
             return HealthSpaceConversations(machineId = machineId, conversations = chats)
         }
 
@@ -224,7 +226,7 @@ class HealthSpaceStoreTest {
         val store = HealthSpaceStore(scope = storeScope, trendsSource = trends, uuidGenerator = { "uuid-1" })
 
         val fullFeatures = setOf("health_items", "health_intake")
-        store.bindScope("hub-a", "assistant-1", api, fullFeatures, offline = false, fallbackMachineId = "mac-1")
+        store.bindScope("hub-a", "assistant-1", api, fullFeatures, offline = false)
         storeScope.advanceUntilIdle()
 
         assertEquals("assistant-1", store.state.value.scope.defaultManagerId)
@@ -241,7 +243,7 @@ class HealthSpaceStoreTest {
         val gate = CompletableDeferred<Unit>()
         api.gateSpaceLoad = gate
         store.refreshRemote()
-        store.bindScope("hub-a", "assistant-2", api, fullFeatures, offline = false, fallbackMachineId = "mac-1")
+        store.bindScope("hub-a", "assistant-2", api, fullFeatures, offline = false)
         // Remote state must be wiped immediately on default-manager switch.
         assertNull(store.state.value.intake)
         assertNull(store.state.value.reports)
@@ -259,7 +261,7 @@ class HealthSpaceStoreTest {
         assertEquals(500.0, store.state.value.intake!!.water.today, 0.01)
 
         // Switch hub to hub-b -> clears again.
-        store.bindScope("hub-b", "assistant-2", api, fullFeatures, offline = true, fallbackMachineId = null)
+        store.bindScope("hub-b", "assistant-2", api, fullFeatures, offline = true)
         assertNull(store.state.value.intake)
         assertTrue(store.state.value.offline)
     }
@@ -278,7 +280,6 @@ class HealthSpaceStoreTest {
             api,
             setOf("health_items", "health_intake", "health_strength"),
             offline = false,
-            fallbackMachineId = "mac-1",
         )
         storeScope.advanceUntilIdle()
 
@@ -341,7 +342,7 @@ class HealthSpaceStoreTest {
         var seq = 0
         val store = HealthSpaceStore(scope = storeScope, trendsSource = null, uuidGenerator = { "client-uuid-${++seq}" })
 
-        store.bindScope("hub-a", "assistant", api, setOf("health_items", "health_intake"), offline = false, fallbackMachineId = "mac-1")
+        store.bindScope("hub-a", "assistant", api, setOf("health_items", "health_intake"), offline = false)
         storeScope.advanceUntilIdle()
 
         api.failNextIntakeLog = RuntimeException("temporary timeout")
@@ -370,7 +371,7 @@ class HealthSpaceStoreTest {
         val trends = FakeTrendsSource()
         val store = HealthSpaceStore(scope = storeScope, trendsSource = trends)
 
-        store.bindScope("hub-old", "assistant", api, features = setOf("health_items", "health_intake"), offline = false, fallbackMachineId = "mac-1")
+        store.bindScope("hub-old", "assistant", api, features = setOf("health_items", "health_intake"), offline = false)
         storeScope.advanceUntilIdle()
 
         assertFalse(store.state.value.itemsSupported)
@@ -416,7 +417,7 @@ class HealthSpaceStoreTest {
         )
         val store = HealthSpaceStore(scope = storeScope, trendsSource = trends)
 
-        store.bindScope("hub-a", "assistant", api, setOf("health_items", "health_intake"), offline = false, fallbackMachineId = "mac-1")
+        store.bindScope("hub-a", "assistant", api, setOf("health_items", "health_intake"), offline = false)
         storeScope.advanceUntilIdle()
 
         val gen = store.state.value.scopeGeneration
@@ -481,6 +482,67 @@ class HealthSpaceStoreTest {
     }
 
     @Test
+    fun reportsUseOnlyTheDefaultManagersListMachineAndNeverAnotherComputer() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val storeScope = TestScope(dispatcher)
+        // The default manager's Health list answers without a machine_id. The store takes no computer from the
+        // caller, so a shown secondary manager's computer cannot be reached through it.
+        val api = FakeHealthApi().apply { machineId = null }
+        val store = HealthSpaceStore(scope = storeScope, trendsSource = null)
+
+        store.bindScope("hub-a", "assistant", api, setOf("health_items", "health_intake"), offline = false)
+        storeScope.advanceUntilIdle()
+        assertEquals(1, store.state.value.chats?.size)
+        assertNull(store.state.value.machineId)
+        assertTrue(store.state.value.reportsMachineMissing)
+        assertFalse("reports" in api.calls)
+
+        // Upload has no computer to reach either.
+        store.uploadReport("a.pdf", byteArrayOf(1), "application/pdf", buildPrompt = { it }, onUploadedPrompt = {})
+        storeScope.advanceUntilIdle()
+        assertFalse("upload" in api.calls)
+
+        // A hub without the Health list, or a failing list with no machine named before in this scope, reaches none.
+        val unsupported = FakeHealthApi().apply { spaceFailure = HealthRouteUnsupportedException() }
+        store.bindScope("hub-b", "assistant", unsupported, setOf("health_items", "health_intake"), offline = false)
+        storeScope.advanceUntilIdle()
+        assertTrue(store.state.value.reportsMachineMissing)
+        assertFalse("reports" in unsupported.calls)
+
+        val failing = FakeHealthApi().apply { spaceFailure = RuntimeException("timeout") }
+        store.bindScope("hub-c", "assistant", failing, setOf("health_items", "health_intake"), offline = false)
+        storeScope.advanceUntilIdle()
+        assertFalse("reports" in failing.calls)
+        assertEquals("timeout", store.state.value.reportsError)
+
+        // Once the list names the default manager's computer, reports load from it and the notice clears.
+        failing.spaceFailure = null
+        failing.machineId = "default-mac"
+        store.refreshRemote()
+        storeScope.advanceUntilIdle()
+        assertEquals("default-mac", store.state.value.machineId)
+        assertFalse(store.state.value.reportsMachineMissing)
+        assertTrue("reports" in failing.calls)
+    }
+
+    @Test
+    fun healthHistoryNeverShowsAListReadForAnEarlierDefaultManager() {
+        val old = listOf(Session(machineId = "mac-old", sessionId = "h-old", title = "Old", assistant = true, space = AssistantSpace.HEALTH))
+        val fresh = listOf(Session(machineId = "mac-new", sessionId = "h-new", title = "New", assistant = true, space = AssistantSpace.HEALTH))
+
+        // The default changed from assistant-1 to assistant-2 and the store has not answered yet: the list cached
+        // for assistant-1 is dropped instead of shown.
+        assertEquals(emptyList<Session>(), healthHistorySource(old, "assistant-1", null, "assistant-2"))
+        // A cached list read for the current default may show until the store answers.
+        assertEquals(old, healthHistorySource(old, "assistant-2", null, "assistant-2"))
+        // A list with no known default is never trusted.
+        assertEquals(emptyList<Session>(), healthHistorySource(old, null, null, "assistant-2"))
+        // The store's list, fenced to the current scope, wins once it has answered (even an empty one).
+        assertEquals(fresh, healthHistorySource(old, "assistant-2", fresh, "assistant-2"))
+        assertEquals(emptyList<Session>(), healthHistorySource(old, "assistant-2", emptyList(), "assistant-2"))
+    }
+
+    @Test
     fun waterCupOptimisticTotalUsesTheHubsCupSizeAndResetsWithTheScope() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val storeScope = TestScope(dispatcher)
@@ -488,7 +550,7 @@ class HealthSpaceStoreTest {
         var seq = 0
         val store = HealthSpaceStore(scope = storeScope, trendsSource = null, uuidGenerator = { "cup-${++seq}" })
 
-        store.bindScope("hub-a", "assistant", api, setOf("health_items", "health_intake"), offline = false, fallbackMachineId = "mac-1")
+        store.bindScope("hub-a", "assistant", api, setOf("health_items", "health_intake"), offline = false)
         storeScope.advanceUntilIdle()
 
         // Before the hub has answered a cup write, the optimistic total uses the default cup (250 ml); the hub's
@@ -512,7 +574,7 @@ class HealthSpaceStoreTest {
 
         // Another hub has its own cup setting: the learned size does not cross the scope boundary.
         api.gateIntakeLog = null
-        store.bindScope("hub-b", "assistant", api, setOf("health_items", "health_intake"), offline = false, fallbackMachineId = "mac-1")
+        store.bindScope("hub-b", "assistant", api, setOf("health_items", "health_intake"), offline = false)
         storeScope.advanceUntilIdle()
         val thirdGate = CompletableDeferred<Unit>()
         api.gateIntakeLog = thirdGate
@@ -529,7 +591,7 @@ class HealthSpaceStoreTest {
         val api = FakeHealthApi()
         val store = HealthSpaceStore(scope = storeScope, trendsSource = null, uuidGenerator = { "uuid-note-1" })
 
-        store.bindScope("hub-a", "assistant", api, setOf("health_items", "health_intake"), offline = false, fallbackMachineId = "mac-1")
+        store.bindScope("hub-a", "assistant", api, setOf("health_items", "health_intake"), offline = false)
         storeScope.advanceUntilIdle()
 
         // Oversized multi-byte CJK/Emoji note (> 4096 UTF-8 bytes) is blocked locally with no API call and no retry payload.

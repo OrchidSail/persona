@@ -96,6 +96,8 @@ data class HealthSpaceState(
     val reportsLoading: Boolean = false,
     val reports: List<HealthReport>? = null,
     val reportsError: String? = null,
+    /** The default manager's Health list named no computer (or the hub has no list): reports cannot be reached. */
+    val reportsMachineMissing: Boolean = false,
     val uploadingReport: Boolean = false,
     val openReport: HealthReport? = null,
     val openReportRecord: String? = null,
@@ -156,6 +158,22 @@ data class HealthSpaceState(
  * Resolves the hub's default manager ID for Health-space fencing (`HealthManagerFence.test.tsx`).
  * Never uses the sidebar's selected secondary manager.
  */
+/**
+ * The Health chats to list, fenced to the default manager the space belongs to (docs/assistant/managers.md): the
+ * store's list once it has answered for the current (hub, default manager) scope, else the caller's cached list only
+ * when it was read for this same default manager. A list cached for an earlier default is never shown.
+ */
+internal fun healthHistorySource(
+    callerChats: List<Session>?,
+    callerDefaultManagerId: String?,
+    storeChats: List<Session>?,
+    defaultManagerId: String,
+): List<Session> {
+    if (storeChats != null) return storeChats
+    val callerDefault = callerDefaultManagerId?.trim()?.takeIf(String::isNotEmpty) ?: return emptyList()
+    return if (callerDefault == defaultManagerId.trim()) callerChats.orEmpty() else emptyList()
+}
+
 internal fun resolveHealthDefaultManagerId(
     roster: persona.core.contracts.api.ManagerRoster?,
     choiceDefaultId: String,

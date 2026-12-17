@@ -59,6 +59,7 @@
     <string name="assistant_health_reports_unrecorded">原本アップロード済み</string>
     <string name="assistant_health_reports_no_record">このファイルの構造化レコードはまだ作成されていません。</string>
     <string name="assistant_health_reports_load_failed">健診レポートを読み込めませんでした：%1$s</string>
+    <string name="assistant_health_reports_unavailable">健診レポートはヘルスアシスタントが動いているコンピューターに保存されます。そのコンピューターが接続されると、ここに表示されます。</string>
     <string name="assistant_health_reports_outdated">健診レポートを表示・アップロードするにはパソコンの Persona Link を更新してください。</string>
     <string name="assistant_health_reports_upload_failed">アップロードに失敗しました：%1$s</string>
     <string name="assistant_health_reports_read_failed">選択したファイルを読み込めませんでした。</string>

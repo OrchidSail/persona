@@ -73,7 +73,6 @@ class HealthSpaceStore(
         api: HealthApi?,
         features: Set<String>,
         offline: Boolean,
-        fallbackMachineId: String? = null,
     ) {
         val normalizedDefault = defaultManagerId.trim()
         val targetScope = HealthSpaceScope(hubId = hubId, defaultManagerId = normalizedDefault)
@@ -97,7 +96,6 @@ class HealthSpaceStore(
                 scope = targetScope,
                 scopeGeneration = nextGen,
                 offline = offline,
-                machineId = fallbackMachineId?.takeIf(String::isNotBlank),
                 itemsFeatureEnabled = itemsEnabled,
                 strengthFeatureEnabled = strengthEnabled,
                 intakeFeatureEnabled = intakeEnabled,
@@ -117,7 +115,6 @@ class HealthSpaceStore(
         _state.update {
             it.copy(
                 offline = offline,
-                machineId = it.machineId ?: fallbackMachineId?.takeIf(String::isNotBlank),
                 itemsFeatureEnabled = itemsEnabled,
                 strengthFeatureEnabled = strengthEnabled,
                 intakeFeatureEnabled = intakeEnabled,
@@ -803,17 +800,34 @@ class HealthSpaceStore(
     private fun isCurrentGeneration(generation: Long): Boolean =
         _state.value.scopeGeneration == generation
 
+    /**
+     * Loads the Health list and then the reports on the computer that list names. The machine comes only from the
+     * default manager's Health list (`machine_id`, docs/assistant/managers.md "The assistant page"), never from the
+     * shown manager: a list without one, or a hub without the list, leaves the reports unavailable. A transient
+     * failure reuses a machine an earlier list of this same scope named (the state is reset on every scope change).
+     */
     private suspend fun loadConversationsAndReports(api: HealthApi, generation: Long) {
         val existingMachine = _state.value.machineId
         try {
             val result = api.spaceConversations()
             if (!isCurrentGeneration(generation)) return
-            val mid = result.machineId ?: existingMachine
+            val mid = result.machineId?.takeIf(String::isNotBlank)
             _state.update { state ->
                 if (state.scopeGeneration != generation) return@update state
-                state.copy(machineId = mid, chats = result.conversations)
+                if (mid == null) {
+                    state.copy(
+                        machineId = null,
+                        chats = result.conversations,
+                        reports = null,
+                        reportsLoading = false,
+                        reportsError = null,
+                        reportsMachineMissing = true,
+                    )
+                } else {
+                    state.copy(machineId = mid, chats = result.conversations, reportsMachineMissing = false)
+                }
             }
-            if (!mid.isNullOrBlank()) {
+            if (mid != null) {
                 loadReports(api, mid, generation)
             }
         } catch (cancelled: CancellationException) {
@@ -822,6 +836,8 @@ class HealthSpaceStore(
             if (!isCurrentGeneration(generation)) return
             if (!existingMachine.isNullOrBlank()) {
                 loadReports(api, existingMachine, generation)
+            } else {
+                markReportsMachineMissing(generation)
             }
         } catch (error: Exception) {
             if (!isCurrentGeneration(generation)) return
@@ -833,6 +849,13 @@ class HealthSpaceStore(
                     state.copy(reportsLoading = false, reportsError = error.message.orEmpty())
                 }
             }
+        }
+    }
+
+    private fun markReportsMachineMissing(generation: Long) {
+        _state.update { state ->
+            if (state.scopeGeneration != generation) return@update state
+            state.copy(reports = null, reportsLoading = false, reportsError = null, reportsMachineMissing = true)
         }
     }
 

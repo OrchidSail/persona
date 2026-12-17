@@ -72,11 +72,12 @@ import persona.feature.assistant.R
 @Composable
 internal fun HealthSpaceHome(
     chats: List<Session>?,
+    /** The default manager [chats] was read for; a list read for another default is ignored. */
+    chatsDefaultManagerId: String?,
     hubId: String,
     defaultManagerId: String,
     hubFeatures: Set<String>,
     offline: Boolean,
-    fallbackMachineId: String?,
     healthApi: HealthApi?,
     trendsSource: HealthTrendsSource?,
     connection: HubConnection?,
@@ -92,14 +93,13 @@ internal fun HealthSpaceHome(
     val store = remember(trendsSource) { HealthSpaceStore(scope = scope, trendsSource = trendsSource) }
     DisposableEffect(store) { onDispose { store.clear() } }
 
-    LaunchedEffect(hubId, defaultManagerId, healthApi, hubFeatures, offline, fallbackMachineId) {
+    LaunchedEffect(hubId, defaultManagerId, healthApi, hubFeatures, offline) {
         store.bindScope(
             hubId = hubId,
             defaultManagerId = defaultManagerId,
             api = healthApi,
             features = hubFeatures,
             offline = offline,
-            fallbackMachineId = fallbackMachineId,
         )
     }
 
@@ -136,10 +136,8 @@ internal fun HealthSpaceHome(
         }
     }
 
-    val mergedChats = remember(chats, state.chats) {
-        val fromCaller = chats.orEmpty()
-        val fromStore = state.chats.orEmpty()
-        HealthEntry.history(if (fromCaller.isNotEmpty()) fromCaller else fromStore)
+    val mergedChats = remember(chats, chatsDefaultManagerId, state.chats, defaultManagerId) {
+        HealthEntry.history(healthHistorySource(chats, chatsDefaultManagerId, state.chats, defaultManagerId))
     }
 
     val hasEnhancedBackend = healthApi != null || trendsSource != null

@@ -348,6 +348,8 @@ private class AssistantSessionViewState(
     val menuConfig: MutableState<persona.core.contracts.api.AssistantConfig?>,
     val info: MutableState<AssistantInfo?>,
     val healthChats: MutableState<List<Session>?>,
+    /** The default manager [healthChats] was read for: the Health space only shows a list read for the current one. */
+    val healthChatsDefault: MutableState<String?>,
     val healthKeys: MutableState<Set<SessionKey>>,
     val spaceChats: MutableState<Map<String, List<Session>>>,
     val spaceKeys: MutableState<Map<SessionKey, String>>,
@@ -384,6 +386,7 @@ private fun rememberAssistantSessionViewState(
     // The health space (docs/assistant/health.md, #4329): its chats as last read, and every chat known to be one, so New
     // on a health chat opens the health space's new-chat page.
     val healthChats = remember(hubId) { mutableStateOf<List<Session>?>(null) }
+    val healthChatsDefault = remember(hubId) { mutableStateOf<String?>(null) }
     val healthKeys = remember(hubId) { mutableStateOf(emptySet<SessionKey>()) }
     // The domain spaces (#13500, docs/android/android.md "Domain spaces").
     val spaceChats = remember(hubId) { mutableStateOf<Map<String, List<Session>>>(emptyMap()) }
@@ -398,7 +401,7 @@ private fun rememberAssistantSessionViewState(
         activeMachine = activeMachine, activeSession = activeSession, viewingMainQueue = viewingMainQueue,
         openedMain = openedMain, proactiveOpen = proactiveOpen, settingsOpen = settingsOpen, newChat = newChat,
         ended = ended, archived = archived, assistantMachine = assistantMachine,
-        menuConfig = menuConfig, info = info, healthChats = healthChats, healthKeys = healthKeys,
+        menuConfig = menuConfig, info = info, healthChats = healthChats, healthChatsDefault = healthChatsDefault, healthKeys = healthKeys,
         spaceChats = spaceChats, spaceKeys = spaceKeys, spaceFailed = spaceFailed,
         newSpaceOpen = newSpaceOpen, spaceMdEditing = spaceMdEditing, spaceMdSaved = spaceMdSaved,
         spaceArchiving = spaceArchiving,
@@ -565,9 +568,11 @@ private class AssistantPageContext(
             clear = ::newConversation, show = { view.newChat.value = it })
     }
 
-    suspend fun loadHealth(): List<Session> {
+    /** Reads the health space's chats; [defaultManagerId] is the default they belong to, taken before the read. */
+    suspend fun loadHealth(defaultManagerId: String?): List<Session> {
         val chats = requireNotNull(conversationsOf).spaceConversations(persona.core.contracts.api.AssistantSpace.HEALTH)
         view.healthChats.value = chats
+        view.healthChatsDefault.value = defaultManagerId
         view.healthKeys.value = view.healthKeys.value + chats.map { it.key }
         return chats
     }
@@ -1074,7 +1079,11 @@ private fun AssistantDataEffects(ctx: AssistantPageContext) {
     LaunchedEffect(ctx.active, view.newChat.value, managerChoice.shown) {
         ctx.flags.starterCallError.value = null
     }
-    LaunchedEffect(ctx.healthPage) { if (ctx.healthPage && conversationsOf != null) assistantAttempt { ctx.loadHealth() } }
+    // The health space is the default manager's: read its chats again when the default changes, not only on entry.
+    val healthDefault = persona.feature.assistant.health.resolveHealthDefaultManagerId(LocalManagerRoster.current, managerChoice.defaultId)
+    LaunchedEffect(ctx.healthPage, healthDefault) {
+        if (ctx.healthPage && conversationsOf != null) assistantAttempt { ctx.loadHealth(healthDefault) }
+    }
     val homeSpace = ctx.homeSpace
     LaunchedEffect(homeSpace) { homeSpace?.let { slug -> if (conversationsOf != null) assistantAttempt { ctx.loadSpace(slug) } } }
     LaunchedEffect(homeSpace, spaces?.tracks, spaces?.supported) {
@@ -1089,7 +1098,7 @@ private fun AssistantDataEffects(ctx: AssistantPageContext) {
         val shown = currentActive ?: return@LaunchedEffect
         if (inputs.demo || conversationsOf == null || shown in view.healthKeys.value || shown in view.spaceKeys.value ||
             shown == snapshot.mainSession || snapshot.conversations.any { it.key == shown }) return@LaunchedEffect
-        assistantAttempt { ctx.loadHealth() }
+        assistantAttempt { ctx.loadHealth(healthDefault) }
         if (shown in view.healthKeys.value) return@LaunchedEffect
         for (track in spaces?.sidebar.orEmpty()) {
             if (ctx.active != shown) return@LaunchedEffect
@@ -1791,11 +1800,11 @@ private fun AssistantMainBodyContent(
         )
         persona.feature.assistant.health.HealthSpaceHome(
             chats = view.healthChats.value,
+            chatsDefaultManagerId = view.healthChatsDefault.value,
             hubId = ctx.managerChoice.hubId.orEmpty(),
             defaultManagerId = defaultManagerId,
             hubFeatures = ctx.hubFeatures,
             offline = healthOffline,
-            fallbackMachineId = ctx.snapshot.mainSession?.machineId,
             healthApi = assistantHost?.healthApi,
             trendsSource = assistantHost?.healthTrends,
             connection = assistantHost?.connection,

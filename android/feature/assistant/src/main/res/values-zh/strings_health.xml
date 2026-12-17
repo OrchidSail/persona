@@ -59,6 +59,7 @@
     <string name="assistant_health_reports_unrecorded">已上传原件</string>
     <string name="assistant_health_reports_no_record">这份文件还没有生成结构化体检记录。</string>
     <string name="assistant_health_reports_load_failed">体检报告加载失败：%1$s</string>
+    <string name="assistant_health_reports_unavailable">体检报告保存在健康助手所在的电脑上，那台电脑连上后就会显示在这里。</string>
     <string name="assistant_health_reports_outdated">请先更新电脑上的 Persona Link，再查看或上传体检报告。</string>
     <string name="assistant_health_reports_upload_failed">上传报告失败：%1$s</string>
     <string name="assistant_health_reports_read_failed">无法读取所选文件。</string>
