@@ -67,7 +67,7 @@ internal fun LazyListScope.switchAllEntry(state: ModelSwitchAllState, onOpen: ()
 
 /** The switch itself: choose, preview, apply. Nothing is written before a preview. */
 @Composable
-internal fun ModelSwitchAllPage(model: ModelSwitchAllModel, onBack: () -> Unit, writeScope: CoroutineScope? = null) {
+internal fun ModelSwitchAllPage(model: ModelSwitchAllModel, writeScope: CoroutineScope? = null, onBack: () -> Unit) {
     val state by model.state.collectAsState()
     val scope = rememberCoroutineScope()
     // Apply runs in the caller's scope when it has one, so leaving the page does not cancel a write the hub may already
