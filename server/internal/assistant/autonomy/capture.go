@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -255,7 +256,7 @@ func ExecutePreparedCard(
 
 	switch gate.ActionKind() {
 	case assistantwire.AutonomousActionPersonaSettings, assistantwire.AutonomousActionPersonaSettingsBatch:
-		if hooks.snapshotSettings != nil {
+		if op.LayoutRestore == nil && hooks.snapshotSettings != nil {
 			if raw, tr, err := hooks.snapshotSettings(ctx); err == nil {
 				beforeSettings, beforeTrust, haveSettings = raw, tr, true
 			}
@@ -321,7 +322,9 @@ func ExecutePreparedCard(
 
 	switch gate.ActionKind() {
 	case assistantwire.AutonomousActionPersonaSettings, assistantwire.AutonomousActionPersonaSettingsBatch:
-		if haveSettings && hooks.snapshotSettings != nil {
+		if op.LayoutRestore != nil {
+			spec = &RollbackSpec{payload: rollbackPayload{TargetKind: rollbackTargetLayout, BeforeRaw: op.LayoutRestore}}
+		} else if haveSettings && hooks.snapshotSettings != nil {
 			if afterSettings, afterTrust, err := hooks.snapshotSettings(ctx); err == nil {
 				if rb, bs, as, diffErr := NewSettingsRollbackSpec(beforeSettings, afterSettings, beforeTrust, afterTrust); diffErr == nil {
 					spec, beforeSum, afterSum = rb, bs, as
@@ -487,4 +490,35 @@ func extractGenericBeforeAfter(toolInput json.RawMessage, appliedText string) (b
 		after = clipRunes(oneLine(appliedText), 240)
 	}
 	return before, after
+}
+
+func PhoneAudit(caller TrustDecision, name string, args json.RawMessage, privacy func() bool) (*AuditInput, bool) {
+	gate := EvaluatePhoneWrite(caller, name, args, privacy)
+	if !gate.Allowed() {
+		return nil, false
+	}
+	sum, before, after := RedactedAuditSummary(gate.ActionKind(), name, gate.Target())
+	in := NewAuditInput(caller, gate.ActionKind(), name, gate.Target(), sum).WithBeforeAfter(before, after)
+	return &in, true
+}
+func (e *Engine) RecordPhone(ctx context.Context, st SettingStore, in *AuditInput, failed bool) {
+	if in == nil || st == nil {
+		return
+	}
+	audit := *in
+	if failed {
+		audit.afterSummary = "phone_error (payload redacted)"
+	}
+	_, _ = e.Record(ctx, st, audit)
+}
+func (e *Engine) RecordPlan(ctx context.Context, st SettingStore, caller TrustDecision, outbound bool, step string, eligible bool, id string, count int, requested bool) bool {
+	if !eligible && !caller.Allowed() {
+		return false
+	}
+	gate := EvaluateTaskPlan(caller, outbound, step, requested)
+	if !gate.Allowed() {
+		return false
+	}
+	_, err := e.Record(ctx, st, NewAuditInput(caller, gate.ActionKind(), "task_plan", id, fmt.Sprintf("Authorize %d tasks", count)))
+	return err == nil
 }

@@ -53,6 +53,8 @@ data class AssistantHostBindings(
     val healthPermissionRequester: (@Composable (onResult: () -> Unit) -> () -> Unit)? = null,
     /** Opens the Health Connect install/update flow on Android 13 and older. */
     val openHealthConnectInstall: (() -> Unit)? = null,
+    /** Read-only Live Swarm Board API scoped to the selected hub group. */
+    val swarmBoard: persona.core.contracts.api.SwarmBoardApi? = null,
 )
 
 val LocalAssistantHost = staticCompositionLocalOf<AssistantHostBindings?> { null }

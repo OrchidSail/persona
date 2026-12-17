@@ -87,7 +87,7 @@ object ChatWiringModule {
                     val intent = persona.platform.phonetools.Health.installIntent().addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
                     try { appContext.startActivity(intent) } catch (_: Exception) {}
                 },
-                chatContent = { key, options ->
+                swarmBoard = active.swarmBoard, chatContent = { key, options ->
                 ChatDestination(ChatRoute(key.machineId, key.sessionId,
                     kind = if (options.assistant) ConversationKind.Assistant else ConversationKind.Agent), navigator,
                     renderStyle = if (options.assistant) ChatRenderStyle.Assistant else ChatRenderStyle.Agent,
@@ -158,6 +158,7 @@ internal suspend fun createChatWiring(
         translation = HttpTranslationTransport(connection),
         translationSettings = translationSettings,
         skillCatalog = HttpSkillCatalogApi(connection, ::current),
+        swarmBoard = HttpSwarmBoardApi(connection, ::current),
         artifacts = HttpArtifactsApi(connection, ::current),
         artifactsHubOrigins = {
             buildSet {
@@ -249,6 +250,7 @@ private class RoutedAssistantManagement(
     override suspend fun pinConversation(session: SessionKey) = api().pinConversation(session)
     override suspend fun unpinConversation(session: SessionKey) = api().unpinConversation(session)
     override suspend fun endDirectionAndPin(session: SessionKey) = api().endDirectionAndPin(session)
+    override suspend fun fileSessionToDirection(session: SessionKey, direction: String?) = api().fileSessionToDirection(session, direction)
     override suspend fun newMainConversation(carrySummary: Boolean, expect: String?) =
         api().newMainConversation(carrySummary, expect)
     override suspend fun clearMainConversation(expect: String?) = api().clearMainConversation(expect)
@@ -308,4 +310,18 @@ private class RoutedAssistantManagement(
     override suspend fun updateRepository(id: String, input: RepositoryInput) = api().updateRepository(id, input)
     override suspend fun deleteRepository(id: String) = api().deleteRepository(id)
     override suspend fun restoreRepository(id: String, receipt: String) = api().restoreRepository(id, receipt)
+    override suspend fun capabilityUsage(window: CapabilityWindow, scene: CapabilityScene) =
+        api().capabilityUsage(window, scene)
+    override suspend fun capabilityPinning() = api().capabilityPinning()
+    override suspend fun updateCapabilityPinning(update: CapabilityPinUpdate) =
+        api().updateCapabilityPinning(update)
+    override suspend fun toolVisibility() = api().toolVisibility()
+    override suspend fun updateToolVisibility(policies: ToolVisibilityPolicies) =
+        api().updateToolVisibility(policies)
+    override suspend fun toolSurface() = api().toolSurface()
+    override suspend fun updateToolSurface(mode: ToolSurfaceMode, expectedMode: ToolSurfaceMode) =
+        api().updateToolSurface(mode, expectedMode)
+    override suspend fun managedMcpServers() = api().managedMcpServers()
+    override suspend fun updateManagedMcpServer(update: McpServerUpdate) =
+        api().updateManagedMcpServer(update)
 }

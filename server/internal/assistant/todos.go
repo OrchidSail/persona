@@ -14,6 +14,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/agentprompt"
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/cardreport"
 	"github.com/nwverse/persona/server/internal/assistant/lifecycle"
 	"github.com/nwverse/persona/server/internal/assistant/managedworkspace"
 	placementrank "github.com/nwverse/persona/server/internal/assistant/placement"
@@ -74,6 +75,9 @@ type TodoAgent struct {
 	// A resume check begun before this binding was observed running, resumable or closed cannot supply a terminal.
 	resumeInvalidatedAt time.Time
 }
+
+// TodoResponsible is an external responsible party on a to-do (#12712).
+type TodoResponsible = db.TodoResponsible
 
 type Todo struct {
 	assistantwire.TodoCategoryAssignment // legacy To-dos read metadata, filled in only for the owner
@@ -387,6 +391,7 @@ func (s *Service) loadTodoInventory(ctx context.Context) (bool, error) {
 	if ok {
 		s.reconcileDeploymentPolicy(ctx)
 		s.armRecoveredTodoChanged()
+		s.rearmRolePipelineTimeouts(ctx)
 	}
 	return ok, err
 }
@@ -738,6 +743,7 @@ func (s *Service) removeTodoCheckedOpts(ctx context.Context, id string, check fu
 			s.recordAutopullReplenishTodoDeleted(ctx, *goneSnap, s.autopullNow())
 		}
 	}
+	s.autonomyEngine().RetireTodo(s.store(), id)
 	s.dismissAgentSendReplyWaitsForTodo("", id, time.Now())
 	s.linksChanged(ctx)
 	s.todosChangedImmediate(ctx)
@@ -975,7 +981,7 @@ func copyTodoLocked(t *Todo) Todo {
 		out.Source = &src
 	}
 	out.ExternalRun = cloneExternalRun(t.ExternalRun)
-	out.Responsible = cloneResponsible(t.Responsible)
+	out.Responsible = todolist.CloneResponsible(t.Responsible)
 	return out
 }
 
@@ -1248,6 +1254,10 @@ func (s *Service) todoRoutes() {
 	s.criterionEvidenceRefreshRoutes()
 	s.todoCategoryRoutes()
 	s.todoImageRoutes()
+	s.handleTodoAndTask("GET /api/v1/todos/{id}/reports/{report}", assistantwire.RouteTaskReport, cardreport.Handler(func() cardreport.Store {
+		st, _ := s.store().(cardreport.Store)
+		return st
+	}))
 	s.todoRepositoryRoutes()
 	s.workspaceNamingRoutes()
 	s.taskWorkspaceRoutes()
@@ -1255,7 +1265,7 @@ func (s *Service) todoRoutes() {
 	s.taskDecisionLaterRoutes()
 	s.todoDecisionRoutes()
 	s.outsideDecisionRoutes()
-	s.handle(assistantwire.RouteSourceTodo, lifecycle.SourceTodoHandler(func() lifecycle.SettingsReader { return s.store() }, func(ctx context.Context, row db.TodoRow) error {
+	s.handleTodoAndTask(assistantwire.RouteSourceTodo, assistantwire.RouteTaskFromSource, lifecycle.SourceTodoHandler(func() lifecycle.SettingsReader { return s.store() }, func(ctx context.Context, row db.TodoRow) error {
 		if err := s.ensureTodosLoaded(ctx); err != nil {
 			return err
 		}
@@ -1324,7 +1334,7 @@ func (s *Service) todoRoutes() {
 			apierr.WriteCode(w, http.StatusBadRequest, "invalid_todo_waiting_kind", err)
 			return
 		}
-		fields, err := parseTodoListFields(query)
+		fields, err := todolist.ParseFields(query, todoFieldsFull, todoFieldsList, todoFieldsNotes)
 		if err != nil {
 			apierr.WriteCode(w, http.StatusBadRequest, assistantwire.CodeInvalidTodoFields, err)
 			return
@@ -1494,8 +1504,8 @@ func (s *Service) todoRoutes() {
 			Responsible           json.RawMessage         `json:"responsible"`
 			todoPlanIn
 		}
-		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-			apierr.Write(w, http.StatusBadRequest, err)
+		if err := decodeLargeBody(w, r, &in, proto.MessageBodyLimit); err != nil {
+			writeBodyErr(w, err, err)
 			return
 		}
 		images, imageStatus, err := parseTodoImages(in.Images)
@@ -1514,7 +1524,7 @@ func (s *Service) todoRoutes() {
 			return
 		}
 		var plan db.TodoEdit
-		if setResp, respVal, err := parseResponsiblePatch(in.Responsible); err != nil {
+		if setResp, respVal, err := todolist.ParseResponsiblePatch(in.Responsible); err != nil {
 			apierr.Write(w, http.StatusBadRequest, err)
 			return
 		} else if setResp {
@@ -1653,7 +1663,7 @@ func (s *Service) todoRoutes() {
 			}
 			e.Title = &t
 		}
-		if setResp, respVal, err := parseResponsiblePatch(in.Responsible); err != nil {
+		if setResp, respVal, err := todolist.ParseResponsiblePatch(in.Responsible); err != nil {
 			apierr.Write(w, http.StatusBadRequest, err)
 			return
 		} else if setResp {
@@ -1839,7 +1849,7 @@ func (s *Service) todoRoutes() {
 	})
 
 	// PUT /api/v1/todos/{id}/spaces/{mid}/{space...}: link whole space to todo
-	s.handle("PUT /api/v1/todos/{id}/spaces/{mid}/{space...}", func(w http.ResponseWriter, r *http.Request) {
+	s.handleTodoAndTask("PUT /api/v1/todos/{id}/spaces/{mid}/{space...}", assistantwire.RouteTaskPutSpace, func(w http.ResponseWriter, r *http.Request) {
 		if !todoWriter(r) {
 			apierr.Write(w, http.StatusForbidden, errors.New("read-only role cannot modify todos"))
 			return
@@ -1880,7 +1890,7 @@ func (s *Service) todoRoutes() {
 	})
 
 	// DELETE /api/v1/todos/{id}/spaces/{mid}/{space...}: unlink space from todo
-	s.handle("DELETE /api/v1/todos/{id}/spaces/{mid}/{space...}", func(w http.ResponseWriter, r *http.Request) {
+	s.handleTodoAndTask("DELETE /api/v1/todos/{id}/spaces/{mid}/{space...}", assistantwire.RouteTaskDeleteSpace, func(w http.ResponseWriter, r *http.Request) {
 		if !todoWriter(r) {
 			apierr.Write(w, http.StatusForbidden, errors.New("read-only role cannot modify todos"))
 			return
@@ -2213,6 +2223,7 @@ func (s *Service) setTodoRowLocked(id string, row db.TodoRow, guard func(*Todo) 
 	t.Title = row.Title
 	t.Notes = row.Notes
 	becameDone := t.DoneAt == nil && row.DoneAt != nil
+	cancelled := row.DoneBy == db.DoneByCancelled && t.DoneBy != db.DoneByCancelled
 	becameTerminal := becameDone || (t.DoneAt != nil && t.StartError != "" && !t.Cancelled() && row.DoneAt != nil && (row.StartError == "" || row.DoneBy == db.DoneByCancelled))
 	if becameDone {
 		// A stopped Agent can keep the same binding when its task is closed and later reopened.
@@ -2256,12 +2267,15 @@ func (s *Service) setTodoRowLocked(id string, row db.TodoRow, guard func(*Todo) 
 	}
 	out := formatOwnedTodo(copyTodoLocked(t))
 	closing := larkhost.ThreadClosing(becameDone, t.StartError, t.DoneReason)
-	if !reopened && !becameDone && !becameTerminal && closing == nil {
+	if !reopened && !cancelled && !becameTerminal && closing == nil {
 		return out, doneKeys, nil, true
 	}
 	return out, doneKeys, func() {
 		if becameDone {
 			s.markAgentSendReplyTodoDone(id, time.Now())
+		}
+		if becameDone || cancelled {
+			s.autonomyEngine().RetireTodo(s.store(), id)
 		}
 		if becameTerminal {
 			s.notifyInboxTaskTerminal(todoTerminalEvent(out))

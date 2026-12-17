@@ -17,6 +17,7 @@ import (
 )
 
 const (
+	rollbackTargetLayout          = "ui_placements"
 	rollbackTargetSettings        = "settings_fields"
 	rollbackTargetRepositoryAdd   = "repository_add"
 	rollbackTargetWatchSource     = "watch_source"
@@ -25,6 +26,7 @@ const (
 )
 
 type auditDocument struct {
+	Grants  []grantRecord `json:"scoped_grants,omitempty"`
 	Version int           `json:"version"`
 	Entries []auditRecord `json:"entries"`
 }
@@ -238,6 +240,10 @@ func (f ListFilter) WithReversible(v bool) ListFilter {
 
 // RollbackHooks binds target-specific dirty-write-checked rollback callbacks from the manager.
 type RollbackHooks struct {
+	restoreLayout func(context.Context, json.RawMessage) (string, error)
+	restoreSwitch interface {
+		RestoreScopedSwitch(context.Context, string, string, bool) error
+	}
 	restoreExtensionConfig extensionRestorer
 	restoreSettings        func(ctx context.Context, mutate func(currentJSON []byte) ([]byte, error)) error
 	checkTrust             func(ctx context.Context, expectedAfter []string) error
@@ -246,6 +252,12 @@ type RollbackHooks struct {
 	restoreWatch           func(ctx context.Context, action, watchID, expectedAfterDigest string) error
 	restoreExternal        func(ctx context.Context, action string, beforeRaw, afterRaw json.RawMessage, expectedAfterDigest string) error
 	restoreSchedule        func(ctx context.Context, action, taskID string, beforeRaw json.RawMessage, expectedAfterDigest string) error
+}
+
+// WithLayout binds the public layout's revision-checked rollback.
+func (h RollbackHooks) WithLayout(restore func(context.Context, json.RawMessage) (string, error)) RollbackHooks {
+	h.restoreLayout = restore
+	return h
 }
 
 // NewRollbackHooks creates a RollbackHooks set. Nil handlers return ErrRollbackUnavailable for their target kind.
@@ -353,7 +365,19 @@ func (e *Engine) Record(ctx context.Context, st SettingStore, in AuditInput) (as
 	if st == nil {
 		return assistantwire.AutonomousAuditEntry{}, ErrRollbackUnavailable
 	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	doc, err := loadAuditDoc(ctx, st)
+	if err != nil {
+		return assistantwire.AutonomousAuditEntry{}, err
+	}
+	return e.recordLocked(ctx, st, doc, in, "")
+}
+
+// recordLocked persists the quota change and the audit in one settings write.
+func (e *Engine) recordLocked(ctx context.Context, st SettingStore, doc auditDocument, in AuditInput, grantID string) (assistantwire.AutonomousAuditEntry, error) {
 	entry := assistantwire.AutonomousAuditEntry{
+		GrantID:         assistantwire.ScopedGrantID(grantID),
 		ID:              e.nextID(),
 		RecordedAt:      e.nowUTC(),
 		Tier:            settings.NormalizeOrchestrationPolicy(in.caller.Policy()),
@@ -373,16 +397,12 @@ func (e *Engine) Record(ctx context.Context, st SettingStore, in AuditInput) (as
 	if in.rollback != nil {
 		cp := in.rollback.payload
 		payload = &cp
-		entry.Reversible = true
-		entry.RollbackState = assistantwire.AutonomousRollbackAvailable
+		if cp.TargetKind != switchRollback || cp.AfterDigest != "" {
+			entry.Reversible = true
+			entry.RollbackState = assistantwire.AutonomousRollbackAvailable
+		}
 	}
 
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	doc, err := loadAuditDoc(ctx, st)
-	if err != nil {
-		return assistantwire.AutonomousAuditEntry{}, err
-	}
 	rec := auditRecord{Entry: entry, Rollback: payload}
 	doc.Entries = append([]auditRecord{rec}, doc.Entries...)
 	if len(doc.Entries) > MaxAuditEntries {
@@ -529,6 +549,11 @@ func (e *Engine) Rollback(ctx context.Context, st SettingStore, id assistantwire
 
 func executeRollback(ctx context.Context, p rollbackPayload, h RollbackHooks) (string, error) {
 	switch p.TargetKind {
+	case switchRollback:
+		if h.restoreSwitch == nil || p.AfterDigest == "" || p.Action != "true" && p.Action != "false" {
+			return "", ErrRollbackUnavailable
+		}
+		return "Restored extension switch", h.restoreSwitch.RestoreScopedSwitch(ctx, p.TargetID, p.AfterDigest, p.Action == "true")
 	case rollbackTargetExtensionConfig:
 		if h.restoreExtensionConfig == nil {
 			return "", ErrRollbackUnavailable
@@ -537,6 +562,11 @@ func executeRollback(ctx context.Context, p rollbackPayload, h RollbackHooks) (s
 			return "", err
 		}
 		return "Restored extension configuration", nil
+	case rollbackTargetLayout:
+		if h.restoreLayout == nil {
+			return "", ErrRollbackUnavailable
+		}
+		return h.restoreLayout(ctx, p.BeforeRaw)
 	case rollbackTargetSettings:
 		return executeSettingsRollback(ctx, p, h)
 	case rollbackTargetRepositoryAdd:
@@ -644,6 +674,9 @@ type extensionRestorer interface {
 }
 
 func (h RollbackHooks) WithExtensionConfig(provider any) RollbackHooks {
+	h.restoreSwitch, _ = provider.(interface {
+		RestoreScopedSwitch(context.Context, string, string, bool) error
+	})
 	h.restoreExtensionConfig, _ = provider.(extensionRestorer)
 	return h
 }

@@ -142,6 +142,7 @@ internal fun ChatAppBindings.inGroup(names: GroupNames): ChatAppBindings {
         agentShares = agentShares?.inGroup(names),
         review = review?.inGroup(names),
         skillCatalog = skillCatalog?.inGroup(names),
+        swarmBoard = swarmBoard?.inGroup(names),
         artifacts = artifacts?.inGroup(names),
         health = health?.inGroup(names),
     )
@@ -231,6 +232,55 @@ internal fun HealthApi.inGroup(names: GroupNames): HealthApi {
         override suspend fun memory(): List<HealthMemoryEntry> = source.memory()
 
         override suspend fun deleteMemory(name: String) = source.deleteMemory(name)
+    }
+}
+
+internal fun SwarmBoardApi.inGroup(names: GroupNames): SwarmBoardApi {
+    if (names.plain) return this
+    val source = this
+    fun translateResult(result: SwarmBoardReadResult): SwarmBoardReadResult = when (result) {
+        is SwarmBoardReadResult.Loaded -> {
+            val board = result.board
+            SwarmBoardReadResult.Loaded(
+                board.copy(
+                    machineId = board.machineId?.takeIf(String::isNotBlank)?.let(names::machineId),
+                    members = board.members.map { member ->
+                        member.copy(
+                            machineId = member.machineId?.takeIf(String::isNotBlank)?.let(names::machineId),
+                        )
+                    },
+                ),
+            )
+        }
+        else -> result
+    }
+    return object : SwarmBoardApi {
+        override suspend fun sessionSwarm(
+            session: SessionKey,
+            sinceSeq: Long,
+            limit: Int?,
+            summary: Boolean,
+        ): SwarmBoardReadResult =
+            translateResult(source.sessionSwarm(names.raw(session), sinceSeq, limit, summary))
+
+        override suspend fun assistantSwarm(
+            conversationId: String,
+            machineId: String?,
+            manager: String?,
+            sinceSeq: Long,
+            limit: Int?,
+            summary: Boolean,
+        ): SwarmBoardReadResult =
+            translateResult(
+                source.assistantSwarm(
+                    conversationId = conversationId,
+                    machineId = machineId?.takeIf(String::isNotBlank)?.let(names::rawMachine),
+                    manager = manager,
+                    sinceSeq = sinceSeq,
+                    limit = limit,
+                    summary = summary,
+                ),
+            )
     }
 }
 
@@ -650,6 +700,8 @@ internal fun AssistantManagement.inGroup(names: GroupNames): AssistantManagement
         override suspend fun pinConversation(session: SessionKey) = source.pinConversation(names.raw(session))
         override suspend fun unpinConversation(session: SessionKey) = source.unpinConversation(names.raw(session))
         override suspend fun endDirectionAndPin(session: SessionKey) = source.endDirectionAndPin(names.raw(session))
+        override suspend fun fileSessionToDirection(session: SessionKey, direction: String?) =
+            source.fileSessionToDirection(names.raw(session), direction)
         override suspend fun newMainConversation(carrySummary: Boolean, expect: String?) =
             source.newMainConversation(carrySummary, expect)
         override suspend fun clearMainConversation(expect: String?) = source.clearMainConversation(expect)
@@ -729,6 +781,20 @@ internal fun AssistantManagement.inGroup(names: GroupNames): AssistantManagement
             source.updateRepository(id, input)
         override suspend fun deleteRepository(id: String) = source.deleteRepository(id)
         override suspend fun restoreRepository(id: String, receipt: String) = source.restoreRepository(id, receipt)
+        override suspend fun capabilityUsage(window: CapabilityWindow, scene: CapabilityScene) =
+            source.capabilityUsage(window, scene)
+        override suspend fun capabilityPinning() = source.capabilityPinning()
+        override suspend fun updateCapabilityPinning(update: CapabilityPinUpdate) =
+            source.updateCapabilityPinning(update)
+        override suspend fun toolVisibility() = source.toolVisibility()
+        override suspend fun updateToolVisibility(policies: ToolVisibilityPolicies) =
+            source.updateToolVisibility(policies)
+        override suspend fun toolSurface() = source.toolSurface()
+        override suspend fun updateToolSurface(mode: ToolSurfaceMode, expectedMode: ToolSurfaceMode) =
+            source.updateToolSurface(mode, expectedMode)
+        override suspend fun managedMcpServers() = source.managedMcpServers()
+        override suspend fun updateManagedMcpServer(update: McpServerUpdate) =
+            source.updateManagedMcpServer(update)
     }
 }
 
@@ -940,6 +1006,23 @@ internal fun SessionFiles.inGroup(names: GroupNames): SessionFiles {
             source.diff(names.rawMachine(machineId), cwd, path, staged)
         override suspend fun log(machineId: String, cwd: String, skip: Int, limit: Int) = source.log(names.rawMachine(machineId), cwd, skip, limit)
         override suspend fun pull(machineId: String, cwd: String) = source.pull(names.rawMachine(machineId), cwd)
+        override fun writesGit(machineId: String) = source.writesGit(names.rawMachine(machineId))
+        override suspend fun branches(machineId: String, cwd: String) = source.branches(names.rawMachine(machineId), cwd)
+        override suspend fun pullRequest(machineId: String, cwd: String) = source.pullRequest(names.rawMachine(machineId), cwd)
+        override suspend fun stage(machineId: String, cwd: String, paths: List<String>, unstage: Boolean) =
+            source.stage(names.rawMachine(machineId), cwd, paths, unstage)
+        override suspend fun commit(machineId: String, cwd: String, message: String) =
+            source.commit(names.rawMachine(machineId), cwd, message)
+        override suspend fun push(machineId: String, cwd: String, setUpstream: Boolean) =
+            source.push(names.rawMachine(machineId), cwd, setUpstream)
+        override suspend fun switchBranch(machineId: String, cwd: String, branch: String, create: Boolean, from: String?) =
+            source.switchBranch(names.rawMachine(machineId), cwd, branch, create, from)
+        override suspend fun stash(machineId: String, cwd: String, request: SessionGitStashRequest) =
+            source.stash(names.rawMachine(machineId), cwd, request)
+        override suspend fun createPullRequest(machineId: String, cwd: String, request: SessionGitPrCreateRequest) =
+            source.createPullRequest(names.rawMachine(machineId), cwd, request)
+        override suspend fun mergePullRequest(machineId: String, cwd: String, request: SessionGitPrMergeRequest) =
+            source.mergePullRequest(names.rawMachine(machineId), cwd, request)
         override suspend fun show(machineId: String, cwd: String, hash: String) = source.show(names.rawMachine(machineId), cwd, hash)
         override suspend fun stat(machineId: String, cwd: String, paths: List<String>) = source.stat(names.rawMachine(machineId), cwd, paths)
         override fun readsFileInfo(machineId: String) = source.readsFileInfo(names.rawMachine(machineId))

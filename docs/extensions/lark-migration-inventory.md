@@ -26,17 +26,25 @@ Paths are relative to `server/internal/modules/lark`. The prefixes `all/` and `e
 | --- | --- | --- | --- |
 | A-L02 | Command classification | larkgate/gate.go | Adapt the classifier to the node port. Keep shortcut policy and access decisions on the host. |
 | A-L02 | Command classification | extensions/lark/larkgate/gate.go, extensions/lark/larkgate/family.go, extensions/lark/larkgate/rules.go, extensions/lark/larkgate/outbound.go | Classify routes, risk, actor hints, families and outbound actions. Render confirmation cards. |
-| A-L03 | CLI execution | larkcli/runner.go, larkcli/proc_unix.go, larkcli/proc_windows.go, larkcli/cliwire.go, larkcli/status_cache.go | Bound each subprocess invocation. Preserve cancellation, process cleanup, output decoding and profile-scoped cache invalidation. |
-| A-L03 | CLI execution | larkcli/image.go | Download a validated resource into private temporary storage and clean up on every outcome. |
-| A-L04 | Identity and login | larkauth/larkauth.go, larkauth/configure.go, larkauth/device.go, larkauth/token.go, larkcli/auth.go | OAuth redirect, challenge, device flow, identity, exchange, refresh and CLI expiry decoding. Keep the existing holder of each grant. |
+| A-L03 | CLI execution | larkcli/runner.go, larkcli/cliwire.go, larkcli/status_cache.go, larkcli/image.go | Bind the executable, arguments and resolved profile on the host. Adapt the result to the host contract. |
+| A-L03 | CLI execution | extensions/lark/larkcli/runner.go, extensions/lark/larkcli/proc_unix.go, extensions/lark/larkcli/proc_windows.go | Bound each host-selected invocation and clean up its process group on timeout or cancellation. |
+| A-L03 | CLI execution | extensions/lark/larkcli/cliwire.go, extensions/lark/larkcli/status_cache.go, extensions/lark/larkcli/image.go | Decode output, isolate cached reads by profile and remove private downloads on every outcome. |
+| A-L03 | CLI execution | extensions/lark/larkcli/wake.go | Hold new lark-cli starts through the quiet window after a detected sleep and move a running command's deadline past the sleep. |
+| A-L04 | Identity and login | larkauth/larkauth.go, larkauth/configure.go, larkauth/device.go, larkauth/token.go, larkcli/auth.go | Adapt the existing grant holder, bot client, token provider and CLI contract to the shared protocol. |
+| A-L04 | Identity and login | extensions/lark/larkauth/internal/wire/oauth.go, extensions/lark/larkauth/internal/wire/cli.go | Share protocol values and closed enums with the current owner. |
+| A-L04 | Identity and login | extensions/lark/larkauth/larkauth.go, extensions/lark/larkauth/configure.go, extensions/lark/larkauth/device.go, extensions/lark/larkauth/token.go, extensions/lark/larkauth/error.go, extensions/lark/larkauth/cli.go | Build OAuth requests, interpret redirects and device polls, exchange and refresh once per call, and decode CLI identity and expiry. |
 | A-L04 | Identity and login | extmgr/larkcli_profile.go | Profile choice, recovery and connector replacement. Extract identity logic only. The manager cancels pending login and preserves enabled and feed settings. |
-| A-L05 | Connector formats | connector/larkcli/applink.go, connector/larkcli/clizone.go, connector/larkcli/threads.go, connector/larkcli/options.go | Preserve links, wall times, chat and thread IDs and option formats. Reads, visibility and option writes stay with the active connector. |
-| A-L05 | Connector formats | larkcli/outbound_card.go | Markdown, mentions, card limits and text fallback for the approved outbound payload. |
+| A-L05 | Connector formats | connector/larkcli/applink.go, connector/larkcli/clizone.go, connector/larkcli/threads.go, connector/larkcli/options.go | Supply the CLI zone and adapt messages and settings. Reads, visibility and option writes stay with the active connector. |
+| A-L05 | Connector formats | larkcli/outbound_card.go | Pass the approved identity and message to the encoder. The runner sends once. |
+| A-L05 | Connector formats | extensions/lark/formats/applink.go, extensions/lark/formats/clizone.go, extensions/lark/formats/threads.go, extensions/lark/formats/options.go, extensions/lark/formats/outbound_card.go | Preserve source links, wall times, conversation keys, options and outbound bytes. |
 | A-L06 | Bot codecs | feishubot/frame.go, feishubot/botcard.go, feishubot/cardkit.go, feishubot/image.go | Adapt the bot codecs. The client still validates images, authenticates, writes and retries. |
 | A-L06 | Bot codecs | extensions/lark/botcodec/frame.go, extensions/lark/botcodec/botcard.go, extensions/lark/botcodec/cardkit.go, extensions/lark/botcodec/image.go, extensions/lark/botcodec/internal/wire/types.go | Encode and decode frames, format card references and writes with stable sequence keys, and build image forms. |
-| A-L07 | Sync algorithms | larksync/limiter.go, larksync/linked_queue.go, larksync/markdown.go, larksync/urls.go, larksync/names_progress.go | Quota calculations, queue ordering and compaction, rendering, fingerprints and progress encoding. The existing run owns waiting, fetching and persisted cursors. |
+| A-L07 | Sync algorithms | larksync/limiter.go, larksync/linked_queue.go, larksync/markdown.go, larksync/urls.go, larksync/names_progress.go | Adapt sync inputs and keep waits, fetching, run control and persisted cursors with the active binding. |
+| A-L07 | Sync algorithms | extensions/lark/syncalgo/internal/wire/links.go, extensions/lark/syncalgo/internal/wire/names.go | Define the queue, candidate and progress formats shared with the active run. |
+| A-L07 | Sync algorithms | extensions/lark/syncalgo/limiter.go, extensions/lark/syncalgo/linked_queue.go, extensions/lark/syncalgo/markdown.go, extensions/lark/syncalgo/urls.go, extensions/lark/syncalgo/names_progress.go | Calculate quotas, order and compact links, render documents, identify links and messages, and encode progress. |
 | B-L01 | Inbox visibility | connector/larkcli/larkcli.go, connector/larkcli/inbox.go, connector/larkcli/inbox_addressed.go, connector/larkcli/inbox_replay.go | One active source per account. Preserve seen IDs, topics, sender checks and self-echo suppression. Explicit replay leaves live progress intact. |
 | B-L01 | Inbox visibility | connector/larkcli/reply_visibility.go, connector/larkcli/recall.go, connector/larkcli/images.go, connector/larkcli/release.go | Apply managed exclusions to reads, recheck media and recall identity, deduplicate trusted release cards. |
+| B-L01 | Inbox visibility | connector/larkcli/inbox_oncall.go | Extract structured oncall signals from bot cards, gate them on explicit trusted senders and chats, and emit prefill candidates for untrusted cards. |
 | B-L01 | Inbox visibility | extmgr/lark_avatar_pages.go, extmgr/lark_avatars.go, extmgr/lark_image.go | One account-scoped gateway projection for avatars and fallback image reads. Never mix accounts or shadow the connector's tool. |
 | B-L02 | Addressed delivery | connector/larkcli/outbound.go, connector/larkcli/outbound_mentions.go | Preserve the approved identity, target, mentions, rendered preview, send key and settlement. |
 | B-L02 | Addressed delivery | connector/larkcli/doc_comments.go, connector/larkcli/owner_promise.go, connector/larkcli/park_reply.go, connector/larkcli/topic_followup.go, extmgr/lark_reply.go | Keep document watches, comment revisions, selected-group promises and bounded reply and topic observations tied to their source. |
@@ -44,19 +52,19 @@ Paths are relative to `server/internal/modules/lark`. The prefixes `all/` and `e
 | B-L04 | Content and search | larksync/drive.go, larksync/content.go, larksync/search_docs.go, larksync/search_messages.go, larksync/members.go | Drive, Wiki, document, minutes and message search windows, linked content and member names follow the binding's current scope. |
 | B-L04 | Content and search | extmgr/lark_docs.go | Preserve the read-only document route, selected CLI profile, links and response projection. |
 | B-L05 | Sync bindings | larksync/service.go, larksync/service_store.go, larksync/service_auth.go, larksync/service_connector.go, larksync/service_register.go, larksync/service_routes.go, extmgr/larksync_host.go | One service per manager owns settings, registration, sealed pending grants, routes, index and archive publication. Drain before reusing checkpoints. |
-| B-L06 | Bot transport | feishubot/api.go, feishubot/conn.go, feishubot/configure.go, feishubot/register.go, feishubot/user_access.go | One current connection per chat bot. Preserve app identity, grant source, event checks, multipart assembly and callback acknowledgements. |
+| B-L06 | Bot transport | feishubot/api.go, feishubot/conn.go, feishubot/configure.go, feishubot/register.go, feishubot/user_access.go, feishubot/document_comment.go | One current connection per chat bot. Preserve app identity, grant source, event checks, multipart assembly and callback acknowledgements. |
 | B-L06 | Bot transport | extmgr/lark_events.go | Publish committed sync metadata once through the subscribed and permitted event path. This file does not consume bot frames. |
 | B-L07 | Interaction receipts | ask_cards.go, asks.go, card_actions.go, answer.go, message.go, text_answer.go | Claim a message or interaction once, keep old card IDs answerable, reconcile reconnects and reject stale presses. |
 | B-L07 | Interaction receipts | read.go, read_held.go, screen_card.go, second_opinion_card.go | Preserve private review of held group answers, screen rendering and one in-flight review per target. |
 | B-L08 | Meeting sessions | meetingbot/service.go, meetingbot/session.go, meetingbot/voice.go, meetingbot/captions_ask.go, meetingbot/owner_identity.go, extmgr/larkmeeting_host.go | Reserve a single session per invite and meeting. Check consent, resume the existing capture, stop audio on exit and keep one voice session and caption responder. |
-| B-L08 | Meeting sessions | meetingbot/meeting_join.go, feishubot/meeting_join.go | Join only the meeting the owner picked. Share the invite path's session reservation, retain one wait per meeting number and resume with the same recording ID. |
+| B-L08 | Meeting sessions | meetingbot/meeting_join.go, feishubot/meeting_join.go, meetingbot/meeting_provider.go | Join only the meeting the owner picked. Share the invite path's session reservation, retain one wait per meeting number and resume with the same recording ID. Serve the meetings layer as its Feishu provider through the same joins and waits. |
 | B-L09 | Meeting records | meetingbot/artifacts.go, meetingbot/doc.go, meetingbot/id.go, meetingbot/time_align.go, meetingbot/audio_ext.go | Keep deterministic recording IDs, aligned audio and captions, and deduplicated material references. The live session alone opens the feed. |
 | B-L09 | Meeting records | meetingbot/card.go, feishubot/meeting_material.go, larksync/meeting_grant.go | Update one live-to-final card per recording and suppress the generic minutes push. Scope material access and share the primary binding's refresh lock. |
 | B-L10 | Thread bindings | route.go, thread.go, thread_open.go, thread_posts.go, elsewhere.go | Preserve chat, topic, source message, session and task bindings. Route each topic line through its existing delivery key. |
 | B-L10 | Thread bindings | handoff.go, guest.go, guest_cot.go | Keep one reply authority per handoff or guest turn. Preserve owner decisions, tool scopes and timeouts. |
 | B-L11 | Workbench projections | board.go, layer_board.go, workbench.go, workbench_pin.go, companions.go | One board refresh and pinned workbench per layer. Use the host's task and supervision projections. Stop workbench updates when disabled. |
-| B-L11 | Workbench projections | agent_digest.go, task_digest.go, agent_block_coalesce.go, nudge.go | Coalesce agent and task notices by session or task, edit repeated blocks in place and retain nudge keys. |
-| B-L12a | Chat dispatch | layer.go, chat.go, chat_state.go, commands.go, menu.go, models.go, forward_note.go, stop.go | One chat book and ordered input queue per layer. Preserve pairing, current target, menu claims, forwarded notes and stop ownership. |
+| B-L11 | Workbench projections | agent_digest.go, task_digest.go, agent_block_coalesce.go, nudge.go, nudge_permission.go | Coalesce agent and task notices by session or task, edit repeated blocks in place and retain nudge keys. |
+| B-L12a | Chat dispatch | layer.go, chat.go, chat_state.go, commands.go, menu.go, models.go, model_cmd.go, forward_note.go, stop.go | One chat book and ordered input queue per layer. Preserve pairing, current target, menu claims, forwarded notes and stop ownership. Ask Assistant for the selected conversation’s catalog and switch result. Keep first-turn choices out of stored targets. |
 | B-L12b | Turn streaming | core.go, progress.go, stream.go, turn.go, cot.go, cot_worker.go, timings.go, feishubot/cot.go | One writer per run and agent message. Keep the selected worker or synchronous cursor through fold, recall, restart and final answer. Drain workers before replacement. |
 | B-L12c | Push delivery | push.go, card_design.go, feishubot/source_answer.go | One keyed push or mirror destination per notice. Keep retry state, result card limits and inline or file fallback on the same delivery. |
 | B-L13 | Provider activation | module.go, all/lark.go, all/node/lark.go | Switch the module, assistant layer and node providers together only after every domain has drained. Verify disabled, pruned, upgrade and rollback paths. |
@@ -98,6 +106,7 @@ B-L06 owns frame intake in `feishubot/conn.go`. The existing `botEventFrom` disp
 | Step | Site | Entries | Event or action and ownership check |
 | --- | --- | --- | --- |
 | B-L07 | extmgr/bots_chat.go | botEventFrom/botcard.EventMessage | `im.message.receive_v1` enters the ordered queue after a message claim. Check sender and destination before dispatch. |
+| B-L07 | extmgr/bots_chat.go | botEventFrom/larkcommentwire.EventType | Queue document comments from the official connection with the app and event identities. |
 | B-L07 | extmgr/bots_chat.go | botEventFrom/botcard.EventCardAction | `card.action.trigger` requires the current message and owner. Keep the interaction ID and answer receipt for retries. |
 | B-L12a | extmgr/bots_chat.go | botEventFrom/botcard.EventRecalled | `im.message.recalled_v1` refers to the original message and run. |
 | B-L12a | extmgr/bots_chat.go | botEventFrom/botcard.EventBotMenu | `application.bot.menu_v6` uses the menu event ID in message order. |
@@ -146,16 +155,26 @@ the node's confirmation path for suspected outbound writes.
 | B-L01 | larkcli/runner.go | Runner.Search, Runner.SearchLimit | Bound the search to the current profile. |
 | B-L02 | larkcli/runner.go | Runner.SendText, Runner.SendTextAs, Runner.ReplyText, Runner.ReplyTextAs, ValidChatID, ValidMessageID, SentMessageID | Bind the outgoing payload to a chat or parent and return the sent ID. |
 | B-L01 | larkcli/runner.go | Runner.DeleteMessageAs | Use the authorized sender for recall. |
-| A-L03 | larkcli/runner.go | loginLineWriter.Write, loginLineWriter.Flush, cappedBuffer.Write | Bound login and command output. |
+| A-L03 | extensions/lark/larkcli/runner.go | Bind, Captured, Result.Started, Result.Truncated, Result.Stdout, Result.Stderr, Command.Run, Command.Lookup, Command.StartLogin, loginLineWriter.Write, loginLineWriter.Flush, cappedBuffer.Write | Bound login, lookup and command output. |
+| A-L03 | extensions/lark/larkcli/cliwire.go | CompareVersion, DecodeData, UnwrapData, FailureKind.Valid, FailureKind.String, sourceType.UnmarshalText, sourceType.Valid, sourceSubtype.UnmarshalText, sourceSubtype.Valid, ClassifyFailure, ScopesFromMessage, ErrorCode, HasJSONError, ContainsAny | Decode versions and envelopes and classify failures without returning raw diagnostics. |
+| A-L03 | extensions/lark/larkcli/status_cache.go | NewStatusCache, NewChatKey, ReadVersion, ReadAuth, ReadChat, ReadMembers, Invalidate | Share bounded probes and discard stale writes across account changes. |
+| A-L03 | extensions/lark/larkcli/image.go | DownloadImage | Validate the resource, bound the read and remove the private directory. |
 | A-L03 | larkcli/image.go | Runner.DownloadImage | Fetch only the authorized message and image key. |
 | A-L03 | larkcli/status_cache.go | Runner.Version, Runner.AuthStatus, Runner.FreshAuthStatus | Share probes and invalidate on login, logout or profile change. |
+| A-L04 | extensions/lark/larkauth/internal/wire/oauth.go | GrantType.Valid, DeviceStatus.Valid, ConfigureIssue.Valid, ErrorKind.Valid, Error.Error | Define typed grants, device and redirect outcomes, user identity and errors. |
+| A-L04 | extensions/lark/larkauth/internal/wire/cli.go | CLIStatus.Valid | Define the CLI identity and login states. |
+| A-L04 | extensions/lark/larkauth/larkauth.go | NewClient, AuthorizeURL, Challenge | Build the authorization URL and PKCE challenge. |
+| A-L04 | extensions/lark/larkauth/configure.go | RedirectResult | Interpret the app configuration response and select the manual fallback. |
+| A-L04 | extensions/lark/larkauth/device.go | Client.DeviceBegin, Client.DevicePoll | Start and poll a device grant without a second polling loop. |
+| A-L04 | extensions/lark/larkauth/token.go | Client.Exchange, Client.Refresh | Read user identity and token lifetimes without retaining a grant. |
+| A-L04 | extensions/lark/larkauth/cli.go | CLIBrand, DecodeCLI | Select the profile cloud and interpret CLI login and refresh expiry. |
 | A-L04 | larkauth/larkauth.go | NewUserAuth, UserAuth.AuthorizeURL, Challenge | Build an authorization request with a proof challenge. |
 | A-L04 | larkauth/configure.go | UserAuth.ConfigureRedirect | Configure the app redirect on the selected cloud. |
 | A-L04 | larkauth/device.go | UserAuth.DeviceBegin, UserAuth.DevicePoll | Begin and poll the same device authorization. |
 | A-L04 | larkauth/token.go | UserAuth.Exchange, UserAuth.Refresh | Exchange or refresh under the binding lock. Never share a rotating grant with the CLI. |
 | A-L04 | extmgr/larkcli_profile.go | larkCLIRecovery.clock, Manager.deferLarkCLIRecovery, Manager.requestLarkCLIRecovery | Allow one recovery at a time with a cooldown. |
 | A-L04 | extmgr/larkcli_profile.go | Manager.larkCLIExecutionProfile, Manager.effectiveLarkCLIProfile, Manager.resolveLarkCLIProfile, Manager.larkCLIProfileChoice, Manager.configuredLarkCLIProfile, Manager.larkCLIMode | Resolve the effective account without treating unavailable settings as defaults. |
-| A-L04 | extmgr/larkcli_profile.go | Manager.botAppCredentials, Manager.botAppCredentialsID, Manager.syncLarkCLIProfile, Manager.validateLarkCLIProfile, Manager.setLarkCLIProfile, larkCLIBrand | Manage app credentials, validate the selection and preserve the separate CLI login. |
+| A-L04 | extmgr/larkcli_profile.go | Manager.botAppCredentials, Manager.botAppCredentialsID, Manager.syncLarkCLIProfile, Manager.validateLarkCLIProfile, Manager.setLarkCLIProfile | Manage app credentials, validate the selection and preserve the separate CLI login. |
 | B-L01 | extmgr/larkcli_profile.go | Manager.newLarkCLIConnector, Manager.refreshLarkCLIConnector, Manager.refreshLarkCLIConnectorAtPublication | Replace the registry entry with its existing Inbox wiring. |
 | A-L04 | extmgr/larkcli_profile.go | Manager.larkCLIView | Project non-secret profile and managed credential status. |
 
@@ -167,6 +186,11 @@ the node's confirmation path for suspected outbound writes.
 | B-L01 | connector/larkcli/larkcli.go | Connector.Tools, Connector.Call | Offer three read tools on the selected profile. |
 | B-L01 | connector/larkcli/larkcli.go | Call/larkcli_chats, Call/lark_chats, Call/larkcli_messages, Call/lark_messages, Call/larkcli_search, Call/lark_search | Each legacy alias reaches the same chat, message or search reader. |
 | A-L04 | connector/larkcli/larkcli.go | Connector.Status, Connector.LoginStep, Connector.Run, Connector.Logout | One pending CLI device login. Stop it on shutdown or logout. |
+| A-L05 | extensions/lark/formats/applink.go | ThreadAppLink, SourceAppLink, ThreadMessageChatID | Build new topic links and read existing links without rewriting them. |
+| A-L05 | extensions/lark/formats/clizone.go | ConversationTime, MessageTime | Preserve thread offsets and Inbox cursor precision. |
+| A-L05 | extensions/lark/formats/threads.go | ConversationKey, ChatIDFromThread, ValidChatID, ConversationIDs, ConversationText | Encode and parse conversation keys and decode message bodies. |
+| A-L05 | extensions/lark/formats/options.go | OptionIDs, InboxChats, PromiseGroups, TriageRules, PreserveOptions | Normalize selections and preserve choices omitted by older clients. |
+| A-L05 | extensions/lark/formats/outbound_card.go | MarshalOutboundMessage, ValidOpenID | Format approved Markdown and mentions and fall back to full text at card limits. |
 | B-L01 | connector/larkcli/options.go | Connector.Options, Connector.SetOptions, Connector.PrepareOptions | Keep the stored visibility boundary separate from connector options. |
 | B-L01 | connector/larkcli/inbox.go | Connector.SetStateStore, Connector.SetInboxSource, Connector.SetPollInterval, Connector.Poll, Connector.Watch, Connector.Collect | Select one source for both chat and document polling. Persist seen state before publication. |
 | B-L02 | connector/larkcli/inbox.go | Connector.Reply, Connector.ReplyRef | Use the approved sender and client ID. Preserve thread replies. Document comments remain read-only. |
@@ -175,6 +199,7 @@ the node's confirmation path for suspected outbound writes.
 | B-L01 | connector/larkcli/threads.go | Connector.Thread, Connector.ChatTitle | Check visibility before reading the chat page and title. |
 | B-L01 | connector/larkcli/images.go | Connector.Media | Re-read the source message before downloading its image. |
 | B-L01 | connector/larkcli/recall.go | Connector.CanRecall, Connector.Recall | Recheck the original sender and message before deletion. |
+| B-L01 | connector/larkcli/inbox_oncall.go | Connector.SetOncallTrustedSources | Configure the explicit trusted oncall bot senders and optional chats for active oncall signals. |
 | B-L02 | connector/larkcli/outbound.go | Connector.PrepareOutbound, Connector.SendOutbound, Connector.MessageChat | Bind preview, reply target and final write to the same chat. |
 | B-L02 | connector/larkcli/park_reply.go | Connector.ObserveReply | Observe only the named reply scope. |
 | B-L02 | connector/larkcli/topic_followup.go | Connector.ObserveTopic | Return bounded human receipts for the topic. |
@@ -192,8 +217,15 @@ the node's confirmation path for suspected outbound writes.
 | Step | Site | Entries | Responsibility |
 | --- | --- | --- | --- |
 | A-L07 | larksync/linked_queue.go | Syncer.ExtractDocLinks, Syncer.MergePendingLinks | Merge link candidates in the active run. |
-| A-L07 | larksync/markdown.go | docxBlock.UnmarshalJSON, mdWriter.String | Decode rich blocks and render bounded Markdown. |
 | A-L07 | larksync/urls.go | TokenFromURL, MessageFingerprint | Preserve URL tokens and message fingerprints. |
+| A-L07 | extensions/lark/syncalgo/limiter.go | FamilyRates, Bucket.Reserve, Backoff | Compute per-family debt and retry delays. |
+| A-L07 | extensions/lark/syncalgo/internal/wire/links.go | LinkStatus.Valid, ObjectType.Valid | Identify known retry states and cloud object types without discarding newer cursor values. |
+| A-L07 | extensions/lark/syncalgo/linked_queue.go | ExternalLinks, MergePendingLinks, ParsePendingLinksState, MarshalPendingLinksState, AuthEpoch, LinkRetryDelay | Merge historical links and preserve the queue format and authorization epoch. |
+| A-L07 | extensions/lark/syncalgo/linked_queue.go | NewLinkRules, LinkRules.CanonicalEntries, LinkRules.Entries, LinkRules.CompactEntries, LinkRules.Signals, LinkRules.CompactSignals | Preserve discovery order and legacy signal defaults. |
+| A-L07 | extensions/lark/syncalgo/linked_queue.go | LinkRules.Upsert, LinkRules.ResolveWiki, CollectAndTrimPendingLinks, ReadyLinks | Match aliases, cap the queue and order due links. |
+| A-L07 | extensions/lark/syncalgo/markdown.go | DocxBlock.UnmarshalJSON, mdWriter.String, RenderDocx, MarkdownTable, RecordsTable, Bound | Decode rich blocks and render bounded Markdown. |
+| A-L07 | extensions/lark/syncalgo/urls.go | TokenFromURL, DocLinkFromURL, TrimLinkURL, MessageFingerprint | Recognize cloud links and match messages across readers. |
+| A-L07 | extensions/lark/syncalgo/names_progress.go | ParseNamesProgress, Tried, Mark, ScanFor, KeepScan, EncodeNamesProgress | Resume member pages and expire old lookup misses. |
 | B-L03 | larksync/larksync.go | NewSyncer, Syncer.Run | Read one binding from its existing cursors. |
 | B-L04 | larksync/larksync.go | Syncer.ResolveUserNames, Syncer.ResolveNamesWithFallback, Syncer.Media | Resolve names and attachments within the same grant. |
 | B-L05 | larksync/service.go | NewService, Service.PrimaryTier | Share the primary bot and expose its access tier. |
@@ -224,6 +256,7 @@ the node's confirmation path for suspected outbound writes.
 | B-L06 | feishubot/api.go | Client.Pin, Client.Unpin, Client.Pins, Client.ChatKind, Client.Recall, Client.UpdateCard, Client.Message, Client.UserName, Client.Resource | Maintain pins, read resources and update or recall the identified message. |
 | B-L08 | feishubot/api.go | Client.BotJoin, Client.BotLeave, Client.BotEvents, Client.MeetingGet, Client.RealtimeEndpoint, Client.RealtimeEndpointAsUser | Use the reserved meeting session and its chosen audio identity. |
 | B-L06 | feishubot/api.go | flexInt64.UnmarshalJSON, flexString.UnmarshalJSON, flexID.UnmarshalJSON | Decode compatible event fields. |
+| B-L06 | feishubot/document_comment.go | Client.ReadDocumentComment, Client.ReplyDocumentComment | Read and reply to the targeted document comment through the bot client. |
 | B-L06 | feishubot/conn.go | NewConn, Conn.State, Conn.Run | Run one connection and acknowledge each assembled callback. |
 | B-L06 | feishubot/register.go | NewRegistrar, Registrar.WithHost, Registrar.Begin, Registrar.BeginWith, Registrar.Poll | Register one app or add scopes to that app, then poll its ticket. |
 | B-L06 | feishubot/configure.go | Client.AutoConfigure, Client.ConfigureMeeting | Configure callbacks and meeting scopes for that app. |
@@ -280,14 +313,16 @@ use. An extension cannot authorize itself or bypass the host's caller check.
 
 | Step | Site | Entries | Responsibility |
 | --- | --- | --- | --- |
-| B-L08 | meetingbot/meeting_join.go | Service.JoinByNumber, Service.JoinStatus, Service.SetJoinRetry | Track a typed number or calendar selection through one cancellable wait. Preserve its expiry and status across retries. |
-| B-L08 | meetingbot/meeting_join.go | Service.ForgetOwner | Cancel retained joins and clear the previous owner's calendar and identity cache on unpairing. |
+| B-L08 | meetingbot/meeting_join.go | Service.JoinByNumber, Service.JoinByNumberFor, Service.JoinStatus, Service.SetJoinRetry | Track a typed number or calendar selection through one cancellable wait. Preserve its expiry and status across retries. |
+| B-L08 | meetingbot/meeting_join.go | Service.ForgetOwner, Service.StopWaits | Cancel retained joins and clear the previous owner's calendar and identity cache on unpairing. End the waits when joining is switched off. |
 | B-L08 | feishubot/meeting_join.go | Client.BotJoinByNumber, Client.BotMessage | Keep number-based refusals distinct from invite retries. Key the in-meeting announcement by UUID. |
-| B-L08 | extmgr/larkmeeting_host.go | larkMeetingHost.Setting, larkMeetingHost.PutSetting, larkMeetingHost.SealSecret, larkMeetingHost.OpenSecret | The host persists pending joins and seals meeting passwords for recovery. |
+| B-L08 | extmgr/larkmeeting_host.go | larkMeetingHost.Setting, larkMeetingHost.PutSetting, larkMeetingHost.SealSecret, larkMeetingHost.OpenSecret, larkMeetingHost.MeetingJoinGen, larkMeetingHost.MeetingsSettingsKnown | The host persists pending joins and seals meeting passwords for recovery. It reports the joining generation its settings keep, and whether they could be read. |
 | B-L08 | meetingbot/meeting_join.go | Service.Upcoming | List current and upcoming meetings for the paired owner only. |
-| B-L08 | feishubot/meeting_join.go | Client.CalendarPrimaryAsUser, Client.CalendarMeetingsAsUser | Read the owner's primary calendar with the supplied user token. Leave refresh to the binding. |
+| B-L08 | feishubot/meeting_join.go | Client.CalendarPrimaryAsUser, Client.CalendarMeetingsAsUser, Client.CalendarSeriesAsUser, Client.CalendarEventAsUser | Read the owner's primary calendar, a series' occurrences and one event with the supplied user token. Leave refresh to the binding. |
+| B-L08 | meetingbot/meeting_provider.go | Service.MeetingProvider, feishuProvider.ID, feishuProvider.Binding, feishuProvider.Calendar, feishuProvider.Event, feishuProvider.Series, feishuProvider.ParseMeeting, feishuProvider.CheckPasscode, feishuProvider.Join, feishuProvider.JoinStatus, feishuProvider.StopJoin, feishuProvider.Holds, feishuProvider.TellOwner | Serve the meetings layer through the owner's picks and waits, under the joining generation read when each acts. |
 | B-L09 | meetingbot/meeting_join.go | Service.AskCalendarGrant | Join or start the owner's calendar authorization. |
-| B-L09 | extmgr/larkmeeting_host.go | ownerCalendarToken, larkMeetingHost.OwnerCalendarToken | Check the complete calendar scope set through the primary grant holder. |
+| B-L09 | meetingbot/meeting_provider.go | feishuProvider.AskCalendarGrant | Ask for the calendar authorization through the same grant. |
+| B-L09 | extmgr/larkmeeting_host.go | ownerCalendarToken, larkMeetingHost.pairedGrants, larkMeetingHost.OwnerCalendarToken | Check the complete calendar scope set through the primary grant holder. |
 | B-L09 | extmgr/larkmeeting_host.go | larkMeetingHost.OwnerCalendarGrantLink, larkMeetingHost.CanAskOwnerCalendar, larkMeetingHost.AskOwnerCalendarGrant | Keep a pending grant lookup read-only and delegate explicit requests to the shared poller. |
 | B-L09 | larksync/meeting_grant.go | Service.OwnerAskLink, Service.CanAskOwner | Check availability and return a pending link only for the matching owner and scope. |
 
@@ -297,7 +332,7 @@ use. An extension cannot authorize itself or bypass the host's caller check.
 | --- | --- | --- | --- |
 | B-L08 | meetingbot/service.go | NewService, Service.SetIntervals, Service.SetStatusPollInterval, Service.SetAutoLeaveTimeouts, Service.SetClock, Service.Wait | Create and drain one service with the configured polling and inactivity limits. |
 | B-L08 | meetingbot/service.go | Service.SetAudioRetryDelay, Service.SetRealtimeRefusal, Service.SetVoiceOutdatedDelays | Keep retry and refusal state on the owning service. |
-| B-L08 | meetingbot/service.go | Service.Start, Service.OnInvite, Service.OnEnded, Service.SetAttendance | Recover, join, change attendance or end the existing session. |
+| B-L08 | meetingbot/service.go | Service.Start, Service.WaitRestored, Service.OnInvite, Service.OnEnded, Service.SetAttendance | Recover, join, change attendance or end the existing session. |
 | B-L08 | meetingbot/session.go | session.SupportsSpeak | Report the live session speaking capability. |
 | B-L08 | meetingbot/voice.go | Service.SetVoiceTimings | Apply timings to the live voice loop. |
 | B-L09 | meetingbot/audio_ext.go | audioUplink.SupportsSpeak, audioUplink.UplinkSampleRate, audioUplink.SpeakStart, audioUplink.WriteAudio, audioUplink.UpdateText, audioUplink.SpeakEnd, audioUplink.Clear | Keep uplink audio, text and clearing bound to one utterance. |
@@ -309,8 +344,8 @@ use. An extension cannot authorize itself or bypass the host's caller check.
 | B-L08 | extmgr/larkmeeting_host.go | larkMeetingHost.BotClient, larkMeetingHost.MeetingsEnabled, larkMeetingHost.Capture, larkMeetingHost.HasMeetingAudio, larkMeetingHost.DialMeetingAudio, larkMeetingHost.DialVoice, larkMeetingHost.VoiceFeatures | Check enablement and use the manager capture and audio services. |
 | B-L08 | extmgr/larkmeeting_host.go | wsMeetingAudioConn.Read, wsMeetingAudioConn.WriteText, wsMeetingAudioConn.WriteBinary, wsMeetingAudioConn.Close | Close the session transport once. |
 | B-L08 | extmgr/larkmeeting_host.go | larkMeetingHost.MeetingPreferences, larkMeetingHost.RunContext, larkMeetingHost.Logf, larkMeetingHost.UserLang, larkMeetingHost.UserLocation, larkMeetingHost.WebBase, larkMeetingHost.DecorateOwnerCard, larkMeetingHost.Audit, larkMeetingHost.IsMember | Use host preferences, lifetime, localized cards, audit and membership checks. |
-| B-L09 | extmgr/larkmeeting_host.go | larkMeetingHost.grants, larkMeetingHost.OwnerMeetingToken, larkMeetingHost.AskOwnerMeetingGrant, larkMeetingHost.AwaitOwnerMeetingGrant | Delegate owner access to the existing grant service. |
-| B-L08 | extmgr/larkmeeting_host.go | Manager.meetingRunContextLocked, Manager.larkMeeting, Manager.larkMeetingStart | Start and recover through the one manager-owned service. |
+| B-L09 | extmgr/larkmeeting_host.go | larkMeetingHost.grants, larkMeetingHost.OwnerMeetingToken, larkMeetingHost.AskOwnerMeetingGrant, larkMeetingHost.AwaitOwnerMeetingGrant | Delegate owner access to the existing grant service, only for the owner paired now with joining on. |
+| B-L08 | extmgr/larkmeeting_host.go | Manager.meetingRunContextLocked, Manager.larkMeeting, Manager.larkMeetingStart, Manager.meetingProviders, Manager.revokeMeetings | Start and recover through the one manager-owned service. Hand the meetings layer its provider, and drop its bookings when joining is turned off or the owner changes. |
 
 ## Updating this inventory
 
