@@ -20,6 +20,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performScrollToNode
@@ -240,6 +241,76 @@ class HealthSpaceShotsTest {
         capture("360dp-$localeTag-top")
         rule.onNodeWithTag("health-space-list").performScrollToNode(hasTestTag("health-reports-section"))
         capture("360dp-$localeTag-reports")
+    }
+
+    /** The delete-failure dialogs (report confirmation, memory detail) at 360dp, light and dark. */
+    @Test
+    fun render360dpDeleteFailureDialogs() = renderDeleteFailureDialogs("en")
+
+    @Test
+    @Config(sdk = [35], qualifiers = "ja-w360dp-h840dp-xhdpi")
+    fun render360dpDeleteFailureDialogsJapanese() = renderDeleteFailureDialogs("ja")
+
+    @Test
+    @Config(sdk = [35], qualifiers = "zh-w360dp-h840dp-xhdpi")
+    fun render360dpDeleteFailureDialogsChinese() = renderDeleteFailureDialogs("zh")
+
+    private fun renderDeleteFailureDialogs(localeTag: String) {
+        var dark by mutableStateOf(false)
+        var state by mutableStateOf(syntheticReportDeleteFailedState())
+        rule.setContent {
+            PersonaTheme(darkTheme = dark, reduceMotion = true, style = AppStyle.Glass) {
+                Box(Modifier.width(360.dp).height(840.dp).background(PersonaTheme.palette.background)) {
+                    HealthSpaceContent(
+                        state = state,
+                        history = emptyList(),
+                        showFullSpace = true,
+                        contentPadding = PaddingValues(),
+                        onOpenChat = {},
+                        onCopyChat = {},
+                        onQuickPrompt = {},
+                        onRefresh = {},
+                        onDrankWater = {},
+                        onOpenCustomIntake = {},
+                        onDismissCustomIntake = {},
+                        onSubmitCustomIntake = { _, _, _ -> },
+                        onUndoIntake = {},
+                        onRetryIntake = {},
+                        onDismissFeedback = {},
+                        onOpenItemsEditor = {},
+                        onToggleItemRow = { _, _ -> },
+                        onMoveItemRow = { _, _ -> },
+                        onSaveItems = {},
+                        onDismissItemsEditor = {},
+                        onUploadReport = {},
+                        onOpenReport = {},
+                        onDeleteOpenReport = {},
+                        onDismissReport = {},
+                        onSubmitWorkout = {},
+                        onSelectTrendDays = {},
+                        onRequestPermissions = {},
+                        onOpenHealthConnectInstall = {},
+                        onOpenMemory = {},
+                        onDeleteOpenMemory = {},
+                        onDismissMemory = {},
+                    )
+                }
+            }
+        }
+        for (isDark in listOf(false, true)) {
+            dark = isDark
+            val mode = if (isDark) "dark" else "light"
+            state = syntheticReportDeleteFailedState()
+            captureDialog("360dp-$localeTag-report-delete-failed-$mode")
+            state = syntheticMemoryDeleteFailedState()
+            captureDialog("360dp-$localeTag-memory-delete-failed-$mode")
+        }
+    }
+
+    private fun captureDialog(name: String) {
+        rule.waitForIdle()
+        val bitmap = rule.onNode(isDialog()).captureToImage().asAndroidBitmap()
+        File(out, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
     private fun capture(name: String) {

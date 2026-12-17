@@ -570,6 +570,7 @@ class HealthSpaceStore(
                     openReportLoading = false,
                     openReportError = null,
                     deletingReport = false,
+                    reportDeleteError = null,
                 )
             }
             return
@@ -581,6 +582,7 @@ class HealthSpaceStore(
                 openReportLoading = true,
                 openReportError = null,
                 deletingReport = false,
+                reportDeleteError = null,
             )
         }
         val ticket = ticket(HealthRead.REPORT_RECORD, generation, machineId) ?: return
@@ -610,7 +612,14 @@ class HealthSpaceStore(
         reportDetailJob?.cancel()
         reads.invalidate(HealthRead.REPORT_RECORD)
         _state.update {
-            it.copy(openReport = null, openReportRecord = null, openReportLoading = false, openReportError = null, deletingReport = false)
+            it.copy(
+                openReport = null,
+                openReportRecord = null,
+                openReportLoading = false,
+                openReportError = null,
+                deletingReport = false,
+                reportDeleteError = null,
+            )
         }
     }
 
@@ -621,7 +630,7 @@ class HealthSpaceStore(
         val machineId = current.machineId ?: return
         if (current.offline || current.deletingReport) return
         val generation = current.scopeGeneration
-        _state.update { it.copy(deletingReport = true) }
+        _state.update { it.copy(deletingReport = true, reportDeleteError = null) }
         val write = reads.startWrite(HealthRead.REPORTS)
         reportDetailJob?.cancel()
         reportDetailJob = scope.launch {
@@ -653,7 +662,8 @@ class HealthSpaceStore(
                 if (!isCurrentGeneration(generation) || _state.value.machineId != machineId) return@launch
                 _state.update { state ->
                     if (state.scopeGeneration != generation || state.machineId != machineId) return@update state
-                    state.copy(deletingReport = false, openReportError = error.message.orEmpty())
+                    // Shown in the confirmation the person is still looking at, where they can retry or cancel.
+                    state.copy(deletingReport = false, reportDeleteError = error.message.orEmpty())
                 }
             } finally {
                 afterWrite(write, generation, neverLoaded = { it.reports == null && it.machineId != null }) {
@@ -811,11 +821,11 @@ class HealthSpaceStore(
     }
 
     fun openMemory(entry: HealthMemoryEntry) {
-        _state.update { it.copy(openMemory = entry, deletingMemory = false) }
+        _state.update { it.copy(openMemory = entry, deletingMemory = false, memoryDeleteError = null) }
     }
 
     fun dismissMemory() {
-        _state.update { it.copy(openMemory = null, deletingMemory = false) }
+        _state.update { it.copy(openMemory = null, deletingMemory = false, memoryDeleteError = null) }
     }
 
     fun deleteOpenMemory() {
@@ -824,7 +834,7 @@ class HealthSpaceStore(
         val entry = current.openMemory ?: return
         if (current.offline || current.deletingMemory) return
         val generation = current.scopeGeneration
-        _state.update { it.copy(deletingMemory = true) }
+        _state.update { it.copy(deletingMemory = true, memoryDeleteError = null) }
         val write = reads.startWrite(HealthRead.MEMORY)
         memoryDeleteJob?.cancel()
         memoryDeleteJob = scope.launch {
@@ -854,8 +864,10 @@ class HealthSpaceStore(
                 if (!isCurrentGeneration(generation)) return@launch
                 _state.update { state ->
                     if (state.scopeGeneration != generation) return@update state
+                    // Shown in the memory's dialog, which stays open for a retry; the list banner stays for after it.
                     state.copy(
                         deletingMemory = false,
+                        memoryDeleteError = error.message.orEmpty(),
                         feedback = HealthFeedback(
                             tone = HealthFeedbackTone.Error,
                             kind = HealthFeedbackKind.MEMORY_DELETE_FAILED,

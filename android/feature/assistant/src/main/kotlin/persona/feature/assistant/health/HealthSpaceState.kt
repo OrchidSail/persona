@@ -104,6 +104,8 @@ data class HealthSpaceState(
     val openReportLoading: Boolean = false,
     val openReportError: String? = null,
     val deletingReport: Boolean = false,
+    /** Why the last delete of [openReport] failed, shown in the delete confirmation (where it was asked for). */
+    val reportDeleteError: String? = null,
 
     val submittingWorkoutId: String? = null,
     val submittedWorkoutIds: Set<String> = emptySet(),
@@ -118,6 +120,8 @@ data class HealthSpaceState(
     val memoryError: String? = null,
     val openMemory: HealthMemoryEntry? = null,
     val deletingMemory: Boolean = false,
+    /** Why the last delete of [openMemory] failed, shown in its dialog. */
+    val memoryDeleteError: String? = null,
 
     val editingItems: Boolean = false,
     val editorRows: List<HealthItemsEditorRow> = emptyList(),

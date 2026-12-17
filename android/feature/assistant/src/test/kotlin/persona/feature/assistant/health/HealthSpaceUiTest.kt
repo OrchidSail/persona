@@ -11,6 +11,8 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -357,7 +359,105 @@ class HealthSpaceUiTest {
         rule.onNodeWithText("Log").performClick()
         org.junit.Assert.assertEquals("chickensalad", submittedNote)
     }
+
+    @Test
+    fun aFailedReportDeleteShowsItsReasonInTheConfirmationWithRetryAndCancel() {
+        var deletes = 0
+        setDialogContent(
+            syntheticReportDeleteFailedState(),
+            onDeleteReport = { deletes += 1 },
+        )
+        rule.onNode(hasText("Couldn't delete this report: The computer is offline.") and hasAnyAncestor(isDialog()))
+            .assertIsDisplayed()
+        rule.onNodeWithTag("health-report-delete-error", useUnmergedTree = true).assertIsDisplayed()
+        // Not loading any more: retry and cancel are both offered.
+        rule.onNode(hasText("Cancel") and hasAnyAncestor(isDialog())).assertIsDisplayed()
+        rule.onNode(hasText("Delete permanently") and hasAnyAncestor(isDialog())).performClick()
+        org.junit.Assert.assertEquals(1, deletes)
+    }
+
+    @Test
+    fun aFailedMemoryDeleteShowsItsReasonInsideTheMemoryDialogWithRetry() {
+        var deletes = 0
+        setDialogContent(
+            syntheticMemoryDeleteFailedState(),
+            onDeleteMemory = { deletes += 1 },
+        )
+        rule.onNode(hasText("Couldn't delete memory: The request timed out.") and hasAnyAncestor(isDialog()))
+            .assertIsDisplayed()
+        rule.onNodeWithTag("health-memory-delete-error", useUnmergedTree = true).assertIsDisplayed()
+        rule.onNode(hasText("Delete memory") and hasAnyAncestor(isDialog())).performClick()
+        org.junit.Assert.assertEquals(1, deletes)
+    }
+
+    private fun setDialogContent(
+        state: HealthSpaceState,
+        onDeleteReport: () -> Unit = {},
+        onDeleteMemory: () -> Unit = {},
+    ) {
+        rule.setContent {
+            PersonaTheme(darkTheme = false, reduceMotion = true, style = AppStyle.Glass) {
+                HealthSpaceContent(
+                    state = state,
+                    history = emptyList(),
+                    showFullSpace = true,
+                    contentPadding = PaddingValues(),
+                    onOpenChat = {},
+                    onCopyChat = {},
+                    onQuickPrompt = {},
+                    onRefresh = {},
+                    onDrankWater = {},
+                    onOpenCustomIntake = {},
+                    onDismissCustomIntake = {},
+                    onSubmitCustomIntake = { _, _, _ -> },
+                    onUndoIntake = {},
+                    onRetryIntake = {},
+                    onDismissFeedback = {},
+                    onOpenItemsEditor = {},
+                    onToggleItemRow = { _, _ -> },
+                    onMoveItemRow = { _, _ -> },
+                    onSaveItems = {},
+                    onDismissItemsEditor = {},
+                    onUploadReport = {},
+                    onOpenReport = {},
+                    onDeleteOpenReport = onDeleteReport,
+                    onDismissReport = {},
+                    onSubmitWorkout = {},
+                    onSelectTrendDays = {},
+                    onRequestPermissions = {},
+                    onOpenHealthConnectInstall = {},
+                    onOpenMemory = {},
+                    onDeleteOpenMemory = onDeleteMemory,
+                    onDismissMemory = {},
+                )
+            }
+        }
+    }
 }
+
+/** An open report whose permanent delete just failed (the node was offline). */
+internal fun syntheticReportDeleteFailedState(): HealthSpaceState = syntheticPopulatedHealthState().copy(
+    openReport = HealthReport(
+        name = "2026-annual-checkup.pdf",
+        title = "2026 Annual Physical",
+        path = "reports/2026-annual-checkup.pdf",
+        recordPath = "records/2026-annual-checkup.md",
+        status = HealthReportStatus.RECORDED,
+    ),
+    openReportRecord = "# 2026 Annual Physical\nAll markers normal.",
+    reportDeleteError = "The computer is offline.",
+)
+
+/** An open memory whose delete just failed. */
+internal fun syntheticMemoryDeleteFailedState(): HealthSpaceState = syntheticPopulatedHealthState().copy(
+    openMemory = HealthMemoryEntry(
+        name = "hydration.md",
+        title = "Hydration target",
+        detail = "Aim for 2.2 L daily",
+        body = "Drink steadily through the morning and add a glass after training.",
+    ),
+    memoryDeleteError = "The request timed out.",
+)
 
 internal fun syntheticHealthChats(): List<Session> = listOf(
     Session(

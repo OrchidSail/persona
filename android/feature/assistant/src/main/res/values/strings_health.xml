@@ -67,6 +67,7 @@
     <string name="assistant_health_reports_delete">Delete</string>
     <string name="assistant_health_reports_delete_confirm">Delete permanently</string>
     <string name="assistant_health_reports_delete_body">This permanently removes the uploaded report and its structured record from your computer. Details already mentioned in chats or health memory are not removed.</string>
+    <string name="assistant_health_reports_delete_failed">Couldn\'t delete this report: %1$s</string>
     <string name="assistant_health_reports_deleted">Deleted %1$s</string>
     <string name="assistant_health_reports_prompt">Please read this checkup report and save a structured record: %1$s</string>
     <string name="assistant_health_reports_close">Close</string>

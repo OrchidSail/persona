@@ -315,7 +315,8 @@ internal fun HealthReportDetailDialog(
     onDismiss: () -> Unit,
 ) {
     val report = state.openReport ?: return
-    var confirmingDelete by remember(report.name) { mutableStateOf(false) }
+    // A failed delete keeps the confirmation open with its reason, so the person can retry or cancel.
+    var confirmingDelete by remember(report.name) { mutableStateOf(state.reportDeleteError != null) }
 
     if (confirmingDelete) {
         JDialog(
@@ -327,7 +328,16 @@ internal fun HealthReportDetailDialog(
             destructive = true,
             confirmEnabled = !state.offline && !state.deletingReport,
             confirmLoading = state.deletingReport,
-        )
+        ) {
+            state.reportDeleteError?.let { reason ->
+                JNotice(
+                    text = stringResource(R.string.assistant_health_reports_delete_failed, reason),
+                    status = Status.Error,
+                    icon = PersonaIcons.error,
+                    modifier = Modifier.testTag("health-report-delete-error"),
+                )
+            }
+        }
         return
     }
 

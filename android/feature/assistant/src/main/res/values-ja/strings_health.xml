@@ -67,6 +67,7 @@
     <string name="assistant_health_reports_delete">削除</string>
     <string name="assistant_health_reports_delete_confirm">完全に削除</string>
     <string name="assistant_health_reports_delete_body">パソコン上の原本と整理済みレコードを完全に削除します。チャットやヘルスケアメモリに記載済みの内容は削除されません。</string>
+    <string name="assistant_health_reports_delete_failed">このレポートを削除できませんでした：%1$s</string>
     <string name="assistant_health_reports_deleted">%1$s を削除しました</string>
     <string name="assistant_health_reports_prompt">この健診レポートを読み取り、構造化レコードを作成してください：%1$s</string>
     <string name="assistant_health_reports_close">閉じる</string>

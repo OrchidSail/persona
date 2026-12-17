@@ -67,6 +67,7 @@
     <string name="assistant_health_reports_delete">删除</string>
     <string name="assistant_health_reports_delete_confirm">永久删除</string>
     <string name="assistant_health_reports_delete_body">这会永久删除电脑上的报告原件和结构化记录。聊天和健康记忆中已经提到过的内容不会被一并删除。</string>
+    <string name="assistant_health_reports_delete_failed">未能删除这份报告：%1$s</string>
     <string name="assistant_health_reports_deleted">已删除 %1$s</string>
     <string name="assistant_health_reports_prompt">请阅读这份体检报告并整理结构化记录：%1$s</string>
     <string name="assistant_health_reports_close">关闭</string>

@@ -108,6 +108,7 @@ class HealthSpaceStoreTest {
         var gateRecord: CompletableDeferred<Unit>? = null
         var gateSave: CompletableDeferred<Unit>? = null
         var gateDeleteMemory: CompletableDeferred<Unit>? = null
+        var failDelete: Exception? = null
         /** Keep intake writes in [intakeSnapshot] like a hub does; [afterIntakeLog] then plays another device. */
         var persistIntakeWrites = false
         var afterIntakeLog: (() -> Unit)? = null
@@ -201,6 +202,7 @@ class HealthSpaceStoreTest {
         override suspend fun deleteReport(machineId: String, name: String) {
             calls += "deleteReport"
             reportMachines += machineId
+            failDelete?.let { throw it }
             deletedReports += name
             reportsList = reportsList.filterNot { it.name == name }
         }
@@ -231,6 +233,7 @@ class HealthSpaceStoreTest {
         override suspend fun deleteMemory(name: String) {
             calls += "deleteMemory"
             gateDeleteMemory?.await()
+            failDelete?.let { throw it }
             deletedMemories += name
             memories = memories.filterNot { it.name == name }
         }
@@ -912,6 +915,46 @@ class HealthSpaceStoreTest {
             assertNotNull(trends)
         }
         assertEquals("trends were read again under the new scope", 2, source.readCount)
+    }
+
+    @Test
+    fun failedDeletesKeepTheirDialogOpenWithTheReasonAndARetryClearsIt() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val storeScope = TestScope(dispatcher)
+        val api = FakeHealthApi().apply { failDelete = RuntimeException("The computer is offline.") }
+        val store = HealthSpaceStore(scope = storeScope, trendsSource = null)
+        store.bindScope("hub-a", "assistant", api, setOf("health_items", "health_intake"), offline = false)
+        storeScope.advanceUntilIdle()
+
+        store.openReport(store.state.value.reports!!.single())
+        storeScope.advanceUntilIdle()
+        store.deleteOpenReport()
+        storeScope.advanceUntilIdle()
+        with(store.state.value) {
+            assertNotNull(openReport)
+            assertFalse(deletingReport)
+            assertEquals("The computer is offline.", reportDeleteError)
+            assertNull("a delete failure is not a record load failure", openReportError)
+        }
+
+        store.openMemory(store.state.value.memory!!.single())
+        store.deleteOpenMemory()
+        storeScope.advanceUntilIdle()
+        with(store.state.value) {
+            assertNotNull(openMemory)
+            assertFalse(deletingMemory)
+            assertEquals("The computer is offline.", memoryDeleteError)
+        }
+
+        // A retry clears the reason while it runs and, once it succeeds, closes the dialogs.
+        api.failDelete = null
+        store.deleteOpenReport()
+        assertNull(store.state.value.reportDeleteError)
+        store.deleteOpenMemory()
+        assertNull(store.state.value.memoryDeleteError)
+        storeScope.advanceUntilIdle()
+        assertNull(store.state.value.openReport)
+        assertNull(store.state.value.openMemory)
     }
 
     @Test

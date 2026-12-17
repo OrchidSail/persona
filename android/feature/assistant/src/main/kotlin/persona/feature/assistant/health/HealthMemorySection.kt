@@ -226,7 +226,16 @@ internal fun HealthMemoryDetailDialog(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(Tokens.Space.s),
         ) {
+            state.memoryDeleteError?.let { reason ->
+                JNotice(
+                    text = stringResource(R.string.assistant_health_memory_delete_failed, reason),
+                    status = Status.Error,
+                    icon = PersonaIcons.error,
+                    modifier = Modifier.testTag("health-memory-delete-error"),
+                )
+            }
             Text(
                 text = entry.body.ifBlank { entry.detail },
                 style = PersonaTheme.type.body,
