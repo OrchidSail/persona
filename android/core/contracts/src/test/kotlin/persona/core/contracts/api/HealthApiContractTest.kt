@@ -274,6 +274,13 @@ class HealthApiContractTest {
     }
 
     @Test
+    fun memoryFrontmatterTitleWinsOverNameWhereverEachSits() {
+        val entry = HealthDomain.parseMemoryEntry("goals.md", "---\nname: Old\ntitle: New\ndescription: d\n---\nbody")
+        assertEquals("New", entry.title)
+        assertEquals("Old", HealthDomain.parseMemoryEntry("goals.md", "---\nname: Old\n---\nbody").title)
+    }
+
+    @Test
     fun serverEventDecodesHealthIntakeAndHealthItemsEvents() {
         val intakeEvent = ServerEvent.decode("""{"type":"health_intake"}""")
         assertEquals(HealthIntakeEvent, intakeEvent)

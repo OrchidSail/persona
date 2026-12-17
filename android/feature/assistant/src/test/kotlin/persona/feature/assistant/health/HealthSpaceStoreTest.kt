@@ -102,6 +102,12 @@ class HealthSpaceStoreTest {
         /** Held intake / items replies, answered in the order their gates complete (out-of-order networks). */
         val intakeReplies = ArrayDeque<Pair<CompletableDeferred<Unit>, HealthIntakeSnapshot>>()
         val itemsReplies = ArrayDeque<Pair<CompletableDeferred<Unit>, HealthItemsState>>()
+        /** Held report / memory / record / upload answers; each answer is computed when its gate opens. */
+        val reportsReplies = ArrayDeque<Pair<CompletableDeferred<Unit>, () -> List<HealthReport>>>()
+        val memoryReplies = ArrayDeque<Pair<CompletableDeferred<Unit>, () -> List<HealthMemoryEntry>>>()
+        var gateRecord: CompletableDeferred<Unit>? = null
+        var gateUpload: CompletableDeferred<Unit>? = null
+        val reportMachines = mutableListOf<String>()
         var serverCupMl: Double = 250.0
         var failNextIntakeLog: Exception? = null
         var failItemsUnsupported: Boolean = false
@@ -168,16 +174,20 @@ class HealthSpaceStoreTest {
 
         override suspend fun reports(machineId: String): List<HealthReport> {
             calls += "reports"
+            reportMachines += machineId
+            reportsReplies.removeFirstOrNull()?.let { (gate, reply) -> gate.await(); return reply() }
             return reportsList
         }
 
         override suspend fun reportRecord(machineId: String, recordPath: String): String {
             calls += "record"
+            gateRecord?.await()
             return reportRecordText
         }
 
         override suspend fun deleteReport(machineId: String, name: String) {
             calls += "deleteReport"
+            reportMachines += machineId
             deletedReports += name
             reportsList = reportsList.filterNot { it.name == name }
         }
@@ -189,6 +199,7 @@ class HealthSpaceStoreTest {
             contentType: String,
         ): HealthUploadedFile {
             calls += "upload"
+            gateUpload?.await()
             return uploadResult
         }
 
@@ -200,6 +211,7 @@ class HealthSpaceStoreTest {
 
         override suspend fun memory(): List<HealthMemoryEntry> {
             calls += "memory"
+            memoryReplies.removeFirstOrNull()?.let { (gate, reply) -> gate.await(); return reply() }
             return memories
         }
 
@@ -584,6 +596,128 @@ class HealthSpaceStoreTest {
         storeScope.advanceUntilIdle()
         assertEquals(afterWrite, store.state.value.intake!!.water.today, 0.01)
         assertFalse(store.state.value.intakeLoading)
+    }
+
+    @Test
+    fun reportAndMemoryReadsStartedBeforeADeleteNeverBringTheDeletedRowBack() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val storeScope = TestScope(dispatcher)
+        val api = FakeHealthApi().apply {
+            memories = memories + HealthMemoryEntry(name = "knee.md", title = "Knee", detail = "", body = "")
+        }
+        val store = HealthSpaceStore(scope = storeScope, trendsSource = null)
+        store.bindScope("hub-a", "assistant", api, setOf("health_items", "health_intake"), offline = false)
+        storeScope.advanceUntilIdle()
+        val report = store.state.value.reports!!.single()
+
+        // A refresh starts and its report and memory reads hang with the lists as they were before the deletes.
+        val staleReports = CompletableDeferred<Unit>()
+        val staleMemory = CompletableDeferred<Unit>()
+        val beforeReports = api.reportsList
+        val beforeMemory = api.memories
+        api.reportsReplies += staleReports to { beforeReports }
+        api.memoryReplies += staleMemory to { beforeMemory }
+        store.refreshRemote()
+        storeScope.runCurrent()
+
+        store.openReport(report)
+        storeScope.runCurrent()
+        store.deleteOpenReport()
+        store.openMemory(store.state.value.memory!!.first { it.name == "goals.md" })
+        store.deleteOpenMemory()
+        storeScope.runCurrent()
+        assertEquals(emptyList<HealthReport>(), store.state.value.reports)
+        assertEquals(listOf("knee.md"), store.state.value.memory!!.map { it.name })
+
+        // The older reads answer last and are dropped.
+        staleReports.complete(Unit)
+        staleMemory.complete(Unit)
+        storeScope.advanceUntilIdle()
+        assertEquals(emptyList<HealthReport>(), store.state.value.reports)
+        assertEquals(listOf("knee.md"), store.state.value.memory!!.map { it.name })
+        assertFalse(store.state.value.reportsLoading)
+        assertFalse(store.state.value.memoryLoading)
+
+        // An older failing read does not replace the newer reload after a delete with an error either.
+        val failingMemory = CompletableDeferred<Unit>()
+        api.memoryReplies += failingMemory to { throw RuntimeException("timeout") }
+        store.refreshRemote()
+        storeScope.runCurrent()
+        store.openMemory(store.state.value.memory!!.single())
+        store.deleteOpenMemory()
+        storeScope.runCurrent()
+        failingMemory.complete(Unit)
+        storeScope.advanceUntilIdle()
+        assertNull(store.state.value.memoryError)
+        assertEquals(emptyList<HealthMemoryEntry>(), store.state.value.memory)
+    }
+
+    @Test
+    fun aNewComputerForTheHealthListClearsEverythingOfTheOldOneAndDropsItsLateAnswers() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val storeScope = TestScope(dispatcher)
+        val api = FakeHealthApi()
+        val store = HealthSpaceStore(scope = storeScope, trendsSource = null)
+        store.bindScope("hub-a", "assistant", api, setOf("health_items", "health_intake"), offline = false)
+        storeScope.advanceUntilIdle()
+        assertEquals("mac-1", store.state.value.machineId)
+        val report = store.state.value.reports!!.single()
+
+        // The old computer's report body and an upload to it are still in flight.
+        api.gateRecord = CompletableDeferred()
+        api.gateUpload = CompletableDeferred()
+        store.openReport(report)
+        val prompts = mutableListOf<String>()
+        store.uploadReport("a.pdf", byteArrayOf(1), "application/pdf", buildPrompt = { it }, onUploadedPrompt = { prompts += it })
+        storeScope.runCurrent()
+
+        // The default manager's Health conversations now run on another computer; its reports are slow to answer.
+        val newReports = CompletableDeferred<Unit>()
+        api.machineId = "mac-2"
+        api.reportsReplies += newReports to { emptyList() }
+        store.refreshRemote()
+        storeScope.runCurrent()
+        val moved = store.state.value
+        assertEquals("mac-2", moved.machineId)
+        assertNull(moved.reports)
+        assertNull(moved.openReport)
+        assertNull(moved.openReportRecord)
+        assertFalse(moved.uploadingReport)
+
+        // Nothing from the old computer lands, and no stale row can be deleted on the new one.
+        api.gateRecord!!.complete(Unit)
+        api.gateUpload!!.complete(Unit)
+        storeScope.runCurrent()
+        assertNull(store.state.value.openReport)
+        assertNull(store.state.value.openReportRecord)
+        assertEquals(emptyList<String>(), prompts)
+        store.deleteOpenReport()
+        storeScope.runCurrent()
+        assertFalse("deleteReport" in api.calls)
+
+        newReports.complete(Unit)
+        storeScope.advanceUntilIdle()
+        assertEquals(emptyList<HealthReport>(), store.state.value.reports)
+        assertEquals("mac-2", api.reportMachines.last())
+    }
+
+    @Test
+    fun aReadOfASectionTheHubSwitchedOffDoesNotFillItAgain() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val storeScope = TestScope(dispatcher)
+        val api = FakeHealthApi()
+        val store = HealthSpaceStore(scope = storeScope, trendsSource = null)
+        store.bindScope("hub-a", "assistant", api, setOf("health_items", "health_intake"), offline = false)
+        storeScope.advanceUntilIdle()
+
+        val held = CompletableDeferred<Unit>()
+        api.intakeReplies += held to api.intakeSnapshot
+        store.onIntakeInvalidated()
+        storeScope.runCurrent()
+        store.bindScope("hub-a", "assistant", api, setOf("health_items"), offline = false)
+        held.complete(Unit)
+        storeScope.advanceUntilIdle()
+        assertNull(store.state.value.intake)
     }
 
     @Test

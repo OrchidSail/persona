@@ -153,7 +153,8 @@ object HealthDomain {
         updatedAt: String = "",
         indexed: Pair<String, String?>? = null,
     ): HealthMemoryEntry {
-        var frontTitle: String? = null
+        var frontTitleKey: String? = null
+        var frontNameKey: String? = null
         var frontDesc: String? = null
         var body = content
         val match = FRONTMATTER.find(content)
@@ -167,11 +168,14 @@ object HealthDomain {
                 val value = line.substring(sep + 1).trim().trim('"', '\'')
                 if (value.isEmpty()) continue
                 when (key) {
-                    "name", "title" -> if (frontTitle == null) frontTitle = value
+                    "title" -> if (frontTitleKey == null) frontTitleKey = value
+                    "name" -> if (frontNameKey == null) frontNameKey = value
                     "description" -> if (frontDesc == null) frontDesc = value
                 }
             }
         }
+        // `title` wins over `name` wherever each sits, as in Web `memoryEntries` and the settings list.
+        val frontTitle = frontTitleKey ?: frontNameKey
         val cleanBody = body.trim()
         val lines = cleanBody.lines().map { it.trim() }.filter { it.isNotEmpty() }
         val heading = lines.firstOrNull()?.takeIf { it.startsWith("#") }?.trimStart('#')?.trim()

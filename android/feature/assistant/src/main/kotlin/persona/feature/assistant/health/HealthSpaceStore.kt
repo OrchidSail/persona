@@ -62,10 +62,20 @@ class HealthSpaceStore(
      */
     private var waterCupMl: Double = DEFAULT_WATER_CUP_ML
 
-    // The latest read of each domain (Web `read.current`): live invalidations can start overlapping reads, and only
-    // the newest one may land. A write that lands also supersedes the reads started before it.
-    private val intakeReads = AtomicLong()
-    private val itemsReads = AtomicLong()
+    /** Every remote (and on-device trends) read is fenced here; see [HealthReadFence]. */
+    private val reads = HealthReadFence()
+
+    /**
+     * One read in flight. It lands only while it is the newest read of its [kind], in the scope it started in and,
+     * for a computer's reads, while the Health list still names that [machineId].
+     */
+    private inner class Ticket(val kind: HealthRead, val generation: Long, val machineId: String? = null) {
+        val token = reads.begin(kind)
+
+        fun lands(state: HealthSpaceState = _state.value): Boolean =
+            state.scopeGeneration == generation && reads.isLatest(kind, token) &&
+                (machineId == null || state.machineId == machineId)
+    }
 
     /**
      * Binds or switches the active hub and default manager scope (`HealthManagerFence.test.tsx`).
@@ -95,6 +105,7 @@ class HealthSpaceStore(
 
         if (scopeChanged) {
             cancelRemoteJobs()
+            reads.supersedeAll()
             boundApi = api
             waterCupMl = DEFAULT_WATER_CUP_ML
             val nextGen = current.scopeGeneration + 1L
@@ -118,6 +129,9 @@ class HealthSpaceStore(
             return
         }
 
+        // A section the hub switched off stays empty: a read of it still in flight must not fill it again.
+        if (!itemsEnabled) reads.supersede(HealthRead.ITEMS)
+        if (!intakeEnabled) reads.supersede(HealthRead.INTAKE)
         _state.update {
             it.copy(
                 offline = offline,
@@ -181,6 +195,7 @@ class HealthSpaceStore(
         val bounded = if (days == 30) 30 else 7
         trendsJob?.cancel()
         _state.update { it.copy(trendsLoading = true, trendsDays = bounded) }
+        val token = reads.begin(HealthRead.TRENDS)
         trendsJob = scope.launch {
             val result = try {
                 source.read(bounded)
@@ -189,7 +204,9 @@ class HealthSpaceStore(
             } catch (_: Exception) {
                 null
             }
+            if (!reads.isLatest(HealthRead.TRENDS, token)) return@launch
             _state.update { current ->
+                if (!reads.isLatest(HealthRead.TRENDS, token)) return@update current
                 current.copy(
                     trendsLoading = false,
                     trends = result ?: current.trends,
@@ -272,7 +289,7 @@ class HealthSpaceStore(
             }
             current.copy(intake = updatedIntake, intakeBusy = true, intakeLoading = false, feedback = null)
         }
-        intakeReads.incrementAndGet()
+        reads.supersede(HealthRead.INTAKE)
 
         intakeWriteJob?.cancel()
         intakeWriteJob = scope.launch {
@@ -285,7 +302,7 @@ class HealthSpaceStore(
                 ) {
                     waterCupMl = entry.amount
                 }
-                intakeReads.incrementAndGet()
+                reads.supersede(HealthRead.INTAKE)
                 _state.update { current ->
                     if (current.scopeGeneration != generation) return@update current
                     val reconciled = current.intake?.copy(
@@ -352,7 +369,7 @@ class HealthSpaceStore(
             try {
                 val result = api.undoIntake(action.entry.id)
                 if (!isCurrentGeneration(generation)) return@launch
-                intakeReads.incrementAndGet()
+                reads.supersede(HealthRead.INTAKE)
                 _state.update { state ->
                     if (state.scopeGeneration != generation) return@update state
                     val reconciled = state.intake?.copy(
@@ -454,7 +471,7 @@ class HealthSpaceStore(
             try {
                 val saved = api.saveItems(merged, base.revision)
                 if (!isCurrentGeneration(generation)) return@launch
-                itemsReads.incrementAndGet()
+                reads.supersede(HealthRead.ITEMS)
                 _state.update { state ->
                     if (state.scopeGeneration != generation) return@update state
                     state.copy(
@@ -472,7 +489,7 @@ class HealthSpaceStore(
                 throw cancelled
             } catch (stale: HealthItemsStaleException) {
                 if (!isCurrentGeneration(generation)) return@launch
-                itemsReads.incrementAndGet()
+                reads.supersede(HealthRead.ITEMS)
                 _state.update { state ->
                     if (state.scopeGeneration != generation) return@update state
                     state.copy(
@@ -528,20 +545,21 @@ class HealthSpaceStore(
                 deletingReport = false,
             )
         }
+        val ticket = Ticket(HealthRead.REPORT_RECORD, generation, machineId)
         reportDetailJob = scope.launch {
             try {
                 val text = api.reportRecord(machineId, recordPath)
-                if (!isCurrentGeneration(generation)) return@launch
+                if (!ticket.lands()) return@launch
                 _state.update { state ->
-                    if (state.scopeGeneration != generation || state.openReport?.name != report.name) return@update state
+                    if (!ticket.lands(state) || state.openReport?.name != report.name) return@update state
                     state.copy(openReportRecord = text, openReportLoading = false, openReportError = null)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                if (!isCurrentGeneration(generation)) return@launch
+                if (!ticket.lands()) return@launch
                 _state.update { state ->
-                    if (state.scopeGeneration != generation || state.openReport?.name != report.name) return@update state
+                    if (!ticket.lands(state) || state.openReport?.name != report.name) return@update state
                     state.copy(openReportLoading = false, openReportError = error.message.orEmpty())
                 }
             }
@@ -550,6 +568,7 @@ class HealthSpaceStore(
 
     fun dismissReport() {
         reportDetailJob?.cancel()
+        reads.supersede(HealthRead.REPORT_RECORD)
         _state.update {
             it.copy(openReport = null, openReportRecord = null, openReportLoading = false, openReportError = null, deletingReport = false)
         }
@@ -567,13 +586,16 @@ class HealthSpaceStore(
         reportDetailJob = scope.launch {
             try {
                 api.deleteReport(machineId, report.name)
-                if (!isCurrentGeneration(generation)) return@launch
+                if (!isCurrentGeneration(generation) || _state.value.machineId != machineId) return@launch
+                // A list read that started before the delete would bring the report back.
+                reads.supersede(HealthRead.REPORTS, HealthRead.REPORT_RECORD)
                 _state.update { state ->
-                    if (state.scopeGeneration != generation) return@update state
+                    if (state.scopeGeneration != generation || state.machineId != machineId) return@update state
                     state.copy(
                         openReport = null,
                         openReportRecord = null,
                         deletingReport = false,
+                        reportsLoading = false,
                         reports = state.reports?.filterNot { it.name == report.name },
                         feedback = HealthFeedback(
                             tone = HealthFeedbackTone.Success,
@@ -586,9 +608,9 @@ class HealthSpaceStore(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                if (!isCurrentGeneration(generation)) return@launch
+                if (!isCurrentGeneration(generation) || _state.value.machineId != machineId) return@launch
                 _state.update { state ->
-                    if (state.scopeGeneration != generation) return@update state
+                    if (state.scopeGeneration != generation || state.machineId != machineId) return@update state
                     state.copy(deletingReport = false, openReportError = error.message.orEmpty())
                 }
             }
@@ -646,9 +668,11 @@ class HealthSpaceStore(
         reportUploadJob = scope.launch {
             try {
                 val uploaded = api.uploadReport(machineId, fileName, bytes, contentType)
-                if (!isCurrentGeneration(generation)) return@launch
+                // The Health list moved to another computer meanwhile: the old one's file is no prompt for the new one.
+                if (!isCurrentGeneration(generation) || _state.value.machineId != machineId) return@launch
+                reads.supersede(HealthRead.REPORTS)
                 _state.update { state ->
-                    if (state.scopeGeneration != generation) return@update state
+                    if (state.scopeGeneration != generation || state.machineId != machineId) return@update state
                     state.copy(uploadingReport = false)
                 }
                 loadReports(api, machineId, generation)
@@ -656,15 +680,15 @@ class HealthSpaceStore(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (outdated: HealthNodeOutdatedException) {
-                if (!isCurrentGeneration(generation)) return@launch
+                if (!isCurrentGeneration(generation) || _state.value.machineId != machineId) return@launch
                 _state.update { state ->
-                    if (state.scopeGeneration != generation) return@update state
+                    if (state.scopeGeneration != generation || state.machineId != machineId) return@update state
                     state.copy(uploadingReport = false, reportsOutdated = true)
                 }
             } catch (error: Exception) {
-                if (!isCurrentGeneration(generation)) return@launch
+                if (!isCurrentGeneration(generation) || _state.value.machineId != machineId) return@launch
                 _state.update { state ->
-                    if (state.scopeGeneration != generation) return@update state
+                    if (state.scopeGeneration != generation || state.machineId != machineId) return@update state
                     state.copy(
                         uploadingReport = false,
                         feedback = HealthFeedback(
@@ -755,11 +779,14 @@ class HealthSpaceStore(
             try {
                 api.deleteMemory(entry.name)
                 if (!isCurrentGeneration(generation)) return@launch
+                // A list read that started before the delete would bring the entry back.
+                reads.supersede(HealthRead.MEMORY)
                 _state.update { state ->
                     if (state.scopeGeneration != generation) return@update state
                     state.copy(
                         openMemory = null,
                         deletingMemory = false,
+                        memoryLoading = false,
                         memory = state.memory?.filterNot { it.name == entry.name },
                         feedback = HealthFeedback(
                             tone = HealthFeedbackTone.Success,
@@ -821,13 +848,15 @@ class HealthSpaceStore(
      * failure reuses a machine an earlier list of this same scope named (the state is reset on every scope change).
      */
     private suspend fun loadConversationsAndReports(api: HealthApi, generation: Long) {
-        val existingMachine = _state.value.machineId
+        val ticket = Ticket(HealthRead.CONVERSATIONS, generation)
         try {
             val result = api.spaceConversations()
-            if (!isCurrentGeneration(generation)) return
+            if (!ticket.lands()) return
             val mid = result.machineId?.takeIf(String::isNotBlank)
+            val previous = _state.value.machineId
+            if (previous != null && previous != mid) leaveComputer()
             _state.update { state ->
-                if (state.scopeGeneration != generation) return@update state
+                if (!ticket.lands(state)) return@update state
                 if (mid == null) {
                     state.copy(
                         machineId = null,
@@ -847,22 +876,52 @@ class HealthSpaceStore(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: HealthRouteUnsupportedException) {
-            if (!isCurrentGeneration(generation)) return
-            if (!existingMachine.isNullOrBlank()) {
-                loadReports(api, existingMachine, generation)
+            if (!ticket.lands()) return
+            val known = _state.value.machineId
+            if (!known.isNullOrBlank()) {
+                loadReports(api, known, generation)
             } else {
                 markReportsMachineMissing(generation)
             }
         } catch (error: Exception) {
-            if (!isCurrentGeneration(generation)) return
-            if (!existingMachine.isNullOrBlank()) {
-                loadReports(api, existingMachine, generation)
+            if (!ticket.lands()) return
+            val known = _state.value.machineId
+            if (!known.isNullOrBlank()) {
+                loadReports(api, known, generation)
             } else {
                 _state.update { state ->
-                    if (state.scopeGeneration != generation) return@update state
+                    if (!ticket.lands(state)) return@update state
                     state.copy(reportsLoading = false, reportsError = error.message.orEmpty())
                 }
             }
+        }
+    }
+
+    /**
+     * The default manager's Health conversations moved to another computer (or no longer name one): like a scope
+     * change, nothing read from or bound for the old computer stays visible, actionable or able to land.
+     */
+    private fun leaveComputer() {
+        reportDetailJob?.cancel()
+        reportDetailJob = null
+        reportUploadJob?.cancel()
+        reportUploadJob = null
+        reads.supersede(HealthRead.REPORTS, HealthRead.REPORT_RECORD)
+        _state.update {
+            it.copy(
+                machineId = null,
+                reportsSupported = true,
+                reportsOutdated = false,
+                reportsLoading = false,
+                reports = null,
+                reportsError = null,
+                uploadingReport = false,
+                openReport = null,
+                openReportRecord = null,
+                openReportLoading = false,
+                openReportError = null,
+                deletingReport = false,
+            )
         }
     }
 
@@ -873,82 +932,84 @@ class HealthSpaceStore(
         }
     }
 
+    /** Only the newest read for the computer currently named by the Health list lands (deletes and uploads reload). */
     private suspend fun loadReports(api: HealthApi, machineId: String, generation: Long) {
+        val ticket = Ticket(HealthRead.REPORTS, generation, machineId)
         _state.update { state ->
-            if (state.scopeGeneration != generation) return@update state
+            if (!ticket.lands(state)) return@update state
             state.copy(reportsLoading = true, reportsError = null, reportsOutdated = false)
         }
         try {
             val list = api.reports(machineId)
-            if (!isCurrentGeneration(generation)) return
+            if (!ticket.lands()) return
             _state.update { state ->
-                if (state.scopeGeneration != generation) return@update state
+                if (!ticket.lands(state)) return@update state
                 state.copy(reportsSupported = true, reportsOutdated = false, reportsLoading = false, reports = list, reportsError = null)
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: HealthNodeOutdatedException) {
-            if (!isCurrentGeneration(generation)) return
+            if (!ticket.lands()) return
             _state.update { state ->
-                if (state.scopeGeneration != generation) return@update state
+                if (!ticket.lands(state)) return@update state
                 state.copy(reportsOutdated = true, reportsLoading = false, reports = emptyList(), reportsError = null)
             }
         } catch (_: HealthRouteUnsupportedException) {
-            if (!isCurrentGeneration(generation)) return
+            if (!ticket.lands()) return
             _state.update { state ->
-                if (state.scopeGeneration != generation) return@update state
+                if (!ticket.lands(state)) return@update state
                 state.copy(reportsSupported = false, reportsLoading = false, reports = emptyList(), reportsError = null)
             }
         } catch (error: Exception) {
-            if (!isCurrentGeneration(generation)) return
+            if (!ticket.lands()) return
             _state.update { state ->
-                if (state.scopeGeneration != generation) return@update state
+                if (!ticket.lands(state)) return@update state
                 state.copy(reportsLoading = false, reportsError = error.message.orEmpty())
             }
         }
     }
 
     private suspend fun loadItems(api: HealthApi, generation: Long) {
-        val read = itemsReads.incrementAndGet()
+        val ticket = Ticket(HealthRead.ITEMS, generation)
         _state.update { state ->
             if (state.scopeGeneration != generation) return@update state
             state.copy(itemsLoading = true, itemsError = null)
         }
         try {
             val items = api.items()
-            if (!isCurrentGeneration(generation) || read != itemsReads.get()) return
+            if (!ticket.lands()) return
             _state.update { state ->
-                if (state.scopeGeneration != generation || read != itemsReads.get()) return@update state
+                if (!ticket.lands(state)) return@update state
                 state.copy(itemsSupported = true, itemsLoading = false, itemsState = items, itemsError = null)
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: HealthRouteUnsupportedException) {
-            if (!isCurrentGeneration(generation) || read != itemsReads.get()) return
+            if (!ticket.lands()) return
             _state.update { state ->
-                if (state.scopeGeneration != generation || read != itemsReads.get()) return@update state
+                if (!ticket.lands(state)) return@update state
                 state.copy(itemsSupported = false, itemsLoading = false, itemsState = null, itemsError = null)
             }
         } catch (error: Exception) {
-            if (!isCurrentGeneration(generation) || read != itemsReads.get()) return
+            if (!ticket.lands()) return
             _state.update { state ->
-                if (state.scopeGeneration != generation || read != itemsReads.get()) return@update state
+                if (!ticket.lands(state)) return@update state
                 state.copy(itemsLoading = false, itemsError = error.message.orEmpty())
             }
         }
     }
 
     private suspend fun loadIntake(api: HealthApi, generation: Long) {
-        val read = intakeReads.incrementAndGet()
+        val ticket = Ticket(HealthRead.INTAKE, generation)
         _state.update { state ->
             if (state.scopeGeneration != generation) return@update state
             state.copy(intakeLoading = true, intakeError = null)
         }
         try {
             val snapshot = api.intake(days = 7)
-            if (!isCurrentGeneration(generation) || read != intakeReads.get()) return
+            if (!ticket.lands()) return
             _state.update { state ->
-                if (state.scopeGeneration != generation || read != intakeReads.get()) return@update state
+                if (!ticket.lands(state)) return@update state
                 // A record being written keeps its optimistic total; the write's own answer reconciles it.
                 if (state.intakeBusy) return@update state.copy(intakeSupported = true, intakeLoading = false)
                 state.copy(intakeSupported = true, intakeLoading = false, intake = snapshot, intakeError = null)
@@ -956,44 +1017,45 @@ class HealthSpaceStore(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: HealthRouteUnsupportedException) {
-            if (!isCurrentGeneration(generation) || read != intakeReads.get()) return
+            if (!ticket.lands()) return
             _state.update { state ->
-                if (state.scopeGeneration != generation || read != intakeReads.get()) return@update state
+                if (!ticket.lands(state)) return@update state
                 state.copy(intakeSupported = false, intakeLoading = false, intake = null, intakeError = null)
             }
         } catch (error: Exception) {
-            if (!isCurrentGeneration(generation) || read != intakeReads.get()) return
+            if (!ticket.lands()) return
             _state.update { state ->
-                if (state.scopeGeneration != generation || read != intakeReads.get()) return@update state
+                if (!ticket.lands(state)) return@update state
                 state.copy(intakeLoading = false, intakeError = error.message.orEmpty())
             }
         }
     }
 
     private suspend fun loadMemory(api: HealthApi, generation: Long) {
+        val ticket = Ticket(HealthRead.MEMORY, generation)
         _state.update { state ->
             if (state.scopeGeneration != generation) return@update state
             state.copy(memoryLoading = true, memoryError = null)
         }
         try {
             val entries = api.memory()
-            if (!isCurrentGeneration(generation)) return
+            if (!ticket.lands()) return
             _state.update { state ->
-                if (state.scopeGeneration != generation) return@update state
+                if (!ticket.lands(state)) return@update state
                 state.copy(memorySupported = true, memoryLoading = false, memory = entries, memoryError = null)
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: HealthRouteUnsupportedException) {
-            if (!isCurrentGeneration(generation)) return
+            if (!ticket.lands()) return
             _state.update { state ->
-                if (state.scopeGeneration != generation) return@update state
+                if (!ticket.lands(state)) return@update state
                 state.copy(memorySupported = false, memoryLoading = false, memory = emptyList(), memoryError = null)
             }
         } catch (error: Exception) {
-            if (!isCurrentGeneration(generation)) return
+            if (!ticket.lands()) return
             _state.update { state ->
-                if (state.scopeGeneration != generation) return@update state
+                if (!ticket.lands(state)) return@update state
                 state.copy(memoryLoading = false, memoryError = error.message.orEmpty())
             }
         }
@@ -1016,4 +1078,27 @@ class HealthSpaceStore(
             }
         }
     }
+}
+
+/** The kinds of read the Health space makes; each is fenced on its own by [HealthReadFence]. */
+internal enum class HealthRead { CONVERSATIONS, INTAKE, ITEMS, REPORTS, REPORT_RECORD, MEMORY, TRENDS }
+
+/**
+ * The latest read of each [HealthRead] kind (Web `read.current` in the Health hooks). Live invalidations, refreshes
+ * and the reloads after a write can overlap, and the network can answer them out of order: only the newest read of
+ * a kind may land. A write that lands supersedes the reads of its kind started before it, and a scope or computer
+ * change supersedes everything it invalidates.
+ */
+internal class HealthReadFence {
+    private val latest = HealthRead.entries.associateWith { AtomicLong() }
+
+    fun begin(kind: HealthRead): Long = latest.getValue(kind).incrementAndGet()
+
+    fun isLatest(kind: HealthRead, token: Long): Boolean = latest.getValue(kind).get() == token
+
+    fun supersede(vararg kinds: HealthRead) {
+        kinds.forEach { latest.getValue(it).incrementAndGet() }
+    }
+
+    fun supersedeAll() = supersede(*HealthRead.entries.toTypedArray())
 }
