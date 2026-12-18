@@ -164,6 +164,16 @@ describe("composer image draft persistence", () => {
     expect(images.withMarkedUp([long, plain], plain.id, editedPlain)[1]).toBe(editedPlain);
   });
 
+  it("moves the markup stage among the pictures it shows when one is removed (#35218)", () => {
+    const sliced = (name: string): Attachment => ({ ...picture(name, name), mime: "image/jpeg", slices: [{ mime: "image/jpeg", data: btoa(name) }, { mime: "image/jpeg", data: btoa(name + "2") }], sliceTotal: 2 });
+    const [long1, long2, p0, p1, p2] = [sliced("long1"), sliced("long2"), picture("p0", "p0"), picture("p1", "p1"), picture("p2", "p2")];
+    const tray = [long1, long2, p0, p1, p2];
+    expect(images.stageAfterRemove(tray, p0.id)).toBe(p1.id);
+    expect(images.stageAfterRemove(tray, p2.id)).toBe(p1.id);
+    expect(images.stageAfterRemove(tray, long1.id)).toBe(p0.id);
+    expect(images.stageAfterRemove([long1, p0], p0.id)).toBeUndefined();
+  });
+
   it("keeps the synchronous marker when only the saved draft survives a reload", async () => {
     images.setComposerImages(key, [picture()]);
     await saved();

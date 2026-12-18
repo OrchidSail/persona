@@ -47,6 +47,15 @@ export function withMarkedUp<T extends SlicedImage & { id: string }>(images: rea
   return images.map((image) => (image.id === id && canMarkUp(image) ? updated : image));
 }
 
+/** The picture the markup stage moves to when `id` leaves `images`, counted among the pictures it shows (canMarkUp):
+ *  the next one, else the one before; undefined when none is left (#35218). */
+export function stageAfterRemove<T extends SlicedImage & { id: string }>(images: readonly T[], id: string): string | undefined {
+  const shown = images.filter(canMarkUp);
+  const at = shown.findIndex((image) => image.id === id);
+  const rest = shown.filter((image) => image.id !== id);
+  return rest.length ? rest[Math.min(Math.max(at, 0), rest.length - 1)].id : undefined;
+}
+
 /** The words with a line for each long picture cut into slices (#35106), in the pictures' order, as a paragraph after
  *  them: the Agent reads the slices as one picture in order, and knows when only the first ones came. */
 export function withSliceNotes(words: string, images: readonly SlicedImage[]): string {

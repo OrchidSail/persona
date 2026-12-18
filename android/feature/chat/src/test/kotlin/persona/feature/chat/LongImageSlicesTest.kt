@@ -256,6 +256,7 @@ class LongImageSlicesTest {
         val measure: (SliceStep) -> List<Long> = { step -> List(countJustLong(step)) { step.shortSide * step.quality * 10L } }
         val plan = planLongImage(1080, ImageLimits.Standard, countRoom = 1, byteRoom = 30L shl 20, ::countJustLong, measure)
         assertNull("one piece is not a split", plan.slices)
+        assertEquals(LongImageSlices(720, 60, 1, 1), plan.single)
         assertEquals(720 * 60 * 10L, plan.minBytes)
 
         val composed = planComposerPhotos(emptyList(), listOf(
@@ -265,6 +266,7 @@ class LongImageSlicesTest {
         val picture = composed.acceptedPhotos.single()
         assertNull("no \"Split into 1\" badge", picture.slices)
         assertEquals(1, picture.pictureCount)
+        assertEquals("held at the bytes of the piece it uploads", 720 * 60 * 10L, picture.scaledBytes)
         assertTrue("once up, it can be marked up like any photo", picture.copy(path = "/tmp/long.jpg").editable)
         assertTrue(composed.partialSlices.isEmpty())
         assertTrue(composed.notices(context.resources, ImageLimits(perMessage = 1)).isEmpty())
@@ -275,13 +277,41 @@ class LongImageSlicesTest {
         assertEquals("no order note", "<attached_images>\n/tmp/long.jpg\n</attached_images>", state.message())
     }
 
-    @Test fun aRealOnePieceFallbackIsStagedAsAnOrdinaryPicture() {
+    @Test fun aRealOnePieceFallbackUploadsThatPieceAsAnOrdinaryPicture() = runTest {
         val uri = pictureUri("just-long.png", 1080, 2300, lines = false)
         val long = checkNotNull(longPhoto(context, uri, ImageLimits.Standard))
-        assertNull(long.plan(1, 30L shl 20)?.slices)
         assertEquals(LongImageSlices(1080, 75, 2, 2), long.plan(20, 30L shl 20)?.slices)
-        assertNull("one slot: the ordinary path stages it whole",
-            stageLongImage(context, ComposerAttachment("l", "just-long.png", uri.toString(), image = true), ImageLimits.Standard) { 1 to (30L shl 20) })
+        val plan = checkNotNull(long.plan(1, 30L shl 20))
+        assertNull(plan.slices)
+        assertEquals(LongImageSlices(720, 60, 1, 1), plan.single)
+
+        val uploads = mutableListOf<String>()
+        var uploaded: File? = null
+        val service = object : ChatComposerService {
+            override val deliveries = MutableStateFlow(emptyMap<String, ComposerDelivery>())
+            override suspend fun upload(session: SessionKey, name: String, file: File): String {
+                uploads += name
+                uploaded = File(context.cacheDir, "uploaded-$name").also { file.copyTo(it, overwrite = true) }
+                return "/up/$name"
+            }
+            override suspend fun upload(session: SessionKey, name: String, file: File, destination: String): String =
+                error("an ordinary photo goes the photo way")
+            override suspend fun interrupt(session: SessionKey) = Unit
+            override suspend fun retryRefused(clientMessageId: String, clearDraft: Boolean) = ComposerDelivery(DeliveryState.Sending)
+        }
+        var sliced: LongImageSlices? = null
+        var staged = 0L
+        val photo = ComposerAttachment("l", "just-long.png", uri.toString(), image = true)
+        val path = uploadAttachment(context, service, SessionKey("machine", "session"), photo,
+            sliceRoom = { 1 to (30L shl 20) }, onSliced = { sliced = it }) { staged = it }
+        assertNull("no badge from the upload either", sliced)
+        assertEquals("/up/just-long.jpg", path)
+        assertEquals(listOf("just-long.jpg"), uploads)
+        assertEquals("the bytes the composer counted are the bytes that went", plan.minBytes, staged)
+        val sent = checkNotNull(uploaded).also { created += it }
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }.also { BitmapFactory.decodeFile(sent.path, it) }
+        assertEquals(720, bounds.outWidth)
+        assertTrue("at most max_side long", bounds.outHeight <= 1600)
     }
 
     @Test fun aRestoredDraftKeepsEachLongPicturesSlicePlan() {
