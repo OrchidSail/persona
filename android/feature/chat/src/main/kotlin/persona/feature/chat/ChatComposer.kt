@@ -123,8 +123,15 @@ fun ChatComposer(
     val context = LocalContext.current
     val currentImageLimits by rememberUpdatedState(imageLimits)
     val performUpload: ComposerAttachmentUpload = upload ?: { uploadService, uploadSession, attachment, onStaged ->
+        val limits = currentImageLimits
         uploadAttachment(context, uploadService, uploadSession, attachment, destination = uploadDestination,
-            limits = currentImageLimits, onStaged = onStaged)
+            limits = limits, onStaged = onStaged,
+            // A long picture goes as slices (#35106), into what the draft's other pictures leave it.
+            sliceRoom = {
+                pictureRoom(state.attachments.filter { it.id != attachment.id && it.image && it.uploadState != DraftUploadState.Invalid }
+                    .flatMap { heldPictureBase64(it, limits) }, limits)
+            },
+            onSliced = { slices -> state.updateAttachment(attachment.id) { it.copy(slices = slices) } })
     }
     val compactShell = useShellSurface && PersonaTheme.style == AppStyle.Glass
     val adaptiveProbePage = "chat:${session.path}"
@@ -132,7 +139,13 @@ fun ChatComposer(
     val photosOnly = stringResource(R.string.chat_composer_photos_only)
     val videosOnly = stringResource(R.string.chat_composer_videos_only)
     val filesOnly = stringResource(R.string.chat_composer_files_only)
-    SideEffect { state.photosOnlyText = photosOnly; state.videosOnlyText = videosOnly; state.filesOnlyText = filesOnly }
+    SideEffect {
+        state.longImageNote = { attached, total ->
+            if (attached < total) resources.getString(R.string.chat_composer_long_image_note_partial, total, attached)
+            else resources.getString(R.string.chat_composer_long_image_note, attached)
+        }
+        state.photosOnlyText = photosOnly; state.videosOnlyText = videosOnly; state.filesOnlyText = filesOnly
+    }
     val hasContent = state.hasContent || extraContent
     val scope = rememberCoroutineScope()
     // Picker callbacks can overlap while a provider is read; serialize them so each sees the places already taken.
@@ -217,8 +230,10 @@ fun ChatComposer(
                                 state.attachments += attachment
                                 attachment.error?.let(onNotice)
                             } else {
-                                val scaled = withContext(Dispatchers.IO) { measurePhotoBytes(context, uri, limits) }
-                                photoCandidates += PhotoCandidate(attachment, scaled)
+                                // A long picture is measured as slices once the room for it is known (#35106).
+                                val long = withContext(Dispatchers.IO) { longPhoto(context, uri, limits) }
+                                val scaled = if (long != null) null else withContext(Dispatchers.IO) { measurePhotoBytes(context, uri, limits) }
+                                photoCandidates += PhotoCandidate(attachment, scaled, long)
                             }
                         }
                     } catch (e: CancellationException) { throw e }
@@ -231,7 +246,7 @@ fun ChatComposer(
                     val existing = refreshHeldPhotoSizes(context, state.attachments, limits) { id, bytes ->
                         state.updateAttachment(id) { if (it.scaledBytes == null) it.copy(scaledBytes = bytes) else it }
                     }
-                    val plan = planComposerPhotos(existing, photoCandidates, limits, canSpill = service != null)
+                    val plan = withContext(Dispatchers.IO) { planComposerPhotos(existing, photoCandidates, limits, canSpill = service != null) }
                     if (plan.added.isNotEmpty()) {
                         state.beginEdit()
                         state.attachments += plan.added

@@ -25,6 +25,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import persona.core.designsystem.icons.PhIcons
 
@@ -51,6 +52,8 @@ fun AttachmentThumb(
     onRemove: (() -> Unit)? = null,
     onRetry: (() -> Unit)? = null,
     onEdit: (() -> Unit)? = null,
+    /** A short mark along the photo's bottom edge, e.g. how many slices a long picture became (#35106). */
+    badge: String? = null,
 ) {
     val palette = PersonaTheme.palette
     val style = PersonaTheme.style
@@ -103,6 +106,12 @@ fun AttachmentThumb(
         }
         // The rim goes over the photo, so a photo's own edge never hides it.
         Box(Modifier.matchParentSize().then(rim))
+        if (badge != null) Text(
+            badge,
+            Modifier.align(Alignment.BottomEnd).padding(4.dp.dense).clip(RoundedCornerShape(6.dp)).background(OnPhotoBadge)
+                .padding(horizontal = 4.dp, vertical = 1.dp),
+            style = PersonaTheme.type.micro.copy(fontWeight = FontWeight.Bold), color = OnPhoto, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
         if (edit != null) Box(
             Modifier.align(Alignment.BottomStart).padding(4.dp.dense).size(20.dp).clip(CircleShape).background(OnPhotoBadge),
             contentAlignment = Alignment.Center,
