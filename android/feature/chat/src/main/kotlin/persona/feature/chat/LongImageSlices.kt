@@ -156,15 +156,14 @@ internal fun pictureGeometry(context: Context, uri: Uri): PictureGeometry? = run
     val resolver = context.contentResolver
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-    // ImageDecoder reports the size as shown; reading stops at the header.
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+    // ImageDecoder reports the size as shown (an EXIF turn applied); reading stops at the header. Stored size otherwise.
     var shown: android.util.Size? = null
-    try {
-        ImageDecoder.decodeBitmap(ImageDecoder.createSource(resolver, uri)) { _, info, _ -> shown = info.size; throw HeaderRead() }
-    } catch (_: HeaderRead) {}
-    val size = shown ?: return@runCatching null
-    if (size.width <= 0 || size.height <= 0) return@runCatching null
-    val stored = bounds.outWidth == size.width && bounds.outHeight == size.height
-    PictureGeometry(size.width, size.height, regions = stored && bounds.outMimeType in setOf("image/png", "image/webp"))
+    val _ = runCatching { ImageDecoder.decodeBitmap(ImageDecoder.createSource(resolver, uri)) { _, info, _ -> shown = info.size; throw HeaderRead() } }
+    val width = shown?.width?.takeIf { it > 0 } ?: bounds.outWidth
+    val height = shown?.height?.takeIf { it > 0 } ?: bounds.outHeight
+    val stored = bounds.outWidth == width && bounds.outHeight == height
+    PictureGeometry(width, height, regions = stored && bounds.outMimeType in setOf("image/png", "image/webp"))
 }.getOrNull()
 
 /** A long picture's slices for [step] under [maxSide], in order. */
