@@ -5,7 +5,8 @@ import { t } from "../i18n";
 
 type AttachmentTrayProps = {
   /** `parts`: a long picture cut into that many slices (#35106), one tile with a label saying so. */
-  attachments: { id: string; name: string; url?: string; preparing?: boolean; parts?: number }[];
+  /** `openable: false`: a tile that does not open (a long picture is not marked up, #35218). */
+  attachments: { id: string; name: string; url?: string; preparing?: boolean; parts?: number; openable?: boolean }[];
   onRemove?: (id: string) => void;
   /** Click a picture to open it (the composer expands it above the input and offers markup). */
   onOpen?: (id: string) => void;
@@ -80,7 +81,7 @@ export function AttachmentTiles({ attachments, onRemove, onOpen, openLabel, acti
             </span>
           </div>
         ) : a.url ? (
-          onOpen ? (
+          onOpen && a.openable !== false ? (
             <button
               type="button"
               aria-label={openLabel?.(a.name) ?? t("ui-attachmenttray.edit", { name: a.name })}
