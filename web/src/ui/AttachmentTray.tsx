@@ -40,6 +40,9 @@ export function AttachmentTiles({ attachments, onRemove, onOpen, openLabel, acti
     const preparingLabel = preparing ? t("ui-attachmenttray.preparing", { name: a.name }) : undefined;
     // A long picture's tile: its preview, then the slice count beside it; the remove button keeps the corner past it.
     const parts = !preparing && a.url && a.parts ? t("ui-attachmenttray.split_into", { count: a.parts }) : undefined;
+    const still = a.url && (
+      <SignedImg src={a.url} alt={a.name} onError={onError && (() => onError(a.id))} className={cx("rounded-[7px] object-cover", parts ? "size-12.5 shrink-0" : "size-full")} />
+    );
     return (
       <span
         key={a.id}
@@ -81,7 +84,8 @@ export function AttachmentTiles({ attachments, onRemove, onOpen, openLabel, acti
             </span>
           </div>
         ) : a.url ? (
-          onOpen && a.openable !== false ? (
+          // a tile marked not openable shows its picture only (a long picture is not marked up, #35218)
+          onOpen ? a.openable === false ? still : (
             <button
               type="button"
               aria-label={openLabel?.(a.name) ?? t("ui-attachmenttray.edit", { name: a.name })}
@@ -93,9 +97,7 @@ export function AttachmentTiles({ attachments, onRemove, onOpen, openLabel, acti
             >
               <SignedImg src={a.url} alt={a.name} onError={onError && (() => onError(a.id))} className="size-full rounded-[7px] object-cover" />
             </button>
-          ) : (
-            <SignedImg src={a.url} alt={a.name} onError={onError && (() => onError(a.id))} className={cx("rounded-[7px] object-cover", parts ? "size-12.5 shrink-0" : "size-full")} />
-          )
+          ) : still
         ) : <><Icon name="read" size={16} className="shrink-0 text-ink-3" /><span className="min-w-0 truncate text-label text-ink-2">{a.name}</span></>}
         {parts && (
           <span data-attachment-parts-label className="rounded-full bg-accent-tint px-1.5 py-0.5 text-submeta font-medium whitespace-nowrap text-accent-ink">
