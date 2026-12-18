@@ -120,6 +120,8 @@ internal fun formatHealthFeedbackText(feedback: HealthFeedback): String = when (
         stringResource(R.string.assistant_health_reports_deleted, feedback.detail.orEmpty())
     HealthFeedbackKind.REPORT_UPLOAD_FAILED ->
         stringResource(R.string.assistant_health_reports_upload_failed, feedback.detail.orEmpty())
+    HealthFeedbackKind.REPORT_TARGET_MOVED ->
+        stringResource(R.string.assistant_health_reports_target_moved)
     HealthFeedbackKind.REPORT_READ_FAILED ->
         stringResource(R.string.assistant_health_reports_read_failed)
     HealthFeedbackKind.REPORT_TOO_LARGE ->

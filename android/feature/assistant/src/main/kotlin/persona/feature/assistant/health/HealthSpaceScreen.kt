@@ -119,7 +119,9 @@ internal fun HealthSpaceHome(
     val requestPermissions = permissionRequester?.invoke { store.refreshTrends(state.trendsDays) } ?: {}
     val documentPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
+        // The computer the reports list showed when the file was picked: the file goes there or nowhere.
         val generation = store.state.value.scopeGeneration
+        val machineId = store.state.value.machineId
         scope.launch {
             when (val picked = readPickedReport(context, uri)) {
                 is PickedReportResult.Ready -> store.uploadReport(
@@ -129,6 +131,7 @@ internal fun HealthSpaceHome(
                     buildPrompt = { quotedPath -> context.getString(R.string.assistant_health_reports_prompt, quotedPath) },
                     onUploadedPrompt = onQuickPrompt,
                     expectedGeneration = generation,
+                    expectedMachineId = machineId,
                 )
                 PickedReportResult.TooLarge -> store.reportFileTooLarge(expectedGeneration = generation)
                 PickedReportResult.ReadFailed -> store.reportFileReadFailed(expectedGeneration = generation)

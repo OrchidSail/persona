@@ -704,10 +704,18 @@ class HealthSpaceStore(
         buildPrompt: (String) -> String,
         onUploadedPrompt: (String) -> Unit,
         expectedGeneration: Long? = null,
+        expectedMachineId: String? = null,
     ) {
         if (expectedGeneration != null && !isCurrentGeneration(expectedGeneration)) return
         val api = boundApi ?: return
         val current = _state.value
+        // A computer change within the scope keeps the generation; a file picked for one computer never goes to another.
+        if (expectedMachineId != null && current.machineId != expectedMachineId) {
+            _state.update {
+                it.copy(feedback = HealthFeedback(tone = HealthFeedbackTone.Info, kind = HealthFeedbackKind.REPORT_TARGET_MOVED))
+            }
+            return
+        }
         val machineId = current.machineId ?: return
         if (current.offline || current.uploadingReport) return
         if (bytes.isEmpty()) {

@@ -63,6 +63,7 @@
     <string name="assistant_health_reports_outdated">请先更新电脑上的 Persona Link，再查看或上传体检报告。</string>
     <string name="assistant_health_reports_upload_failed">上传报告失败：%1$s</string>
     <string name="assistant_health_reports_read_failed">无法读取所选文件。</string>
+    <string name="assistant_health_reports_target_moved">读取文件时健康助手换到了另一台电脑，文件没有发送。请重新选择文件。</string>
     <string name="assistant_health_reports_file_too_large">文件超过 25 MB 上传限制。</string>
     <string name="assistant_health_reports_delete">删除</string>
     <string name="assistant_health_reports_delete_confirm">永久删除</string>

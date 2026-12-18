@@ -260,7 +260,7 @@ class HealthSpaceShotsTest {
         var state by mutableStateOf(syntheticReportDeleteFailedState())
         rule.setContent {
             PersonaTheme(darkTheme = dark, reduceMotion = true, style = AppStyle.Glass) {
-                Box(Modifier.width(360.dp).height(840.dp).background(PersonaTheme.palette.background)) {
+                Box(Modifier.testTag("delete-failure-page").width(360.dp).height(840.dp).background(PersonaTheme.palette.background)) {
                     HealthSpaceContent(
                         state = state,
                         history = emptyList(),
@@ -304,6 +304,15 @@ class HealthSpaceShotsTest {
             captureDialog("360dp-$localeTag-report-delete-failed-$mode")
             state = syntheticMemoryDeleteFailedState()
             captureDialog("360dp-$localeTag-memory-delete-failed-$mode")
+            // The notice when the Health list moved to another computer while a picked report was being read.
+            state = syntheticPopulatedHealthState().copy(
+                feedback = HealthFeedback(tone = HealthFeedbackTone.Info, kind = HealthFeedbackKind.REPORT_TARGET_MOVED),
+            )
+            rule.waitForIdle()
+            val page = rule.onNodeWithTag("delete-failure-page").captureToImage().asAndroidBitmap()
+            File(out, "360dp-$localeTag-report-target-moved-$mode.png").outputStream().use {
+                page.compress(Bitmap.CompressFormat.PNG, 100, it)
+            }
         }
     }
 

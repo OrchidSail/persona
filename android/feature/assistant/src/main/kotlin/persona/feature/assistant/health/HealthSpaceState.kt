@@ -53,6 +53,8 @@ enum class HealthFeedbackKind {
     REPORT_UPLOAD_FAILED,
     REPORT_READ_FAILED,
     REPORT_TOO_LARGE,
+    /** The Health list moved to another computer while a picked report was being read; nothing was sent. */
+    REPORT_TARGET_MOVED,
     WORKOUT_SUBMITTED,
     WORKOUT_SUBMIT_FAILED,
     WORKOUT_TOO_SHORT,

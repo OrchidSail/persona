@@ -958,6 +958,48 @@ class HealthSpaceStoreTest {
     }
 
     @Test
+    fun aReportPickedForOneComputerIsNeverSentToTheComputerTheListMovedTo() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val storeScope = TestScope(dispatcher)
+        val api = FakeHealthApi()
+        val store = HealthSpaceStore(scope = storeScope, trendsSource = null)
+        store.bindScope("hub-a", "assistant", api, setOf("health_items", "health_intake"), offline = false)
+        storeScope.advanceUntilIdle()
+
+        // The file is picked while the list names mac-1 (same scope generation throughout).
+        val generation = store.state.value.scopeGeneration
+        val pickedFor = store.state.value.machineId
+        assertEquals("mac-1", pickedFor)
+
+        // While the file is read, the default manager's Health list moves to mac-2.
+        api.machineId = "mac-2"
+        store.refreshRemote()
+        storeScope.advanceUntilIdle()
+        assertEquals("mac-2", store.state.value.machineId)
+        assertEquals(generation, store.state.value.scopeGeneration)
+
+        val prompts = mutableListOf<String>()
+        store.uploadReport(
+            "a.pdf", byteArrayOf(1), "application/pdf", buildPrompt = { it }, onUploadedPrompt = { prompts += it },
+            expectedGeneration = generation, expectedMachineId = pickedFor,
+        )
+        storeScope.advanceUntilIdle()
+        assertFalse("upload" in api.calls)
+        assertEquals(emptyList<String>(), prompts)
+        assertEquals(HealthFeedbackKind.REPORT_TARGET_MOVED, store.state.value.feedback?.kind)
+        assertFalse(store.state.value.uploadingReport)
+
+        // Picked for the computer the list names, it is sent there.
+        store.uploadReport(
+            "a.pdf", byteArrayOf(1), "application/pdf", buildPrompt = { it }, onUploadedPrompt = { prompts += it },
+            expectedGeneration = generation, expectedMachineId = "mac-2",
+        )
+        storeScope.advanceUntilIdle()
+        assertTrue("upload" in api.calls)
+        assertEquals(1, prompts.size)
+    }
+
+    @Test
     fun healthHistoryNeverShowsAListReadForAnEarlierDefaultManager() {
         val old = listOf(Session(machineId = "mac-old", sessionId = "h-old", title = "Old", assistant = true, space = AssistantSpace.HEALTH))
         val fresh = listOf(Session(machineId = "mac-new", sessionId = "h-new", title = "New", assistant = true, space = AssistantSpace.HEALTH))
