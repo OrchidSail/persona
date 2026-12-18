@@ -10,6 +10,8 @@ import android.net.Uri
 import androidx.core.content.FileProvider
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -22,6 +24,10 @@ import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import persona.core.contracts.ImageLimits
+import persona.core.contracts.SessionKey
+import persona.core.contracts.api.ChatComposerService
+import persona.core.contracts.api.ComposerDelivery
+import persona.core.contracts.api.DeliveryState
 import persona.core.contracts.api.DraftUploadState
 import java.io.File
 
@@ -271,6 +277,30 @@ class LongImageSlicesTest {
         created += staged!!.second
         assertEquals(6, staged.second.size)
         assertTrue(staged.second.all { it.length() > 0 })
+    }
+
+    @Test fun aLongPictureUploadsItsSlicesInOrderWhereAPhotoWouldGo() = runTest {
+        val uri = pictureUri("tall.png", 1080, 8400, lines = false)
+        val uploads = mutableListOf<Pair<String, String>>()
+        val service = object : ChatComposerService {
+            override val deliveries = MutableStateFlow(emptyMap<String, ComposerDelivery>())
+            override suspend fun upload(session: SessionKey, name: String, file: File): String = error("a slice is never a temporary upload")
+            override suspend fun upload(session: SessionKey, name: String, file: File, destination: String): String {
+                uploads += name to destination; return "/up/$name"
+            }
+            override suspend fun interrupt(session: SessionKey) = Unit
+            override suspend fun retryRefused(clientMessageId: String, clearDraft: Boolean) = ComposerDelivery(DeliveryState.Sending)
+        }
+        val session = SessionKey("machine", "session")
+        val photo = ComposerAttachment("t", "tall.png", uri.toString(), image = true)
+        var sliced: LongImageSlices? = null
+        val paths = uploadAttachment(context, service, session, photo, sliceRoom = { 20 to (30L shl 20) }, onSliced = { sliced = it })
+        assertEquals(LongImageSlices(1080, 75, 6, 6), sliced)
+        assertEquals(List(6) { "/up/tall-${it + 1}.jpg" }.joinToString("\n"), paths)
+        assertEquals(List(6) { "tall-${it + 1}.jpg" to "attachment" }, uploads)
+        uploads.clear()
+        uploadAttachment(context, service, session, photo, destination = "health", sliceRoom = { 20 to (30L shl 20) })
+        assertEquals(List(6) { "health" }, uploads.map { it.second })
     }
 
     @Test fun anOrdinaryPhotoIsNotALongPicture() {

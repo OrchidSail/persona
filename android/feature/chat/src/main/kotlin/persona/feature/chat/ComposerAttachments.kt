@@ -269,7 +269,7 @@ suspend fun uploadAttachment(
                 val base = attachment.name.substringBeforeLast('.')
                 // One path per slice, in order: the message lists them as pictures of their own.
                 return files.mapIndexed { index, file ->
-                    withContext(Dispatchers.IO) { service.upload(session, "$base-${index + 1}.jpg", file) }
+                    withContext(Dispatchers.IO) { service.upload(session, "$base-${index + 1}.jpg", file, destination ?: "attachment") }
                 }.joinToString("\n")
             } finally {
                 withContext(NonCancellable + Dispatchers.IO) { files.forEach(File::delete) }
