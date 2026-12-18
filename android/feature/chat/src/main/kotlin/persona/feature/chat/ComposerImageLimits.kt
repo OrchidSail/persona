@@ -235,6 +235,11 @@ fun planComposerPhotos(
         val (countRoom, byteRoom) = pictureRoom(heldBase64, limits)
         val plan = checkNotNull(candidate.long).plan(countRoom, byteRoom)
         val slices = plan?.slices
+        if (plan?.single != null) {
+            // One piece is an ordinary picture, held at the bytes of the piece it uploads (#35218).
+            admit(index, candidate.copy(scaledBytes = plan.minBytes), plan.minBytes)
+            continue
+        }
         if (plan == null || slices == null) {
             admit(index, candidate, plan?.minBytes?.takeIf { it > 0L } ?: candidatePhotoBytes(candidate, limits))
             continue
