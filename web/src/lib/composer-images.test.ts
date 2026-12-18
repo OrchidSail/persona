@@ -142,7 +142,7 @@ describe("composer image draft persistence", () => {
     const sent = [long];
     expect(images.sentPictureCount(sent)).toBe(6);
     expect(images.sentPictureCount([long, picture()])).toBe(7);
-    const comment = { text: "the chart", comment: { body: "Why does it dip?" }, images: [{ mime: "image/png", data: btoa("drawn") }] };
+    const comment = { text: "the chart", comment: { body: "Why does it dip?" }, images: [{ id: "c1", name: "drawn.png", mime: "image/png", data: btoa("drawn") }] };
     const body = withQuoteBlock([comment], "Look at these", images.sentPictureCount(sent));
     expect(body).toContain("Attached images for this comment (positions in this message): 7");
     expect(body).not.toContain("positions in this message): 2");
