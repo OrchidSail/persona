@@ -91,12 +91,12 @@ internal fun sliceSteps(firstSide: Int): List<SliceStep> {
 
 /**
  * What a long picture takes in a message: [slices] with the JPEG byte count of each slice sent ([bytes]), or no slices
- * when not even one fits or it fits as one piece (#35218, [single]); then [minBytes] is the smallest a slice could be
+ * when not even one fits or it fits as one piece (#35244, [single]); then [minBytes] is the smallest a slice could be
  * (that piece), for the ordinary handling of a picture: admitted as one, or spilled / refused over the limits.
  */
 internal class LongImagePlan(
     val slices: LongImageSlices?, val bytes: List<Long>, val minBytes: Long = bytes.minOrNull() ?: 0L,
-    /** Set when it fits as one piece (#35218): that piece goes as an ordinary picture of [minBytes], no split. */
+    /** Set when it fits as one piece (#35244): that piece goes as an ordinary picture of [minBytes], no split. */
     val single: LongImageSlices? = null,
 )
 

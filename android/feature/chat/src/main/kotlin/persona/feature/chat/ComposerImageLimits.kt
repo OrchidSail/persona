@@ -238,7 +238,7 @@ fun planComposerPhotos(
         val single = plan?.single
         if (single != null) {
             // One piece is an ordinary picture, held at the bytes of that piece; its plan stays with it so the upload
-            // sends exactly that piece, however the room changes before it goes (#35218).
+            // sends exactly that piece, however the room changes before it goes (#35244).
             admit(index, candidate.copy(attachment = candidate.attachment.copy(slices = single), scaledBytes = plan.minBytes), plan.minBytes)
             continue
         }

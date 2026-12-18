@@ -48,13 +48,13 @@ export function withMarkedUp<T extends SlicedImage & { id: string }>(images: rea
 }
 
 /** The picture an open markup stage moves to when `image` is added: it, unless it is a long one the stage does not
- *  show (#35218); then the stage stays where it was. */
+ *  show (#35244); then the stage stays where it was. */
 export function stageOnAdd<T extends SlicedImage & { id: string }>(image: T): string | undefined {
   return canMarkUp(image) ? image.id : undefined;
 }
 
 /** The picture the markup stage moves to when `id` leaves `images`, counted among the pictures it shows (canMarkUp):
- *  the next one, else the one before; undefined when none is left (#35218). */
+ *  the next one, else the one before; undefined when none is left (#35244). */
 export function stageAfterRemove<T extends SlicedImage & { id: string }>(images: readonly T[], id: string): string | undefined {
   const shown = images.filter(canMarkUp);
   const at = shown.findIndex((image) => image.id === id);

@@ -438,7 +438,7 @@ function ComposerBody({
     setComposerImages(draftKey, [...getComposerImages(draftKey), a]);
     if (!mounted.current || keyNow.current !== draftKey) return;
     preloadComposerOverlay();
-    // an open stage moves to the new picture, unless it is a long one it does not show (#35218)
+    // an open stage moves to the new picture, unless it is a long one it does not show (#35244)
     const pick = stageOnAdd(a);
     if (pick) setImagePreview((cur) => (cur && !cur.closing ? { ...cur, id: pick } : cur));
   };

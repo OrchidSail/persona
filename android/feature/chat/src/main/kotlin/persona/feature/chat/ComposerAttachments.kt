@@ -209,7 +209,7 @@ internal fun stageLongImage(
     val uri = Uri.parse(attachment.uri)
     val geometry = pictureGeometry(context, uri) ?: return null
     if (longImageShortSide(geometry.width, geometry.height, limits.maxSide) == null) return null
-    // A plan of one piece comes back as one file with a total of 1: the caller sends it as an ordinary picture (#35218).
+    // A plan of one piece comes back as one file with a total of 1: the caller sends it as an ordinary picture (#35244).
     val slices = attachment.slices ?: room().let { (countRoom, byteRoom) ->
         longPhoto(context, uri, limits)?.plan?.invoke(countRoom, byteRoom)?.let { it.slices ?: it.single }
     } ?: return null
@@ -264,7 +264,7 @@ suspend fun uploadAttachment(
     if (attachment.image && sliceRoom != null) {
         val sliced = withContext(Dispatchers.IO) { stageLongImage(context, attachment, limits, sliceRoom) }
         if (sliced != null && sliced.first.total <= 1) {
-            // One piece: an ordinary photo, staged as the piece the composer counted (#35218).
+            // One piece: an ordinary photo, staged as the piece the composer counted (#35244).
             single = sliced.second.first()
             sliced.second.drop(1).forEach(File::delete)
         } else if (sliced != null) {

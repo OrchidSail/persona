@@ -64,7 +64,7 @@ data class ComposerAttachment(
     /**
      * [slices] when the picture is cut into more than one piece: what the badge, the note and the lock on markup go
      * by. A plan of one piece is kept in [slices] so the upload sends exactly the piece that was counted, but the
-     * picture is an ordinary one (#35218).
+     * picture is an ordinary one (#35244).
      */
     val split: LongImageSlices? get() = slices?.takeIf { it.total > 1 }
 }
