@@ -163,9 +163,11 @@ describe("Agent status line", () => {
 
   it("locks vertical overflow and pads touch/focus bounds on RefinedAgentStatusLine's sideways scroller (#32047)", () => {
     const html = renderToStaticMarkup(
-      <RefinedAgentStatusLine
-        session={{ ...session, repo_root: "/work/project", branch: "main", context_tokens: 40_000, context_window: 200_000 }}
-      />,
+      <StandaloneLayout scene="agent">
+        <RefinedAgentStatusLine
+          session={{ ...session, repo_root: "/work/project", branch: "main", context_tokens: 40_000, context_window: 200_000 }}
+        />
+      </StandaloneLayout>,
     );
     expect(html).toContain("data-refined-status-line");
     expect(html).toMatch(/overflow-x-auto[^"]*overflow-y-hidden/);
