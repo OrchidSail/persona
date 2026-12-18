@@ -172,6 +172,13 @@ describe("composer image draft persistence", () => {
     expect(images.stageAfterRemove(tray, p2.id)).toBe(p1.id);
     expect(images.stageAfterRemove(tray, long1.id)).toBe(p0.id);
     expect(images.stageAfterRemove([long1, p0], p0.id)).toBeUndefined();
+    // the current picture stays when another goes, and the stage never lands on a long one
+    for (const gone of tray) {
+      const after = images.stageAfterRemove(tray, gone.id);
+      expect([long1.id, long2.id]).not.toContain(after);
+    }
+    expect(images.stageOnAdd(long1)).toBeUndefined();
+    expect(images.stageOnAdd(p0)).toBe(p0.id);
   });
 
   it("keeps the synchronous marker when only the saved draft survives a reload", async () => {

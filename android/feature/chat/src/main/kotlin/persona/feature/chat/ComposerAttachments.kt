@@ -357,7 +357,7 @@ internal fun ComposerAttachmentPreviews(
                     key(photo.id) {
                         // The badge stays while a send is in flight (no flicker); taps are ignored until it finishes.
                         // A long picture stays one thumbnail, marked with how many slices it goes as (#35106).
-                        val slices = photo.slices?.kept ?: photo.pictureCount.takeIf { it > 1 }
+                        val slices = photo.split?.kept ?: photo.pictureCount.takeIf { it > 1 }
                         val name = stringResource(R.string.chat_attach_photo, index + 1)
                         AttachmentThumb(rememberThumbnail(photo.uri),
                             slices?.let { stringResource(R.string.chat_attach_photo_sliced, name, it) } ?: name,

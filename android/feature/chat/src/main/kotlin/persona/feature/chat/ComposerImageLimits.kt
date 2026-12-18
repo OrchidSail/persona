@@ -216,7 +216,7 @@ fun planComposerPhotos(
             ImageLimits.Room.Count, ImageLimits.Room.Bytes -> {
                 val withinFileCap = attachment.size == null || attachment.size <= MAX_COMPOSER_FILE_BYTES
                 if (canSpill && fileSlots > 0 && withinFileCap) {
-                    spilledIndexed += index to attachment.copy(image = false, video = false, scaledBytes = null)
+                    spilledIndexed += index to attachment.copy(image = false, video = false, scaledBytes = null, slices = null)
                     fileSlots--
                     if (room == ImageLimits.Room.Count) spilledCount++ else spilledBytes++
                 } else {
@@ -235,9 +235,11 @@ fun planComposerPhotos(
         val (countRoom, byteRoom) = pictureRoom(heldBase64, limits)
         val plan = checkNotNull(candidate.long).plan(countRoom, byteRoom)
         val slices = plan?.slices
-        if (plan?.single != null) {
-            // One piece is an ordinary picture, held at the bytes of the piece it uploads (#35218).
-            admit(index, candidate.copy(scaledBytes = plan.minBytes), plan.minBytes)
+        val single = plan?.single
+        if (single != null) {
+            // One piece is an ordinary picture, held at the bytes of that piece; its plan stays with it so the upload
+            // sends exactly that piece, however the room changes before it goes (#35218).
+            admit(index, candidate.copy(attachment = candidate.attachment.copy(slices = single), scaledBytes = plan.minBytes), plan.minBytes)
             continue
         }
         if (plan == null || slices == null) {

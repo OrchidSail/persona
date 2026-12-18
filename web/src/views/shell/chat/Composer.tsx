@@ -50,6 +50,7 @@ import {
   sentPictureCount,
   setComposerImages,
   stageAfterRemove,
+  stageOnAdd,
   withMarkedUp,
   startPreparingComposerImage,
   takeComposerImages,
@@ -438,7 +439,8 @@ function ComposerBody({
     if (!mounted.current || keyNow.current !== draftKey) return;
     preloadComposerOverlay();
     // an open stage moves to the new picture, unless it is a long one it does not show (#35218)
-    if (canMarkUp(a)) setImagePreview((cur) => (cur && !cur.closing ? { ...cur, id: a.id } : cur));
+    const pick = stageOnAdd(a);
+    if (pick) setImagePreview((cur) => (cur && !cur.closing ? { ...cur, id: pick } : cur));
   };
   const attachPreparing = (id: string, image: SlicedImage, original: File): boolean => {
     const targetKey = preparingComposerImageKey(id);
@@ -446,7 +448,8 @@ function ComposerBody({
     if (!ready) return false;
     if (!mounted.current || keyNow.current !== (targetKey ?? draftKey)) return true;
     preloadComposerOverlay();
-    if (canMarkUp(ready)) setImagePreview((cur) => (cur && !cur.closing ? { ...cur, id: ready.id } : cur));
+    const pick = stageOnAdd(ready);
+    if (pick) setImagePreview((cur) => (cur && !cur.closing ? { ...cur, id: pick } : cur));
     return true;
   };
   const closeImagePreview = () => {
