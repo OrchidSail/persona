@@ -34,11 +34,17 @@ func retryableStartup(code string) bool {
 	return code == assistantwire.CodeCodexWriterBusy || code == assistantwire.CodeAssistantStartFailed
 }
 
+// CodeSteerTimeout is the node refusal raised when an interrupt was issued but its settlement was not observed within
+// the wait; the message was never written (refusal carries delivered:"none").
+const CodeSteerTimeout = "steer_timeout"
+
 // RelayBusyCodes are refusals from a conversation that cannot take a message now and will later.
 var RelayBusyCodes = []string{
 	assistantwire.CodeConversationBusy, "adapter_busy", assistantwire.CodeConversationCompacting,
 	"runtime_away", "assistant_control_failed", "adapter_timeout", "adapter_unavailable",
 	"adapter_revision_mismatch", "handover", "node_restarting", devicewire.CodeDeadline,
+	// It must retry at the turn boundary, not be dropped for good.
+	CodeSteerTimeout,
 }
 
 // RelayAdapterSetupCodes are external launcher adapter refusals resolved by fixing the connection setup.
@@ -60,7 +66,7 @@ var RelaySetupCodes = append([]string{
 // RelayToolSetupCodes are refusals from a runtime that could not load Persona's tools for the conversation and so took
 // no prompt (delivered "none"): Antigravity's MCP preload timing out on session/resume (#31628). A prompt without the
 // tools is never sent instead. They are retried as setup failures, with ToolSetupBackoffMax and ToolSetupNoticeAfter.
-var RelayToolSetupCodes = []string{"agy_mcp_unavailable"}
+var RelayToolSetupCodes = []string{proto.CodeAgyMCPUnavailable}
 
 // ToolSetupCode reports whether code is a tool-setup refusal (RelayToolSetupCodes).
 func ToolSetupCode(code string) bool { return slices.Contains(RelayToolSetupCodes, code) }
@@ -82,7 +88,8 @@ func SetupNoticeDue(code string, fails int) bool {
 }
 
 // PermanentRPCError reports whether err is a permanent downstream RPC failure (archived thread, missing rollout,
-// or JSON-RPC -32600 Invalid Request) that should back off exponentially and stop after the retry cap.
+// JSON-RPC -32600 Invalid Request, or the node's code-less invalid-session answer) that should back off
+// exponentially and stop after the retry cap.
 func PermanentRPCError(err error) (code string, permanent bool) {
 	if err == nil {
 		return "", false
@@ -90,6 +97,14 @@ func PermanentRPCError(err error) (code string, permanent bool) {
 	var re *rpc.Error
 	if errors.As(err, &re) && re.Code == assistantwire.CodeCodexWriterBusy {
 		return "", false // A legacy writer conflict also carries the generic -32600 code.
+	}
+	if re != nil && re.Code == "" && strings.HasPrefix(re.Message, `invalid session id "`) {
+		// The node's assistant.send refuses an id it cannot route (neither a Claude session, nor a runtime assistant
+		// session it knows, nor a strict runtime session) with this plain text and no code, current and older nodes
+		// alike (#33164). Without a code the class is "not now", which retried every relayRetryGap forever. It is not
+		// proof on the first answer that the conversation is gone (an Antigravity companion id can be missing from the
+		// node's rows for a while, stopErrSaysSessionGone), so it takes the capped backoff rather than FailureGone.
+		return "session_invalid", true
 	}
 	msg := strings.ToLower(err.Error())
 	switch {

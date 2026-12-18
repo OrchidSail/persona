@@ -70,6 +70,9 @@ func (d *historyDriver) step(ctx context.Context, work *historyWork, anchors *hi
 			}
 		}
 		if st.Positions != nil {
+			if !searching {
+				w.cache = anchors
+			}
 			done, err := d.stepPositionalMode(ctx, e, w, &st, searching)
 			work.verified = d.verifiedChats[w.id]
 			return done, err
@@ -92,13 +95,21 @@ func (d *historyDriver) matchesCheckpoint(st history.HistoryState, chat planChat
 // of the chat than the state's read covers (it starts over; what was written stays, and a page read twice adds
 // nothing). A read that goes on under a narrower selection covers only that from then on (State.Plan).
 func (d *historyDriver) loadState(e Assets, w historyWork) (history.HistoryState, error) {
+	st, _, err := d.loadCheckpoint(e, w)
+	return st, err
+}
+
+// loadCheckpoint is loadState, and whether the saved checkpoint was left by a run that stopped in the middle of the
+// chat's turn (historyInterrupted): loadState turns that pause back into running, so only the queue sees it.
+func (d *historyDriver) loadCheckpoint(e Assets, w historyWork) (history.HistoryState, bool, error) {
 	st, ok, err := e.HistoryState(w.id)
 	if err != nil {
-		return history.HistoryState{}, err
+		return history.HistoryState{}, false, err
 	}
 	if ok && !d.matchesCheckpoint(st, w.chat) {
-		return history.HistoryState{}, errCheckpointOwner
+		return history.HistoryState{}, false, errCheckpointOwner
 	}
+	interrupted := ok && historyInterrupted(st)
 	mode := historyMode(w.need)
 	if !ok || !Covers(st.Plan, w.need) {
 		st = history.HistoryState{Source: w.chat.FiledAs, Mode: mode, State: history.HistoryRunning, Read: st.Read, Written: st.Written,
@@ -116,7 +127,7 @@ func (d *historyDriver) loadState(e Assets, w historyWork) (history.HistoryState
 	if st.State == history.HistoryPaused {
 		st.State = history.HistoryRunning
 	}
-	return st, nil
+	return st, interrupted, nil
 }
 
 func (d *historyDriver) saveState(ctx context.Context, e Assets, w historyWork, st *history.HistoryState) error {
@@ -236,11 +247,11 @@ var errPageRescheduled = history.ErrHistoryReadChanged
 func (d *historyDriver) pagePlan(ctx context.Context, w historyWork) (time.Time, error) {
 	cfg := d.cfg(ctx)
 	if _, ok := cfg.Source(d.source); !cfg.On() || !ok {
-		return time.Time{}, halt(false, "not_listed")
+		return time.Time{}, gateRefusal("not_listed")
 	}
 	e, err := d.assets(ctx)
 	if err != nil {
-		return time.Time{}, halt(false, "kb_unavailable")
+		return time.Time{}, gateRefusal("kb_unavailable")
 	}
 	at, err := e.Authorize(ctx, d.read(w))
 	if errors.Is(err, history.ErrHistoryNotApproved) {
@@ -248,24 +259,40 @@ func (d *historyDriver) pagePlan(ctx context.Context, w historyWork) (time.Time,
 		if err := d.gate(ctx); err != nil {
 			return time.Time{}, err
 		}
-		return time.Time{}, halt(false, "not_approved")
+		return time.Time{}, gateRefusal("not_approved")
 	}
 	return at, err
+}
+
+// Resolve after the gate refreshes settings. Implicit local reads keep
+// their own default. Connector bounds apply on both tracks.
+func (d *historyDriver) pageLimit(pc *historyPacer, q history.HistoryQuery) int {
+	limit := pc.pace.PageLimit
+	hint := historyLimit(d.info.HistoryPageLimit, 0)
+	if pc == d.remotePacer && d.pageOverride <= 0 && hint > 0 {
+		limit = hint
+	}
+	limit = historyLimit(q.Limit, limit)
+	if hint > 0 {
+		limit = min(limit, hint)
+	}
+	if q.Around != "" && pc == d.remotePacer && (q.Limit <= 0 || hint > 0) {
+		limit = min(limit, historyPageLimit)
+	}
+	return limit
 }
 
 // page reads one page of the chat (one call).
 func (d *historyDriver) page(ctx context.Context, w historyWork, q history.HistoryQuery) (history.HistoryPage, Call, error) {
 	pc := d.pagePacer()
 	q.Chat = w.chat.ID
-	if q.Limit == 0 {
-		q.Limit = pc.pace.PageLimit
-	}
 	var page history.HistoryPage
-	c, err := d.call(ctx, pc, "history", w.chat.FiledAs, w.chat.ID, false, func(cctx context.Context) (int, string, string, error) {
+	c, err := d.callWithDetails(ctx, pc, "history", w.chat.FiledAs, w.chat.ID, false, callDetails{query: &q, page: &page}, func(cctx context.Context) (int, string, string, error) {
 		before, err := d.pagePlan(ctx, w)
 		if err != nil {
 			return 0, "", "", err
 		}
+		q.Limit = d.pageLimit(pc, q)
 		p, err := d.src.Page(cctx, d.source, q)
 		// Errors and pace hints never commit a page. In particular, a source
 		// stop still applies to other chats if this chat just lost approval.
@@ -277,7 +304,7 @@ func (d *historyDriver) page(ctx context.Context, w historyWork, q history.Histo
 			// A live requeue renews approval without replacing the listing.
 			// Both checks must still authorize the exact same work.
 			if !before.Equal(after) {
-				return 0, "", "", halt(false, "not_approved")
+				return 0, "", "", gateRefusal("not_approved")
 			}
 		}
 		page = p
@@ -371,6 +398,8 @@ func (d *historyDriver) answered(ctx context.Context, e Assets, w historyWork, s
 				if err := d.saveState(ctx, e, w, st); err != nil {
 					return true, false, err
 				}
+				// A deferred answer is an empty page for ranking; a pace pause or stop below is not.
+				d.observeYield(w.id, 0)
 				return true, false, d.after(ctx, c)
 			}
 			code = "stalled:" + code
@@ -450,6 +479,10 @@ func (d *historyDriver) outcome(ctx context.Context, e Assets, w historyWork, st
 	}
 	if err := d.saveState(ctx, e, w, st); err != nil {
 		return true, false, err
+	}
+	if o == historyDeferred {
+		// Hard deferral and a stalled retry are also empty answers, unlike pause, stop, error and unreadable outcomes.
+		d.observeYield(w.id, 0)
 	}
 	return true, true, d.after(ctx, c)
 }
@@ -560,6 +593,7 @@ func (d *historyDriver) stepBackwards(ctx context.Context, e Assets, w historyWo
 	if err := d.saveState(ctx, e, w, st); err != nil {
 		return false, err
 	}
+	d.observeYield(w.id, len(msgs))
 	if h := d.takeHalt(); h != nil {
 		return false, h
 	}

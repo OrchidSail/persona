@@ -74,7 +74,7 @@ type captureE2EHost struct {
 	readyKnown        bool
 	readyOK           bool
 	channelsPushedCnt int
-	finalGapWait      time.Duration
+	knobs             *recordingwire.Knobs
 }
 
 func (h *captureE2EHost) Logf(format string, args ...any) { h.t.Logf(format, args...) }
@@ -84,29 +84,30 @@ func (h *captureE2EHost) Hello(context.Context) assistantwire.Hello {
 	return assistantwire.Hello{}
 }
 func (h *captureE2EHost) Event(context.Context, map[string]any) {}
-func (h *captureE2EHost) Timings() (map[string]time.Duration, map[string][]time.Duration) {
-	return map[string]time.Duration{
-		"audioStartWait":   2 * time.Second,
-		"audioAckEvery":    30 * time.Millisecond,
-		"audioPingEvery":   time.Minute,
-		"audioEndWait":     5 * time.Second,
-		"fallbackAfter":    300 * time.Millisecond,
-		"jobRetry":         200 * time.Millisecond,
-		"jobReadyWait":     3 * time.Second,
-		"jobIdle":          time.Minute,
-		"jobDoneWait":      5 * time.Second,
-		"jobAwayIdle":      10 * time.Second,
-		"echoHoldMost":     time.Minute,
-		"hubSegmentsEvery": 50 * time.Millisecond,
-		"hubTick":          10 * time.Millisecond,
-		"interimShown":     10 * time.Second,
-		"finalEvery":       time.Hour,
-		"finalGapWait":     h.finalGapWait,
-		"stopGrace":        150 * time.Millisecond,
-	}, map[string][]time.Duration{"finalRetries": {0, 0}, "finalUnreachableRetries": {0, 0}}
-}
-func (h *captureE2EHost) FeedClock() (func() time.Time, func(time.Duration, func()) func() bool) {
-	return nil, nil
+
+// captureE2EKnobs are the short timings the capture/transcription e2e tests run with. finalGapWait starts at zero and
+// TestLarkMeetingEndToEndAutoLeaveAloneNoAudioMinutesPromptly raises it to the real 30 minutes through the knobs.
+func captureE2EKnobs() *recordingwire.Knobs {
+	return recordingwire.NewKnobs(
+		map[string]time.Duration{
+			"audioStartWait":   2 * time.Second,
+			"audioAckEvery":    30 * time.Millisecond,
+			"audioPingEvery":   time.Minute,
+			"audioEndWait":     5 * time.Second,
+			"fallbackAfter":    300 * time.Millisecond,
+			"jobRetry":         200 * time.Millisecond,
+			"jobReadyWait":     3 * time.Second,
+			"jobIdle":          time.Minute,
+			"jobDoneWait":      5 * time.Second,
+			"jobAwayIdle":      10 * time.Second,
+			"echoHoldMost":     time.Minute,
+			"hubSegmentsEvery": 50 * time.Millisecond,
+			"hubTick":          10 * time.Millisecond,
+			"interimShown":     10 * time.Second,
+			"finalEvery":       time.Hour,
+			"finalGapWait":     0,
+			"stopGrace":        150 * time.Millisecond,
+		}, map[string][]time.Duration{"finalRetries": {0, 0}, "finalUnreachableRetries": {0, 0}}, nil, nil)
 }
 func (h *captureE2EHost) Lang(context.Context) i18n.Lang            { return i18n.En }
 func (h *captureE2EHost) AppLang(context.Context, string) i18n.Lang { return i18n.En }
@@ -117,12 +118,12 @@ func (h *captureE2EHost) MainSession(context.Context) (string, string) {
 	return "box", "main"
 }
 func (h *captureE2EHost) AttendeeMachine(context.Context, string) (bool, bool) { return false, false }
-func (h *captureE2EHost) MeetingGlossary(context.Context) []string             { return nil }
-func (h *captureE2EHost) MeetingGuard(context.Context) (time.Duration, time.Duration, bool) {
-	return 0, 0, false
+func (h *captureE2EHost) MeetingPolicy(context.Context) recordingwire.MeetingPolicy {
+	return recordingwire.MeetingPolicy{}
 }
-func (h *captureE2EHost) KB(context.Context) (*kb.Engine, error) { return h.eng, nil }
-func (h *captureE2EHost) KBOff(error) bool                       { return false }
+func (h *captureE2EHost) MeetingStore(context.Context) (recordingwire.MeetingStore, error) {
+	return h.eng, nil
+}
 func (h *captureE2EHost) KBWake() {
 	select {
 	case h.wakeCh <- struct{}{}:
@@ -131,7 +132,6 @@ func (h *captureE2EHost) KBWake() {
 }
 func (h *captureE2EHost) KBReadOnly(context.Context) bool { return false }
 func (h *captureE2EHost) KBConnected() bool               { return true }
-func (h *captureE2EHost) SpeakerTurnsImport() bool        { return false }
 func (h *captureE2EHost) Setting(context.Context, string, any) (bool, error) {
 	return false, nil
 }
@@ -140,8 +140,6 @@ func (h *captureE2EHost) Notify(context.Context, assistantwire.Notification) err
 	return nil
 }
 func (h *captureE2EHost) NoteCard(context.Context, string, assistantwire.Notification) {}
-func (h *captureE2EHost) Answered(error) bool                                          { return false }
-func (h *captureE2EHost) PushRefused(error) bool                                       { return false }
 func (h *captureE2EHost) ChannelsPushed(string, string, string, string) {
 	h.mu.Lock()
 	h.channelsPushedCnt++
@@ -153,12 +151,11 @@ func (h *captureE2EHost) FeishuPushKeyed(context.Context, string, string, string
 func (h *captureE2EHost) ChannelPushTo(context.Context, string, string, string, string, string, func(string) bool) (map[string]error, error) {
 	return nil, nil
 }
-func (h *captureE2EHost) ActionTodos(context.Context, []kb.MinutesAction, []string, string, string, int, func(kb.MinutesAction) string) ([]any, map[string]string, map[string]string, error) {
+func (h *captureE2EHost) ActionTodos(context.Context, []recordingwire.MinutesAction, []string, string, string, int, func(recordingwire.MinutesAction) string) ([]any, map[string]string, map[string]string, error) {
 	return nil, nil, nil, nil
 }
 func (h *captureE2EHost) ActionTodo(context.Context, string) string { return "" }
-func (h *captureE2EHost) Model(string) kb.Model                     { return h.model }
-func (h *captureE2EHost) ModelUnavailable(error) bool               { return false }
+func (h *captureE2EHost) MeetingAnswerModel() recordingwire.Model   { return h.model }
 
 func (h *captureE2EHost) TranscriptionTarget(context.Context) (string, string, error) {
 	return "voice/" + voice.TranscriptionContribution, "voice/" + voice.TranscriptionContribution, nil
@@ -243,8 +240,9 @@ func newCaptureE2EEnv(t *testing.T, voiceCfg voice.Config, minutesJSON string) *
 		voiceURL: voiceSrv.URL,
 		model:    model,
 		wakeCh:   make(chan struct{}, 16),
+		knobs:    captureE2EKnobs(),
 	}
-	layer, ok := recordinghost.New(moduleswitch.Set{}, host)
+	layer, ok := recordinghost.New(moduleswitch.Set{}, host, host.knobs)
 	if !ok {
 		t.Fatal("recordinghost.New returned false with recording module built in")
 	}
@@ -255,7 +253,7 @@ func newCaptureE2EEnv(t *testing.T, voiceCfg voice.Config, minutesJSON string) *
 		ModelFor:           func(string) kb.Model { return model },
 	}
 	host.eng = eng
-	layer.Hook(eng, kb.RecordingCore(eng))
+	eng.HookRecording(layer.Hook)
 	eng.ObserveChanges()
 
 	// Wire through extmgr exactly as assistant/main.go does, verifying core/extmgr callers obtain Capture cleanly.
@@ -458,14 +456,14 @@ func TestCapturePortEndToEndFakeTranscriptionDialect(t *testing.T) {
 		t.Fatalf("ActiveCaptures after complete: %+v %v", active, err)
 	}
 
-	// Wait for the real final pass (replay through the fake dialect) and the KBWake-triggered minutes round.
-	waitUntil(t, "final pass and minutes ready", func() bool {
+	// MinutesReady is published before the writer removes the audio and records AudioGoneAt.
+	waitUntil(t, "final pass, minutes and audio cleanup", func() bool {
 		r, ok := env.host.eng.Store.Recording(id)
 		if !ok || r.Conv == nil || r.Conv.Transcription == nil {
 			return false
 		}
 		return r.Conv.Transcription.State == recordingwire.TranscriptionFinal &&
-			r.MinutesState == recordingwire.MinutesReady
+			r.MinutesState == recordingwire.MinutesReady && !r.Conv.Transcription.AudioGoneAt.IsZero()
 	})
 
 	// Verify final transcript, minutes prompt input, persisted capture block, and audio cleanup.

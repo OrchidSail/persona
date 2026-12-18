@@ -3,6 +3,7 @@ package schedule
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"math/rand/v2"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/scheduledrun"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/modelretry"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -188,7 +190,7 @@ var (
 		"verification required", "account suspended", "account disabled",
 		"token revoked", "key revoked", "revoked",
 		"permission denied", "access denied", "forbidden", "permission_error",
-		"invalid_request", "invalid request",
+		"invalid_request", "invalid request", "invalid_argument",
 		"model_not_found", "model not found", "model does not exist",
 		"there's an issue with the selected model",
 		"context length", "context window", "context_length", "prompt is too long", "too many tokens",
@@ -260,6 +262,7 @@ func ClassifyTransientErrorText(text string) string {
 		return ""
 	}
 	if proto.UnrecoverableTurnErrorCode(t) != "" ||
+		assistantwire.InlineMediaBudgetErrorText(t) ||
 		assistantwire.ImageLimitErrorText(t) ||
 		assistantwire.ContextTooLongErrorText(t) ||
 		assistantwire.ToolSearchRefused(t) ||
@@ -284,6 +287,22 @@ func ClassifyTransientErrorText(text string) string {
 	return ""
 }
 
+// permanentPreDeliveryRefusal reports whether a confirmed-unsent pre-delivery failure is one the same request cannot
+// get past: the model service refused it as it is (a bare 400 / INVALID_ARGUMENT, a context or token overflow, an
+// image it cannot take, an authentication or sign-in refusal, a cancel). A one-off follow-up is then not replayed:
+// it would send the unchanged request again and be refused again, which is how a high-context scheduled follow-up
+// looped on a bare 400 (#32334).
+func permanentPreDeliveryRefusal(err error) bool {
+	if err == nil {
+		return false
+	}
+	text := err.Error()
+	return proto.UnrecoverableTurnErrorCode(text) != "" || assistantwire.InlineMediaBudgetErrorText(text) ||
+		assistantwire.ContextTooLongErrorText(text) ||
+		assistantwire.ImageLimitErrorText(text) || modelretry.Permanent(text) ||
+		containsAnyFold(text, []string{"invalid argument", "invalid_argument", "invalid media", "invalid_media"})
+}
+
 // isTransientPreDeliveryError reports whether a confirmed-unsent pre-delivery error should be retried with bounded
 // exponential backoff. Offline/missing-device, busy-defer, configuration refusals, cancellations, and bare transport
 // sentinels already owned by other paths return false.
@@ -292,6 +311,11 @@ func isTransientPreDeliveryError(err error) bool {
 		errors.Is(err, apierr.ErrOffline) || errors.Is(err, assistantwire.ErrNoDevice) ||
 		nodeOutdated(err) || taskConfigurationRefusal(err) || scheduledrun.IsBusyRefusal(err) {
 		return false
+	}
+	if nodePreparationTimeout(err) {
+		// Every kind of dispatch: the node refused before it wrote any input, also when it had started a process for the
+		// message and stopped it again. Not after a briefing made its native thread, which a retry would make again.
+		return !errors.As(err, new(nativeThreadStartedError))
 	}
 	if errors.Is(err, rpc.ErrClosed) || errors.Is(err, context.DeadlineExceeded) {
 		// Bare closed-peer or context-deadline sentinels keep the existing one-off retry boundary unless the error
@@ -302,12 +326,29 @@ func isTransientPreDeliveryError(err error) bool {
 	return ClassifyTransientErrorText(err.Error()) != ""
 }
 
+// nodePreparationTimeout: the node ran out of time preparing the message (a start's profile or launcher checks, or its
+// own deadline before the input was written, a process it had started for it stopped again) and said so: a coded
+// deadline with delivered:"none" and retryable. No input reached the agent, and a slow login shell on a busy computer is
+// over in seconds, so the same request may go again. A bare deadline proves nothing about delivery and is not this.
+func nodePreparationTimeout(err error) bool {
+	var re *rpc.Error
+	if !errors.As(err, &re) || re.Code != devicewire.CodeDeadline || len(re.Data) == 0 {
+		return false
+	}
+	var data struct {
+		Delivered string `json:"delivered"`
+		Retryable bool   `json:"retryable"`
+	}
+	return json.Unmarshal(re.Data, &data) == nil && data.Delivered == "none" && data.Retryable
+}
+
 func isPermanentTurnCode(code string) bool {
 	switch code {
 	case proto.TurnErrorNotLoggedIn,
 		proto.TurnErrorModelRoute,
 		proto.TurnErrorModelFallbackUnavailable,
 		proto.TurnErrorImagesTooLarge,
+		proto.TurnErrorMediaBudgetExceeded,
 		proto.TurnErrorContextTooLong,
 		proto.TurnErrorToolSearchUnsupported:
 		return true
@@ -357,6 +398,7 @@ func isNonRetryableTurnFailure(sess proto.Session, sessionCode, textCode, text s
 		return true
 	}
 	return proto.UnrecoverableTurnErrorCode(text) != "" ||
+		assistantwire.InlineMediaBudgetErrorText(text) ||
 		assistantwire.ImageLimitErrorText(text) ||
 		assistantwire.ContextTooLongErrorText(text) ||
 		assistantwire.ToolSearchRefused(text) ||

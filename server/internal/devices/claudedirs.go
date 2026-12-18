@@ -162,7 +162,7 @@ func (m *Machine) configureNode(ctx context.Context, peer *rpc.Peer, hub *device
 		params["manager_id"] = m.d.opts.ManagerID
 	}
 	if m.d.config().PrivateNetwork {
-		params["private_network"] = true // office network mode: the node stops its tailcat endpoint (node/tailcat.go)
+		params["private_network"] = true // office network mode: the node stops its tailcat endpoint (node/tailcatnode/tailcat.go)
 	}
 	// The sessions it lists however quiet are the assistant's to say (its profile); before it said, the node keeps
 	// what it has.
@@ -291,7 +291,7 @@ func (m *Machine) setBlockedClaudeDirs(ctx context.Context, patterns []string) e
 	patterns = proto.CleanClaudeDirPatterns(patterns)
 	for _, p := range patterns {
 		if !proto.ValidClaudeDirPattern(p) {
-			return fmt.Errorf("%w %q: a path or glob starting with / or ~/", errBadPattern, p)
+			return fmt.Errorf("%w %q: a path or glob starting with / or ~/ (on Windows also a drive or share: C:\\…, \\\\server\\share\\…)", errBadPattern, p)
 		}
 	}
 	if err := m.storeBlockedClaudeDirs(ctx, patterns); err != nil {
@@ -348,11 +348,12 @@ func (m *Machine) reconfigureClaudeDirs(ctx context.Context) {
 		return
 	}
 	var list struct {
-		Sessions []proto.Session `json:"sessions"`
+		Sessions   []proto.Session `json:"sessions"`
+		Incomplete bool            `json:"incomplete"`
 	}
 	snapshot := new(sessionSnapshot)
 	if err := m.callWithSnapshot(ctx, "sessions.list", map[string]any{}, &list, snapshot); err == nil {
-		m.acceptSessionsList(snapshot, list.Sessions, true)
+		m.acceptSessionsListWithCompleteness(snapshot, list.Sessions, !list.Incomplete, true)
 	}
 }
 

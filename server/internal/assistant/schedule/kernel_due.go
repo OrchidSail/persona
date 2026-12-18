@@ -2,7 +2,10 @@ package schedule
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/schedulebackoff"
@@ -21,6 +24,42 @@ func (t Task) Next(after time.Time, loc *time.Location) time.Time {
 		return cronNext(t.Cron, after, loc)
 	}
 	return t.At
+}
+
+// NextRunActive reports whether an enabled task still owns a next run after now: its Next is
+// non-zero (clamped to any failure backoff) and its Until has not passed that next run. An overdue
+// enabled task still counts because the scheduler owns its deferred run. requireTodoID is the stale
+// sweep's extra link requirement; independent schedule_followup tasks have none.
+func (t Task) NextRunActive(now time.Time, loc *time.Location, requireTodoID bool) bool {
+	if requireTodoID && strings.TrimSpace(t.TodoID) == "" {
+		return false
+	}
+	if !t.Enabled || t.Done() {
+		return false
+	}
+	next := schedulebackoff.ClampNext(t.Enabled, t.Next(now, loc), t.FailureBackoffUntil, now)
+	if next.IsZero() {
+		return false
+	}
+	if t.Repeat != RepeatOnce && !t.Until.IsZero() && (!now.Before(t.Until) || !next.Before(t.Until)) {
+		return false
+	}
+	return true
+}
+
+// FirstFactsDailyRun returns when the earliest enabled facts-bearing daily routine runs after now,
+// zero when none is on.
+func FirstFactsDailyRun(tasks []Task, now time.Time, loc *time.Location) time.Time {
+	var due time.Time
+	for _, t := range tasks {
+		if !t.Enabled || !t.Facts || t.Repeat != RepeatDaily {
+			continue
+		}
+		if at := schedulebackoff.NextDailyRun(t.Time, t.Weekdays, now, loc); !at.IsZero() && (due.IsZero() || at.Before(due)) {
+			due = at
+		}
+	}
+	return due
 }
 
 func (sc *Schedule) nextDue(ctx context.Context, now time.Time, loc *time.Location, adjust func(context.Context, Task, time.Time, time.Time) time.Time) time.Time {
@@ -44,6 +83,43 @@ func (sc *Schedule) nextDue(ctx context.Context, now time.Time, loc *time.Locati
 
 // dailyCatchUp is how late a daily task still runs (the hub was down at its time); later it is skipped and recorded.
 const dailyCatchUp = 30 * time.Minute
+
+// maxCatchUpMinutes bounds the per-task opt-in so a stored value cannot permit days-old backlog or make a
+// startup scan walk years of cron occurrences.
+const maxCatchUpMinutes = 24 * 60
+
+// catchUpWindow is how old the latest missed calendar occurrence may be and still run. Zero on the task keeps the
+// long-standing 30-minute default.
+func (t Task) catchUpWindow() time.Duration {
+	if t.CatchUpMinutes > 0 {
+		return time.Duration(t.CatchUpMinutes) * time.Minute
+	}
+	return dailyCatchUp
+}
+
+func (t Task) withinCatchUp(due, now time.Time) bool {
+	return now.Sub(due) < t.catchUpWindow()
+}
+
+func checkCatchUpWindow(t *Task) error {
+	if err := validateCatchUpMinutes(t.CatchUpMinutes); err != nil {
+		return err
+	}
+	if t.CatchUpMinutes > 0 && !t.Calendar() {
+		return errors.New("catch_up_window_minutes applies only to daily or cron tasks")
+	}
+	return nil
+}
+
+func validateCatchUpMinutes(n int) error {
+	if n == 0 {
+		return nil
+	}
+	if n < 30 || n > maxCatchUpMinutes {
+		return fmt.Errorf("catch_up_window_minutes: use 0 for the default, or 30 through %d", maxCatchUpMinutes)
+	}
+	return nil
+}
 
 type dueTask struct {
 	t      Task
@@ -125,7 +201,7 @@ func (sc *Schedule) planDue(now time.Time, loc *time.Location, checks dueChecks)
 			t.DisabledAt = now.UTC()
 			t.Started(now)
 			t.ended(RunSkipped, reason, now)
-			skipped = append(skipped, ScheduleRun{Kind: t.Kind(), RefID: t.ID, Title: t.Label(), Due: t.Until.UTC(), At: now.UTC(),
+			skipped = append(skipped, ScheduleRun{Kind: t.Kind(), RefID: t.ID, Title: t.Label(), SpaceAtRun: new(t.Space), Due: t.Until.UTC(), At: now.UTC(),
 				Status: RunSkipped, Error: reason, Ended: true, Of: now.UTC()})
 			changed = true
 			continue
@@ -134,7 +210,12 @@ func (sc *Schedule) planDue(now time.Time, loc *time.Location, checks dueChecks)
 			continue
 		} // deterministic config/auth backoff; manual Run-now bypasses
 		if capped, backoff := checks.backoff(*t); capped || backoff {
-			continue // repeated empty answers (#26235): backing off, or stopped until the owner acts; Run now bypasses
+			continue // repeated empty answers (#26235): backing off or cooling down; Run now bypasses
+		}
+		if t.EmptyAnswerFails >= schedulebackoff.EmptyAnswerCap {
+			// The cooldown expired (or the owner changed the input): admit a fresh streak, even if its cadence is not due yet.
+			t.resetEmpty()
+			changed = true
 		}
 		switch t.Repeat {
 		case RepeatDaily, RepeatCron:
@@ -159,6 +240,7 @@ func (sc *Schedule) planDue(now time.Time, loc *time.Location, checks dueChecks)
 			case now.Sub(last) > 36*time.Hour:
 				last = now.Add(-lookback) // hub was down or skips days (#3397)
 			}
+			window := t.catchUpWindow()
 			if t.ArmedAt.After(last) {
 				last = t.ArmedAt // switched on or retimed since: a run due before that was not missed (#3816)
 			}
@@ -171,19 +253,20 @@ func (sc *Schedule) planDue(now time.Time, loc *time.Location, checks dueChecks)
 			if busyHold(t) || (!t.LastRun.IsZero() && waits(t, next)) {
 				continue
 			}
-			if t.Repeat == RepeatCron {
-				// Times missed while the hub was down count once, as the latest of them.
+			if t.Repeat == RepeatCron || t.CatchUpMinutes > 0 {
+				// Times missed while the hub was down count once, as the latest of them. An opted-in daily rule may
+				// also cross more than one day; it still gets at most one run.
 				for n := nextFn(next); !n.IsZero() && !n.After(now); n = nextFn(n) {
 					next = n
 				}
 			}
 			t.Started(now)
 			changed = true
-			if now.Sub(next) < dailyCatchUp {
+			if now.Sub(next) < window {
 				due = append(due, dueTask{t: *t, due: next})
 			} else { // missed by a long hub outage: skip rather than send a stale briefing
 				t.ended(RunSkipped, i18n.T(checks.lang(), "assistant-schedule.missed"), now)
-				skipped = append(skipped, ScheduleRun{Kind: t.Kind(), RefID: t.ID, Title: t.Label(), Due: next.UTC(), At: now.UTC(),
+				skipped = append(skipped, ScheduleRun{Kind: t.Kind(), RefID: t.ID, Title: t.Label(), SpaceAtRun: new(t.Space), Due: next.UTC(), At: now.UTC(),
 					Status: RunSkipped, Error: t.LastError, Of: now.UTC()})
 			}
 		case RepeatOnce:

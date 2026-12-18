@@ -28,49 +28,66 @@ func (c *Component) ApplyModelBinding(ctx context.Context, id string, params map
 	if err != nil {
 		return err
 	}
-	var record *ModelRecord
-	if id == PurposeSupervise || id == kb.PurposeMeetingRoom {
-		read, err := c.ModelRecord(ctx, id)
-		if err != nil {
-			return err
-		}
-		record = &read
-	}
-	b, err := c.ResolveModelRecord(ctx, id, record)
+	launcher, _ := params["launcher"].(string)
+	b, speed, err := c.purposeBinding(ctx, id, p, launcher == "")
 	if err != nil {
 		return err
 	}
-	params["launch"] = p.LaunchForm() // a caller cannot override the purpose's execution form
-	launcher, _ := params["launcher"].(string)
-	if launcher == "" {
-		if poolBinding, ok := c.purposePoolBinding(ctx, p); ok {
-			b = poolBinding
+	return c.applyBinding(ctx, id, p, params, b, speed, launcherDefaultModel)
+}
+
+// Default is what a call that picks no launcher runs on under one purpose (purposeBinding: its binding, its execution
+// pool's candidate or a role fallback), resolved once, when first asked, and kept: what DefaultLeavesProfile or a relay
+// checks is what Apply puts on the call, even when the pool's candidate or a health result changes in between. One
+// serves one call, from one goroutine.
+type Default struct {
+	c        *Component
+	id       string
+	resolved bool
+	purpose  ModelPurpose
+	binding  assistantwire.ModelBinding
+	speed    string
+	err      error
+}
+
+// DefaultOf is purpose id's Default, not resolved yet.
+func (c *Component) DefaultOf(id string) *Default {
+	return &Default{c: c, id: id}
+}
+
+// resolve is d's binding, resolved on the first call.
+func (d *Default) resolve(ctx context.Context) (assistantwire.ModelBinding, error) {
+	if !d.resolved {
+		d.resolved = true
+		if d.purpose, d.err = d.c.ModelPurposeDef(ctx, d.id); d.err == nil {
+			d.binding, d.speed, d.err = d.c.purposeBinding(ctx, d.id, d.purpose, true)
 		}
 	}
-	if record != nil && record.Role != nil && launcher == "" {
-		speed := record.Role.Speed
-		if len(record.Role.Fallbacks) > 0 {
-			tier, err := c.supervisionTier(ctx, *record)
-			if err != nil {
-				return err
-			}
-			profile := &ModelProfile{Tiers: map[string]ModelTier{SuperviseRole: tier}}
-			pick, err := c.PickTierCandidate(ctx, SuperviseRole, TierFacts{Machine: p.MachineID, Profile: profile})
-			if err != nil {
-				return err
-			}
-			if pick.Candidate > 0 {
-				b = bindingForTierCandidate(pick.Tier.First())
-				speed = pick.Tier.Speed
-			}
-		}
-		// The runtime acknowledges the native tier before the first turn. Existing
-		// chats retain the speed their thread has already accepted.
-		if _, set := params["service_tier"]; !set && params["session_id"] == nil && proto.FasterSpeed(speed) {
-			name, _ := strings.CutPrefix(b.Provider, "launcher.")
-			if c.LauncherAgent(ctx, p.MachineID, name) == "codex" {
-				params["service_tier"] = proto.CodexServiceTier(speed)
-			}
+	return d.binding, d.err
+}
+
+// Apply is ApplyModel on the binding d resolved, for a call that picks no launcher; one that names a launcher is
+// ApplyModel's.
+func (d *Default) Apply(ctx context.Context, params map[string]any) error {
+	if launcher, _ := params["launcher"].(string); launcher != "" {
+		return d.c.ApplyModel(ctx, d.id, params)
+	}
+	if _, err := d.resolve(ctx); err != nil {
+		return err
+	}
+	return d.c.applyBinding(ctx, d.id, d.purpose, params, d.binding, d.speed, false)
+}
+
+// applyBinding is ApplyModelBinding once purpose id (defined as p) resolved to b, at speed.
+func (c *Component) applyBinding(ctx context.Context, id string, p ModelPurpose, params map[string]any, b assistantwire.ModelBinding, speed string, launcherDefaultModel bool) error {
+	launcher, _ := params["launcher"].(string)
+	params["launch"] = p.LaunchForm() // a caller cannot override the purpose's execution form
+	// The runtime acknowledges the native tier before the first turn. Existing
+	// chats retain the speed their thread has already accepted.
+	if _, set := params["service_tier"]; !set && params["session_id"] == nil && proto.FasterSpeed(speed) {
+		name, _ := strings.CutPrefix(b.Provider, "launcher.")
+		if c.LauncherAgent(ctx, p.MachineID, name) == "codex" {
+			params["service_tier"] = proto.CodexServiceTier(speed)
 		}
 	}
 	if launcher != "" && LauncherProvider(launcher) != b.Provider {
@@ -128,6 +145,45 @@ func (c *Component) ApplyModelBinding(ctx context.Context, id string, params map
 		b.PermissionMode = strings.TrimSpace(mode)
 	}
 	return c.FinishModel(ctx, id, params, b)
+}
+
+// purposeBinding is what purpose id (defined as p) runs on: its binding, and for a call that picks no launcher
+// (unpicked) the candidate its execution pool or role fallbacks (the background supervisor's) choose instead, with the
+// speed of a role's pick.
+func (c *Component) purposeBinding(ctx context.Context, id string, p ModelPurpose, unpicked bool) (b assistantwire.ModelBinding, speed string, err error) {
+	var record *ModelRecord
+	if id == PurposeSupervise || id == kb.PurposeMeetingRoom {
+		read, err := c.ModelRecord(ctx, id)
+		if err != nil {
+			return b, "", err
+		}
+		record = &read
+	}
+	if b, err = c.ResolveModelRecord(ctx, id, record); err != nil || !unpicked {
+		return b, "", err
+	}
+	if poolBinding, ok := c.purposePoolBinding(ctx, p); ok {
+		b = poolBinding
+	}
+	if record == nil || record.Role == nil {
+		return b, "", nil
+	}
+	speed = record.Role.Speed
+	if len(record.Role.Fallbacks) > 0 {
+		tier, err := c.supervisionTier(ctx, *record)
+		if err != nil {
+			return b, "", err
+		}
+		profile := &ModelProfile{Tiers: map[string]ModelTier{SuperviseRole: tier}}
+		pick, err := c.PickTierCandidate(ctx, SuperviseRole, TierFacts{Machine: p.MachineID, Profile: profile})
+		if err != nil {
+			return b, "", err
+		}
+		if pick.Candidate > 0 {
+			b, speed = bindingForTierCandidate(pick.Tier.First()), pick.Tier.Speed
+		}
+	}
+	return b, speed, nil
 }
 
 func ParseOrchestratorParam(raw any) (*proto.OrchestratorConfig, error) {
@@ -241,27 +297,6 @@ func (c *Component) FinishModel(ctx context.Context, id string, params map[strin
 	if err := CheckModelID(b.Model); err != nil {
 		return err
 	}
-	if b.Model != "" && b.Effort != "" && !ExternalProvider(b.Provider) {
-		runtime := ""
-		if turn, ok := params["exec"].(proto.ExecTurn); ok {
-			runtime = turn.Spec.Runtime
-		}
-		machine, _ := params["machine_id"].(string)
-		nextModel, nextEffort := c.normalizeAgyVariantOn(ctx, machine, name, runtime, b.Model, b.Effort, false)
-		if nextModel != b.Model {
-			b.Model, b.Effort = nextModel, nextEffort
-			if b.Effort == "" {
-				delete(params, "effort")
-			}
-			if turn, ok := params["exec"].(proto.ExecTurn); ok {
-				turn.WireModel = b.Model
-				turn.WireEffort = b.Effort
-				turn.Spec.Model = b.Model
-				turn.Spec.Effort = b.Effort
-				params["exec"] = turn
-			}
-		}
-	}
 	for _, provider := range c.StoredLaunchers(ctx) {
 		// A direct API provider speaking Messages starts Claude on its gateway (node, contract #2455 §2);
 		// other direct API protocols cannot.
@@ -295,6 +330,28 @@ func (c *Component) FinishModel(ctx context.Context, id string, params map[strin
 	}
 	if _, done := params["exec"]; !done && !ExternalProvider(b.Provider) {
 		c.WithBindingTurn(ctx, params, name, b.Model, b.Effort)
+	}
+	// Project only the outgoing pair. Keep the requested spec intact for
+	// conversation picks, attribution and older clients. A missing machine id
+	// still allows the cold-catalog suffix fold (normalize skips the node probe
+	// without a machine), matching the pre-#32231 contract for direct sends.
+	if b.Model != "" && !ExternalProvider(b.Provider) {
+		machine, _ := params["machine_id"].(string)
+		turn, hasTurn := params["exec"].(proto.ExecTurn)
+		model, effort := c.normalizeAgyVariantOn(ctx, machine, name, turn.Spec.Runtime, b.Model, b.Effort)
+		if model != b.Model || effort != b.Effort {
+			b.Model, b.Effort = model, effort
+			params["model"] = model
+			if effort == "" {
+				delete(params, "effort")
+			} else {
+				params["effort"] = effort
+			}
+			if hasTurn {
+				turn.WireModel, turn.WireEffort = model, effort
+				params["exec"] = turn
+			}
+		}
 	}
 	c.stampBindingFingerprints(ctx, params, b)
 	return nil

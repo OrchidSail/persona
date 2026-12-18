@@ -1,5 +1,11 @@
 # Extensions
 
+> **Looking for the right extension point?** Start with the compact
+> [extension capability map](capability-map.md): all 48 contribution points, permissions,
+> storage, local `personad` mount commands and marketplace publishing on one page. New
+> vertical features default to the official marketplace; see
+> [Extension admission](#extension-admission).
+
 Persona's extension foundation (#1101): the open-source repository holds only general capabilities and **extension points**. Anything that only makes sense for one company or one service is built as an extension: install it and you have it; without it, everything still runs.
 The skeleton follows VS Code (manifest + `contributes` + on-demand activation + separate process), permissions follow Chrome (declared explicitly, shown at install time), and from WordPress we borrow only event notifications, not filters.
 Design trade-offs, the step plan and what is not done yet are in `docs/plans/plan-extensions.md`. Code: manifest, schema subset, permissions and registry in `server/internal/extension`, process host in `extension/host`,
@@ -13,10 +19,68 @@ Extensions come from three places; the App and the API show them as one list:
 | `hub.json` | `extensions[]` in the manager's `manager.json` (formerly hub.json, hence the source value), written by hand by the owner (the current voice extension), see "Extensions in manager.json" below | Read-only: change it in manager.json or the admin UI |
 | `installed` | A package installed on the hub machine with `personad extension install`, or an extension running elsewhere and attached over a socket | Everything: toggle, configure, secrets, upgrade, roll back, uninstall |
 
-A built-in extension that ships a program of its own is a plugin like any other: its code lives in `server/plugins/<id>`, written against the Go SDK (`sdk/go`) and its own packages only, and its program is built, released and bundled with personad (`server/cmd/personad-<id>`). No such plugin tree ships in this repository today; the former Telegram and WeChat built-in programs now ship as marketplace extensions (see "Telegram: from built-in extension to extension" and "Marketplace extension: WeChat (`wechat`)" below). `server/plugins/guard_test.go` reads every file of the plugins, their programs and the SDK, whatever its build constraints: it fails when a plugin or its program uses any other code of this repository, and when a plugin is imported by anything but a program of its own: a directory of `server/cmd/` whose code uses only the SDK and that plugin (`_test.go` files may import one). The hub registers it before it runs from a declaration of its own, held to the plugin's by a test.
+The former `server/plugins/<id>` layout bundled separate executables under `server/cmd/personad-<id>`.
+Telegram and WeChat now ship through the marketplace. `server/plugins/guard_test.go` still checks
+SDK isolation and restricts imports of those plugins to their own programs and tests across build constraints.
 
 Three forms: **declarative only** (just a manifest, no code runs), **process extension** (the hub starts a child process that speaks the process extension protocol on stdin / stdout, and may also serve HTTP on a unix socket),
 **remote** (runs elsewhere; the hub attaches to it over a unix socket).
+
+## Extension admission
+
+Contributors and Core reviewers use these questions to decide where a feature belongs and what evidence it needs.
+
+The implementation surface follows this ladder; take the first rung that fits and do not skip to Core. The rungs are
+bullets on purpose so the numbered questions that follow stay their own list and restart at 1:
+
+- **Rung 1 — Official marketplace extension (`nwverse/persona-extensions`), default first choice.** Every new vertical business feature ships here as an external package using the existing extension points and granted scopes. The main repository is not the default home for new plugins.
+- **Rung 2 — Thin Core seam + marketplace extension.** When no extension point covers the need, Core adds the smallest domain-neutral hook (a single-domain hook is allowed only under the controlled *experimental thin seam* rules in the "Is a public capability missing?" question below), and the business rules, data and vendor specifics stay in the marketplace extension.
+- **Rung 3 — Bundled extension (`server/extensions/<id>`), exception only.** Permitted solely for a hard requirement an external package cannot meet, such as offline first use, startup before installation is possible, or migration of an existing installation. Bundling needs Core approval and an entry on the `builtin_standard` allowlist. It is not the default place for a new plugin.
+- **Rung 4 — Persona Core change, last resort.** Only when rungs 1–3 cannot work. The PR carries `core-change` and answers the three falsifiable questions in the PR template (`## Why this must change the core`).
+
+The questions below are the detailed version of the same decision; answer them in order.
+
+1. **Can an external package deliver the feature?** Develop new vertical features in the
+   [official external extension repository](#official-marketplace) (`nwverse/persona-extensions`) by default.
+   Use existing extension points and granted scopes. Keep business rules in the extension.
+2. **Must it ship with Persona?** Document why an external package cannot meet a hard requirement such as
+   offline first use, startup before installation is possible, or migration of an existing installation.
+   Bundling requires Core approval and an entry on the `builtin_standard` allowlist. Put the program in
+   `server/extensions/<id>`, use the same public SDK as an installed package, and keep production and test
+   code free of `server/internal` imports. [Register it once](../architecture/core-and-modules.md#provider-seams)
+   with `builtinext.RegisterStandard` in `server/internal/modules/all`. Never add a temporary Core implementation.
+   The `internal_temp` inventory can only shrink. Both lists govern review and have no role in runtime routing.
+3. **Is a public capability missing?** Before adding a *stable* SDK method, hub RPC, permission or contribution capability,
+   cite a production call site or manifest from each of two independent business domains. Expose only their
+   shared, domain-neutral operation. The contract guard
+   [`TestPublicContractTwoDomains`](../../server/internal/archguard/public_contract_two_domain_test.go) enumerates every
+   such public contract and requires the two consumers in
+   [`two_domain.txt`](../../server/internal/archguard/testdata/two_domain.txt); it has no experimental waiver, and the
+   same rule is stated for SDK authors in [`sdk/go/AGENTS.md`](../../sdk/go/AGENTS.md). With one consumer, keep the logic
+   local to its extension and first reuse an existing generic extension point or granted scope from the table above.
+
+   **Experimental thin seam (single domain) is a review status, not a gate exemption.** Marking a hook experimental or
+   unstable does not let it add a new stable public contract ID on one domain: an exported SDK method, hub RPC, permission
+   scope or contribution key is scanned by `TestPublicContractTwoDomains` and fails without production evidence from two
+   independent domains. The supported single-domain paths are, in order: (a) reuse an existing generic extension point,
+   RPC or granted scope; (b) keep the behavior entirely in the marketplace extension with no new Core contract; or (c) with
+   explicit Core maintainer approval, add the smallest controlled, domain-neutral hook that does not introduce a new
+   guarded stable contract (for example one carried by an existing generic surface), with no channel-, vendor- or
+   vertical-specific vocabulary, parameters or storage, naming the owning extension and a promotion-or-removal plan, and
+   keeping all business logic and data in the extension. If the hook must expose a new SDK/RPC/permission/contribution
+   surface, the two-domain evidence is mandatory before it merges; until a second independent domain exists, it stays
+   behind an existing contract or inside the extension. A seam that never earns a second domain is removed rather than
+   allowed to grow into Core. Any such Core addition answers the three Core questions and is reviewed as a Core change.
+4. **Will an existing provider or interface change?** During [handoff and rollback](#moving-a-built-in-provider-to-the-official-marketplace),
+   use the verified installation and host policy in `extension.Registry` to select one active provider.
+   Keep one writer per dataset. A manifest cannot transfer another installation's data or credentials.
+   Retire each compatibility path only when its [`internal/upgrade` ledger](../../server/internal/upgrade/testdata/retirements.json)
+   entry meets the [retirement checks](../protocol/rolling-upgrade-compatibility.md#retirement-checks).
+
+For example, protocol 2 alone cannot retire `/api/v1/todos`. Check GET and POST separately, including
+installed extensions using `ListTodos` or `CreateTodo`. The weekly review importer in
+`server/internal/assistant/reviews/upgrade.go` must still handle restorable historical data.
+Check read-only access after disable independently of client and package upgrades.
 
 ## Who owns what (2026-11-05)
 
@@ -164,6 +228,7 @@ What an extension contributes where is written in the manifest's `contributes`: 
 | `track_kinds` (version 1, #14574) | `track_kinds.` | `id`, `title`, `config` (`schema: 1`, the declarative `assistantwire.TrackKindConfig`: template, context, categories, rhythms, attention, supervision, usage, assembly, capture target, channels and sidebar) | Declarative only; the manager validates every field and option | The headless assistant track registry and execution policy. The optional `space-conversations` extension contributes the `space` kind. An extension-provided kind is read-only through the custom-kind API; disabling its provider hides its surface but preserves existing records and conversations. |
 | `web_shells` (version 1, #15396) | — | `id` (`a-z0-9_-`, not `builtin` / `default`), `name` (1–40 characters), `description?` (≤ 200 characters), `dir` (a directory in the package containing `index.html`) | Declarative is enough; every file stays inside `dir` (no symlinks or hidden files, ≤ 512 files, ≤ 8 MiB per file, ≤ 16 MiB total) | Opt-in custom Web/Desktop frontend shells served on the hub origin (**Settings › Appearance**, `GET /api/v1/extensions/-/web-shells`), with a guaranteed `?shell=builtin` escape hatch and `/pake/*` fallback to the built-in OPAQUE assets; see "Web shells" below |
 | `web_surfaces` (version 1, #23336) | — | `id`, `name`, `description?`, `dir` | Declarative is enough. The bundle directory and its contents are link-free | [Read-only Web surfaces](#read-only-web-surfaces) for Settings v2 |
+| `terminal_sessions` (version 1, #16741) | `terminal.` | `id`, `title`, `description?` | Process speaks the protocol | Interactive PTY sessions provided by the extension (`terminal.open`, `terminal.input`, `terminal.resize`, `terminal.close`; events `terminal.frame`, `terminal.closed`; `schema/extension/terminal.schema.json`), transported over isolated `ext_terminal_*` WebSocket frames for `roleFull` devices only. |
 
 Extension points the hub doesn't know: the extension still installs (it may be written for a newer hub), that item has no effect, and the preview and list show a warning. When adding extension points later (knowledge base sources, link recognition…), add a row to this table.
 
@@ -456,7 +521,12 @@ A list of accounts, gateways or similar entries (#9504) is one top-level array. 
 with its title, kind (choices, bounds, machine / launcher), current value and default. `set` takes an object of only the fields to change (an `object` field an object of its own fields; `null` puts a field back to its default),
 is checked against the schema (and, for the built-in Messages extension, its one-Mac rule) before any card, and puts a card on the phone that says each changed field `before → after` (a choice by its title, a machine by its name,
 and the field's `x-confirm` sentence when the change turns it on). Only once approved is it saved, through the same path as Settings › Extensions (the extension restarts); a field the card showed that changed meanwhile
-(on another device) is not overwritten: nothing is saved and the assistant is told to read it again. Secrets never pass through it; manager.json's extensions and development installs are not listed.
+(on another device) is not overwritten: nothing is saved and the assistant is told to read it again. A trusted caller (`docs/assistant/todos.md` "Autonomous trusted callers") that changes only declared scalar fields (a boolean, a number, or a string with listed choices; no secret, connection-section, `x-confirm` or formatted field, no `enabled`, nothing that would unbind a credential, and not in an extension with a meeting switch) gets no card under either orchestration policy, unless a privacy space confirms what leaves the conversation: the change is saved after its autonomy audit entry (`GET /api/v1/assistant/autonomy/audit`), whose rollback restores the previous values only while the extension's configuration is unchanged. Secrets never pass through it; manager.json's extensions and development installs are not listed.
+
+Assistant can read and replace bounded plain object lists with a nonempty schema of string, boolean, integer or number fields.
+A credential-like list or column name, a secret binding, a secret-clearing field or a reserved row ID hides the entire list.
+The registry restores hidden lists from the saved revision and tolerates missing required fields introduced by upgrades only on those lists.
+Legacy string rows are converted before comparison. The save compares against the original stored configuration so migration can commit.
 
 **Switching an extension on or off in a conversation**: every extension the user can switch is also `extension.<id>.enabled` in `persona_settings`, with or without a form.
 `get` says whether it is on, which pack members it would take with it and which enabled extensions depend on it. `set` takes `true` / `false`, or `{"enabled": false, "cascade": true}`
@@ -477,12 +547,12 @@ Every extension that uses the Inbox (its connector declares `inbox`) must follow
    **Checked on install and upgrade** (at the preview step: CLI, App, admin UI, browser upload, marketplace, including auto-upgrades of marketplace extensions): without it, it can't be installed ("settings have no triage_rules … can't be installed").
    Already installed ones are not rechecked and run as usual; rolling back to a previously installed version is not checked either. Built-in extensions are exempt.
 3. **Its own fallback (optional)**: add `fallback` to the connector's `capabilities`, promising every Inbox item carries a fallback tier `extra.rule_tier` (`action` / `fyi` / `noise`):
-   when the model can't triage, the item enters the Inbox by that tier (`docs/assistant/inbox.md` ("AI triage")); the model still triages first. **Without `fallback`, a working triage model is required** (**Message triage** in **Settings › Models**, `inbox.triage`):
+   when the model can't triage, the item enters the Inbox by that tier (`docs/assistant/inbox.md` ("AI triage")); the model still triages first. **Without `fallback`, a working triage model is required** (**Message triage** in **Settings › Models**, `inbox.triage`; what is checked is the model that sorts each item, `inbox.triage.item`, which is Message triage's unless it was given one of its own, `docs/assistant/model-config.md` "Sorting's operations"):
    - **Enabling**: when turning it on (`PUT /api/v1/extensions/{id}/-/enabled`, likewise in the admin UI and the toggle on the channels page), and on install (installed means on) and upgrade while on (including auto-upgrade),
      if **Message triage** can't be called (resolution yields no URL, model or key: not set there, not in the manager's `manager.json` `ai` / `inbox.triage_ai`, and no keyed provider that can be picked automatically),
      it returns **409 `needs_triage_model`**: "Set up “Message triage” in Settings › Models first, then turn on this extension". A refused install or upgrade doesn't use up the preview; once the model is set, try again with the same preview.
      When an auto-upgrade is refused, the extension records an "Upgrade failed" with that sentence as the reason.
-   - **Changing the model**: while such an extension is on, changing **Message triage** to something that can't be called (`PATCH /api/v1/model-config/purposes/inbox.triage`) returns **422 `triage_model_in_use`** (not 409: the App treats a 409 on model settings as "changed elsewhere" and would hide the reason),
+   - **Changing the model**: while such an extension is on, changing **Message triage** (or single-item sorting or routing, `inbox.triage.item` / `inbox.triage.route`, by an edit, a reset or an undo) to something that can't be called (`PATCH /api/v1/model-config/purposes/inbox.triage`) returns **422 `triage_model_in_use`** (not 409: the App treats a 409 on model settings as "changed elsewhere" and would hide the reason),
      with `extensions` listing which extensions, and `error` asking to disable them first. Removing your own choice and falling back to a `manager.json` config (`ai` / `inbox.triage_ai`) or automatic pick that still works doesn't count as clearing it, and saves normally.
    - **Extensions in manager.json** have no toggle, so the hub can't block them: they start as usual, but while the model can't be called **their Inbox items are not accepted**; in **Settings › Extensions** the status is `needs_setup`,
      and `needs_setup` says "Needs a triage model"; it recovers once the model works. (manager.json can currently configure only HTTP extensions, not connectors; this rule is implemented ahead of time.)
@@ -2793,7 +2863,8 @@ CLI: `personad extension contributions <id>` (list), `personad extension contrib
 - **Switching a pack off and on (#1830)**: the pack's own Enabled switch (`PUT …/-/enabled`, the admin UI's too) takes its installed members along, so the switch does what its footnote says.
   `{enabled: false}` switches off the installed members that are on, then the pack, and records on the pack which members it switched off (`plugins.pack_off`, migration `0467`). Members outside the pack's control are left alone: ones the user already turned off are not recorded, and members that are not installed packages (manager.json, built-in, `dir:`) are not switched. Extensions outside the pack that depend on a member that is on get the same 409 `has_dependents` question as above, before anything is written; with `cascade` they are switched off but not recorded, like any cascade. If a member cannot be switched off, the members and cascaded dependents this switch already switched off go back on and the pack keeps its record. Pack switches and members switched by themselves (here or as a channel) run one at a time, so two devices switching at once cannot lose or bring back the record.
   `{enabled: true}` switches the pack on, then the recorded members that are still installed and off, and clears the record. A member that cannot go back on is a line in the answer's `warnings`; the pack stays on. Switching a member by itself (on or off, also as a channel) drops it from its pack's record, which the registry reports as a change of the pack, so turning the pack back on leaves it as the user set it.
-  A pack's details carry `pack_members_follow: true` (an older hub without it switches only the pack itself), `pack_off: [id]` (the recorded members, omitted when none) and `pack_on: [{id, name}]` (the installed members that are on, the ones switching it off takes along; omitted when none). The web, iOS and Android apps name those members and ask before switching a pack off (and switch at once when there are none), the web app and iOS explain which recorded members turning it back on restores, and on an older hub they say that each member is switched on its own page.
+  A pack's details carry `pack_members_follow: true` (an older hub without it switches only the pack itself), `pack_off: [id]` (the recorded members, omitted when none) and `pack_on: [{id, name}]` (the installed members that are on, the ones switching it off takes along; omitted when none).
+  Any extension's details may carry `turn_off_warnings: [string]`: what switching it off or uninstalling it takes away besides its own entries, in the request's language (today: the Lark bot gets its app's tokens from one of its `lark_token_providers` contributions, or, for a pack, from a member that switching the pack off switches off; `docs/extensions/bots.md` "Token source"). It is omitted when there is nothing to say. The web settings ask before switching such an extension off and add the lines to the pack and uninstall confirmations; with none, the switch acts at once as before. The assistant's switch (`persona_settings` `extension.<id>.enabled`) says the same in its `get`, its approval card and its answer. The web, iOS and Android apps name those members and ask before switching a pack off (and switch at once when there are none), the web app and iOS explain which recorded members turning it back on restores, and on an older hub they say that each member is switched on its own page.
   Trade-off: re-enabling only what the pack switched off, instead of every member, means a member the user deliberately turned off stays off; the cost is a small piece of state on the pack. Turning a pack off pauses the members' automatic upgrades as well as the pack's, since each paused one is off.
 - Uninstall: `DELETE …/-/?members=1` (admin UI `{"members": true}`) also uninstalls the installed members and returns `removed_members`; without it only the pack is uninstalled and the members stay. When members are depended on by extensions outside the pack, it first returns 409 listing the full dependency chain, and after confirming `cascade` only the outside dependents are disabled; any read-only dependent blocks the operation before anything is written.
 - Uninstalling a pack uninstalls the members first, and the pack only once all succeed. If deleting a member or the pack itself fails, it returns 409 `{ok:false, code:"partial_uninstall", removed_members:[id], failed_members:[{id,error}], remaining_members:[id], error}`: the pack is kept, and a retry handles only members still installed; packages / data already uninstalled are not pretended to be rolled back. The web settings and iOS (#4072) and Android (#1154) list the three groups by the members' installed names (an id for one not installed) and say the pack is still installed and nothing was put back; Uninstall again (iOS: Retry on the failed uninstall's card) sends the same options. `remaining_members` is every member still installed, so it includes the failed ones; iOS lists those once, under not uninstalled. The admin UI shows the hub's `error` (uninstalled / not uninstalled / retryable). A pack's page and its install preview name the members the same way on every client, with the id beside the version and market (#4122). A marketplace pack can't let a regular device bypass the uninstall permission for local packages: if any member was installed from outside a marketplace, the whole operation is refused first, to be handled on the hub machine or in the admin UI.
@@ -4060,7 +4131,7 @@ A direct contribution can declare `remote_address` and `remote_key` naming its U
 1. checks that the extension is enabled, running, granted `launcher_keys`, and that one of its `usage` items names the launcher's gateway host (no `hosts`: any);
 2. sends `usage.query {contribution, query_id, base_url, tz, lang}`: `base_url` is the gateway's root (with `/v1` removed), `tz` the user's time zone, `lang` the user's language (`en`, `zh-Hans`, `ja`), which the extension's text is written in;
 3. the extension reads the gateway with `usage.http {query_id, method, url, headers?, body?}`, exactly as `quota.http` in "Usage quota" (`${launcher_key}` filled in by the side holding the key, the same limits, only for its own running query);
-4. the extension answers `{accounts: [{id?, provider, name, plan?, headline?, notice?, sampled_at?, windows: [{label? or window_minutes, used_percent, resets_at?, model?, group?, title?, note?, protect_percent?}]}]}`.
+4. the extension answers `{accounts: [{id?, provider, name, plan?, headline?, notice?, sampled_at?, windows: [{label? or window_minutes, used_percent, resets_at?, model?, group?, title?, note?, protect_percent?, exclusive?}]}], quota?}`. `quota` is the optional routing document of "The quota/1 document" below.
 
 The manager checks and cuts the answer (`usagesource.FromExtension`): `provider` is `^[a-z0-9][a-z0-9_-]{0,31}$`; a window needs a length (`label` such as `5h`, `7d`, or `window_minutes`) and a number (clamped to 0–100); an account with no window needs a `headline` or a `notice`; at most 500 accounts and 32 windows each; text is plain, one line, cut to 80 (`name`), 40 (`plan`, `model`, `group`, `title`) and 200 characters (`headline`, `notice`, `note`). No colour or icon: the clients choose them. What does not fit is left out. `protect_percent` is the gateway's protection line for that window (the used percentage at which it stops sending work to the account; it can differ per account and per window): kept when it is a number from 0 to 100, otherwise dropped, and forwarded on the window in `GET /api/v1/usage/windows` so clients can mark it on the bar (`docs/server/usage-windows.md` ("Usage extensions")).
 
@@ -4069,6 +4140,75 @@ A supplied account `id` keeps the sidebar row identity stable across polls when 
 Rows from an extension are **not merged** with what the computers or other gateways report: they are drawn as sent, after the merged ones, in the extension's order. `group`, `title`, `note`, `headline` and `notice` are optional fields of the usage answer (`GET /api/v1/usage/windows`); a client that does not know them ignores them and draws the flat windows it always did. A failed query keeps the last answer, faded and marked, like any other source.
 
 The extension's error codes are not shown, only that the read failed. The open-source repo ships no usage extension for any particular gateway.
+
+A window that names a `model` may say `exclusive: true`: for that model the window then stands in for the account's window of the same length instead of applying next to it. It is `false` when left out, and ignored on a window without a `model`. Nothing is assumed exclusive: the hub reads only what the source declares.
+
+### The quota/1 document
+
+A usage answer (direct or launcher-backed) may carry `quota`, a JSON object of at most 4 MiB that tells the hub how the source's accounts are pooled, so that dispatch can spread Agent work by the quota that is left (`docs/assistant/model-profiles.md`, "Quota routing"). It is optional: a source that sends none is routed by its `accounts[].windows`, which the hub turns into one pool of its own (one bucket per account, a model's window as a model bucket). The hub accepts the field from any usage contribution and keeps it with the same read's accounts; a failed read keeps the last document, which then ages out as below.
+
+```json
+{
+  "schema": "quota/1",
+  "sampled_at": "2026-01-05T08:00:00Z",
+  "ttl_seconds": 300,
+  "pools": [
+    {
+      "id": "team-pool",
+      "provider": "example",
+      "pool_kind": "metered",
+      "route_policy": "best_bucket",
+      "launchers": ["coding"],
+      "models": ["standard-*"],
+      "healthy": true,
+      "max_concurrency": 8,
+      "account_buckets": [
+        {
+          "id": "seat-1",
+          "plan": "team",
+          "schedulable": true,
+          "cooldown_until": null,
+          "windows": [
+            { "window_minutes": 300, "used_percent": 12, "resets_at": "2026-01-05T11:00:00Z" },
+            { "window_minutes": 10080, "used_percent": 41, "resets_at": "2026-01-09T00:00:00Z", "protect_percent": 90 }
+          ],
+          "model_buckets": [
+            {
+              "id": "large",
+              "models": ["standard-large*"],
+              "exclusive": false,
+              "windows": [{ "window_minutes": 10080, "used_percent": 70, "resets_at": "2026-01-09T00:00:00Z" }]
+            }
+          ]
+        }
+      ]
+    },
+    { "id": "flat-rate", "provider": "example", "pool_kind": "unlimited", "launchers": ["bulk"], "healthy": true }
+  ]
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `schema` | `quota/1`. Any other value, or a `quota` that is not an object, is treated as no document. |
+| `sampled_at`, `ttl_seconds` | When the numbers were taken (absent or in the future: the time of the read) and how long they stay fresh: 60 to 3600 seconds, 300 when absent, brought into that range otherwise. |
+| `pools[]` | At most 64. `id` matches `^[a-z0-9][a-z0-9_./-]{0,63}$` and is unique in the document; `provider` matches `^[a-z0-9][a-z0-9_-]{0,31}$`. |
+| `pool_kind` | `metered` (windows that fill up), `unlimited` (flat rate: no window is counted) or `prepaid` (a balance; scored like `metered` from the windows it reports). |
+| `route_policy` | How the source itself picks an account for a request: `best_bucket` (the one with most room), `round_robin`, `sticky` (a conversation stays on its account) or `unknown` (the default). |
+| `launchers`, `models` | The launcher names whose work the pool carries (at most 32; a pool that lists none carries none) and the models it serves, as case-insensitive globs with `*` and `?` (at most 32). No `models`, or the glob `*`, means every model, including a launcher's default model (a candidate that names none); a pool that names specific models is applied only to a candidate whose model is stated and matches. |
+| `healthy`, `max_concurrency` | `healthy: false` takes the whole pool out of routing; `true` when absent. `max_concurrency` is informational. |
+| `account_buckets[]` | At most 500 per pool, unique `id` of the same shape as a pool's. `schedulable: false` or a `cooldown_until` in the future takes the bucket out. `account_id` and `plan` are optional labels; `account_id` is never shown or forwarded by the hub. |
+| `windows[]` | At most 8 per bucket: `window_minutes` (a whole number of minutes), `used_percent` (0 to 100), optional `resets_at` and `protect_percent` (the used percentage at which the source stops sending work; default 85 for windows shorter than a day, 90 otherwise). |
+| `model_buckets[]` | At most 16 per account bucket: `id`, `models` (at most 16 globs, at least one), `windows`, and `exclusive`. With `exclusive: false` (the default) the model's windows apply **together with** the account's; with `exclusive: true` they **replace** the account's windows of the same length for the matching models. |
+| `routing_score` | Optional on a pool, an account bucket or a model bucket: a number from 0 to 100 that can only **lower** the score the hub computes, never raise it. |
+
+**Validation.** The hub never repairs a document and never rejects the whole answer because of it. An element that is malformed, lacks a required field, has a value out of range or repeats an `id` is dropped together with what it contains; elements beyond a limit are dropped; the rest stands. The usage rows (`accounts`) are unaffected by anything in `quota`.
+
+**Freshness.** A document is stale once `now − sampled_at > max(2 × ttl_seconds, 15 minutes)`. Stale pools are scored as unknown, and a stale `unlimited` pool loses its flat-rate score and is no longer added to tiers automatically.
+
+**Which launchers a document speaks for.** A pool is applied to a candidate only when it lists the candidate's launcher (and serves its model) **and** the source is bound to that launcher: the launcher configured on a launcher-backed source, or a launcher whose gateway account pool is read by that source. A pool that names any other launcher is ignored for it, so an extension cannot change the routing of gateways it does not read.
+
+The hub's reading of each pool (state, score, remaining percentage, remaining days, the daily target and the reasons) is shown per candidate by `GET /api/v1/model-profiles/{id}/candidates`. The open-source repo ships no extension that emits this document for any particular gateway.
 
 ## Workspace conversations
 
@@ -4106,12 +4246,32 @@ Extensions **do not run code in the app**: they return a View (a few fixed kinds
 and button actions go back to the extension. Views and components are defined in `schema/extension/view.schema.json` (the types on all four clients are generated from it, see [schema/extension/README.md](../../schema/extension/README.md));
 the hub first checks against the schema (`wire.Validate`, `sdk/go/wire`), then checks what the schema cannot express (item count per page, no duplicate field names, consistent labels across chart series), in `server/internal/extension/ui.go`.
 
-A full page (`nav_page`, `extension_page`) may also use an action's `open` to navigate to an existing Persona **session**
-(`persona://session/<machine>/<session>`) or **to-do** (`persona://task/<id>`). A tap only routes, using the same validated
-targets and in-app routes as assistant cards: it sends no message, changes no destination data, returns no destination
-content to the extension, and Back returns to the page with its state. Every other `open` target (https, knowledge files,
-machine files) and the other assistant-only action fields (`reply`, `pop`, a page `push`) stay unavailable to extensions;
-cards (`overview_card`, `capsule_card`) keep no `open` at all.
+A full page (`nav_page`, `extension_page`, `plugin_page`) may also use an action's `open` to navigate to an existing Persona **session**
+(`persona://session/<machine>/<session>`), **to-do** (`persona://task/<id>`), **machine native terminal**
+(`persona://terminal/<machine_id>`), or the extension's own **interactive PTY terminal**
+(`persona://ext-terminal/<ext_id>/<target_id>`, where `<ext_id>` must match the extension's own ID). A tap only routes,
+using validated targets and in-app routes: it sends no message, changes no destination data, returns no destination
+content to the extension, and Back returns to the page with its state. Navigating to `persona://terminal/<machine_id>`
+or `persona://ext-terminal/<ext_id>/<target_id>` **always requires explicit owner confirmation** on the client (even
+when the action omits `confirm`), and native terminal streams or credentials never pass through the extension. Every
+other `open` target (https, knowledge files, machine files) and the other assistant-only action fields (`reply`, `pop`,
+a page `push`) stay unavailable to extensions; cards (`overview_card`, `capsule_card`), `inbox_item`, and `*_section`
+slots strip all `open` actions.
+
+### Extension WebShell: `machines.exec` and `terminal_sessions` (#16741)
+
+1. **Confirmed `machines.exec` RPC** (`schema/extension/machines.schema.json`):
+   - Requires the explicit named hub scope `machines.exec` (never included in legacy full-hub tokens; `InEveryScope("machines.exec")` is `false`).
+   - Parameters (`additionalProperties: false`): `machine_id`, mutually exclusive `argv` (≤ 64 items, ≤ 4096 bytes total, no NUL; executed directly without a shell) or `command` (≤ 1024 chars; executed via `/bin/sh -c`), optional `cwd`, `timeout_ms` (default 20000, max 60000), `max_output_bytes` (default 16384, max 65536), and `reason` (≤ 200 chars).
+   - Every invocation sends an owner approval card (`approveCard`) showing the extension name, target machine, full command/argv, cwd, and reason. Denied or timed-out approvals are rejected before reaching the hub or node, and redacted audit records are written.
+   - The hub verifies manager ownership, machine confirmation (not pending), online status, and node `machines_exec` capability (returning `node_outdated` for older nodes). The node executes with `Stdin = nil`, kills the entire process group on timeout/cancel, and truncates merged output cleanly at `max_output_bytes`.
+
+2. **Interactive PTY streaming (`contributes.terminal_sessions`, `schema/extension/terminal.schema.json`)**:
+   - Extensions declare `contributes.terminal_sessions` (`[{id, title, description?}]`) and implement the `terminal.*` RPC namespace: `terminal.open { session_id, target, cols, rows }`, `terminal.input { session_id, data_b64 }`, `terminal.resize { session_id, cols, rows }`, and `terminal.close { session_id, reason? }`.
+   - The extension pushes ordered PTY output via `terminal.frame { session_id, seq, data_b64 }` and exit notifications via `terminal.closed { session_id, exit_code?, reason? }`.
+   - Client transport uses isolated WebSocket messages (`ext_terminal_open`, `ext_terminal_subscribe`, `ext_terminal_input`, `ext_terminal_resize`, `ext_terminal_close`; server pushes `ext_terminal_opened`, `ext_terminal_frame`, `ext_terminal_closed`, `ext_terminal_error`) completely separate from native `machine_id` / `herdr` panes.
+   - Guardrails: `roleFull` devices only (watch-only, scoped, read-only, and extension tokens are refused), explicit owner confirmation (`confirmed: true`) required to open, max 4 concurrent sessions per extension, max 64 KiB per frame, 30-minute idle timeout auto-reap, and automatic `terminal.close` when the last subscriber disconnects.
+   - Web renders interactive extension terminals at `/extension/<ext_id>/terminal/<target_id>` using `@xterm/xterm` with full ANSI, 256-color/truecolor, alternate screen (`vim`/`tmux`/`htop`), and `ResizeObserver` dimension syncing.
 
 **Where it goes** (the `placement` of a `ui` contribution): see the slot table in the next section, "UI slots". The first two:
 
@@ -6399,7 +6559,11 @@ and the node follows (`node/plugins.go`). Reconciliation runs on computer connec
   Reading `chat.db` needs **Full Disk Access** on the chosen Mac for the process that runs the node. Grant it to the SSH-server process for an SSH-launched node, or to the program of the launchd agent it runs under: the node's own agent's (`persona-node` or `personad`), or, for the node of the hub's computer, the built-in manager's agent's (`persona-manager` on a new install, `personad` on an older one), or the hub's agent's (`persona-hub` or `personad`) when the hub starts the manager as its child. The error the node reports names that program. Reconnect/restart the node after granting. The connector page reports the resulting access error instead of treating a configured extension as proof of permission.
   manager.json values migrate once at hub startup: name becomes machine id, extension enabled, marker recorded (`imessage.migrated_to_extension`); later user disable/switch choices are not overwritten.
   Unknown machine names or failed writes produce one log line and retry next startup, reading manager.json meanwhile. The manager.json field remains unchanged for one version.
-  **One Messages connector at a time (#16271)**: the id `imessage` has exactly one connector in the manager's registry at every transition step, whichever side provides it (`extmgr/imessage_extension.go`, `extmgr/imessage_provider.go`, `connector/registry.go`). While the registry row is the compiled-in built-in — or no row exists on a build that includes the iMessage module — `applyIMessage` registers the module's `imessagewire.Remote` for the picked Mac: the built-in extension's `machines` first, then manager.json's `imessage.machine`, and that manager.json fallback is read only when the row is absent or the built-in (so it can never put a module Remote back beside an installed package). When an installed row of the same id exists, the generic extension path registers that row's `*proc.Conn` as the single `imessage` connector. The module Remote is retained until the package connector passes the hub-tool shadow check and registry validation, and `addExtensionConnector` swaps the two atomically through `connector.Registry.Replace` (the old entry's removal and the new entry's insertion happen under one registry lock): concurrent readers never observe the id missing or duplicated during the hand-off, and a package registration that fails validation or the shadow check leaves the module Remote serving. `applyIMessage`'s non-built-in branch does not remove the Remote itself, so the ordering where the row reconciliation runs before the package connector is built also keeps exactly one connector (the both-orders test asserts this after every step, and a concurrent reader test samples the swap). The approved official package (`approvedIMessageProvider`: id `imessage`, installed from the official market with the official signing key or a retired one) is deliberately not recorded in `extensionConnectors`, so its Inbox items are admitted and triaged exactly like the built-in's (`fromExtension("imessage")` is false); a non-official `imessage` row — a local upload, a private market, a directory origin or a remote plugin — stays an ordinary extension connector and goes through extension triage. In both states `GET /api/v1/connectors` reports the row `config_source: "extension"` and `auth_mode: "none"`, and `IntegrationConnectors` reports `OwnerExtension: "imessage"`. The reverse hand-off is atomic too: when the package connector is removed or the row is rolled back to the built-in (`Registry.Rollback`), `removeExtensionConnector` detects the restorable package -> built-in transition (the iMessage module is built in, the `imessage` row is the compiled-in built-in or absent, and a Mac is configured) and leaves the package `*proc.Conn` registered instead of removing it under the per-id connector lock; after releasing that lock it re-runs `applyIMessage`, which builds the module Remote and replaces the incumbent through the same `connector.Registry.Replace` (one registry lock covers the proc.Conn's removal and the Remote's insertion). Concurrent `All`/`Get` readers therefore never observe zero or two connectors during the rollback, and `TestIMessageProviderConnectorRollbackNeverZeroOrTwo` samples the rollback under `-race` asserting exactly one `imessage` connector at every snapshot; a rejected replacement leaves the package connector serving. Removals that cannot restore the built-in (an installed row still owns the id during a package restart, a build without the iMessage module, or no Mac configured) take the ordinary `Registry.Remove` path, and with no Mac the built-in state is correctly empty. The lock order is `imessageSettingsMu` before `connectorChange(imessage).mu`, never the reverse; the atomic reverse swap runs in `applyIMessage` after the per-id connector lock is released and takes the registry lock inside `Registry.Replace`. Together with the node hand-off above, at any instant there is one Messages connector on the manager and one reader answering on the Mac.
+  **One Messages connector at a time (#16271)**. The built-in and official package use the same read-only
+  Manager program and Mac reader. The host owns the one connector slot, machine choice and archive fence.
+  A provider or machine change retires the generation and joins its reads before the next reader can start.
+  A takeover or rollback replaces the stopped connector atomically. Disabling or uninstalling removes it.
+  A trimmed node advertises handoff support separately from the built-in programs it can actually run.
   **iphone** (#3450) is a built-in node program as well: only `plugin.node.call {id: "iphone", method: status | call | pair | forget | cancel}`,
   with no old names (`internal/modules/phone-extra/nodeiphone/iphone.go`, `docs/extensions/iphone-pairing.md`).
   All three built-in manifests specify `node: {command: "builtin", machines: "machines"}` (`NodeBuiltin`). Installed packages with `builtin` are rejected; only hub built-ins may use it.
@@ -6410,33 +6574,31 @@ and the node follows (`node/plugins.go`). Reconciliation runs on computer connec
 
 - **iMessage provider admission and reader call scope (#16271)**: the hub keeps the same hand-off table on its side (`server/internal/extmgr/imessage_provider.go`, `builtinNodeHandoffs` = `["imessage"]`). When reconciling a package whose id is a hand-off id on a computer (`syncExtensionNode`), the hub admits its `plugin.node.start` only when both conditions hold: the installed row is the approved official provider (`approvedIMessageProvider`: id `imessage`, installed from the official market with the official signing key or a retired one — a local upload, a directory install, a private market's package or a remote plugin of the same id never qualifies), and that computer's node announced the id in `node.info`'s `builtin_handoffs` (`Machine.handsOff`). A non-official `imessage` package is never started; that machine's node row is `error` with the localized `hub-imessage.reader_not_official` text ("Only the official Messages extension can read Messages on a Mac" in English, with zh-Hans and ja translations). A node without the announcement is older: the package is not started, the row is `outdated` with the existing `hub-extension_nodes.node_outdated` "update personad" text, and the node keeps answering through its built-in reader. Every other extension id follows the ordinary start rules.
 
-  The official package's hub program reaches the Mac reader through `nodes.call {id: "imessage"}`; the hub scopes that call (`imessageNodeCallScope`) before forwarding it as `plugin.node.call`, after the usual switched-on-for-this-machine and online checks:
+  Both installations ask the host for `nodes.call`. The host checks the current invocation, revision,
+  selected Mac and read scope. An installed program must also match the official source and reader shape.
+  The two routes to the node share the following restrictions.
 
 | Caller for id `imessage` | Method | Params | Outcome |
 | --- | --- | --- | --- |
-| Approved official provider on the picked Mac | `connector.list` | none | forwarded: reader status |
-| Approved official provider on the picked Mac, Hand to Persona on and Inbox visibility not blocking `imessage` | `connector.chats`, `connector.older`, `connector.changes`, `connector.search` | `keep: "contacts"` | forwarded: only conversations with contacts |
-| Approved official provider on the picked Mac, Hand to Persona off or Inbox visibility blocking `imessage` | the four content reads | `keep: "contacts"` | `not_handed` (`imessagewire.CodeNotHanded`): the host enforces Hand to Persona; the package cannot read message bodies |
-| Approved official provider on the picked Mac | the four content reads | `keep` empty, `"all"` or any other value | `permission_denied` |
+| Built-in or approved official provider on the picked Mac | `connector.list` | none | forwarded: reader status |
+| Built-in or approved official provider on the picked Mac, Hand to Persona on and Inbox visibility not blocking `imessage` | `connector.chats`, `connector.older`, `connector.changes`, `connector.search` | `keep: "contacts"` | forwarded: only conversations with contacts |
+| Built-in or approved official provider on the picked Mac, Hand to Persona off or Inbox visibility blocking `imessage` | the four content reads | `keep: "contacts"` | `not_handed` (`imessagewire.CodeNotHanded`): the host enforces Hand to Persona; the package cannot read message bodies |
+| Built-in or approved official provider on the picked Mac | the four content reads | `keep` empty, `"all"` or any other value | `permission_denied` |
 | Any caller for id `imessage` | any other method (for example `connector.nope`) | any | `permission_denied` |
-| A non-approved row of id `imessage` | any method | any | `permission_denied`: only the official Messages extension may read Messages |
+| An unverified installed row of id `imessage` | any method | any | `permission_denied`: only the official Messages extension may read Messages |
 | Any other extension id | any method | any | unchanged: the generic `nodes.call` rules apply |
 
-  The method names stay the connector-protocol names the built-in reader has always used, so the wire to the Mac is identical for the built-in and the package. The host's own Messages view reads every conversation (the unfiltered `keep: "all"` path) through the module Remote's `imessageCall`, not through this package scope. The content condition on Hand to Persona and Inbox visibility is enforced by the host-side hold and the `not_handed` gate described in the next paragraph.
+  The node answers the older `connector.*` names and `plugin.node.call` through the same dispatcher.
+  A live package lease takes exclusive ownership. An expired or withdrawn invocation cannot publish results
+  or advance an archive cursor. The host keeps a checkpoint per Mac and rejects retired generations.
 
-  **Hand to Persona governs the official Messages package (#16271, T16271-7)**: the stored truth stays the manager setting `imessage.ai` (absent means on), which an older manager reads too; the package is not trusted to honour it. The host enforces the switch with one derivation and three boundaries.
-
-  The manager keeps a single derived switch record `Manager.imessageSwitch` (`atomic.Pointer[imessageSwitchRecord]`, written only under `connectorChange(imessage).mu`) classifying the live connector under id `imessage` by `imessageRegimeOf`: `none` (no connector), `builtin` (the compiled-in `imessagewire.Remote`), `package` (the approved official row's `*proc.Conn` owned by the current enabled row with a picked Mac), `other` (a package conn owned by the current row that is not an approved enabled provider with a Mac) and `outgoing` (a package conn whose runtime owner was deleted for a rollback/restart swap). The record also publishes `visibilityCapable` (the live connector manifest's `connector.CapInboxVisibility` bit, sampled from the connector reference during the ch.mu-held derivation) and the authoritative sampled `visibilityBlocked`. The effective registry switch E is the only value written to `connector.Registry` for the id: for the package regime `E = ¬U ∧ G ∧ B≠nil ∧ B.AI ∧ ¬V` (U = preferences unread, G = the stored generic `connectors.switch.imessage` choice defaulting on, B = the atomic `providerReader` bridge, V = the Inbox-visibility block); a non-nil B implies the archive fence is initialized, so readiness and fence-ready are one test. For `outgoing` E is false; for `builtin`/`other`/`none` the base equation `E = ¬U ∧ G` applies exactly as before this slice. The lock-free readers (`Manager.imessageHeld` and `Manager.imessageContentHanded`) load one bridge snapshot and one record snapshot, read the visibility config directly and combine the live config predicate with the published `visibilityCapable` bit in `imessageVisibilityBlockedLockFree`; they never call `connector.Registry.Get/Enabled/All` and take no Registry lock, so the slice's required lock-free predicate/gate hold on every nodes.call goroutine (the authoritative Registry-backed V is sampled only inside the ch.mu-held derivation, in the documented lock order). The owner's switch S is separate: `connectorSwitchShown(id)` returns `rec.known ∧ rec.generic ∧ ¬rec.unread` while the record carries `hostOff` (the registry switch was last written by the package derivation and may differ from G), otherwise the registry switch. S feeds the Settings › Connectors row (`presentIMessageHold`), the extension contribution toggle (`extensions.connectorOn`) and the program's `active.connectors` at initialize (`connectorOnForProgram`, behind the registration lock), and the generic-settings commit restarts the owning extension exactly when S changes — including a G change made while the package is held by Hand to Persona — so the program never keeps a stale active list. Hand to Persona, visibility, readiness and bridge changes never restart the package.
-
-  Every switch write goes through the same reconciler `applyIMessageHoldLocked` (the public `applyIMessageHold` takes the per-id lock; registration/removal paths already hold it and pass their own settings read). It is the single path behind the startup restore (`restoreConnectorSwitches` → `restoreConnectorPreferences` → `restoreSwitchesOf` → `imessageSwitchLocked`), the retry of unread preferences (`retryConnectorPreferences`), the generic settings commit (`commitConnectorPreferences`), the registration success/error and removal/rollback hooks in `addExtensionConnector` and `removeExtensionConnectorLocked`, and the `applyIMessageProvider`/`applyIMessage` reconciles. A transient settings-read failure during registration is retained as `preferencesUnread`/pending transition state (the record derives unread E=false and `StartOff`s the id); the retry and any commit before the bridge is published derive E=false because readiness is an input — there is no caller-supplied hold flag and no window where a retry or concurrent preference path releases the package before the fence and bridge exist. A read error in the reconciler fails closed exactly as `restoreConnectorPreferences` does. The lock order is documented in `manager.go`: `connectorChange(imessage).restart` → the runtime lock → `imessageSettingsMu` → `connectorChange(imessage).mu` → `registering` → the leaf locks; the reconciler never takes `imessageSettingsMu` or the runtime lock, and AI paths never restart.
-
-  The three enforcement boundaries are unchanged in shape but now regime-gated: (1) the registry hold makes a held package's connector Run/Watch stop, offers no `imessage_*` tool, marks the Inbox source Off with no `Collect` and is refused by the id-keyed archive fence (the fence is initialized before the bridge is published); (2) the `nodes.call` content gate after `imessageNodeCallScope` answers `imessagewire.CodeNotHanded` (`"not_handed"`) through `Manager.imessageContentHanded`, a lock-free atomic snapshot of B's presence and Hand-to-Persona AI flag, the live visibility config plus the record's published capability bit, and the Package record's `ready`/E — it reads no live registry switch and takes no Registry lock, so an off AI flip closes the gate at the surface atomic before its reconcile can acquire the per-id lock and a visibility config change closes it via the live config before the enforce reconcile; `connector.list` stays allowed; (3) the archive fence drives enable/retire/disable exactly as for the built-in. The package-only hold machinery is applied ONLY to the `providerReader` package surface: `Manager.setIMessageAI` flips the surface atomic and reconciles only when the surface is `*providerReader`; for the module `moduleIMessageSurface` it is exactly `SetAI`, so the built-in AI/visibility/delete transitions keep their previous in-module path and do no extra generic-settings read. In the reverse hand-off, `removeExtensionConnectorLocked` derives the departing conn `outgoing` (held off) for the atomic rollback and records `none` after a plain Remove; `applyIMessage`'s built-in branch defers one reconcile over every exit (no-Mac removal, the same-Mac fast path, build/replace error, success), which restores G from the recorded owner choice (zero store reads when the record is known) after a package→Remote rollback, including the same-Mac return that previously skipped the restore.
-
-  Presentation stays as it was: while the Package regime has E off but S on and a live bridge held for AI/visibility, `presentIMessageHold` sets the row `enabled: true` and replaces the registry's synthetic disabled status/error/guide/via with the `providerReader`'s last `connector.list` check and `account` with the picked Mac's display name; a genuinely off G gives S=false and the row stays disabled; a pre-bridge readiness-only state leaves the registry view. The state survives a restart because `startConnectors` runs `applyIMessage` before `restoreConnectorSwitches`. The compiled-in module path is unchanged and the existing `TestIMessageAISwitch` / `TestIMessageArchive` pass unchanged.
-
-  The host-side regressions live in `server/internal/extmgr/imessage_provider_ai_test.go`: the slice cases (a)–(g) (`TestIMessageProviderAIHoldOff`, `...HoldOn`, `...GenericSwitch`, `...NodesCallGate`, `...VisibilityBlocks`, `...RestoreSwitches`, `...DeleteForgets`) plus the positive Inbox collect control; the fail-closed store/fence/delete injections and the atomic-snapshot race; `TestIMessageProviderAIHandOffNeverEnabledBeforeBridge` (trace invariant: every pre-ready record has E=false, both AI choices and both registration shapes); `TestIMessageProviderAIRetryAndCommitBeforeBridge` (transient registration read failure; retry/commit before the tail never release); `TestIMessageProviderAIGateClosesBeforeReconcile` (the gate closes while the off reconcile is blocked on the per-id lock); `TestIMessageProviderAIRollbackKeepsBuiltinEnabled` (staged never-registered same-Mac rollback, rejected registration, built-in AI-off with failing generic reads, and rollback releasing from the recorded switch with zero settings reads) alongside `TestIMessageProviderAIOffRollbackRestoresBuiltin`; and `TestIMessageProviderAIGenericSwitchWhileHeld` (restart counts per generic PUT while held, none per AI flip, fresh Init active list after release); and `TestIMessageProviderLockFreeGateAtomic` (a fresh visibility block is visible to `imessageHeld`/`imessageContentHanded` before any reconcile, plus an AST guard that the three lock-free reader bodies never call `connector.Registry.Get/Enabled/All` or the lock-taking visibility reader). The `TestIMessageProviderAI*` set together with `TestIMessageProviderLockFreeGateAtomic` is race-clean under `-race` and under `-tags persona_without_imessage`; the broader `IMessageProvider` race lane additionally runs the T16271-4 shared market fixture, whose detached official-market signature read can race a test cleanup (a pre-existing, separately tracked harness flake with no frame in the Hand-to-Persona gate code).
-
-  **The Messages routes served from the package's reader (#16271, T16271-6)**: every `/api/v1/imessage…` route (`GET /api/v1/imessage`, `PUT /api/v1/imessage/settings`, `DELETE /api/v1/imessage/data`, `GET /api/v1/imessage/chats` and `/chats/{id}/messages`, and the shared connector delete/archive routes) goes through one `imessageSurface` (`server/internal/extmgr/imessage_surface.go`), so no client changes when the official package supplies iMessage. While the `imessage` registry row is the compiled-in built-in, the surface is the module's `imessagewire.Remote` exactly as before (its Chinese explanations stay byte-identical and ignore the request language). When the current row is the enabled, approved official package with one picked Mac, `applyIMessageProvider` (`server/internal/extmgr/imessage_provider.go`) fills a `providerReader` for that Mac (display name from the machine row, falling back to the id) and the routes answer from its direct scoped reads over the same `imessageCall` → `plugin.node.call {id: "imessage"}` path: `connector.list` for status (the background loop checks immediately on creation, every 5 minutes when ok and every 1 minute otherwise, and is poked at once when the picked Mac connects through `Manager.NodeConnected` or when a page read fails with no-permission / node-too-old / offline), and `connector.chats` / `connector.older` for the app's pages with `{id, limit, before}` and **no `keep`** (the app's own Messages view reads every conversation; the `keep: "contacts"` gate above applies only to the package hub program's `nodes.call`). Conversation ids pass the same `imessagewire.ValidChat` shape check before anything is sent. Answers decode into the shared `imessagewire` page/status types, so the JSON fields are the same whichever program answers; failures map to the same HTTP codes and error codes as the built-in (`404 no_chat`, `403 no_permission`, `409 node_outdated`, `503 offline`, `502` otherwise), including the node code `not_running` mapped to `imessagewire.ErrReaderNotRunning` and the localized `hub-imessage.reader_starting` sentence. The bridge's explanations come from the `hub-imessage.*` catalog keys in en, zh-Hans and ja (`checking`, `offline`, `node_too_old`, `no_permission`, `no_chat`, `not_a_mac`, `read_failed`, `reader_starting`); the zh-Hans texts are byte-equal to the built-in Remote's hard-coded Chinese for the same Mac name. The provider's Hand-to-Persona state is initialized from the stored `imessage.ai` choice (on read error it starts off and sets the pending flag, as the module Remote does) and the same archive fence is initialized; the settings/delete transitions and `enforceIMessageVisibility` drive the surface instead of the registered connector. With no picked Mac, a disabled or non-approved row, or no provider at all, the surface is nil and the routes answer `404 not_configured` exactly as before; the bridge is stopped and replaced atomically under `imessageSettingsMu` on every reconciliation, rollback or removal, so at any instant one surface serves the id.
+  **Hand to Persona** uses the saved `imessage.ai` setting (on by default). Sharing also requires a
+  readable, enabled connector switch, an active reader on the selected Mac and Inbox visibility. A hold
+  stops connector workers, tools, Inbox admission and archive reads. The connector list still shows the
+  owner's switch and the Mac's latest status. Only the host can read unfiltered conversations on the
+  owner's behalf through `/api/v1/imessage`. Its status, chats, history, settings and data deletion
+  routes keep their existing responses and permission checks. Turning off sharing preserves stored data.
+  The separate deletion action waits for admitted archive commits before removing it.
 
 ## Schema and types for all four clients
 
@@ -6554,21 +6716,24 @@ Once the built-in is removed, hubs without the extension have no Telegram connec
 
 ## GitHub: from hub to extension (#2830)
 
-The GitHub connector is moving to extension `github` in official repo `nwverse/persona-extensions`, like Lark (`docs/plans/plan-extensions.md` ("Step 3")): `github` is in `connector.MigratableConnectors`,
-so an installed, enabled extension replaces the hub's own connector; disabling, uninstalling or failure to start restores the hub's. Hubs without the extension behave as before. The id stays, preserving login (device-code token in `connector_secrets`),
-Inbox, knowledge base `github-*` sessions, switches, options and mutes; uninstalling the extension **does not delete** these (the hub's connector still needs them, `hasOwnConnector`).
+The built-in GitHub connector and the signed official package now run the same standard program
+(`server/extensions/github`, #31852). An upgrade or rollback stops and drains the current program
+before starting the next one. Disabling the module or the installation leaves the connector stopped.
+See [Core and modules](../architecture/core-and-modules.md) for the build tags and registration.
 
-- **Login source**: the user's choice remains in hub setting `github_auth` (manager.json `github.auth.from_machine` if unset), passed to the extension after every start via `connector.auth.set`;
-  for a computer's gh login, the extension calls `connector.credentials.gh_token` (`gh_login` permission). `GET/PUT /api/v1/connectors/github/auth` stays unchanged: the hub's own connector queries computers and gh sign-ins (even while sidelined),
-  the extension answers source choice and token scopes (`connector.auth.get`), no app changes needed.
-- **Settings**: app-edited Inbox settings (`options.*`) remain on the hub by id, passed back after every extension start; unedited settings initially use the hub's own copy (including manager.json `github.inbox`).
-  manager.json `github.proxy` and `github.auth.host` migrate on first takeover into extension `proxy` and `host` (once only, never overwriting user input, `github.migrated_to_extension`).
-- Hub code reading the GitHub account (avatar tiers) should use connector status, not concrete types. Today it reads only the hub's own connector (#6077).
-- Still undone: remove the hub's own GitHub connector (separate issue after a period of real-hub validation).
+The Manager owns the selected source (`github_auth`) and the existing
+`GET/PUT /api/v1/connectors/github/auth` route. It checks computer logins for the owner and gives the
+program access only to the selected computer and host, subject to the `gh_login` grant. Login, Inbox,
+archive, subscriptions and sent records keep their `github` identity. The Manager replays the selected source
+and connector preferences before polling. It imports legacy `github.proxy` and `github.auth.host` once
+per install and respects subsequent edits. The program answers `connector.auth.get` and reports its
+account through connector status.
 
 ### Validating the takeover on a real hub (#6062)
 
-Before the hub's own GitHub connector is removed, run this on a real hub, against the latest personad and the latest `github` extension. Record both versions. Every case passing means the separate removal issue can start. The known bugs referenced below (#6077, #6107) must be fixed first and their checks run again. Where a case says "record", write down what happened; if it differs from what is expected, file an issue.
+The following checklist documents the historical migration from the in-process connector.
+Its fallback steps apply only to those older builds. For current upgrades, use the signed package
+and rollback tests in `server/internal/extmgr/github_handoff_test.go`.
 
 The cases run in order, and each starts from the state the one before leaves. Where a case changes something the next ones rely on, it ends with a step putting it back.
 
@@ -7003,6 +7168,7 @@ can set addresses, keys and switches; admin has a switch too:
 | `tts_model` | Optional TTS `model` value; empty sends `"default"`. Also accepted in manager.json |
 | `tts_default_voice` | Optional fallback voice id (`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$`), always included and marked default in `GET /voices` while TTS is configured. Also accepted in manager.json |
 | `tts_sample_rate` | Optional fallback PCM sample rate (`8000`–`48000` Hz) when the TTS response omits a rate header. Also accepted in manager.json |
+| `tts_send_language` | Optional boolean (default `true`): include an optional ISO 639-1 `language` hint (`ja` or `zh`) inferred per reply in TTS requests; set to `false` to omit it. Also accepted in manager.json |
 | Secret `key` | API key sent as `Authorization: Bearer`; encrypted with `secret.key` in `plugin_secrets`, write-only, endpoint reports only "set" |
 | Secret `tts_key` | Optional Bearer key sent to the form's `tts_url`; write-only secret in `plugin_secrets` (never manager.json). Kept when `tts_url` changes or is cleared, as `key` is when `url` is (#17843, #28946) |
 | `avatar_url` | Optional talking-head avatar service's start endpoint (`http://` or `https://`, no userinfo, query or fragment; #29340, `docs/assistant/voice.md` 5.13). Empty: no avatar. Form only. The avatar's portrait comes from `GET <avatar_url>/poster` when the service has it (5.13, "Poster") |

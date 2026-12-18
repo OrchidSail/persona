@@ -222,6 +222,9 @@ type runtimeConn struct {
 	resume      map[string][]string
 	transcripts map[string]string
 	earlier     map[string][]string
+	// held: the background tasks it still holds for a session whose conversation is a transcript, once its turn is over
+	// (background_held: a T3 Code thread after Stop, #31310; runtimetranscript.go).
+	held map[string][]string
 	// stopCauses are stop causes observed for runtime-owned sessions Persona did not start. They stay on this
 	// connection: such sessions have no node session record (see stateFile), and a reconnect loses this observation.
 	stopCauses map[string]proto.StopCause
@@ -370,6 +373,20 @@ func (h *runtimeConn) agent() string {
 		return h.hello.Agent
 	}
 	return h.hello.Runtime
+}
+
+// agyCompanion: h is an Antigravity CLI companion (integrations/antigravity companion.mjs), built-in or external (a
+// second agy account with a runtime id and launcher of its own): it runs agy and its hello says which companion it is
+// (companion_source). A start naming host agy may go to it (startRuntimeIn); Antigravity Desktop and other runtimes
+// running agy declare no companion source.
+func (h *runtimeConn) agyCompanion() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	agent := h.hello.Agent
+	if agent == "" {
+		agent = h.hello.Runtime
+	}
+	return h.ready && agent == agyAgent && strings.TrimSpace(h.hello.CompanionSource) != ""
 }
 
 // helloLauncher is the launcher its hello offers for the new-session form ("" when it names none).
@@ -641,9 +658,7 @@ func runtimeWork(s *proto.Session, agy bool, preview func(id, text string) strin
 		s.Subagents = nil
 	}
 	s.Background = runtimeBackground(s.Background, maxRuntimeBackground, agy)
-	if agy {
-		s.SetBackgroundEnded(runtimeBackground(s.BackgroundEnded(), agyBackgroundEndedLimit, agy))
-	}
+	s.SetBackgroundEnded(runtimeBackground(s.BackgroundEnded(), agyBackgroundEndedLimit, agy))
 }
 
 func clipRuntimeTaskText(t string) string {

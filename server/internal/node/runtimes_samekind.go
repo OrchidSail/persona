@@ -87,11 +87,13 @@ func (n *Node) agyBridgeLastError() string {
 	if n.runtimeHost.agyConnected() {
 		return ""
 	}
-	return n.runtimeHost.agy.lastError()
+	return n.runtimeHost.agy().lastError()
 }
 
 // startRuntimeIn is startRuntime for a start in ctx: the start host's exclusive engine runtime for a name it offers,
-// else what a terminal host's start would go to. An explicit Companion host accepts only its own runtime.
+// else what a terminal host's start would go to. An explicit Companion host (agy) accepts only an Antigravity CLI
+// companion: the built-in one or an external one on its own launcher (agyCompanion, #32589); a launcher another
+// runtime owns is refused there (checkStartHost), and a shell wrapper never resolves to a runtime (#24393).
 func (n *Node) startRuntimeIn(ctx context.Context, name string) (*runtimeConn, string) {
 	if strings.HasPrefix(name, agyProfilePrefix) {
 		return n.runtimeOf(name), ""
@@ -102,7 +104,7 @@ func (n *Node) startRuntimeIn(ctx context.Context, name string) (*runtimeConn, s
 		}
 	}
 	h, model := n.startRuntime(name)
-	if n.startKind(ctx) == proto.HostAgy && h != nil && h.id() != agyRuntimeID {
+	if n.startKind(ctx) == proto.HostAgy && h != nil && h.id() != agyRuntimeID && !h.agyCompanion() {
 		return nil, ""
 	}
 	return h, model

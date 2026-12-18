@@ -89,7 +89,7 @@ func wireCompactAndSendRecorder(f *fakeHub, onCompact func() error) (events func
 }
 
 type compactHookHub struct {
-	Hub
+	Hub           Hub
 	mu            sync.Mutex
 	beforeCompact func()
 }
@@ -100,7 +100,7 @@ func (h *compactHookHub) setBeforeCompact(fn func()) {
 	h.mu.Unlock()
 }
 
-func (h *compactHookHub) DeviceCall(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
+func (h *compactHookHub) deviceCall(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
 	if p.Method == DeviceAssistantCompact {
 		h.mu.Lock()
 		fn := h.beforeCompact
@@ -384,10 +384,7 @@ func TestMainAutoCompactThresholdDecoupledFromIdleTokens(t *testing.T) {
 func TestMainAutoCompactTokensSettingToolAndAPI(t *testing.T) {
 	ctx := context.Background()
 	s := newTestService(t, newFakeHub().withMachine())
-	tool := func(args string) (string, bool) {
-		r := s.Tool(ctx, ToolCall{Name: "persona_settings", Arguments: json.RawMessage(args), MachineID: "server", SessionID: "c1"})
-		return r.Content[0].Text, r.IsError
-	}
+	tool := settingsToolAs(ctx, s, "c1")
 	approve := func(wantCard string) {
 		go func() {
 			q, ok := awaitCard(s)
@@ -843,7 +840,7 @@ func TestMainAutoCompactTurnEndFailOpenAndFastCompletionRace(t *testing.T) {
 		f := newFakeHub().withMachine()
 		hub := &compactHookHub{Hub: f}
 		st := &memStore{}
-		s := withSettings(t, f, New(Options{Hub: hub, Store: func() Store { return st }, Logf: testLogf(t)}))
+		s := withSettings(t, f, New(Options{Hub: &hubOver{Hub: f, deviceCall: hub.deviceCall}, Store: func() Store { return st }, Logf: testLogf(t)}))
 		now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
 		s.mainAutoCompact.SetNow(func() time.Time { return now })
 		s.mainAutoCompact.SetRelayWait(10 * time.Second)
@@ -878,7 +875,7 @@ func TestMainAutoCompactTurnEndFailOpenAndFastCompletionRace(t *testing.T) {
 		f := newFakeHub().withMachine()
 		hub := &compactHookHub{Hub: f}
 		st := &memStore{}
-		s := withSettings(t, f, New(Options{Hub: hub, Store: func() Store { return st }, Logf: testLogf(t)}))
+		s := withSettings(t, f, New(Options{Hub: &hubOver{Hub: f, deviceCall: hub.deviceCall}, Store: func() Store { return st }, Logf: testLogf(t)}))
 		now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
 		s.mainAutoCompact.SetNow(func() time.Time { return now })
 		setSettings(t, s, func(v *Settings) {
@@ -920,10 +917,7 @@ func TestMainAutoCompactTurnEndFailOpenAndFastCompletionRace(t *testing.T) {
 func TestMainAutoCompactTurnEndSettingToolAndAPI(t *testing.T) {
 	ctx := context.Background()
 	s := newTestService(t, newFakeHub().withMachine())
-	tool := func(args string) (string, bool) {
-		r := s.Tool(ctx, ToolCall{Name: "persona_settings", Arguments: json.RawMessage(args), MachineID: "server", SessionID: "c1"})
-		return r.Content[0].Text, r.IsError
-	}
+	tool := settingsToolAs(ctx, s, "c1")
 	approve := func(wantCard string) {
 		go func() {
 			q, ok := awaitCard(s)

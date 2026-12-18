@@ -11,12 +11,12 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/startfailure"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/modelretry"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
-	"github.com/nwverse/persona/server/internal/transcript"
 )
 
 // A task start that fails for a passing reason (timeout, dropped link, busy node, transient 404/429/5xx) is retried
@@ -75,7 +75,7 @@ func autoRetryableStart(err error) bool {
 	if errors.As(err, &m) && !errors.Is(err, errMachineOffline) {
 		return false // the hub's own refusal, in words
 	}
-	if transientStartErr(err) || models.StartWaitEnded(err) || errors.Is(err, errMachineOffline) || errors.Is(err, apierr.ErrOffline) {
+	if taskapp.TransientStartErr(err) || models.StartWaitEnded(err) || errors.Is(err, errMachineOffline) || errors.Is(err, apierr.ErrOffline) {
 		return true
 	}
 	return startfailure.ReadsPassing(err.Error()) // words that read as passing, saying nothing definite
@@ -284,7 +284,7 @@ func (s *Service) autoRetryStart(ctx context.Context, t *PlanTask, retry bool, m
 	}
 	n := 0
 	for ; err != nil && n < len(backoff) && autoRetryableStart(err); n++ {
-		delay := modelretry.StartRetryDelay(backoff[n], max(backoff[len(backoff)-1], 5*time.Minute), transcript.ProviderRetryAfter(err.Error(), time.Now()))
+		delay := s.models().StartRetryWait(ctx, t.Machine, t.Launcher, t.Model, t.TodoID, err.Error(), backoff[n], max(backoff[len(backoff)-1], 5*time.Minute), s.triageCfg(ctx), time.Now())
 		s.noteStartAutoRetry(context.WithoutCancel(ctx), t.TodoID, n+1, err)
 		s.logf("task %s: start failed for a passing reason (%v); automatic retry %d of %d in %s", t.TodoID, err, n+1, len(backoff), delay)
 		if !modelretry.WaitRetry(ctx, s.runCtx(), delay) || !s.autoRetryStillWanted(t.TodoID) {

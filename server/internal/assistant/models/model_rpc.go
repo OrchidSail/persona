@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/spendcap"
 )
 
 // Model calls by extensions (#6102, docs/extensions/extensions.md "Model calls"). The manager checks the models scope and hands
@@ -253,6 +255,16 @@ func CheckModelCall(p assistantwire.ModelCompleteParams) (CheckedCall, error) {
 	default:
 		timeout = time.Duration(p.TimeoutSeconds) * time.Second
 	}
+	// The schema contracts temperature to [0, 2]. Reject the values that cannot
+	// be represented as a bounded sampling parameter (including NaN/Inf, which
+	// JSON cannot carry but in-process callers may pass); the ai layer still owns
+	// per-protocol ranges and thinking compatibility for values inside [0, 2].
+	if p.Temperature != nil {
+		temperature := *p.Temperature
+		if math.IsNaN(temperature) || math.IsInf(temperature, 0) || temperature < 0 || temperature > 2 {
+			return CheckedCall{}, invalidModelParams("temperature must be a finite number from 0 to 2")
+		}
+	}
 	if len(p.Label) > modelCallLabelMost {
 		return CheckedCall{}, invalidModelParams("label is at most %d bytes", modelCallLabelMost)
 	}
@@ -280,6 +292,7 @@ func CheckModelCall(p assistantwire.ModelCompleteParams) (CheckedCall, error) {
 // With a request list or the user's own candidates it tries them in order
 // instead (model_candidates.go).
 func (s *Component) RunModelCall(ctx context.Context, purpose, who, what string, c CheckedCall) (assistantwire.ModelCompleteResult, error) {
+	ctx = spendcap.WithCaller(ctx, assistantwire.SpendingCapCallerExtension, "extension:"+cmp.Or(who, purpose))
 	if chain := s.modelCandidates(ctx, purpose, c.candidates); chain != nil {
 		return s.runCandidates(ctx, purpose, who, c, chain)
 	}
@@ -324,6 +337,10 @@ func (s *Component) attemptModel(ctx context.Context, client *ai.Client, c Check
 	defer cancel()
 	req.CacheSystem = p.CacheSystem
 	req.System, req.Messages, req.MessageParts, req.MaxTokens = c.system, c.Turns, c.messageParts, p.MaxTokens
+	// Forward the optional sampling temperature as-is. The ai layer owns the
+	// per-protocol range and thinking-compatibility filtering, so an out-of-range
+	// or incompatible value is omitted there rather than rejected or forced.
+	req.Temperature = p.Temperature
 	add := func(u ai.Usage) {
 		usage.InputTokens += u.InputTokens
 		usage.OutputTokens += u.OutputTokens
@@ -426,6 +443,8 @@ func directCallFailureExplanation(l i18n.Lang, err error) string {
 func ModelCallError(ctx context.Context, l i18n.Lang, err error) error {
 	var paused *ai.PausedError
 	switch {
+	case spendcap.IsExceeded(err):
+		return &rpc.Error{Code: assistantwire.CodeSpendingCapExceeded, Message: "model.complete: " + err.Error()}
 	case errors.As(err, &paused):
 		data, _ := json.Marshal(assistantwire.ModelPause{Reason: paused.Reason, Until: paused.Until.UTC().Format(time.RFC3339)})
 		return &rpc.Error{Code: assistantwire.CodeModelPaused, Message: "model.complete: " + paused.Text(), Data: data}

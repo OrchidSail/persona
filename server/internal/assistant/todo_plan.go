@@ -11,8 +11,10 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/lifecycle"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
+	"github.com/nwverse/persona/server/internal/assistant/stallpolicy"
 	"github.com/nwverse/persona/server/internal/assistant/todo/topology"
 	"github.com/nwverse/persona/server/internal/assistant/tododir"
+	"github.com/nwverse/persona/server/internal/assistant/todolist"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -43,7 +45,7 @@ func (t *Todo) setPlan(row db.TodoRow) {
 	t.InboxItem = row.InboxItem
 	t.PartOf, t.After = row.PartOf, slices.Clone(row.After)
 	t.RequireAcceptedAfter = row.RequireAcceptedAfter
-	t.Responsible = cloneResponsible(row.Responsible)
+	t.Responsible = todolist.CloneResponsible(row.Responsible)
 	t.Audience = row.Audience
 	t.DirectionID, t.directionStored = row.DirectionID, row.DirectionStored
 	t.ConversationID = row.ConversationID
@@ -71,7 +73,7 @@ func (t *Todo) keepPlan(row *db.TodoRow) {
 	row.InboxItem = t.InboxItem
 	row.PartOf, row.After = t.PartOf, slices.Clone(t.After)
 	row.RequireAcceptedAfter = t.RequireAcceptedAfter
-	row.Responsible = cloneResponsible(t.Responsible)
+	row.Responsible = todolist.CloneResponsible(t.Responsible)
 	row.Audience = t.Audience
 	row.DirectionID, row.DirectionStored = t.DirectionID, t.directionStored
 	row.ConversationID = t.ConversationID
@@ -523,6 +525,13 @@ func (s *Service) editTodoChecked(ctx context.Context, id string, e db.TodoEdit,
 		s.resetParentCloseoutWake(ctx, id)
 		s.clearDriftCheck(id)
 		s.clearPlaceholderState(ctx, id, false)
+	}
+	// Unified due-commit point: every owner/API/tool/import/appointment/personal-module due edit lands here on success;
+	// the hub's own estimate-derived edit carries AutoDue and stays resettable. Mark the current plan record committed.
+	if src, due, ok := stallpolicy.OwnerDueCommit(e.SetDue, e.AutoDue, todoDueString(out)); ok {
+		if p, i, perr := s.currentPlanAssignmentIn(ctx, out, nil); perr == nil && p != nil && i >= 0 {
+			_ = s.patchPlanTask(ctx, p.ID, i, func(pt *PlanTask) { pt.DueSource, pt.Due = src, due })
+		}
 	}
 	return out, nil
 }

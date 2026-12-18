@@ -1,6 +1,7 @@
-// Package dispatchmatch holds the deterministic matching and separation-coverage rules shared by task_plan,
-// agent_start and their Start rechecks: normalized title equality, session-id prefixes and per-candidate
-// distinct_from coverage. It never calls a model, reads the store or decides whether two scopes are similar.
+// Package dispatchmatch holds the deterministic matching, separation-coverage, candidate-ranking, and
+// grounded-evidence rules shared by task_plan, agent_start and their Start rechecks: normalized title equality,
+// session-id prefixes, per-candidate distinct_from coverage, inverse-frequency bigram ranking, and exact-quote
+// evidence verification. It never calls a model, reads the store or decides whether two scopes are similar.
 // Every candidate that blocks a new task must be named exactly once with a nonempty reason, and the caller's
 // reasons are then kept on the new task's brief. An unmentioned candidate or an empty reason is missing coverage,
 // not a generic duplicate.
@@ -91,4 +92,31 @@ func NeedsReason(missing []string) string {
 		return ""
 	}
 	return "distinct_from needs a nonempty reason for todo_id(s) " + strings.Join(missing, ", ") + "."
+}
+
+// ReadonlyGateSatisfied reports whether an execution-time read-only scope mismatch against todoID is cleared.
+// Non-owner callers (auto-start, agent_start) never pass. An explicit owner Start passes when it carries
+// overrideReason, or when the overlapping read-only to-do is already closed (so task_scope/continues cannot widen
+// its brief) and the plan explicitly names it in distinct_from (#32128).
+func ReadonlyGateSatisfied(todoID string, todoDone bool, reasons map[string]string, ownerStart bool, overrideReason string) bool {
+	if !ownerStart {
+		return false
+	}
+	id := strings.TrimSpace(todoID)
+	if id == "" {
+		return false
+	}
+	if overrideReason != "" && strings.TrimSpace(reasons[id]) == overrideReason {
+		return true
+	}
+	return todoDone && Covered(id, reasons)
+}
+
+// ReadonlyOverlapErrorKey returns the i18n catalog key for a read-only scope mismatch refusal.
+// A closed read-only to-do cannot be modified with task_scope, so callers are directed to a Start-gated separate plan.
+func ReadonlyOverlapErrorKey(todoDone bool) string {
+	if todoDone {
+		return "assistant-tasks.readonly_overlap_closed"
+	}
+	return "assistant-tasks.readonly_overlap"
 }
