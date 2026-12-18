@@ -108,8 +108,8 @@ fun AttachmentThumb(
         Box(Modifier.matchParentSize().then(rim))
         if (badge != null) Text(
             badge,
-            Modifier.align(Alignment.BottomEnd).padding(4.dp.dense).clip(RoundedCornerShape(6.dp)).background(OnPhotoBadge)
-                .padding(horizontal = 4.dp, vertical = 1.dp),
+            Modifier.align(Alignment.BottomEnd).padding(Tokens.Space.xs).clip(RoundedCornerShape(Tokens.Radius.badge)).background(OnPhotoBadge)
+                .padding(horizontal = Tokens.Space.xs, vertical = Tokens.Space.xxs),
             style = PersonaTheme.type.micro.copy(fontWeight = FontWeight.Bold), color = OnPhoto, maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
         if (edit != null) Box(

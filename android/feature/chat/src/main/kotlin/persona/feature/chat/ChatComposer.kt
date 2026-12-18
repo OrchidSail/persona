@@ -129,14 +129,8 @@ fun ChatComposer(
     val context = LocalContext.current
     val currentImageLimits by rememberUpdatedState(imageLimits)
     val performUpload: ComposerAttachmentUpload = upload ?: { uploadService, uploadSession, attachment, onStaged ->
-        val limits = currentImageLimits
         uploadAttachment(context, uploadService, uploadSession, attachment, destination = uploadDestination,
-            limits = limits, onStaged = onStaged,
-            // A long picture goes as slices (#35106), into what the draft's other pictures leave it.
-            sliceRoom = {
-                pictureRoom(state.attachments.filter { it.id != attachment.id && it.image && it.uploadState != DraftUploadState.Invalid }
-                    .flatMap { heldPictureBase64(it, limits) }, limits)
-            },
+            limits = currentImageLimits, onStaged = onStaged, sliceRoom = { state.sliceRoom(attachment.id, currentImageLimits) },
             onSliced = { slices -> state.updateAttachment(attachment.id) { it.copy(slices = slices) } })
     }
     val compactShell = useShellSurface && PersonaTheme.style == AppStyle.Glass
@@ -147,10 +141,7 @@ fun ChatComposer(
     val filesOnly = stringResource(R.string.chat_composer_files_only)
     val contextOnly = stringResource(R.string.chat_links_context_default)
     SideEffect {
-        state.longImageNote = { attached, total ->
-            if (attached < total) resources.getString(R.string.chat_composer_long_image_note_partial, total, attached)
-            else resources.getString(R.string.chat_composer_long_image_note, attached)
-        }
+        state.longImageNote = longImageNote(resources)
         state.photosOnlyText = photosOnly
         state.videosOnlyText = videosOnly
         state.filesOnlyText = filesOnly
@@ -240,10 +231,7 @@ fun ChatComposer(
                                 state.attachments += attachment
                                 attachment.error?.let(onNotice)
                             } else {
-                                // A long picture is measured as slices once the room for it is known (#35106).
-                                val long = withContext(Dispatchers.IO) { longPhoto(context, uri, limits) }
-                                val scaled = if (long != null) null else withContext(Dispatchers.IO) { measurePhotoBytes(context, uri, limits) }
-                                photoCandidates += PhotoCandidate(attachment, scaled, long)
+                                photoCandidates += withContext(Dispatchers.IO) { pickedPhotoCandidate(context, attachment, uri, limits) }
                             }
                         }
                     } catch (e: CancellationException) { throw e }

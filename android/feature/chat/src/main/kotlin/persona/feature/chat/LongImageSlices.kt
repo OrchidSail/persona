@@ -1,6 +1,7 @@
 package persona.feature.chat
 
 import android.content.Context
+import android.content.res.Resources
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.BitmapRegionDecoder
@@ -9,6 +10,7 @@ import android.graphics.Rect
 import android.net.Uri
 import android.os.Build
 import persona.core.contracts.ImageLimits
+import persona.core.contracts.api.DraftUploadState
 import persona.core.designsystem.jpegBytes
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
@@ -238,4 +240,24 @@ internal fun longPhoto(context: Context, uri: Uri, limits: ImageLimits): LongPho
                 })
         }.getOrNull()
     }
+}
+
+/**
+ * A picked picture as a candidate for [planComposerPhotos]: a long one is measured as slices once the room for it is
+ * known; any other is measured whole, as before. Blocking: call it off the main thread.
+ */
+internal fun pickedPhotoCandidate(context: Context, attachment: ComposerAttachment, uri: Uri, limits: ImageLimits): PhotoCandidate {
+    val long = longPhoto(context, uri, limits)
+    return PhotoCandidate(attachment, if (long != null) null else measurePhotoBytes(context, uri, limits), long)
+}
+
+/** The pictures and base64 bytes this draft leaves the photo [id]: what its other pictures do not take. */
+internal fun ChatComposerState.sliceRoom(id: String, limits: ImageLimits): Pair<Int, Long> =
+    pictureRoom(attachments.filter { it.id != id && it.image && it.uploadState != DraftUploadState.Invalid }
+        .flatMap { heldPictureBase64(it, limits) }, limits)
+
+/** The note a message carries for a long picture sent as slices, in the app's language ([ChatComposerState.longImageNote]). */
+internal fun longImageNote(resources: Resources): (attached: Int, total: Int) -> String = { attached, total ->
+    if (attached < total) resources.getString(R.string.chat_composer_long_image_note_partial, total, attached)
+    else resources.getString(R.string.chat_composer_long_image_note, attached)
 }
