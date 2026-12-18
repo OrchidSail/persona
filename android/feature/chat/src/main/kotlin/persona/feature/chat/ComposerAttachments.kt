@@ -245,8 +245,6 @@ suspend fun uploadAttachment(
     context: Context, service: ChatComposerService, session: SessionKey, attachment: ComposerAttachment,
     destination: String? = null,
     limits: ImageLimits = ImageLimits.Standard,
-    /** The exact staged byte count, for providers whose reported size was missing or stale. */
-    onStaged: suspend (Long) -> Unit = {},
     /**
      * For a photo: the pictures and base64 bytes the message leaves it ([pictureRoom]), so that a long picture goes as
      * ordered slices (#35106; its [ComposerAttachment.slices] when already planned). Null: every picture goes whole.
@@ -254,6 +252,8 @@ suspend fun uploadAttachment(
     sliceRoom: (() -> Pair<Int, Long>)? = null,
     /** A long picture planned only now (restored before it went up): how it is sliced, for the composer's badge. */
     onSliced: suspend (LongImageSlices) -> Unit = {},
+    /** The exact staged byte count, for providers whose reported size was missing or stale. Last: callers pass it trailing. */
+    onStaged: suspend (Long) -> Unit = {},
 ): String {
     (service as? MessageTransport)?.readyToSend?.let { ready ->
         withTimeoutOrNull(UPLOAD_READY_WAIT_MILLIS) { ready.first { it } }
