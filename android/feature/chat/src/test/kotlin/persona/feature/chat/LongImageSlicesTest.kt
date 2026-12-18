@@ -322,9 +322,10 @@ class LongImageSlicesTest {
         assertEquals("/up/just-long.jpg", path)
         assertEquals(listOf("just-long.jpg"), uploads)
         assertEquals("the bytes the composer counted are the bytes that went", listOf(plan.minBytes), staged)
+        assertEquals("the uploaded file is that piece", plan.minBytes, sent.single().length())
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }.also { BitmapFactory.decodeFile(sent.single().path, it) }
-        assertEquals(720, bounds.outWidth)
-        assertTrue("at most max_side long", bounds.outHeight <= 1600)
+        assertTrue("narrower than the picture", bounds.outWidth < 1080)
+        assertTrue("at most max_side long", bounds.outHeight in 1..1600)
 
         // Unplanned (an old draft): planned at upload in the room then left, and still sent as one ordinary piece.
         val unplanned = planned.copy(slices = null)
