@@ -330,7 +330,8 @@ class LongImageSlicesTest {
         // Unplanned (an old draft): planned at upload in the room then left, and still sent as one ordinary piece.
         val unplanned = planned.copy(slices = null)
         assertEquals("/up/just-long.jpg", uploadAttachment(context, service, session, unplanned, sliceRoom = { 1 to (30L shl 20) }, onSliced = { sliced = it }) { staged += it })
-        assertNull(sliced)
+        assertEquals("the plan made at upload is handed back to be kept (#35266)", LongImageSlices(720, 60, 1, 1), sliced)
+        assertNull("kept, it is still no split: no badge or note", unplanned.copy(slices = sliced).split)
         assertEquals(plan.minBytes, staged.last())
     }
 
