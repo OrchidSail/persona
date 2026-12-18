@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasAnyAncestor
@@ -14,6 +15,7 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -386,8 +388,58 @@ class HealthSpaceUiTest {
         rule.onNode(hasText("Couldn't delete memory: The request timed out.") and hasAnyAncestor(isDialog()))
             .assertIsDisplayed()
         rule.onNodeWithTag("health-memory-delete-error", useUnmergedTree = true).assertIsDisplayed()
-        rule.onNode(hasText("Delete memory") and hasAnyAncestor(isDialog())).performClick()
+        // Not loading any more: retry and cancel are both offered.
+        rule.onNode(hasText("Cancel") and hasAnyAncestor(isDialog())).assertIsDisplayed()
+        rule.onNode(hasText("Delete permanently") and hasAnyAncestor(isDialog())).performClick()
         org.junit.Assert.assertEquals(1, deletes)
+    }
+
+    @Test
+    fun deletingAMemoryAsksFirstWithADestructiveConfirmAndCancel() {
+        var deletes = 0
+        setDialogContent(
+            syntheticMemoryDeleteFailedState().copy(memoryDeleteError = null),
+            onDeleteMemory = { deletes += 1 },
+        )
+        // The note itself: Delete memory only asks.
+        rule.onNode(hasText("Delete memory") and hasAnyAncestor(isDialog())).performClick()
+        org.junit.Assert.assertEquals(0, deletes)
+        rule.onNode(
+            hasText("This permanently removes the note from your health memory. Your assistant won't use it in future health chats.") and
+                hasAnyAncestor(isDialog()),
+        ).assertIsDisplayed()
+        // Cancel goes back to the note without deleting.
+        rule.onNode(hasText("Cancel") and hasAnyAncestor(isDialog())).performClick()
+        org.junit.Assert.assertEquals(0, deletes)
+        rule.onNode(hasText("Drink steadily through the morning and add a glass after training.") and hasAnyAncestor(isDialog()))
+            .assertIsDisplayed()
+        // Confirmed, it deletes once.
+        rule.onNode(hasText("Delete memory") and hasAnyAncestor(isDialog())).performClick()
+        rule.onNode(hasText("Delete permanently") and hasAnyAncestor(isDialog())).performClick()
+        org.junit.Assert.assertEquals(1, deletes)
+    }
+
+    @Test
+    fun firstReportAndMemoryReadsShowLoadingNotAnEmptyList() {
+        setDialogContent(
+            syntheticPopulatedHealthState().copy(reports = null, reportsLoading = true, memory = null, memoryLoading = true),
+        )
+        rule.onNodeWithTag("health-space-list").performScrollToNode(hasTestTag("health-reports-loading"))
+        rule.onNodeWithTag("health-reports-loading").assertIsDisplayed()
+        rule.onAllNodesWithText("No checkup reports yet", substring = true).assertCountEquals(0)
+        rule.onNodeWithTag("health-space-list").performScrollToNode(hasTestTag("health-memory-loading"))
+        rule.onNodeWithTag("health-memory-loading").assertIsDisplayed()
+        rule.onAllNodes(hasText(EMPTY_MEMORY)).assertCountEquals(0)
+    }
+
+    @Test
+    fun aSettledEmptyReadStillSaysThereIsNothingYet() {
+        setDialogContent(
+            syntheticPopulatedHealthState().copy(reports = emptyList(), reportsLoading = false, memory = emptyList(), memoryLoading = false),
+        )
+        rule.onNodeWithTag("health-space-list").performScrollToNode(hasText(EMPTY_MEMORY))
+        rule.onAllNodes(hasTestTag("health-memory-loading")).assertCountEquals(0)
+        rule.onAllNodes(hasTestTag("health-reports-loading")).assertCountEquals(0)
     }
 
     private fun setDialogContent(
@@ -434,6 +486,9 @@ class HealthSpaceUiTest {
         }
     }
 }
+
+private const val EMPTY_MEMORY =
+    "No saved health memory yet. Allergies, medications and long-term goals remembered in Health chats appear here."
 
 /** An open report whose permanent delete just failed (the node was offline). */
 internal fun syntheticReportDeleteFailedState(): HealthSpaceState = syntheticPopulatedHealthState().copy(

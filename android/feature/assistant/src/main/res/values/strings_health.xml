@@ -119,6 +119,8 @@
     <string name="assistant_health_memory_empty">No saved health memory yet. Allergies, medications and long-term goals remembered in Health chats appear here.</string>
     <string name="assistant_health_memory_load_failed">Couldn\'t load health memory: %1$s</string>
     <string name="assistant_health_memory_delete">Delete memory</string>
+    <string name="assistant_health_memory_delete_confirm">Delete permanently</string>
+    <string name="assistant_health_memory_delete_body">This permanently removes the note from your health memory. Your assistant won\'t use it in future health chats.</string>
     <string name="assistant_health_memory_deleted">Deleted %1$s</string>
     <string name="assistant_health_memory_delete_failed">Couldn\'t delete memory: %1$s</string>
 

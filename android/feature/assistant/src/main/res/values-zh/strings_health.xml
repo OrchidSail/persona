@@ -119,6 +119,8 @@
     <string name="assistant_health_memory_empty">还没有健康记忆。健康对话里记住的过敏史、用药和长期目标会集中显示在这里。</string>
     <string name="assistant_health_memory_load_failed">健康记忆加载失败：%1$s</string>
     <string name="assistant_health_memory_delete">删除记忆</string>
+    <string name="assistant_health_memory_delete_confirm">永久删除</string>
+    <string name="assistant_health_memory_delete_body">这会从健康记忆中永久删除这条笔记，之后的健康聊天不会再用到它。</string>
     <string name="assistant_health_memory_deleted">已删除 %1$s</string>
     <string name="assistant_health_memory_delete_failed">删除记忆失败：%1$s</string>
 

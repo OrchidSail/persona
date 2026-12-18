@@ -23,6 +23,7 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -313,6 +314,18 @@ class HealthSpaceShotsTest {
             File(out, "360dp-$localeTag-report-target-moved-$mode.png").outputStream().use {
                 page.compress(Bitmap.CompressFormat.PNG, 100, it)
             }
+            // First reads of reports and memory still on their way: loading, not an empty list.
+            state = syntheticPopulatedHealthState().copy(reports = null, reportsLoading = true, memory = null, memoryLoading = true)
+            for (section in listOf("reports", "memory")) {
+                rule.waitForIdle()
+                rule.onNodeWithTag("health-space-list").performScrollToNode(hasTestTag("health-$section-loading"))
+                rule.waitForIdle()
+                val loading = rule.onNodeWithTag("delete-failure-page").captureToImage().asAndroidBitmap()
+                File(out, "360dp-$localeTag-$section-first-load-$mode.png").outputStream().use {
+                    loading.compress(Bitmap.CompressFormat.PNG, 100, it)
+                }
+            }
+            rule.onNodeWithTag("health-space-list").performScrollToIndex(0)
         }
     }
 

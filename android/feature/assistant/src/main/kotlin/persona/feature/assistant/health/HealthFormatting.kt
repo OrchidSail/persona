@@ -8,6 +8,9 @@ import persona.core.contracts.api.HealthTrendMetricKind
 import persona.core.contracts.api.HealthWorkoutActivity
 import persona.feature.assistant.R
 import java.text.NumberFormat
+import java.time.Instant
+import java.time.OffsetDateTime
+import java.time.ZoneId
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -27,6 +30,12 @@ internal fun formatHealthBytes(bytes: Long): String = when {
 
 internal fun formatShortDate(iso: String): String =
     iso.takeIf { it.length >= 10 }?.substring(0, 10) ?: iso
+
+/** The calendar day of an instant (`2026-03-02T23:30:00Z`) in the device's time zone, so Health days split where the person's do. */
+internal fun formatLocalDate(instant: String, zone: ZoneId = ZoneId.systemDefault()): String =
+    runCatching { Instant.parse(instant).atZone(zone).toLocalDate().toString() }
+        .recoverCatching { OffsetDateTime.parse(instant).atZoneSameInstant(zone).toLocalDate().toString() }
+        .getOrElse { formatShortDate(instant) }
 
 internal fun formatShortDayLabel(date: String): String =
     if (date.length >= 10) date.substring(5, 10) else date

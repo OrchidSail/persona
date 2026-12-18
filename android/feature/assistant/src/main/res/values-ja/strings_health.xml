@@ -119,6 +119,8 @@
     <string name="assistant_health_memory_empty">保存されたヘルスケアメモリはまだありません。アレルギー、服薬、長期目標などがここに表示されます。</string>
     <string name="assistant_health_memory_load_failed">ヘルスケアメモリを読み込めませんでした：%1$s</string>
     <string name="assistant_health_memory_delete">メモリを削除</string>
+    <string name="assistant_health_memory_delete_confirm">完全に削除</string>
+    <string name="assistant_health_memory_delete_body">このメモをヘルスケアメモリから完全に削除します。今後のヘルスケアのチャットでは使われません。</string>
     <string name="assistant_health_memory_deleted">%1$s を削除しました</string>
     <string name="assistant_health_memory_delete_failed">メモリを削除できませんでした：%1$s</string>
 

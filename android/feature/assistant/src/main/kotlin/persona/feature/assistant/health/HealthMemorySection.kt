@@ -10,6 +10,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -20,6 +24,7 @@ import persona.core.designsystem.JCard
 import persona.core.designsystem.JDialog
 import persona.core.designsystem.JDivider
 import persona.core.designsystem.JIcon
+import persona.core.designsystem.JLoading
 import persona.core.designsystem.JNotice
 import persona.core.designsystem.JSectionHeader
 import persona.core.designsystem.PersonaTheme
@@ -77,6 +82,9 @@ private fun HealthMemoryBlock(
                     actionLabel = stringResource(R.string.assistant_health_today_retry),
                     onAction = onRetryMemory,
                 )
+            }
+            entries == null && state.memoryLoading -> {
+                JLoading(Modifier.testTag("health-memory-loading"))
             }
             entries.isNullOrEmpty() -> {
                 JCard(Modifier.fillMaxWidth()) {
@@ -213,20 +221,19 @@ internal fun HealthMemoryDetailDialog(
     onDismiss: () -> Unit,
 ) {
     val entry = state.openMemory ?: return
-    JDialog(
-        onDismiss = onDismiss,
-        title = entry.title,
-        confirm = stringResource(R.string.assistant_health_reports_close) to onDismiss,
-        dismiss = if (!state.offline) {
-            stringResource(R.string.assistant_health_memory_delete) to onDelete
-        } else null,
-        dismissEnabled = !state.deletingMemory,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(Tokens.Space.s),
+    // Deleting is permanent, so it asks first; a failed delete keeps the confirmation open with its reason.
+    var confirmingDelete by remember(entry.name) { mutableStateOf(state.memoryDeleteError != null) }
+
+    if (confirmingDelete) {
+        JDialog(
+            onDismiss = { confirmingDelete = false },
+            title = entry.title,
+            text = stringResource(R.string.assistant_health_memory_delete_body),
+            confirm = stringResource(R.string.assistant_health_memory_delete_confirm) to onDelete,
+            dismiss = stringResource(R.string.assistant_health_items_cancel) to { confirmingDelete = false },
+            destructive = true,
+            confirmEnabled = !state.offline && !state.deletingMemory,
+            confirmLoading = state.deletingMemory,
         ) {
             state.memoryDeleteError?.let { reason ->
                 JNotice(
@@ -236,6 +243,24 @@ internal fun HealthMemoryDetailDialog(
                     modifier = Modifier.testTag("health-memory-delete-error"),
                 )
             }
+        }
+        return
+    }
+
+    JDialog(
+        onDismiss = onDismiss,
+        title = entry.title,
+        confirm = stringResource(R.string.assistant_health_reports_close) to onDismiss,
+        dismiss = if (!state.offline) {
+            stringResource(R.string.assistant_health_memory_delete) to { confirmingDelete = true }
+        } else null,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(Tokens.Space.s),
+        ) {
             Text(
                 text = entry.body.ifBlank { entry.detail },
                 style = PersonaTheme.type.body,

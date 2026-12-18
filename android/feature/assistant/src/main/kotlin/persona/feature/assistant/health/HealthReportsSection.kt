@@ -28,6 +28,7 @@ import persona.core.designsystem.JCard
 import persona.core.designsystem.JDialog
 import persona.core.designsystem.JDivider
 import persona.core.designsystem.JIcon
+import persona.core.designsystem.JLoading
 import persona.core.designsystem.JNotice
 import persona.core.designsystem.JSectionHeader
 import persona.core.designsystem.PersonaTheme
@@ -116,6 +117,9 @@ private fun CheckupReportsBlock(
                     actionLabel = stringResource(R.string.assistant_health_today_retry),
                     onAction = onRetryReports,
                 )
+            }
+            reports == null && state.reportsLoading -> {
+                JLoading(Modifier.testTag("health-reports-loading"))
             }
             reports.isNullOrEmpty() -> {
                 JCard(Modifier.fillMaxWidth()) {
@@ -277,7 +281,7 @@ private fun WorkoutRow(
                 modifier = Modifier.weight(1f),
             )
             Text(
-                text = formatShortDate(workout.start),
+                text = formatLocalDate(workout.start),
                 style = PersonaTheme.type.caption,
                 color = palette.ink3,
                 maxLines = 1,

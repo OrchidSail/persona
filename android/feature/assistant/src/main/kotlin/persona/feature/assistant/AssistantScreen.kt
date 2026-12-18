@@ -690,8 +690,12 @@ private class AssistantPageContext(
         )
     }
 
-    /** [resend]: the failed first message's Resend, in place of what the composer holds. */
-    fun submit(resend: FirstMessage? = null) {
+    /**
+     * [resend]: the failed first message's Resend, in place of what the composer holds. [prompt]: words sent on the
+     * person's behalf (a Health quick question or a finished report upload); the composer's draft is neither read nor
+     * cleared, so what they were typing stays.
+     */
+    fun submit(resend: FirstMessage? = null, prompt: String? = null) {
         if (flags.starterHeld.value) return
         flags.starterCallError.value = null
         val blocking = readinessPreparation.blocking
@@ -715,13 +719,17 @@ private class AssistantPageContext(
         if (currentActive == null && blocking != null) { blocking.primaryAction()?.let { runReadinessAction(it) }; return }
         if (managers.offline != null) return
         if (sending || !draftReady) return
-        val forwards = if (resend == null && currentActive == null) persona.feature.chat.ForwardPlacements.home else emptyList()
-        if (resend == null && (currentActive == null && firstMessage != null ||
-                !(composer.hasContent || currentQuotes.isNotEmpty() || forwards.isNotEmpty()) || !composer.ready)) return
-        val sentDraft = composer.draft.takeIf { resend == null }
-        val sentQuotes = currentQuotes.takeIf { resend == null }.orEmpty()
-        val typed = if (sentQuotes.isEmpty()) composer.message() else starterMentions.message(composer.message(), resources)
-        val text = resend?.text ?: if (forwards.isEmpty()) typed else persona.feature.chat.forwardMessage(typed, forwards, resources)
+        val fromComposer = resend == null && prompt == null
+        val forwards = if (fromComposer && currentActive == null) persona.feature.chat.ForwardPlacements.home else emptyList()
+        if (resend == null && currentActive == null && firstMessage != null) return
+        if (prompt != null && prompt.isBlank()) return
+        if (fromComposer && (!(composer.hasContent || currentQuotes.isNotEmpty() || forwards.isNotEmpty()) || !composer.ready)) return
+        val sentDraft = composer.draft.takeIf { fromComposer }
+        val sentQuotes = currentQuotes.takeIf { fromComposer }.orEmpty()
+        val text = resend?.text ?: prompt ?: run {
+            val typed = if (sentQuotes.isEmpty()) composer.message() else starterMentions.message(composer.message(), resources)
+            if (forwards.isEmpty()) typed else persona.feature.chat.forwardMessage(typed, forwards, resources)
+        }
         val launcher = if (resend != null) resend.launcher else starterLauncher.takeIf { currentActive == null && currentNewChat?.space == null }
         val startWith = inputs.startConversationWith
         val fresh = if (resend != null) currentNewChat?.takeIf { currentActive == null && it.space == resend.space }
@@ -740,7 +748,7 @@ private class AssistantPageContext(
             if (flightId != null) {
                 firstMessageFlight.beginSend(
                     clientMessageId = flightId,
-                    displayText = sentDraft?.text.orEmpty(),
+                    displayText = prompt ?: sentDraft?.text.orEmpty(),
                     wireText = submitted,
                     hasAttachments = sentDraft?.attachments?.isNotEmpty() == true,
                     hasLinkContexts = sentQuotes.isNotEmpty() || forwards.isNotEmpty(),
@@ -1789,7 +1797,6 @@ private fun AssistantMainBodyContent(
         Box(Modifier.fillMaxSize().padding(padding).testTag("main-cleared"))
     } else if (ctx.healthPage) {
         val assistantHost = LocalAssistantHost.current
-        val composer = ctx.composerState.composer
         val roster = LocalManagerRoster.current
         val defaultManagerId = persona.feature.assistant.health.resolveHealthDefaultManagerId(roster, ctx.managerChoice.defaultId)
         val healthOffline = persona.feature.assistant.health.isHealthSpaceOffline(
@@ -1813,10 +1820,8 @@ private fun AssistantMainBodyContent(
             contentPadding = padding,
             onOpen = { ctx.openConversation(it) },
             onCopy = { ctx.copyId(it) },
-            onQuickPrompt = { prompt ->
-                composer.value = androidx.compose.ui.text.input.TextFieldValue(prompt, androidx.compose.ui.text.TextRange(prompt.length))
-                ctx.submit()
-            },
+            // Sent as is, beside whatever the person is typing: the draft in the composer stays.
+            onQuickPrompt = { prompt -> ctx.submit(prompt = prompt) },
         )
     } else if (homeSpace != null) {
         val track = ctx.spaces?.track(homeSpace)
