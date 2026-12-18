@@ -10,6 +10,8 @@ import android.graphics.Rect
 import android.net.Uri
 import android.os.Build
 import persona.core.contracts.ImageLimits
+import persona.core.contracts.SessionKey
+import persona.core.contracts.api.ChatComposerService
 import persona.core.contracts.api.DraftUploadState
 import persona.core.designsystem.jpegBytes
 import kotlin.math.roundToInt
@@ -261,3 +263,11 @@ internal fun longImageNote(resources: Resources): (attached: Int, total: Int) ->
     if (attached < total) resources.getString(R.string.chat_composer_long_image_note_partial, total, attached)
     else resources.getString(R.string.chat_composer_long_image_note, attached)
 }
+
+/** [uploadAttachment] for this draft's [attachment]: a long picture goes as slices into the room its other pictures leave. */
+internal suspend fun ChatComposerState.uploadDraftAttachment(
+    context: Context, service: ChatComposerService, session: SessionKey, attachment: ComposerAttachment,
+    destination: String?, limits: ImageLimits, onStaged: suspend (Long) -> Unit,
+): String = uploadAttachment(context, service, session, attachment, destination = destination, limits = limits,
+    sliceRoom = { sliceRoom(attachment.id, limits) },
+    onSliced = { slices -> updateAttachment(attachment.id) { it.copy(slices = slices) } }, onStaged = onStaged)
